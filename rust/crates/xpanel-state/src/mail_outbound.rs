@@ -44,6 +44,9 @@ pub struct Usage {
     pub domains: BTreeMap<String, Counter>,
     pub accounts: BTreeMap<String, Counter>,
     pub holds: Vec<Hold>,
+    /// The system user of each message a program gave to sendmail, while it is in the queue.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub queued: BTreeMap<String, u32>,
     /// A hold Postfix has not taken yet; applied again on the next tick.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unapplied: bool,
@@ -60,6 +63,7 @@ impl Default for Usage {
             domains: BTreeMap::new(),
             accounts: BTreeMap::new(),
             holds: Vec::new(),
+            queued: BTreeMap::new(),
             unapplied: false,
         }
     }
@@ -163,25 +167,37 @@ impl Policy {
 }
 
 /// One sender's remote deliveries in a log window: the authenticated user (or envelope sender),
-/// its domain and the recipients it reached.
+/// its domain, the system user whose program gave the mail to sendmail and the recipients reached.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Sent {
     pub user: String,
     pub domain: String,
+    pub uid: Option<u32>,
     pub recipients: u64,
 }
 
-/// The hosting account of a domain: its username and plan name.
-pub fn domain_owners<'a>(
+#[derive(Clone, Copy)]
+pub enum Sender<'a> {
+    Uid(u32),
+    Domain(&'a str),
+}
+
+/// The hosting account of a domain, or of a system user: its username and plan name.
+pub fn sender_owners<'a>(
     accounts: &'a [StoredAccount],
     domains: &'a [Domain],
     plans: &'a [Plan],
-) -> impl Fn(&str) -> Option<(&'a str, Option<&'a str>)> {
-    move |domain| {
-        let d = domains
-            .iter()
-            .find(|d| d.name.eq_ignore_ascii_case(domain))?;
-        let a = accounts.iter().find(|a| a.id == d.account_id)?;
+) -> impl Fn(Sender<'_>) -> Option<(&'a str, Option<&'a str>)> {
+    move |sender| {
+        let a = match sender {
+            Sender::Uid(uid) => accounts.iter().find(|a| a.uid == uid)?,
+            Sender::Domain(domain) => {
+                let d = domains
+                    .iter()
+                    .find(|d| d.name.eq_ignore_ascii_case(domain))?;
+                accounts.iter().find(|a| a.id == d.account_id)?
+            }
+        };
         let plan = plans
             .iter()
             .find(|p| p.id == a.plan_id)
@@ -191,13 +207,14 @@ pub fn domain_owners<'a>(
 }
 
 /// Adds a log window to the rolling counters (`now` as `YYYY-MM-DDTHH...`) and returns the holds
-/// it newly causes. Mail of a domain no hosting account owns is not counted; a key already held
-/// is not raised again; a limit of 0 never holds.
+/// it newly causes. The mail of an account's program counts for that account alone, whatever sender
+/// it names. Other mail of a domain no hosting account owns is not counted; a key already held is
+/// not raised again; a limit of 0 never holds.
 pub fn apply_usage<'a>(
     state: &mut Usage,
     sent: &[Sent],
     policy: &Policy,
-    owner: impl Fn(&str) -> Option<(&'a str, Option<&'a str>)>,
+    owner: impl Fn(Sender<'_>) -> Option<(&'a str, Option<&'a str>)>,
     now: &str,
 ) -> Vec<Hold> {
     let (hour, day) = (now.get(..13).unwrap_or(now), now.get(..10).unwrap_or(now));
@@ -253,11 +270,16 @@ pub fn apply_usage<'a>(
     };
     let mut touched = BTreeMap::new();
     for row in sent {
-        let Some((username, plan)) = owner(&row.domain) else {
+        let program = row.uid.and_then(|uid| owner(Sender::Uid(uid)));
+        let Some((username, plan)) = program.or_else(|| owner(Sender::Domain(&row.domain))) else {
             continue;
         };
         bump(&mut state.accounts, username, row.recipients);
         touched.insert(username, plan);
+        // It can name any sender, and only the hold of its account stops it.
+        if program.is_some() {
+            continue;
+        }
         let c = bump(&mut state.domains, &row.domain, row.recipients);
         check(
             "domain",
@@ -333,10 +355,13 @@ mod tests {
             }],
             ..Policy::default()
         };
-        let owner = |d: &str| (d == "alice.test").then_some(("alice", Some("Small")));
+        let owner = |s: Sender<'_>| {
+            matches!(s, Sender::Domain("alice.test")).then_some(("alice", Some("Small")))
+        };
         let sent = |user: &str, n| Sent {
             user: user.into(),
             domain: user.rsplit_once('@').unwrap().1.into(),
+            uid: None,
             recipients: n,
         };
         let mut usage = Usage::default();

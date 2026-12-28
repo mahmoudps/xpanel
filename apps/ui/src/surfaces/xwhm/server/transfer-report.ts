@@ -53,14 +53,15 @@ export interface SourceService {
  * is in no list is shown under `other` with its own words: nothing is left out for being unknown.
  */
 const WORK: readonly { readonly id: string; readonly service: string; readonly page?: string; readonly codes: readonly string[] }[] = [
-  { id: 'databases', service: 'databases', page: 'mariadb', codes: ['database-objects-not-dumped', 'database-characters', 'database-events-off', 'databases-unassigned', 'database-shared', 'database-file-too-large'] },
-  { id: 'databaseUsers', service: 'databases', page: 'mariadb', codes: ['grant-dropped', 'grant-unparsed', 'grant-not-carried', 'grants-not-in-backup'] },
-  { id: 'files', service: 'web', page: 'file-manager', codes: ['duplicate-entry', 'symlink-escape', 'special-file', 'link-ignored', 'files-not-in-backup', 'files-on-other-disk', 'other-filesystem', 'too-deep', 'unsupported-item'] },
-  { id: 'mailboxes', service: 'mail', page: 'email-accounts', codes: ['maildir-orphan', 'mail-quota-unknown', 'mailbox-suspended', 'mail-not-carried', 'mail-file-too-large'] },
+  { id: 'databases', service: 'databases', page: 'mariadb', codes: ['database-objects-not-dumped', 'database-characters', 'database-connection-charset', 'database-sql-mode', 'database-events-off', 'databases-unassigned', 'database-file-too-large'] },
+  { id: 'databaseUsers', service: 'databases', page: 'mariadb', codes: ['grant-dropped', 'grant-unparsed', 'grant-not-carried', 'grants-not-in-backup', 'database-login-of-server'] },
+  { id: 'files', service: 'web', page: 'file-manager', codes: ['duplicate-entry', 'home-path-left', 'symlink-escape', 'special-file', 'link-ignored', 'files-not-in-backup', 'files-on-other-disk', 'other-filesystem', 'too-deep', 'unsupported-item'] },
+  { id: 'mailboxes', service: 'mail', page: 'email-accounts', codes: ['mail-server-missing', 'maildir-orphan', 'mail-quota-unknown', 'mailbox-suspended', 'mail-not-carried', 'mail-file-too-large'] },
   { id: 'domains', service: 'web', page: 'domains', codes: ['domain-overlap', 'domain-skipped', 'domain-without-site', 'docroot-outside-home', 'wildcard-docroot', 'wildcard-php-version', 'userdata-missing', 'userdata-unreadable', 'subscription-skipped', 'primary-domain-chosen', 'web-config-not-carried', 'application-not-carried'] },
   { id: 'passwords', service: 'limits', codes: ['password-not-kept', 'database-password-not-kept', 'mailbox-password-not-kept', 'ftp-password-not-kept'] },
-  { id: 'cron', service: 'cron', page: 'cron', codes: ['cron-paused', 'cron-off-at-source', 'cron-source-program', 'cron-line-skipped', 'cron-variable-skipped', 'cron-mailto-not-carried', 'cron-notify-not-imported', 'cron-not-imported', 'scheduled-task-not-imported', 'system-cron-not-carried', 'cron-file-too-large'] },
-  { id: 'php', service: 'php', page: 'php', codes: ['php-version-unknown', 'php-version-differs', 'php-version-installable', 'php-version-not-built', 'php-versions-unread', 'php-selector-unsure', 'php-selector-options', 'php-settings-not-carried', 'php-settings-above-site', 'php-setting-not-carried', 'php-setting-limited', 'php-uploads-limited', 'htaccess-php-unread', 'php-short-tags', 'php-encoded'] },
+  { id: 'weakPasswords', service: 'mail', page: 'email-accounts', codes: ['mailbox-password-weak'] },
+  { id: 'cron', service: 'cron', page: 'cron', codes: ['cron-paused', 'cron-off-at-source', 'cron-source-program', 'cron-needs-sudo', 'cron-percent', 'cron-line-skipped', 'cron-variable-skipped', 'cron-mailto-not-carried', 'cron-notify-not-imported', 'cron-not-imported', 'scheduled-task-not-imported', 'system-cron-not-carried', 'cron-file-too-large'] },
+  { id: 'php', service: 'php', page: 'php', codes: ['php-version-unknown', 'php-version-differs', 'php-other-endings', 'php-version-installable', 'php-version-not-built', 'php-versions-unread', 'php-selector-unsure', 'php-selector-options', 'php-selector-unused', 'php-settings-not-carried', 'php-settings-above-site', 'php-setting-not-carried', 'php-setting-limited', 'php-uploads-limited', 'htaccess-php-unread', 'php-short-tags', 'php-encoded', 'php-encoded-unrunnable', 'phtml-runs-here', 'php-extensions-lacking', 'source-programs-not-started'] },
   { id: 'remoteDatabase', service: 'databases', page: 'remote-database-access', codes: ['remote-mysql-hosts', 'remote-mysql-any-host', 'remote-mysql-host-unusable', 'remote-mysql-own-address', 'remote-mysql-too-many', 'remote-mysql-not-imported'] },
   { id: 'defaultAddress', service: 'mail', page: 'forwarders', codes: ['default-address-skipped', 'default-address-truncated'] },
   { id: 'forwarders', service: 'mail', page: 'forwarders', codes: ['forwarder-skipped', 'forwarder-unsafe', 'forwarder-truncated', 'forwarder-keeps-copy', 'mail-route-not-imported', 'mail-routing-not-imported', 'mail-routing-unsure'] },
@@ -68,12 +69,12 @@ const WORK: readonly { readonly id: string; readonly service: string; readonly p
   { id: 'lists', service: 'mail', page: 'mailing-lists', codes: ['mailing-list-not-imported', 'mailing-list-skipped', 'plesk-items-not-imported'] },
   { id: 'autoresponders', service: 'mail', page: 'email-accounts', codes: ['autoresponder-not-imported', 'autoresponder-end-not-kept', 'autoresponder-copy-not-kept'] },
   { id: 'webmail', service: 'mail', codes: ['webmail-contacts-not-imported', 'webmail-identity-not-imported', 'webmail-identity-other-address', 'webmail-settings-not-carried'] },
-  { id: 'ftp', service: 'ftp', page: 'ftp', codes: ['ftp-account-skipped', 'ftp-accounts-not-imported', 'ftp-not-imported', 'ftp-file-too-large'] },
+  { id: 'ftp', service: 'ftp', page: 'ftp', codes: ['ftp-server-missing', 'ftp-account-skipped', 'ftp-accounts-not-imported', 'ftp-not-imported', 'ftp-file-too-large'] },
   { id: 'certificates', service: 'certificates', page: 'ssl', codes: ['ssl-cert-expired', 'ssl-cert-foreign', 'ssl-cert-unbound', 'ssl-cert-unreadable', 'ssl-cert-unusable', 'ssl-key-missing', 'ssl-key-unreadable', 'certificate-key-missing', 'certificate-not-installed', 'ssl-file-too-large'] },
   { id: 'dns', service: 'dns', page: 'zone-editor', codes: ['source-address-unknown', 'dkim-keys-not-imported', 'dnssec-keys-not-imported', 'dns-record-skipped', 'zone-skipped', 'zone-unreadable', 'dns-file-too-large'] },
   { id: 'redirects', service: 'web', page: 'redirects', codes: ['redirect-not-imported', 'redirect-path-not-kept'] },
   { id: 'protection', service: 'web', page: 'directory-privacy', codes: ['protected-directory-open', 'protected-directory-users', 'leech-protection-unreadable'] },
-  { id: 'webServer', service: 'web', page: 'error-pages', codes: ['web-config-not-imported', 'error-page-not-set', 'web-file-too-large'] },
+  { id: 'webServer', service: 'web', page: 'error-pages', codes: ['web-config-not-imported', 'web-config-not-everywhere', 'error-page-not-set', 'web-file-too-large', 'source-settings-left'] },
   { id: 'account', service: 'limits', codes: ['account-suspended', 'site-suspended', 'shell-not-in-plan', 'shell-unknown', 'disk-limit-not-enforced', 'cp-file-missing', 'cp-file-ignored', 'cp-user-mismatch', 'file-too-large', 'plan-name-unusable', 'customer-not-carried', 'reseller-created', 'reseller-not-created', 'reseller-name-unusable'] },
   { id: 'apps', service: 'programs', codes: ['app-not-carried', 'programs-not-carried', 'git-not-listed'] },
   { id: 'postgresql', service: 'databases', codes: ['postgresql-unsupported'] },
@@ -83,11 +84,12 @@ const WORK: readonly { readonly id: string; readonly service: string; readonly p
 /** Carried in this server's form, or of use on the old server only: listed, with nothing to do. */
 const SETTLED: ReadonlySet<string> = new Set([
   'account-password-kept', 'account-renamed', 'autoresponder-subject-changed', 'autoresponder-tags-kept', 'access-logs-skipped',
-  'cagefs-internal', 'certificate-renews', 'cleanup-limit', 'cpanel-internal', 'credentials-file-skipped', 'cron-mailto',
-  'database-collations', 'database-definers', 'database-renamed', 'database-user-renamed', 'feature-not-carried', 'feature-plan',
-  'filter-translated', 'ftp-account-renamed', 'grant-converted', 'htaccess-home-path', 'htaccess-php-settings', 'limit-converted',
-  'limit-not-carried', 'mail-auth-file', 'mail-elsewhere', 'mailing-list-changed', 'main-inbox', 'php-setting-converted', 'quota-converted', 'shell-converted', 'shell-jailed',
-  'shell-none', 'error-pages-set', 'spam-carried', 'special-mode-bits', 'ssl-key-unused', 'webmail-contacts',
+  'cagefs-internal', 'certificate-renews', 'cleanup-limit', 'cpanel-internal', 'credentials-file-skipped', 'cron-mailto', 'cron-with-account',
+  'database-collations', 'database-definers', 'database-renamed', 'database-shared', 'database-user-renamed', 'disk-limit-raised', 'feature-not-carried', 'feature-plan',
+  'filter-translated', 'ftp-account-renamed', 'grant-converted', 'home-path-in-files', 'htaccess-home-path', 'htaccess-php-off', 'htaccess-php-settings', 'limit-converted',
+  'limit-not-carried', 'limits-not-stated', 'mail-auth-file', 'mail-elsewhere', 'mailing-list-changed', 'main-inbox', 'no-limits', 'panel-files-skipped', 'password-file-missing', 'php-setting-converted', 'php-time-limit', 'php-workers',
+  'quota-converted', 'remote-mysql-hosts-imported', 'shell-converted', 'shell-jailed', 'shell-none', 'source-database-users-unreadable',
+  'error-pages-set', 'spam-carried', 'special-mode-bits', 'ssl-key-unused', 'web-config-kept', 'webmail-contacts',
 ])
 
 /** The service of data that did not arrive, and of a login whose new password is set with the account's. */
@@ -169,9 +171,10 @@ const TECHNICAL = /((?<=: )[^\p{Script=Arabic}]+$|(?<=\s)[*/.~@[\d][^\s()\u061B\
 
 /**
  * The report as one page that opens in any browser, prints, and needs no server. Names and messages
- * come from a foreign archive: each is set as text, never as markup.
+ * come from a foreign archive: each is set as text, never as markup. `mailClosed` says why mail
+ * programs outside cannot send to this server, when they cannot.
  */
-export function transferReport(locale: LocaleCode, reports: readonly AccountReport[], server: string, now: Date): string {
+export function transferReport(locale: LocaleCode, reports: readonly AccountReport[], mailClosed: string | null, server: string, now: Date): string {
   const text = (key: string, params?: Record<string, string>) => translate(locale, `xwhmServer.transferReport.${key}`, params)
   const doc = document.implementation.createHTMLDocument(text('title'))
   doc.documentElement.lang = locale
@@ -225,6 +228,7 @@ export function transferReport(locale: LocaleCode, reports: readonly AccountRepo
     el('h1', '', text('title')),
     el('p', '', text('made'), ' ', technical(formatDateTime(now.toISOString(), locale)), ' · ', technical(server)),
     el('p', '', text('intro')),
+    ...(mailClosed ? [el('p', 'bad', words(mailClosed))] : []),
     el('div', 'wide', el('table', '',
       el('thead', '', row('th', ['account', 'result', 'files', 'databases', 'mailboxes', 'sites', 'toDo'].map(k => text(`columns.${k}`)))),
       el('tbody', '', ...reports.map(r => row('td', [
@@ -298,10 +302,10 @@ dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(11rem,1fr));gap:16
 
 /** Downloads the report of one import, or of those among all of them that `chosen` names. */
 export async function downloadReport(locale: LocaleCode, id: string | null, chosen?: ReadonlySet<string>): Promise<void> {
-  const { imports } = await apiGet<{ imports: readonly AccountReport[] }>(`/api/transfers/cpanel-imports/report${id ? `?id=${id}` : ''}`)
+  const { imports, mailClosed } = await apiGet<{ imports: readonly AccountReport[]; mailClosed: string | null }>(`/api/transfers/cpanel-imports/report${id ? `?id=${id}` : ''}`)
   const reports = chosen ? imports.filter(report => chosen.has(report.id)) : imports
   downloadTextFile(
-    transferReport(locale, reports, window.location.hostname, new Date()),
+    transferReport(locale, reports, mailClosed, window.location.hostname, new Date()),
     `transfer-report${id && reports[0]?.username ? `-${reports[0].username}` : ''}.html`,
     'text/html;charset=utf-8',
   )

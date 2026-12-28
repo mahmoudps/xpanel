@@ -2,11 +2,15 @@
 //! snapshot, stage, cutover, verify. A resumed run walks the same steps and skips each one done; a
 //! dry run walks the same plan and prints each action instead of taking it.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use xpanel_os::web::CONVERTING_FILE;
 
-use super::journal::{Journal, RunOptions, RunRow, plan_json};
+use super::journal::{Journal, RunOptions, RunRow, StepRow, plan_json};
 use super::model::Pass;
 use super::model::{
     Account, CheckState, Host, Mapping, Panel, PanelFacts, Phase, Plan, RunState, StepState, Undo,
@@ -15,15 +19,16 @@ use super::panels::valid_user;
 use super::parts::{Adoption, AdoptionList, Parts, RunCtx};
 use super::system::{
     CRON_SPOOL, DATA_PATHS, DNF_CONFIG, DNS_UNITS, FTP_UNITS, JOURNAL_DIR, JOURNAL_FILE,
-    MAIL_UNITS, Packager, QUARANTINE_BASE, SCHEDULER_UNITS, SETTINGS, SNAPSHOT_BASE, SSHD_CONFIG,
-    START_SERVERS, START_SITES, SYSTEM_UNITS, TEMP_DIR, UnitState, WEB_UNITS, WORK_BASE,
-    XPANEL_PATHS, XPANEL_START, exists, expand, guard, is_database_server_package,
-    is_database_server_source, is_setting, is_trigger_unit, last_line, move_path, now, outermost,
-    php_units, private_dir, quarantine_target, replace_file, run, run_ok, same_filesystem,
-    server_path, unit_state, valid_database, valid_package, valid_unit, without_updates,
-    xpanel_php_units,
+    MAIL_QUEUE, MAIL_UNITS, MYSQL_DATA, Packager, QUARANTINE_BASE, ROOT_CRONTABS, SCHEDULER_UNITS,
+    SETTINGS, SNAPSHOT_BASE, SSHD_CONFIG, START_SERVERS, START_SITES, SYSTEM_UNITS, TEMP_DIR,
+    UnitState, WEB_UNITS, WORK_BASE, XPANEL_PATHS, XPANEL_START, exists, expand, guard,
+    is_database_server_package, is_database_server_source, is_database_unit, is_setting,
+    is_trigger_unit, last_line, move_path, nginx_answers_later, now, outermost, php_links,
+    php_units, private_dir, put_links, quarantine_target, queued_in, queued_letters, replace_file,
+    run, run_ok, same_filesystem, say, server_path, settle, sign_in_note, stand_in, unit_state,
+    valid_database, valid_package, valid_unit, without_updates, xpanel_php_units,
 };
-use super::{checks, cleanup, database, held, lock, panels, rollback, snapshot};
+use super::{built, checks, cleanup, database, held, lock, panels, rollback, snapshot};
 use crate::error::{LifecycleError, Result};
 use crate::tls;
 
@@ -85,7 +90,7 @@ pub struct UnitGroups {
     pub monitor: Vec<String>,
     pub panel: Vec<String>,
     /// The shared servers the cutover stops, in its order (after the scheduler and the panel's
-    /// daemons): mail, web, PHP-FPM, FTP, DNS.
+    /// daemons): mail, web, PHP-FPM, FTP, DNS, then the accounts' own services.
     pub frozen: Vec<String>,
     /// Every shared server whose state the snapshot records: the scheduler, `frozen`, and the
     /// servers xPanel starts.
@@ -127,14 +132,32 @@ pub enum Act<'p> {
     SshSettings,
     /// Takes cPanel's exclusions out of dnf's settings: they keep xPanel's own servers out.
     PackageSettings,
+    /// Takes the old panel's lines out of root's schedule: what they call lies in the quarantine.
+    RootSchedule,
     Quarantine {
         from: PathBuf,
         to: PathBuf,
     },
+    /// Keeps a queue folder of a mail service that was off out of xPanel's mail service.
+    OldMail {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// Puts the addresses aaPanel's own list blocks into ufw, which stays.
+    BlockedAddresses,
     /// Nothing: the snapshot holds what later steps change, and the step's undo puts it back.
     Recorded,
+    /// Renames the data folder of the server the panel built into the system MariaDB's place.
+    DatabaseData,
     RemovePackages(Vec<String>),
+    /// Fetches every package and installs those that touch nothing of the old panel, which still
+    /// serves; these links of its programs step aside meanwhile.
+    PackagesAhead(Vec<(PathBuf, PathBuf)>),
     Install,
+    /// Lays the packages' files again where the panel had put links of its own in their place.
+    PackageFiles,
+    /// Opens the ports of xPanel's services in ufw, which stays.
+    Firewall,
     Adopt(&'p Account, Adoption),
     StartUnits,
     /// The adopted account into xPanel's state, once its services run.
@@ -313,6 +336,7 @@ impl Planner<'_> {
             .chain(php.iter().map(String::as_str))
             .chain(FTP_UNITS.iter().copied())
             .chain(DNS_UNITS.iter().copied())
+            .chain(self.plan.services.iter().map(|s| s.unit.as_str()))
         {
             if !mine(u) {
                 push_unique(&mut frozen, u);
@@ -458,25 +482,70 @@ impl Planner<'_> {
             .filter(|u| groups.shared.iter().any(|s| s == *u))
             .map(|u| (*u).to_owned())
             .collect();
+        let built = self.plan.detection.built_database.as_ref();
         let stop: Vec<(UnitState, bool)> = groups
             .monitor
             .iter()
             .map(|u| (u, true))
             .chain(scheduler.iter().map(|u| (u, false)))
             .chain(groups.panel.iter().map(|u| (u, true)))
-            .chain(groups.frozen.iter().map(|u| (u, true)))
+            .chain(groups.frozen.iter().map(|u| {
+                let kept = self
+                    .plan
+                    .services
+                    .iter()
+                    .any(|s| s.unit == *u && !s.outdated);
+                (u, !kept)
+            }))
+            // A server the panel built goes with it, after all that asks it.
+            .chain(
+                (groups.shared.iter())
+                    .filter(|u| built.is_some() && is_database_unit(u))
+                    .map(|u| (u, true)),
+            )
             .filter_map(|(u, disable)| state(u).map(|s| (s, disable)))
             .collect();
         let restore: Vec<PathBuf> = match known("settings")? {
             Some(Undo::Restore { paths }) => paths,
             _ => self.restore_paths(archived)?,
         };
-        let mut steps = vec![
-            Planned {
-                name: "probe-before".into(),
-                undo: Undo::None,
-                act: Act::ProbeBefore,
-            },
+        let mut steps = vec![Planned {
+            name: "probe-before".into(),
+            undo: Undo::None,
+            act: Act::ProbeBefore,
+        }];
+        // shortcut: tried with aaPanel only, whose programs lie in a folder of their own; the other
+        // panels bring packages of the system, and each needs a trial before it gets this step.
+        if self.plan.detection.panel == Panel::Aapanel {
+            let name = "packages-ahead";
+            let links = match known(name)? {
+                Some(Undo::PackagesAhead { links }) => links,
+                _ => php_links(self.host, &self.plan.retired),
+            };
+            steps.push(Planned {
+                name: name.into(),
+                undo: Undo::PackagesAhead {
+                    links: links.clone(),
+                },
+                act: Act::PackagesAhead(links),
+            });
+        }
+        if self.plan.detection.panel == Panel::Aapanel {
+            let name = "blocked-addresses";
+            // A run that is past this step no longer has the panel's records in their place.
+            let ahead = known("stop-units")?.is_none();
+            if known(name)?.is_some() || (ahead && !panels::aapanel::blocked(self.host)?.is_empty())
+            {
+                steps.push(Planned {
+                    name: name.into(),
+                    undo: Undo::Restore {
+                        paths: vec!["/etc/ufw".into()],
+                    },
+                    act: Act::BlockedAddresses,
+                });
+            }
+        }
+        steps.extend([
             Planned {
                 name: "stop-units".into(),
                 undo: Undo::Units {
@@ -491,12 +560,31 @@ impl Planner<'_> {
                 undo: Undo::Restore { paths: restore },
                 act: Act::Recorded,
             },
-            Planned {
-                name: "database-users".into(),
-                undo: Undo::DatabaseUsers,
-                act: Act::Recorded,
-            },
-        ];
+        ]);
+        let database_users = Planned {
+            name: "database-users".into(),
+            undo: Undo::DatabaseUsers,
+            act: Act::Recorded,
+        };
+        // Its undo asks the database server that runs when the step is undone: where another one
+        // takes the data over, that is the new one, so the step follows the install.
+        let users_later = match built {
+            None => {
+                steps.push(database_users);
+                None
+            }
+            Some(b) => {
+                steps.push(Planned {
+                    name: "database-data".into(),
+                    undo: Undo::DatabaseData {
+                        from: b.data.clone(),
+                        to: MYSQL_DATA.into(),
+                    },
+                    act: Act::DatabaseData,
+                });
+                Some(database_users)
+            }
+        };
         let moved = self
             .account_crontabs()
             .into_iter()
@@ -520,7 +608,35 @@ impl Planner<'_> {
                 act: Act::Quarantine { from, to },
             });
         }
-        // Its undo is that of `settings`, which puts all of `/etc` back.
+        // xPanel's Postfix would send all that one switched off had kept, however old.
+        let ran = (units.iter()).any(|u| u.unit == "postfix.service" && u.running());
+        let waiting = !ran && known("install")?.is_none() && queued_letters(self.host)? > 0;
+        for from in MAIL_QUEUE.map(PathBuf::from) {
+            let name = format!("old-mail {}", from.display());
+            let undo = match known(&name)? {
+                Some(undo) => undo,
+                None if waiting && queued_in(self.host, &from)? > 0 => Undo::Rename {
+                    // Not in the run's own folder, which the cleanup removes.
+                    to: quarantine_target(self.host, &format!("{}.mail", self.id), &from)?,
+                    from,
+                },
+                None => continue,
+            };
+            let Undo::Rename { from, to } = undo.clone() else {
+                continue;
+            };
+            steps.push(Planned {
+                name,
+                undo,
+                act: Act::OldMail { from, to },
+            });
+        }
+        // The undo of these is that of `settings`, which puts `/etc` and the schedules back.
+        steps.push(Planned {
+            name: "root-schedule".into(),
+            undo: Undo::None,
+            act: Act::RootSchedule,
+        });
         if self.plan.detection.panel == Panel::Hestia {
             steps.push(Planned {
                 name: "ssh-settings".into(),
@@ -551,6 +667,29 @@ impl Planner<'_> {
             undo: Undo::Install,
             act: Act::Install,
         });
+        if self.plan.detection.panel == Panel::Aapanel {
+            steps.push(Planned {
+                name: "package-files".into(),
+                undo: Undo::None,
+                act: Act::PackageFiles,
+            });
+        }
+        // The undo of `settings` puts its rules back, and that of `stop-units` loads them.
+        if self
+            .plan
+            .detection
+            .stack
+            .firewall
+            .iter()
+            .any(|f| f == "ufw")
+        {
+            steps.push(Planned {
+                name: "firewall".into(),
+                undo: Undo::None,
+                act: Act::Firewall,
+            });
+        }
+        steps.extend(users_later);
         for (account, changes) in adoptions {
             for change in changes {
                 steps.push(Planned {
@@ -592,6 +731,23 @@ impl Planner<'_> {
             .filter(|p| exists(self.host, p))
             .collect())
     }
+}
+
+/// The ports of xPanel and of the services the installer sets up, as `ufw allow` takes them: xPanel
+/// opens them in its own table, and ufw keeps shut what it does not know.
+fn opened_ports(installer: &[String]) -> Vec<&'static str> {
+    let has = |option: &str| installer.iter().any(|o| o == option);
+    let mut rules = vec!["80,443,2078,2080,2083,2087,2096/tcp"];
+    if has("--with-mail") {
+        rules.push("25,465,587,993,995/tcp");
+    }
+    if has("--with-dns") {
+        rules.push("53");
+    }
+    if has("--with-ftp") {
+        rules.extend(["21/tcp", "30000:35000/tcp"]);
+    }
+    rules
 }
 
 fn check_change(host: &dyn Host, account: &Account, changes: &[Adoption]) -> Result<()> {
@@ -672,7 +828,11 @@ fn check_change(host: &dyn Host, account: &Account, changes: &[Adoption]) -> Res
                     return Err(invalid());
                 }
             }
-            Undo::Install | Undo::DatabaseUsers | Undo::State { .. } => return Err(invalid()),
+            Undo::Install
+            | Undo::PackagesAhead { .. }
+            | Undo::DatabaseData { .. }
+            | Undo::DatabaseUsers
+            | Undo::State { .. } => return Err(invalid()),
         }
     }
     Ok(())
@@ -751,12 +911,15 @@ impl<'a> Engine<'a> {
             return Ok(row.detail);
         }
         self.journal.begin(self.id(), phase, name, undo)?;
+        say(self.host, name);
         match act() {
             Ok(detail) => {
+                settle(self.host);
                 self.journal.finish(self.id(), name, detail.as_deref())?;
                 Ok(detail)
             }
             Err(e) => {
+                say(self.host, &format!("{name} failed: {e}"));
                 self.journal.fail(self.id(), name, &e.to_string())?;
                 Err(e)
             }
@@ -825,8 +988,12 @@ impl<'a> Engine<'a> {
             to_json(&held).map(Some)
         })?;
         self.step(Phase::Snapshot, "snapshot-units", &none, || {
-            let states =
-                snapshot::record_units(host, dir, &planner.unit_groups()?.restore_order())?;
+            let run = match self.run.plan.detection.panel {
+                Panel::Aapanel => panels::aapanel::running_units(host)?,
+                _ => Vec::new(),
+            };
+            let units = planner.unit_groups()?.restore_order();
+            let states = snapshot::record_units(host, dir, &units, &run)?;
             if self.run.plan.detection.panel == Panel::Cyberpanel {
                 snapshot::record_watchdogs(host, dir)?;
             }
@@ -854,9 +1021,9 @@ impl<'a> Engine<'a> {
             let users: Vec<&str> = (self.run.plan.inventory.accounts.iter())
                 .map(|a| a.user.as_str())
                 .collect();
-            let uids = snapshot::account_uids(host, &users)?;
+            let users = snapshot::account_users(host, &users)?;
             let own = [JOURNAL_DIR, SNAPSHOT_BASE, TEMP_DIR].map(PathBuf::from);
-            let files = snapshot::record_owners(host, dir, &planner.adopted_trees(), &uids, &own)?;
+            let files = snapshot::record_owners(host, dir, &planner.adopted_trees(), &users, &own)?;
             snapshot::record_folders(host, dir, &self.run.plan.inventory.accounts)?;
             Ok(Some(format!("{files} files outside the adopted trees")))
         })?;
@@ -944,6 +1111,16 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// Ends what still runs of a panel that starts its servers itself. A restart of the server in
+    /// the middle of the cutover starts them again, from their boot scripts not moved yet.
+    fn end_programs(&self) -> Result<()> {
+        use panels::aapanel::{DATABASE_STOP, PROGRAM_STOP, end};
+        if self.run.plan.detection.panel != Panel::Aapanel {
+            return Ok(());
+        }
+        end(self.host, &self.ctx.quarantine, PROGRAM_STOP, DATABASE_STOP)
+    }
+
     fn act(&self, act: &Act<'_>) -> Result<Option<String>> {
         let host = self.host;
         match act {
@@ -981,6 +1158,7 @@ impl<'a> Engine<'a> {
                         run_ok(host, &["umount", &m.to_string_lossy()])?;
                     }
                 }
+                self.end_programs()?;
                 let held = panels::held_ports(host)?;
                 if !held.is_empty() {
                     let held: Vec<String> = held
@@ -1005,6 +1183,21 @@ impl<'a> Engine<'a> {
                 guard(from, &self.planner().protected(false))?;
                 move_path(host, from, to)?;
                 Ok(None)
+            }
+            Act::OldMail { from, to } => {
+                if !exists(host, to) {
+                    move_path(host, from, to)?;
+                }
+                let (from, kept) = (from.display(), to.display());
+                let note = panels::notice(
+                    "old-mail-kept",
+                    format!(
+                        "{} files of the old mail queue are kept in {kept}, and none is sent: the mail service was off. To send them: cp -a {kept}/. {from}/ && postsuper -s && postqueue -f. To delete them: rm -r {kept}",
+                        queued_in(host, to)?
+                    ),
+                    Some(&to.to_string_lossy()),
+                );
+                to_json(&[note]).map(Some)
             }
             Act::Recorded => Ok(None),
             Act::SshSettings => {
@@ -1034,6 +1227,21 @@ impl<'a> Engine<'a> {
                 }
                 Ok(None)
             }
+            Act::RootSchedule => {
+                for tab in ROOT_CRONTABS.map(Path::new) {
+                    let Ok(text) = std::fs::read_to_string(host.path(tab)) else {
+                        continue;
+                    };
+                    let kept: String = text
+                        .split_inclusive('\n')
+                        .filter(|l| !self.planner().plan.retired.panel_cron(l))
+                        .collect();
+                    if kept != text {
+                        replace_file(host, tab, &kept)?;
+                    }
+                }
+                Ok(None)
+            }
             Act::RemovePackages(names) => {
                 let packager = self.planner().packager()?;
                 let left: Vec<String> = packager
@@ -1045,7 +1253,38 @@ impl<'a> Engine<'a> {
                 held::retire(host, &held, packager, &left)?;
                 Ok(Some(format!("{} packages", left.len())))
             }
+            Act::DatabaseData => {
+                if let Some(built) = &self.run.plan.detection.built_database {
+                    self.end_programs()?;
+                    built::take(host, built, &self.ctx.quarantine)?;
+                }
+                Ok(None)
+            }
+            Act::PackagesAhead(links) => {
+                stand_in(host, links)?;
+                let options = &self.run.options.installer_args;
+                let done = self.planner().packager()?.without_services(host, || {
+                    self.parts.packages_ahead(host, &self.run.plan, options)
+                });
+                put_links(host, links)?;
+                done.map(|()| None)
+            }
+            Act::PackageFiles if self.planner().packager()? == Packager::Dnf => Ok(None),
+            Act::PackageFiles => {
+                let gone = panels::aapanel::replaced_files(host, &self.run.plan.retired);
+                let laid = Packager::lay_again(host, &gone)?;
+                Ok(Some(laid.join(", ")))
+            }
+            Act::BlockedAddresses => panels::aapanel::keep_blocked(host).map(|()| None),
+            Act::Firewall => {
+                for rule in opened_ports(&self.run.options.installer_args) {
+                    run_ok(host, &["ufw", "allow", rule])?;
+                }
+                Ok(None)
+            }
             Act::Install => {
+                self.end_programs()?;
+                nginx_answers_later(host)?;
                 let notices = self.parts.install(
                     host,
                     &self.ctx,
@@ -1080,8 +1319,15 @@ impl<'a> Engine<'a> {
                 // The web servers have no address to listen on until xPanel's agent writes their
                 // base files from the server settings; its first apply starts each server it
                 // configured.
-                self.parts
-                    .settings(host, &self.run.plan, &self.run.options.installer_args)?;
+                let notices =
+                    self.parts
+                        .settings(host, &self.run.plan, &self.run.options.installer_args)?;
+                let converting = Path::new(CONVERTING_FILE);
+                if host.path(converting).parent().is_some_and(Path::is_dir) {
+                    fs::write(host.path(converting), "").map_err(|e| {
+                        LifecycleError::io(format!("write {}", converting.display()), e)
+                    })?;
+                }
                 self.parts.compile(host)?;
                 let php = xpanel_php_units(host);
                 for u in php
@@ -1091,13 +1337,27 @@ impl<'a> Engine<'a> {
                 {
                     start_stopped(u)?;
                 }
-                Ok(None)
+                // Those of the accounts that ran before; a customer's program that does not start
+                // is no reason to take the conversion back.
+                let before = snapshot::units(host, &self.ctx.snapshot)?;
+                for s in self.run.plan.services.iter().filter(|s| !s.outdated) {
+                    if before.iter().any(|b| b.unit == s.unit && b.running()) {
+                        run(host, &["systemctl", "start", &s.unit])?;
+                    }
+                }
+                to_json(&notices).map(Some)
             }
             Act::State(account) => {
                 let rows = self.parts.state(host, &self.ctx, &self.run.plan, account)?;
                 to_json(&rows).map(Some)
             }
             Act::Certificate => {
+                match fs::remove_file(host.path(Path::new(CONVERTING_FILE))) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(LifecycleError::io(format!("remove {CONVERTING_FILE}"), e));
+                    }
+                    _ => {}
+                }
                 let options = tls::management_options(&self.run.options.installer_args);
                 // The name alone asks for no certificate.
                 if options.len() < 2 {
@@ -1106,11 +1366,18 @@ impl<'a> Engine<'a> {
                 let mut argv = vec!["/opt/xpanel/bin/xpanel-ctl", "tls", "apply"];
                 argv.extend(options.iter().map(String::as_str));
                 let out = run(host, &argv)?;
-                Ok((!out.ok()).then(|| {
-                    let reason = last_line(&out.stderr);
-                    let command = argv.join(" ");
-                    format!("the panel has no certificate yet: {reason}; put that right, then run {command}")
-                }))
+                if out.ok() {
+                    // Mail takes the same certificate; the checks that follow ask its ports.
+                    let left = self.parts.compile(host).err();
+                    return Ok(
+                        left.map(|e| format!("mail does not use the panel's certificate yet: {e}"))
+                    );
+                }
+                let reason = last_line(&out.stderr);
+                let command = argv.join(" ");
+                Ok(Some(format!(
+                    "the panel has no certificate yet: {reason}; put that right, then run {command}"
+                )))
             }
         }
     }
@@ -1139,6 +1406,20 @@ impl<'a> Engine<'a> {
                 ))
             }
         })?;
+        self.step(Phase::Verify, "tasks", &Undo::None, || {
+            let (resumed, refused) = checks::resume_tasks(self.host, &self.run.plan)?;
+            if resumed > 0 {
+                self.map(Pass::After)?;
+            }
+            Ok((resumed > 0 || !refused.is_empty()).then(|| {
+                let mut said = format!("{resumed} scheduled tasks run again");
+                if !refused.is_empty() {
+                    said.push_str("; still paused: ");
+                    said.push_str(&refused.join("; "));
+                }
+                said
+            }))
+        })?;
         // The scheduled run passed before the accounts came, and the next is hours away. A site
         // without a certificate redirects to HTTPS again once it has one.
         self.step(Phase::Verify, "site-certificates", &Undo::None, || {
@@ -1165,7 +1446,13 @@ impl<'a> Engine<'a> {
     pub fn check(&self, pass: Pass) -> Result<Vec<String>> {
         let before = self.journal.checks_of(self.id(), Pass::Before)?;
         let now = self.parts.probe(self.host, &self.run.plan, pass)?;
-        let compared = checks::compare(pass, &before, now);
+        let mut compared = checks::compare(pass, &before, now);
+        if matches!(
+            self.journal.run(self.id())?.state,
+            RunState::Verified | RunState::Cleaned
+        ) {
+            checks::accept_renewed(&mut compared);
+        }
         self.journal.save_checks(self.id(), pass, &compared)?;
         let mut failures: Vec<String> = compared
             .iter()
@@ -1173,20 +1460,26 @@ impl<'a> Engine<'a> {
             .map(|c| format!("{} {}", c.kind, c.subject))
             .collect();
         if pass != Pass::BeforeAgain {
-            // What the report reads from the servers itself decides for its kinds; an import's row
-            // about one is a note. Only the import knows a mailing list.
-            let read = self.parts.mapping(self.host, &self.run.plan)?;
-            let imported = self.imported_rows()?;
-            let lists = imported.iter().filter(|m| m.kind == "mailing-list");
-            failures.extend(
-                read.iter()
-                    .chain(lists)
-                    .filter(|m| checks::is_critical(m))
-                    .map(|m| format!("{} {} of {}", m.kind, m.subject, m.account)),
-            );
-            let rows = with_import_rows(read, imported);
-            self.journal.save_mapping(self.id(), pass, &rows)?;
+            failures.extend(self.map(pass)?);
         }
+        Ok(failures)
+    }
+
+    /// Records the mapping report as the servers are now, and returns its critical rows by name.
+    fn map(&self, pass: Pass) -> Result<Vec<String>> {
+        // What the report reads from the servers itself decides for its kinds; an import's row
+        // about one is a note. Only the import knows a mailing list.
+        let read = self.parts.mapping(self.host, &self.run.plan)?;
+        let imported = self.imported_rows()?;
+        let lists = imported.iter().filter(|m| m.kind == "mailing-list");
+        let failures = read
+            .iter()
+            .chain(lists)
+            .filter(|m| checks::is_critical(m))
+            .map(|m| format!("{} {} of {}", m.kind, m.subject, m.account))
+            .collect();
+        let rows = with_import_rows(read, imported);
+        self.journal.save_mapping(self.id(), pass, &rows)?;
         Ok(failures)
     }
 
@@ -1219,10 +1512,15 @@ pub fn apply(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<A
     let journal = Journal::open(host)?;
     without_updates(host, || {
         let id = match &req.run_id {
-            Some(id) => resume(&journal, id, req)?,
+            Some(id) => resume(host, &journal, id, req)?,
             None => start(host, parts, &journal, req)?,
         };
-        Engine::load(host, parts, &journal, &id)?.drive()?;
+        say(host, &format!("run {id}"));
+        let engine = Engine::load(host, parts, &journal, &id)?;
+        sign_in_note(host, true);
+        let state = engine.drive()?;
+        let open = matches!(state, RunState::Running | RunState::RollbackFailed);
+        sign_in_note(host, open);
         Ok(Applied::Run(id))
     })
 }
@@ -1233,11 +1531,7 @@ fn start(
     journal: &Journal,
     req: &ApplyRequest,
 ) -> Result<String> {
-    if let Some(open) = journal
-        .runs()?
-        .into_iter()
-        .find(|r| matches!(r.state, RunState::Running | RunState::RollbackFailed))
-    {
+    if let Some(open) = journal.open_run()? {
         return Err(LifecycleError::attention(
             "INPLACE_RUN_OPEN",
             format!(
@@ -1271,11 +1565,35 @@ fn start(
     Ok(id)
 }
 
+/// Whether the server started anew while a step brought packages. What their scripts wrote last
+/// may be lost then, and the package database still holds them for installed (seen: Postfix with
+/// an empty `master.cf`), so such a run only goes back.
+pub fn restarted_in_install(host: &dyn Host, steps: &[StepRow]) -> bool {
+    let stat = fs::read_to_string(host.path(Path::new("/proc/stat"))).unwrap_or_default();
+    let started = (stat.lines())
+        .find_map(|l| l.strip_prefix("btime "))
+        .and_then(|t| t.trim().parse::<i64>().ok());
+    steps.iter().any(|s| {
+        s.state == StepState::Started
+            && matches!(s.name.as_str(), "packages-ahead" | "install")
+            && OffsetDateTime::parse(&s.started_at, &Rfc3339)
+                .is_ok_and(|at| started.is_some_and(|boot| at.unix_timestamp() < boot))
+    })
+}
+
 /// A resumed run keeps its plan and installer options; an option given again is added.
-fn resume(journal: &Journal, id: &str, req: &ApplyRequest) -> Result<String> {
+fn resume(host: &dyn Host, journal: &Journal, id: &str, req: &ApplyRequest) -> Result<String> {
     valid_run_id(id)?;
     let run = journal.run(id)?;
     match run.state {
+        RunState::Running if restarted_in_install(host, &journal.steps(id)?) => {
+            return Err(LifecycleError::attention(
+                "INPLACE_RESTARTED_IN_INSTALL",
+                format!(
+                    "the server restarted while packages were being installed, so files written last may be empty: go back with rollback {id}, then start the conversion again"
+                ),
+            ));
+        }
         RunState::Running | RunState::Verified => {}
         RunState::RollbackFailed => {
             return Err(LifecycleError::attention(
@@ -1395,6 +1713,7 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
         actions.push(action);
     }
     actions.push(json!({ "phase": "verify", "step": "verify" }));
+    actions.push(json!({ "phase": "verify", "step": "tasks" }));
     if req.cleanup_after_verify {
         quarantine.sort();
         quarantine.dedup();

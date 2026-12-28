@@ -16,12 +16,13 @@ use crate::types::{
     served_folder,
 };
 use crate::validate::{
-    DANGEROUS_FUNCTIONS, FORBIDDEN_PHP_DIRECTIVES, PHP_EXCEPTION_FUNCTIONS, PhpIniScope,
-    XPANEL_FPM_SOCKET_DIR, apache_quote, assert_account, assert_backend_port, assert_domain_name,
-    assert_handler_available, assert_php_version, assert_safe_abs_path, assert_served_name,
-    assert_system_user, assert_web_directives, disabled_functions, include_lines, ini_value,
-    invalid, of_site, ols_value, php_ini_scope, refuse_prefork, sanitize_php_ini,
-    validate_apache_workers, validate_domain_index_files, validate_fpm, validate_username,
+    DANGEROUS_FUNCTIONS, FORBIDDEN_PHP_DIRECTIVES, PhpIniScope, XPANEL_FPM_SOCKET_DIR,
+    apache_quote, assert_account, assert_backend_port, assert_disabled_functions,
+    assert_domain_name, assert_handler_available, assert_php_version, assert_safe_abs_path,
+    assert_served_name, assert_system_user, assert_web_directives, include_lines, ini_value,
+    invalid, of_site, ols_value, php_function_switch, php_ini_scope, refuse_prefork,
+    sanitize_php_ini, validate_apache_workers, validate_domain_index_files, validate_fpm,
+    validate_username,
 };
 use crate::web::{
     ACCOUNT_PAGE_ALIAS, AccountPageKind, SiteGroup, SiteMode, XP_APACHE_LOG_DIR,
@@ -38,11 +39,10 @@ pub const FPM_BACKLOG: u32 = 511;
 pub const FPM_PAGE_GRACE_SECS: u32 = 10;
 pub const FPM_PING_PATH: &str = "/xpanel-fpm-ping";
 pub const APACHE_AUTH_LOG: &str = "/var/log/xpanel/apache/auth.log";
-pub const ACTION_PREFIX: &str = "/.xpanel-php/";
 const WILDCARD_ORDER_BASE: usize = 200;
 const ALIASES_PER_LINE: usize = 16;
 
-// ---- Shared FPM & CGI paths ---------------------------------------------------------------------
+// ---- FPM paths ----------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FpmPaths {
@@ -90,27 +90,6 @@ pub fn fpm_paths(username: &str, version: &str) -> Result<FpmPaths> {
     })
 }
 
-pub fn cgi_wrapper_root(os: &XpanelOsProfile) -> Result<String> {
-    Ok(format!(
-        "{}/xpanel-cgi",
-        assert_safe_abs_path(&os.paths.suexec_docroot, "suexec docroot")?
-    ))
-}
-
-pub fn cgi_wrapper_dir(user: &str, os: &XpanelOsProfile) -> Result<String> {
-    Ok(format!(
-        "{}/{}",
-        cgi_wrapper_root(os)?,
-        validate_username(user)?
-    ))
-}
-
-pub fn cgi_wrapper_name(version: &str, kind: &str) -> Result<String> {
-    let v = assert_php_version(version)?;
-    let ext = if kind == "fcgi" { "fcgi" } else { "cgi" };
-    Ok(format!("php{v}.{ext}"))
-}
-
 // ---- PHP Isolation & INI entries ----------------------------------------------------------------
 
 #[derive(Debug, Clone, Default)]
@@ -142,6 +121,9 @@ pub struct PhpIsolationOptions {
     pub include_system_php_lib: bool,
     /// The PHP versions with server PEAR packages; a site of one reads them.
     pub pear_versions: BTreeSet<String>,
+    /// The server has Postfix: [`SITE_SENDMAIL`] hands its mail to it. Elsewhere PHP keeps the
+    /// server's own sendmail, such as a relay client.
+    pub postfix: bool,
 }
 
 /// The server's PEAR packages of one PHP version.
@@ -158,6 +140,11 @@ pub struct PhpIsolation {
     /// Set when the server has PEAR packages for this version.
     pub include_path: Option<String>,
 }
+
+/// The program that sends the mail of whatever runs as an account
+/// (`xpanel-host-programs`, `site_mail`). PHP names it itself: a mount over the server's sendmail
+/// goes when an update of the mail server replaces that file.
+pub const SITE_SENDMAIL: &str = "/opt/xpanel/current/rust/bin/xpanel-sendmail";
 
 /// `folder` is the one PHP may open beside the temporary folder: the home, or a site's own.
 pub fn php_isolation(
@@ -178,40 +165,29 @@ pub fn php_isolation(
         .then(|| pear_library(version));
     dirs.extend(pear.clone());
     let open_basedir = dirs.join(":");
-    let mut list = disabled_functions(&opts.allowed_functions)?;
-    if let Some(global) = &opts.global_disabled_functions {
-        let mut selected = BTreeSet::new();
-        for f in global {
-            if !DANGEROUS_FUNCTIONS.contains(&f.as_str()) {
-                return Err(XpanelError::new(
-                    ErrorCode::Validation,
-                    format!("Unsupported global disabled PHP function: {f}"),
-                ));
-            }
-            selected.insert(f.as_str());
-        }
-        let allowed: BTreeSet<&str> = opts.allowed_functions.iter().map(String::as_str).collect();
-        let mandatory: BTreeSet<&str> = DANGEROUS_FUNCTIONS
-            .iter()
-            .copied()
-            .filter(|f| !PHP_EXCEPTION_FUNCTIONS.contains(f))
-            .collect();
-        list = DANGEROUS_FUNCTIONS
-            .iter()
-            .copied()
-            .filter(|f| (mandatory.contains(f) || selected.contains(f)) && !allowed.contains(f))
-            .collect();
-    }
+    assert_disabled_functions(&opts.allowed_functions)?;
+    let global = opts.global_disabled_functions.as_deref();
+    assert_disabled_functions(global.unwrap_or_default())?;
+    let named = |names: &[String], f: &str| names.iter().any(|n| n == f);
+    let off = |f: &&str| {
+        php_function_switch(f).is_none_or(|switch| {
+            global.is_none_or(|g| named(g, switch)) && !named(&opts.allowed_functions, switch)
+        })
+    };
+    let list: Vec<&str> = DANGEROUS_FUNCTIONS.iter().copied().filter(off).collect();
     let disable_functions = list.join(",");
-    let admin = vec![
+    let mut admin = vec![
         ("open_basedir".to_string(), open_basedir.clone()),
         ("disable_functions".to_string(), disable_functions.clone()),
         ("upload_tmp_dir".to_string(), tmp_dir.clone()),
-        ("session.save_path".to_string(), tmp_dir.clone()),
         ("sys_temp_dir".to_string(), tmp_dir.clone()),
         ("allow_url_include".to_string(), "Off".to_string()),
         ("expose_php".to_string(), "Off".to_string()),
     ];
+    if opts.postfix {
+        let program = format!("{SITE_SENDMAIL} -t -i");
+        admin.push(("sendmail_path".to_string(), program));
+    }
     Ok(PhpIsolation {
         tmp_dir,
         open_basedir,
@@ -222,6 +198,9 @@ pub fn php_isolation(
 }
 
 // ---- PHP-FPM Pool & Master ----------------------------------------------------------------------
+
+/// The seconds after which a pool ends a page, where nothing else is said.
+pub const REQUEST_SECONDS: u32 = 300;
 
 #[derive(Debug, Clone)]
 pub struct FpmIniDefault {
@@ -267,7 +246,9 @@ pub fn render_fpm_pool(
         ));
     }
     let w = validate_fpm(&domain_php.fpm, opts.worker_cap.unwrap_or(Limit::Unlimited))?;
-    let terminate = opts.request_terminate_timeout_sec.unwrap_or(300);
+    let terminate = opts
+        .request_terminate_timeout_sec
+        .unwrap_or(REQUEST_SECONDS);
     if terminate > 86_400 {
         return Err(invalid(
             "request_terminate_timeout",
@@ -354,7 +335,7 @@ pub fn render_fpm_pool(
         format!("chdir = {}", account.home),
         "catch_workers_output = yes".to_string(),
         "clear_env = yes".to_string(),
-        "security.limit_extensions = .php".to_string(),
+        "security.limit_extensions = .php .phtml".to_string(),
         "env[PATH] = /usr/local/bin:/usr/bin:/bin".to_string(),
         format!("env[TMPDIR] = {}", iso.tmp_dir),
         format!("env[TMP] = {}", iso.tmp_dir),
@@ -367,6 +348,11 @@ pub fn render_fpm_pool(
     }
     lines.push("php_admin_flag[log_errors] = on".to_string());
     lines.push("php_value[session.gc_probability] = 1".to_string());
+    // A program may keep its sessions elsewhere: `open_basedir` holds for the folder it names.
+    lines.push(format!(
+        "php_value[session.save_path] = {}",
+        ini_value(&iso.tmp_dir, "session folder")?
+    ));
     for (k, v) in &ini.pool {
         lines.push(fpm_admin_line(k, v)?);
     }
@@ -877,81 +863,52 @@ fn server_name_lines(site: &BackendSite) -> Vec<String> {
     lines
 }
 
-/// The account's home takes `.htaccess` in every folder, as Apache does on the panels sites come
-/// from. A site whose folder lies in another site's folder then keeps what the outer folder's
-/// file sets for it: its password, its refused addresses, its headers. It grants nothing the
-/// site's own file could not ask for.
-fn home_overrides(account: &Account, doc_root: &str) -> Result<Vec<String>> {
+/// What Apache serves of a site. The files are opened, and `.htaccess` is read, from the account's
+/// home down, as on the panels sites come from; the site's own folder adds only how it is shown.
+/// Apache lets the innermost `Require` decide: on the site's folder it would take back the password
+/// and the refused addresses that an `.htaccess` in a folder above it asks for. No other file of the
+/// home gets an address by this: one is served through the document root alone.
+fn site_directories(
+    account: &Account,
+    doc_root: &str,
+    index_files: Option<&[String]>,
+) -> Result<Vec<String>> {
     let home = account.home.trim_end_matches('/');
     let below = doc_root
         .strip_prefix(home)
         .is_some_and(|rest| rest.starts_with('/'));
-    if home.is_empty() || !below {
-        return Ok(Vec::new());
-    }
-    Ok(apache_section(
-        &format!("Directory {}", apache_quote(home, "Apache value")?),
-        "Directory",
-        &["AllowOverride All".to_string()],
-    ))
-}
-
-fn doc_directory(
-    doc_root: &str,
-    extra: &[String],
-    exec_cgi: bool,
-    index_files: Option<&[String]>,
-) -> Result<Vec<String>> {
-    let mut body = vec![
-        "AllowOverride All".to_string(),
-        format!(
-            "Options -Indexes +SymLinksIfOwnerMatch{}",
-            if exec_cgi { " +ExecCGI" } else { "" }
-        ),
-        "Require all granted".to_string(),
-    ];
+    let open = if below && !home.is_empty() {
+        home
+    } else {
+        doc_root
+    };
+    let directory = |path: &str, body: &[String]| -> Result<Vec<String>> {
+        let path = apache_quote(path, "Apache value")?;
+        Ok(apache_section(
+            &format!("Directory {path}"),
+            "Directory",
+            body,
+        ))
+    };
+    let mut shown = vec!["Options -Indexes +SymLinksIfOwnerMatch".to_string()];
     if let Some(idx) = index_files {
-        body.push("DirectoryIndex disabled".to_string());
-        body.push(format!("DirectoryIndex {}", idx.join(" ")));
+        shown.push("DirectoryIndex disabled".to_string());
+        shown.push(format!("DirectoryIndex {}", idx.join(" ")));
     }
-    body.extend(extra.iter().cloned());
-    Ok(apache_section(
-        &format!("Directory {}", apache_quote(doc_root, "Apache value")?),
-        "Directory",
-        &body,
-    ))
-}
-
-fn action_block(account: &Account, version: &str, os: &XpanelOsProfile) -> Result<Vec<String>> {
-    let dir = cgi_wrapper_dir(&account.username, os)?;
-    let handler = format!("xpanel-php{}", version.replace('.', ""));
-    let wrapper_name = cgi_wrapper_name(version, "cgi")?;
-    let mut out = vec![format!(
-        "ScriptAlias {ACTION_PREFIX} {}",
-        apache_quote(&format!("{dir}/"), "Apache value")?
-    )];
-    out.extend(apache_section(
-        &format!("Directory {}", apache_quote(&dir, "Apache value")?),
-        "Directory",
+    let mut out = directory(
+        open,
         &[
-            "AllowOverride None".to_string(),
-            "Options +ExecCGI -Indexes".to_string(),
+            "AllowOverride All".to_string(),
             "Require all granted".to_string(),
         ],
-    ));
-    out.extend(apache_section(
-        &format!("Location {}", apache_quote(ACTION_PREFIX, "Apache value")?),
-        "Location",
-        &["Require env REDIRECT_STATUS".to_string()],
-    ));
-    out.push(format!("Action {handler} {ACTION_PREFIX}{wrapper_name}"));
-    out.extend(apache_section(
-        "FilesMatch \"\\.php$\"",
-        "FilesMatch",
-        &[format!("SetHandler {handler}")],
-    ));
+    )?;
+    out.extend(directory(doc_root, &shown)?);
     Ok(out)
 }
+
+/// The section of the files PHP runs, as the PHP packages of Debian and of cPanel have it: sent as
+/// text, a `.phtml` file would show its code.
+const PHP_FILES: &str = "FilesMatch \"\\.ph(p|tml)$\"";
 
 fn apache_vhost_body(
     account: &Account,
@@ -1056,10 +1013,14 @@ fn apache_vhost_body(
         }
     };
 
+    let slash = d.site.as_ref().and_then(|s| s.doc_root_slash) == Some(true);
     let mut head = names;
     head.push(format!(
         "DocumentRoot {}",
-        apache_quote(&d.doc_root, "Apache value")?
+        apache_quote(
+            &format!("{}{}", d.doc_root, if slash { "/" } else { "" }),
+            "Apache value"
+        )?
     ));
     head.extend(identity);
     head.extend(modsec_block);
@@ -1101,8 +1062,7 @@ fn apache_vhost_body(
         } else {
             page_index.as_deref()
         };
-        head.extend(home_overrides(account, &d.doc_root)?);
-        head.extend(doc_directory(&d.doc_root, &[], false, dir_idx)?);
+        head.extend(site_directories(account, &d.doc_root, dir_idx)?);
         head.extend(apache_section(
             "FilesMatch \"\\.(php|phtml|phar|phps)$\"",
             "FilesMatch",
@@ -1111,43 +1071,37 @@ fn apache_vhost_body(
         return Ok(head);
     }
 
-    head.extend(home_overrides(account, &d.doc_root)?);
-    head.extend(doc_directory(
+    head.extend(site_directories(
+        account,
         &d.doc_root,
-        &[],
-        false,
         page_index.as_deref(),
     )?);
-    if d.php.handler == PhpHandler::Fpm {
-        let sock = fpm_paths(user, &d.php.version)?.socket;
-        head.extend(apache_section(
-            "FilesMatch \"\\.php$\"",
-            "FilesMatch",
-            &[format!(
-                "SetHandler {}",
-                apache_quote(
-                    &format!("proxy:unix:{sock}|fcgi://localhost"),
-                    "Apache value"
-                )?
-            )],
-        ));
-        // PHP-FPM keeps a request's value for the next one of the same worker, whatever its site:
-        // each site sends its own, also the one with the pool's.
-        let folder = site.php_folder(account);
-        let php = php_isolation(account, folder, os, &d.php.version, &opts.isolation)?;
-        head.push(format!(
-            "ProxyFCGISetEnvIf \"true\" PHP_ADMIN_VALUE {}",
+    let sock = fpm_paths(user, &d.php.version)?.socket;
+    head.extend(apache_section(
+        PHP_FILES,
+        "FilesMatch",
+        &[format!(
+            "SetHandler {}",
             apache_quote(
-                &format!(
-                    "open_basedir={}",
-                    ini_value(&php.open_basedir, "open_basedir")?
-                ),
+                &format!("proxy:unix:{sock}|fcgi://localhost"),
                 "Apache value"
             )?
-        ));
-    } else {
-        head.extend(action_block(account, &d.php.version, os)?);
-    }
+        )],
+    ));
+    // PHP-FPM keeps a request's value for the next one of the same worker, whatever its site:
+    // each site sends its own, also the one with the pool's.
+    let folder = site.php_folder(account);
+    let php = php_isolation(account, folder, os, &d.php.version, &opts.isolation)?;
+    head.push(format!(
+        "ProxyFCGISetEnvIf \"true\" PHP_ADMIN_VALUE {}",
+        apache_quote(
+            &format!(
+                "open_basedir={}",
+                ini_value(&php.open_basedir, "open_basedir")?
+            ),
+            "Apache value"
+        )?
+    ));
     Ok(head)
 }
 
@@ -1775,15 +1729,13 @@ fn ols_render_group(
                 ApacheMpm::Prefork,
                 false,
             )?;
+            let app = lsphp_app_name(&account.username, &d.php.version)?;
             vh_body.extend(ols_block(
                 "scripthandler",
-                &[ols_kv(
-                    "add",
-                    &format!(
-                        "lsapi:{} php",
-                        lsphp_app_name(&account.username, &d.php.version)?
-                    ),
-                )?],
+                &[
+                    ols_kv("add", &format!("lsapi:{app} php"))?,
+                    ols_kv("add", &format!("lsapi:{app} phtml"))?,
+                ],
             ));
             let iso = php_isolation(
                 account,
@@ -1797,6 +1749,10 @@ fn ols_render_group(
             for (k, v) in iso.admin.into_iter().chain(ini.pool) {
                 php_ov.push(format!("php_admin_value {k} {}", ols_quoted_ini(&k, &v)?));
             }
+            php_ov.push(format!(
+                "php_value session.save_path {}",
+                ols_quoted_ini("session.save_path", &iso.tmp_dir)?
+            ));
             for (k, v) in ini.user {
                 php_ov.push(format!("php_value {k} {}", ols_quoted_ini(&k, &v)?));
             }
@@ -2094,6 +2050,7 @@ mod ols_tests {
     use crate::types::{
         AccountRenderExt, Certificate, CertificateSource, DomainRedirect, FpmSettings,
     };
+    use crate::validate::PHP_EXCEPTION_FUNCTIONS;
     use xpanel_core::{AccountStatus, DomainKind, ShellAccess};
 
     fn debian() -> XpanelOsProfile {
@@ -2405,6 +2362,29 @@ mod ols_tests {
     }
 
     #[test]
+    fn a_sites_own_folder_takes_nothing_back_that_a_folder_above_it_asks_for() {
+        let mut domains = wildcard_domains();
+        domains[1].doc_root = "/home/alice/public_html/partner/shop".to_string();
+        let mut plain = domains[1].clone();
+        plain.site_type = SiteType::Static;
+        for shop in [domains[1].clone(), plain] {
+            domains[1] = shop;
+            for (file, conf) in apache_files(&alice(), &domains) {
+                let mut open = Vec::new();
+                let mut folder = "";
+                for line in conf.lines().map(str::trim) {
+                    match line.strip_prefix("<Directory ") {
+                        Some(path) => folder = path.trim_end_matches('>'),
+                        None if line.starts_with("Require all granted") => open.push(folder),
+                        None => {}
+                    }
+                }
+                assert_eq!(open, ["\"/home/alice\""], "{file}: {conf}");
+            }
+        }
+    }
+
+    #[test]
     fn a_wildcard_without_a_folder_stays_in_its_sites_file() {
         let mut domains = wildcard_domains();
         domains[0].wildcard_doc_root = None;
@@ -2445,6 +2425,7 @@ mod ols_tests {
                 "ProxyFCGISetEnvIf \"true\" PHP_ADMIN_VALUE \"open_basedir={folder}:{tmp}\"\n"
             );
             assert!(files[&file].contains(&line), "{line}\n{}", files[&file]);
+            assert!(files[&file].contains("<FilesMatch \"\\.ph(p|tml)$\">"));
         }
         let (os, server) = (debian(), settings(Engine::Openlitespeed));
         let render =
@@ -2456,6 +2437,76 @@ mod ols_tests {
             let line = format!("php_admin_value open_basedir \"{folder}:{tmp}\"\n");
             assert!(conf.content.contains(&line), "{line}\n{}", conf.content);
         }
+    }
+
+    /// The names in the `disable_functions` line that a PHP pool and a virtual host carry.
+    #[test]
+    fn a_freed_function_leaves_the_rendered_list_with_the_ones_it_needs() {
+        let os = debian();
+        let site = domain(
+            "d1",
+            "example.com",
+            DomainKind::Primary,
+            "/home/alice/public_html",
+            "8.3",
+        );
+        let words = |l: &[&str]| l.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
+        let off = |global: Option<&[&str]>, allowed: &[&str]| {
+            let isolation = PhpIsolationOptions {
+                global_disabled_functions: global.map(words),
+                allowed_functions: words(allowed),
+                ..Default::default()
+            };
+            let mut php = site.php.clone();
+            php.handler = PhpHandler::Fpm;
+            let fpm = FpmPoolOptions {
+                isolation: isolation.clone(),
+                ..Default::default()
+            };
+            let pool = render_fpm_pool(&alice(), &php, &os, &fpm).unwrap().content;
+            let server = settings(Engine::Openlitespeed);
+            let ols = OlsPhpOptions {
+                isolation,
+                ..Default::default()
+            };
+            let sites = [site.clone()];
+            let vhost = render_ols_account(&alice(), &sites, &server, &os, &ols).unwrap();
+            let list = |text: &str| -> BTreeSet<String> {
+                let line = text.lines().find(|l| l.contains("disable_functions"));
+                let words = line
+                    .unwrap()
+                    .split(|c: char| !c.is_alphanumeric() && c != '_');
+                let known = |w: &&str| DANGEROUS_FUNCTIONS.contains(w);
+                words.filter(known).map(str::to_owned).collect()
+            };
+            let (pool, vhost) = (list(&pool), list(&vhost.vhconfs[0].content));
+            assert_eq!(pool, vhost, "both servers get the same list");
+            pool
+        };
+        let all: BTreeSet<String> = words(DANGEROUS_FUNCTIONS).into_iter().collect();
+        let freed = |list: BTreeSet<String>| -> Vec<String> {
+            assert!(list.is_subset(&all));
+            all.difference(&list).cloned().collect()
+        };
+        assert_eq!(freed(off(None, &[])), words(&[]));
+        assert_eq!(freed(off(Some(PHP_EXCEPTION_FUNCTIONS), &[])), words(&[]));
+        let process = [
+            "proc_close",
+            "proc_get_status",
+            "proc_nice",
+            "proc_open",
+            "proc_terminate",
+        ];
+        assert_eq!(freed(off(None, &["proc_open"])), process);
+        assert_eq!(freed(off(None, &["putenv"])), ["putenv"]);
+        assert_eq!(freed(off(None, &["link", "symlink"])), ["link", "symlink"]);
+        // Freed for the server: everything with a switch, and nothing beside it.
+        let mut switched = words(PHP_EXCEPTION_FUNCTIONS);
+        switched.extend(words(&process).into_iter().filter(|f| f != "proc_open"));
+        switched.sort();
+        assert_eq!(freed(off(Some(&[]), &[])), switched);
+        // A name without a switch frees nothing.
+        assert_eq!(freed(off(None, &["pcntl_fork", "proc_close"])), words(&[]));
     }
 
     #[test]
@@ -2477,6 +2528,50 @@ mod ols_tests {
             let line = "php_admin_value[open_basedir] = /home/alice:/home/alice/tmp\n";
             assert!(pool(sites).contains(line), "the pool keeps the home");
         }
+    }
+
+    /// Apache hands PHP the document root as it is written there; the folders keep their names.
+    #[test]
+    fn a_site_that_had_a_slash_after_its_document_root_keeps_it() {
+        let mut domains = wildcard_domains();
+        domains[0].site = Some(crate::SiteOptions {
+            run_directory: Some("public".to_string()),
+            doc_root_slash: Some(true),
+            ..Default::default()
+        });
+        let files = apache_files(&alice(), &domains);
+        let own = &files["site-example.com.conf"];
+        assert!(own.contains("DocumentRoot \"/home/alice/public_html/public/\"\n"));
+        assert!(own.contains("<Directory \"/home/alice/public_html/public\">"));
+        assert!(
+            files["site-shop.example.com.conf"].contains("DocumentRoot \"/home/alice/shop\"\n")
+        );
+    }
+
+    #[test]
+    fn php_sends_mail_with_the_panels_program_beside_postfix_and_no_site_names_another() {
+        let mut php = wildcard_domains()[0].php.clone();
+        php.handler = PhpHandler::Fpm;
+        let pool = |php: &PhpSettings, postfix| {
+            let isolation = PhpIsolationOptions {
+                postfix,
+                ..Default::default()
+            };
+            let opts = FpmPoolOptions {
+                isolation,
+                ..Default::default()
+            };
+            render_fpm_pool(&alice(), php, &debian(), &opts)
+        };
+        let line = format!("php_admin_value[sendmail_path] = \"{SITE_SENDMAIL} -t -i\"\n");
+        assert!(pool(&php, true).unwrap().content.contains(&line));
+        let relay = pool(&php, false).unwrap().content;
+        assert!(!relay.contains("sendmail_path"), "{relay}");
+        php.ini.insert(
+            "sendmail_path".into(),
+            "/usr/sbin/sendmail -t -i -f admin@example.com".into(),
+        );
+        assert!(pool(&php, true).is_err() && pool(&php, false).is_err());
     }
 
     /// The run directory is inside the domain's document root: its aliases follow it, a wildcard
@@ -2697,7 +2792,13 @@ mod ols_tests {
             &domains,
             &settings(Engine::Openlitespeed),
             &debian(),
-            &OlsPhpOptions::default(),
+            &OlsPhpOptions {
+                isolation: PhpIsolationOptions {
+                    postfix: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
         )
         .unwrap()
     }
@@ -3032,7 +3133,9 @@ listener xpanel-backend {{
             "vhDomain                example.com",
             "vhAliases               www.example.com",
             "  add                     lsapi:lsphp-alice-83 php",
+            "  add                     lsapi:lsphp-alice-83 phtml",
             "  php_admin_value open_basedir \"/home/alice:/home/alice/tmp\"",
+            "  php_admin_value sendmail_path \"/opt/xpanel/current/rust/bin/xpanel-sendmail -t -i\"",
             "  php_value memory_limit \"256M\"",
             "  autoLoadHtaccess        1",
         ] {
@@ -3118,6 +3221,8 @@ rewrite {{
         for line in [
             format!("php_admin_value open_basedir \"/home/alice:/home/alice/tmp:{library}\""),
             format!("php_value include_path \".:{library}\""),
+            // A program that names a folder of its own for its sessions keeps it.
+            "php_value session.save_path \"/home/alice/tmp\"".to_owned(),
         ] {
             assert!(
                 r.vhconfs[0].content.contains(&line),
@@ -3138,6 +3243,10 @@ rewrite {{
         let pool = pool.unwrap().content;
         assert!(
             pool.contains(&format!("php_value[include_path] = .:{library}\n")),
+            "{pool}"
+        );
+        assert!(
+            pool.contains("php_value[session.save_path] = /home/alice/tmp\n"),
             "{pool}"
         );
     }

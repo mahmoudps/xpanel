@@ -1,5 +1,5 @@
 //! Dedicated host-side programs for xPanel (`xpanel-boxtrapper`, `xpanel-list-gate`,
-//! `xpanel-host-task`, and `xpanel-bind-guard`).
+//! `xpanel-host-task`, `xpanel-bind-guard`, and `xpanel-sendmail`).
 
 pub mod bind_guard;
 pub mod boxtrapper;
@@ -8,3 +8,4 @@ pub mod list_gate;
 pub mod mime;
 pub mod notice;
 pub mod sendmail;
+pub mod site_mail;

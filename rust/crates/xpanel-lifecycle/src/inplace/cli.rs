@@ -1,16 +1,22 @@
 //! `xpanel-ctl inplace detect|plan|apply|status|verify|rollback|cleanup` (section 18.1). Every
 //! `--json` answer is a `LifecycleOutcome`; its `details` keep the model's own shapes.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
+use xpanel_os::db::PANEL_SIGN_IN;
 
 use super::cleanup;
-use super::journal::{Journal, RunRow};
+use super::journal::{Journal, RunRow, StepRow};
 use super::lock;
-use super::machine::{Applied, ApplyRequest, Engine, apply, valid_run_id};
-use super::model::{CheckState, Host, Notice, RunState, StepState, Undo};
+use super::machine::{Applied, ApplyRequest, Engine, apply, restarted_in_install, valid_run_id};
+use super::model::{CheckState, Host, Notice, Panel, Pass, RunState, StepState, Undo};
 use super::parts::Parts;
 use super::rollback;
-use super::system::{set_aside_paths, without_updates};
+use super::system::{
+    beside_quarantine, mib, others_in, own_program, set_aside_list, set_aside_paths,
+    without_updates,
+};
 use crate::error::{
     EXIT_ATTENTION, EXIT_OK, EXIT_PREREQUISITE, EXIT_PREVIOUS_FAILURE, LifecycleError, Result,
 };
@@ -126,20 +132,38 @@ fn parse(args: &[String]) -> Result<Args> {
 /// Names, set to `1`, a machine that may be lost.
 pub const TRIAL_ENV: &str = "XPANEL_CONVERSION_TRIAL";
 
-/// A real conversion runs on a machine that may be lost only, until a whole one and its way back
-/// have passed on a real server. The plan, the dry run and every command about an existing run
-/// stay open.
-pub fn trial_only(args: &[String], trial: Option<&str>) -> Result<()> {
-    let converts = parse(args).is_ok_and(|a| a.command == "apply" && !a.dry_run);
-    if converts && trial != Some("1") {
-        return Err(LifecycleError::prerequisite(
-            "INPLACE_TRIAL_ONLY",
-            format!(
-                "converting a server in place has not passed on a real server yet, so this release only plans it: add --dry-run. Set {TRIAL_ENV}=1 on a test machine you can lose. Nothing was changed"
-            ),
-        ));
+/// A real conversion of aaPanel is open. One of any other panel starts on a machine that may be lost
+/// only, until a whole one and its way back have passed on a real server. The plan, the dry run and
+/// every command about a run that has begun stay open.
+pub fn trial_only(
+    args: &[String],
+    trial: Option<&str>,
+    host: &dyn Host,
+    parts: &dyn Parts,
+) -> Result<()> {
+    let Ok(a) = parse(args) else {
+        return Ok(());
+    };
+    if a.command != "apply" || a.dry_run || a.run_id.is_some() || trial == Some("1") {
+        return Ok(());
     }
-    Ok(())
+    // A cut run hides the old panel, and the engine then names that run and how it goes on.
+    if let Some(journal) = Journal::open_existing(host)?
+        && journal.open_run()?.is_some()
+    {
+        return Ok(());
+    }
+    let panel = parts.detect(host)?.panel;
+    if panel == Panel::Aapanel {
+        return Ok(());
+    }
+    Err(LifecycleError::prerequisite(
+        "INPLACE_TRIAL_ONLY",
+        format!(
+            "converting a server with {} in place has not passed on a real server yet, so this release only plans it: add --dry-run. Set {TRIAL_ENV}=1 on a test machine you can lose. Nothing was changed",
+            panel.label()
+        ),
+    ))
 }
 
 /// Whether a command needs root: every one but `help`. A command that does not parse is answered
@@ -264,6 +288,11 @@ pub fn detail(host: &dyn Host, parts: &dyn Parts, journal: &Journal, id: &str) -
         warnings.extend(serde_json::from_str::<Vec<Notice>>(list).unwrap_or_default());
         step["detail"] = Value::Null;
     }
+    let mut aside = Vec::new();
+    for folder in beside_quarantine(host, &format!("{id}.replaced"))? {
+        let (mib, others) = (mib(host, &folder)?, others_in(host, &folder)?);
+        aside.push(json!({ "path": folder, "mib": mib, "others": others }));
+    }
     Ok(json!({
         "run": summary(journal, &run)?,
         "options": run.options,
@@ -273,8 +302,10 @@ pub fn detail(host: &dyn Host, parts: &dyn Parts, journal: &Journal, id: &str) -
         "checks": checks,
         "mapping": journal.mapping(id)?,
         "cleanup": possible(cleanup_reason),
+        "resume": possible(restarted_in_install(host, &journal.steps(id)?).then_some(RESTARTED)),
         "rollback": possible(rollback::refusal(&engine)?),
         "setAside": set_aside_paths(host, id),
+        "setAsideFolders": aside,
     }))
 }
 
@@ -363,6 +394,10 @@ fn detail_text(d: &Value) -> String {
     {
         out.push_str(&format!("\n{why}\n"));
     }
+    let critical = critical_text(&d["plan"]);
+    if !critical.is_empty() {
+        out.push_str(&format!("\n{critical}"));
+    }
     let failed: Vec<Vec<String>> = d["checks"]
         .as_array()
         .into_iter()
@@ -425,6 +460,87 @@ fn detail_text(d: &Value) -> String {
     out
 }
 
+const RESTARTED: &str = "the server restarted while packages were being installed, so files written last may be empty; go back, which took about two minutes in the trials and brings the old sites back, then start the conversion anew";
+
+/// Where a return put xPanel's own files, with the command that removes them unless files of
+/// others are among them; nothing without any.
+fn aside_text(d: &Value) -> String {
+    let folders: Vec<&Value> = d["setAsideFolders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    if folders.is_empty() {
+        return String::new();
+    }
+    let quoted = |path: &str| format!("'{}'", path.replace('\'', r"'\''"));
+    let paths: Vec<String> = folders.iter().map(|f| quoted(&s(&f["path"]))).collect();
+    let paths = paths.join(" ");
+    let mib: u64 = folders.iter().filter_map(|f| f["mib"].as_u64()).sum();
+    let others: Vec<String> = (folders.iter())
+        .filter_map(|f| others_text(&f["others"]))
+        .collect();
+    if !others.is_empty() {
+        let others = others.join("; ");
+        return format!(
+            "\nWhat the return moved aside lies in {paths} ({mib} MiB). Not all of it is xPanel's own: {others}. Look at these before you remove anything there.\n"
+        );
+    }
+    let list = quoted(&set_aside_list(&s(&d["run"]["id"])).to_string_lossy());
+    format!(
+        "\nxPanel's own files lie in {paths} ({mib} MiB) and nothing uses them. To remove them: rm -rf {paths} {list}\n"
+    )
+}
+
+/// How many files of others a folder holds, their size, where the first one was, and where the
+/// backups among them are.
+fn others_text(others: &Value) -> Option<String> {
+    let (files, mib) = (others["files"].as_u64()?, others["mib"].as_u64()?);
+    // Quoted with escapes: a customer chose the name.
+    let first = s(&others["first"]);
+    let backups = others["backups"].as_str().map_or(String::new(), |place| {
+        format!("; backups made after the conversion are in {place:?}, and the old panel does not know them")
+    });
+    Some(format!(
+        "files: {files} ({mib} MiB), the first was {first:?}{backups}"
+    ))
+}
+
+/// What the operator can do next with a run, as commands to copy. `busy`: one runs now.
+fn next_text(d: &Value, busy: bool) -> String {
+    if busy {
+        return "\nAn in-place command changes this server now: wait until it has ended.\n"
+            .to_owned();
+    }
+    let ctl = own_program();
+    let id = s(&d["run"]["id"]);
+    let line = |what: &str, command: &str| format!("  {what:<27}{ctl} inplace {command}{id}\n");
+    let back = if d["rollback"]["possible"] == true {
+        line("Go back to the old panel:", "rollback ")
+    } else {
+        String::new()
+    };
+    match d["run"]["state"].as_str() {
+        Some("running") if d["resume"]["possible"] == false => {
+            format!("\nThis run is not finished and cannot go on: {RESTARTED}.\n{back}")
+        }
+        Some("running") => format!(
+            "\nThis run is not finished, and nothing works on it now.\n{}{back}",
+            line("Go on with it:", "apply --run-id=")
+        ),
+        Some("rollback-failed") => format!(
+            "\nThe way back is not finished, and nothing works on it now.\n{}",
+            line("Go on with it:", "rollback ")
+        ),
+        Some("verified") if d["run"]["phase"] == "cleanup" => {
+            format!("\n{}", line("Finish the clean-up:", "cleanup "))
+        }
+        Some("verified") => format!("\n{back}{}", line("Remove the old panel:", "cleanup ")),
+        Some("rolled-back") => aside_text(d),
+        _ => String::new(),
+    }
+}
+
 /// Runs an `inplace` command. Returns the outcome and its text for a terminal.
 pub fn run(
     args: &[String],
@@ -432,6 +548,31 @@ pub fn run(
     parts: &dyn Parts,
 ) -> Result<(LifecycleOutcome, String)> {
     let a = parse(args)?;
+    if a.command == "help" {
+        return command(a, host, parts);
+    }
+    super::panels::write_database_sign_in(host)?;
+    let done = command(a, host, parts);
+    // A run that is not at its end needs the sign-in again, after the old panel moved too.
+    let open = |r: &RunRow| {
+        matches!(
+            r.state,
+            RunState::Running | RunState::Verified | RunState::RollbackFailed
+        )
+    };
+    let runs = Journal::open_existing(host).and_then(|j| j.map_or(Ok(Vec::new()), |j| j.runs()));
+    if runs.is_ok_and(|runs| !runs.iter().any(open)) {
+        match std::fs::remove_file(host.path(Path::new(PANEL_SIGN_IN))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(LifecycleError::io(format!("remove {PANEL_SIGN_IN}"), e));
+            }
+            _ => {}
+        }
+    }
+    done
+}
+
+fn command(a: Args, host: &dyn Host, parts: &dyn Parts) -> Result<(LifecycleOutcome, String)> {
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default() + "\n";
     match a.command.as_str() {
         "help" => Ok((
@@ -483,7 +624,7 @@ pub fn run(
             match a.id {
                 Some(id) => {
                     let d = detail(host, parts, &journal, &id)?;
-                    let text = detail_text(&d);
+                    let text = detail_text(&d) + &next_text(&d, lock::is_held(host));
                     Ok((
                         outcome("INPLACE_STATUS", "read", EXIT_OK, "the run is read", d),
                         text,
@@ -495,7 +636,11 @@ pub fn run(
                         .iter()
                         .map(|r| summary(&journal, r))
                         .collect::<Result<Vec<_>>>()?;
-                    let text = runs_text(&runs);
+                    let mut text = runs_text(&runs);
+                    if let Some(run) = journal.open_run()? {
+                        let d = detail(host, parts, &journal, &run.id)?;
+                        text.push_str(&next_text(&d, lock::is_held(host)));
+                    }
                     Ok((
                         outcome(
                             "INPLACE_STATUS",
@@ -626,8 +771,13 @@ pub fn run(
                         .iter()
                         .find_map(|k| v[k].as_str().map(str::to_owned))
                         .unwrap_or_default();
-                    match r.reason {
-                        Some(reason) => format!("  {:<16} {target}  ({reason})\n", r.kind),
+                    let size = r.mib.map(|m| format!("{m} MiB"));
+                    let reason = r.reason.map(|why| match others_text(&v["others"]) {
+                        Some(others) => format!("{why}: {others}"),
+                        None => why.to_owned(),
+                    });
+                    match size.or(reason) {
+                        Some(note) => format!("  {:<16} {target}  ({note})\n", r.kind),
                         None => format!("  {:<16} {target}\n", r.kind),
                     }
                 };
@@ -661,9 +811,39 @@ fn after_action(
     id: &str,
 ) -> Result<(LifecycleOutcome, String)> {
     let d = detail(host, parts, journal, id)?;
-    let (code, kind, exit, message) = state_outcome(journal.run(id)?.state);
-    let text = detail_text(&d);
-    Ok((outcome(code, kind, exit, message, d), text))
+    let state = journal.run(id)?.state;
+    let (mut code, mut kind, mut exit, message) = state_outcome(state);
+    let mut message = message.to_owned();
+    let left = |s: &StepRow| s.state == StepState::Failed && s.undo != Undo::None;
+    if state == RunState::RollbackFailed && !journal.steps(id)?.iter().any(left) {
+        let differ: Vec<String> = journal
+            .checks_of(id, Pass::BeforeAgain)?
+            .iter()
+            .filter(|c| c.critical && c.state == CheckState::Failed)
+            .map(|c| format!("{} {}", c.kind, c.subject))
+            .collect();
+        if !differ.is_empty() {
+            message = format!(
+                "every step is taken back, but these do not answer as before: {}; put them right, then run the rollback again to close the run",
+                differ.join(", ")
+            );
+        }
+    }
+    let last_check = |s: &StepRow| s.name == "verify-final" && s.state == StepState::Failed;
+    if state == RunState::Verified
+        && let Some(step) = journal.steps(id)?.into_iter().find(last_check)
+    {
+        (code, kind, exit) = ("INPLACE_VERIFY_FAILED", "attention", EXIT_ATTENTION);
+        let error = step.error.unwrap_or_default();
+        let failed = error
+            .split_once("failed: ")
+            .map_or(&*error, |(_, names)| names);
+        message = format!(
+            "the old panel is removed, but these do not pass: {failed}; put them right, then run the cleanup again to close the run"
+        );
+    }
+    let text = format!("{}\n{message}\n{}", detail_text(&d), next_text(&d, false));
+    Ok((outcome(code, kind, exit, &message, d), text))
 }
 
 fn notices(list: &Value) -> impl Iterator<Item = String> + '_ {
@@ -671,13 +851,39 @@ fn notices(list: &Value) -> impl Iterator<Item = String> + '_ {
     list.map(|n| format!("{}  {}", s(&n["code"]), s(&n["message"])))
 }
 
-/// The warnings of a plan or a run, one a line; nothing when there are none.
+/// The warnings of a plan or a run, one a line, equal ones once with their number; nothing when
+/// there are none.
 fn warnings_text(lines: Vec<String>) -> String {
+    let mut once: Vec<(String, usize)> = Vec::new();
+    for line in lines {
+        match once.iter_mut().find(|(known, _)| *known == line) {
+            Some((_, times)) => *times += 1,
+            None => once.push((line, 1)),
+        }
+    }
+    let mut out = String::new();
+    for (line, times) in once {
+        if out.is_empty() {
+            out.push_str("\nWarnings (they stop nothing):\n");
+        }
+        let times = if times == 1 {
+            String::new()
+        } else {
+            format!("  ({times} times)")
+        };
+        out.push_str(&format!("  {line}{times}\n"));
+    }
+    out
+}
+
+/// What a plan refuses, one a line; nothing when it refuses nothing.
+fn critical_text(plan: &Value) -> String {
+    let lines: Vec<String> = notices(&plan["refusals"]).collect();
     if lines.is_empty() {
         return String::new();
     }
     format!(
-        "\nWarnings (they stop nothing):\n  {}\n",
+        "Critical (the run does not start until each is solved):\n  {}\n",
         lines.join("\n  ")
     )
 }
@@ -686,11 +892,7 @@ fn dry_text(d: &Value) -> String {
     let warnings = notices(&d["plan"]["notices"]).chain(notices(&d["notices"]));
     let warnings = warnings_text(warnings.collect());
     if d["refused"] == true {
-        let mut out = String::from("Critical (the run does not start until each is solved):\n");
-        for line in notices(&d["plan"]["refusals"]) {
-            out.push_str(&format!("  {line}\n"));
-        }
-        return out + &warnings;
+        return critical_text(&d["plan"]) + &warnings;
     }
     let mut rows = vec![["PHASE", "STEP", "UNDO"].map(String::from).to_vec()];
     for a in d["actions"].as_array().into_iter().flatten() {
@@ -729,23 +931,13 @@ mod tests {
     }
 
     #[test]
-    fn a_real_conversion_runs_on_a_test_machine_only() {
-        for closed in [None, Some(""), Some("0"), Some("yes")] {
-            let refused = trial_only(&args(&["apply", "--", "--with-mail"]), closed).unwrap_err();
-            assert_eq!(refused.code(), "INPLACE_TRIAL_ONLY");
-        }
-        assert!(trial_only(&args(&["apply"]), Some("1")).is_ok());
-        let id = "0b9e0d3c-2f57-4c7e-9d4e-6f2f1c1b1a10";
-        for open in [
-            &["plan"][..],
-            &["apply", "--dry-run"],
-            &["status"],
-            &["verify", id],
-            &["rollback", id],
-            &["cleanup", id],
-        ] {
-            assert!(trial_only(&args(open), None).is_ok(), "{open:?}");
-        }
+    fn equal_warnings_are_one_line_with_their_number() {
+        let lines = ["a", "b", "a", "a"].map(String::from).to_vec();
+        assert_eq!(
+            warnings_text(lines),
+            "\nWarnings (they stop nothing):\n  a  (3 times)\n  b\n"
+        );
+        assert_eq!(warnings_text(Vec::new()), "");
     }
 
     #[test]

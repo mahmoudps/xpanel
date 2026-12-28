@@ -15,7 +15,7 @@
 //!   back itself: renames, owners (from its snapshot's owner list), the identity files (from its
 //!   archive) and databases.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, Write as _};
 use std::os::fd::AsRawFd as _;
@@ -35,6 +35,7 @@ use xpanel_lifecycle::inplace::parts::{Adoption, AdoptionJob, AdoptionList};
 use xpanel_lifecycle::inplace::system::set_aside;
 use xpanel_lifecycle::safe_path;
 
+use crate::cpanel_import::{Rehomed, rehome_file};
 use crate::error::xpanel_err;
 
 pub(crate) mod db;
@@ -393,6 +394,14 @@ pub(crate) enum Action {
         path: PathBuf,
         saved: PathBuf,
         with: Content,
+    },
+    /// An entry locked against every change (aaPanel's `.user.ini`): without its flags `kept`, and
+    /// the account's own. Its undo gives it back to `uid` and `gid` and locks it.
+    Unlock {
+        path: PathBuf,
+        uid: u32,
+        gid: u32,
+        kept: u32,
     },
     /// A link whose target named the old home.
     Relink {
@@ -779,6 +788,7 @@ fn undo_of(ctx: &Ctx<'_>, change: &Change) -> Undo {
         Action::MakeDir { .. }
         | Action::Give { .. }
         | Action::Rewrite { .. }
+        | Action::Unlock { .. }
         | Action::Relink { .. }
         | Action::Create { .. }
         | Action::Chmod { .. }
@@ -810,6 +820,7 @@ fn name_changes(actions: Vec<Action>) -> Vec<Change> {
                     .map(|p| p.display().to_string()),
             ),
             Action::Rewrite { path, .. } => ("rewrite", Some(path.display().to_string())),
+            Action::Unlock { path, .. } => ("unlock", Some(path.display().to_string())),
             Action::Relink { path, .. } => ("relink", Some(path.display().to_string())),
             Action::Create { path, .. } => ("create", Some(path.display().to_string())),
             Action::Chmod { path, .. } => ("mode", Some(path.display().to_string())),
@@ -855,6 +866,7 @@ fn decide(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
             to: new.to_path_buf(),
         });
     }
+    out.extend(locked(ctx, &identity, &edits)?);
     out.push(Action::Renumber {
         trees: std::iter::once(new.to_path_buf())
             .chain(ctx.job.trees.iter().cloned())
@@ -864,9 +876,41 @@ fn decide(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
         own_group: identity.group != GroupChange::Created,
     });
     out.extend(site_folders(ctx, &identity)?);
+    out.extend(roots_files(ctx)?);
     out.extend(mail);
     out.extend(edits);
     out.extend(databases);
+    Ok(out)
+}
+
+/// The entries of the home the account's new numbers or an edit must reach, but a flag keeps from
+/// every change.
+fn locked(ctx: &Ctx<'_>, identity: &Identity, edits: &[Action]) -> Result<Vec<Action>> {
+    let edited: BTreeSet<&Path> = (edits.iter())
+        .filter_map(|a| match a {
+            Action::Rewrite { path, .. } => Some(path.as_path()),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::new();
+    visit_tree(ctx, &[ctx.now(ctx.home())], &[], |path, entry, m| {
+        let path = ctx.rebase(path);
+        let reached = m.uid == identity.old_uid || edited.contains(path.as_path());
+        if !reached || !(m.is_file() || m.is_dir()) {
+            return Ok(());
+        }
+        // A filesystem without attribute flags has none.
+        let kept = ctx.ops.flags(entry).unwrap_or(0) & KEEP_IN_PLACE;
+        if kept != 0 {
+            out.push(Action::Unlock {
+                path,
+                uid: m.uid,
+                gid: m.gid,
+                kept,
+            });
+        }
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -903,6 +947,29 @@ fn site_folders(ctx: &Ctx<'_>, identity: &Identity) -> Result<Option<Action>> {
         list: ctx.job.snapshot.join("owners-site-folders.list"),
         trees: Vec::new(),
         entries: entries.into_iter().collect(),
+        modes: false,
+    }))
+}
+
+/// What root owns in a site of aaPanel, whose file manager and tasks work as root: here both work
+/// as the account, which could not change it. An entry locked against every change stays root's.
+fn roots_files(ctx: &Ctx<'_>) -> Result<Option<Action>> {
+    let mut entries = Vec::new();
+    if ctx.job.panel == Panel::Aapanel {
+        visit_tree(ctx, &[ctx.now(ctx.home())], &[], |path, entry, m| {
+            if m.uid == 0
+                && (m.is_file() || m.is_dir())
+                && ctx.ops.flags(entry).unwrap_or(0) & KEEP_IN_PLACE == 0
+            {
+                entries.push(ctx.rebase(path));
+            }
+            Ok(())
+        })?;
+    }
+    Ok((!entries.is_empty()).then(|| Action::Give {
+        list: ctx.job.snapshot.join("owners-root.list"),
+        trees: Vec::new(),
+        entries,
         modes: false,
     }))
 }
@@ -949,13 +1016,20 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
             own_group,
         } => {
             let (uid, gid) = (ctx.job.uid, ctx.job.gid);
+            let ours = |id: u32| id == *old_uid || id == uid;
             visit_tree(ctx, trees, &[], |path, entry, m| {
-                let new_uid = if m.uid == *old_uid { uid } else { m.uid };
-                let regroup = if *own_group {
-                    m.gid == *old_gid
+                let linked = m.is_link() && !ours(m.uid) && names_own(ctx, path, entry, ours);
+                let new_uid = if m.uid == *old_uid || linked {
+                    uid
                 } else {
-                    m.uid == *old_uid
+                    m.uid
                 };
+                let regroup = linked
+                    || if *own_group {
+                        m.gid == *old_gid
+                    } else {
+                        m.uid == *old_uid
+                    };
                 let new_gid = if regroup { gid } else { m.gid };
                 if (new_uid, new_gid) != (m.uid, m.gid) {
                     ctx.ops
@@ -972,6 +1046,14 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
             modes,
         } => give(ctx, list, trees, entries, *modes),
         Action::Rewrite { path, saved, with } => rewrite(ctx, path, saved, with),
+        Action::Unlock { path, kept, .. } => {
+            let now = ctx.flags(path).map_err(|e| unreadable(path, &e))?;
+            if now & kept != 0 {
+                ctx.set_flags(path, now & !kept)
+                    .map_err(|e| unchangeable(path, &e))?;
+            }
+            own(ctx, path, ctx.job.uid, ctx.job.gid)
+        }
         Action::Relink { path, from, to } => relink(ctx, path, from, to),
         Action::Create { path, with, mode } => create(ctx, path, with, *mode),
         Action::Chmod { path, from, to } => chmod_once(ctx, path, *from, *to),
@@ -1008,6 +1090,20 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
     }
 }
 
+/// Whether the link at `path` names something of the account. The web server follows a site's
+/// link only when both have one owner, so a link that root made to the account's own files has to
+/// be the account's too.
+fn names_own(ctx: &Ctx<'_>, path: &Path, entry: &Path, ours: impl Fn(u32) -> bool) -> bool {
+    let Ok(to) = fs::read_link(entry) else {
+        return false;
+    };
+    // A link into the old home counts for what lies there now.
+    let to = ctx.rebase(&path.parent().unwrap_or(path).join(to));
+    fs::canonicalize(ctx.full(&to))
+        .and_then(|to| ctx.ops.stat(&to))
+        .is_ok_and(|to| ours(to.uid))
+}
+
 /// Puts back a change whose undo is [`Undo::Adoption`].
 fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
     match action {
@@ -1025,6 +1121,19 @@ fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
         },
         Action::Give { list, .. } => owners_back(ctx, list),
         Action::Rewrite { path, saved, .. } => restore(ctx, path, saved),
+        Action::Unlock {
+            path,
+            uid,
+            gid,
+            kept,
+        } => {
+            // A locked file has its owner back already.
+            let now = ctx.flags(path).map_err(|e| unreadable(path, &e))?;
+            if now & kept != *kept {
+                own(ctx, path, *uid, *gid)?;
+            }
+            add_flags(ctx, path, *kept)
+        }
         Action::Relink { path, from, to } => relink(ctx, path, to, from),
         Action::Create { path, with, .. } => uncreate(ctx, path, with),
         Action::Chmod { path, from, to } => chmod_once(ctx, path, *to, *from),
@@ -1562,9 +1671,15 @@ pub(crate) fn rewrite(ctx: &Ctx<'_>, path: &Path, saved: &Path, with: &Content) 
     let new = match with {
         Content::Sidecar { path: sidecar } => {
             let given = fs::read(ctx.full(sidecar)).map_err(|e| unreadable(sidecar, &e))?;
-            replace_home(&given, ctx.old_home(), ctx.home())
+            match rehomed(ctx, &given) {
+                Rehomed::New(new) => new,
+                _ => given,
+            }
         }
-        Content::HomePath => replace_home(&old, ctx.old_home(), ctx.home()),
+        Content::HomePath => match rehomed(ctx, &old) {
+            Rehomed::New(new) => new,
+            _ => old.clone(),
+        },
         Content::Subscriptions => match std::str::from_utf8(&old) {
             Ok(text) => crate::cpanel_import::subscribed_on_disk(text).into_bytes(),
             Err(_) => old.clone(),
@@ -1603,6 +1718,13 @@ fn open_file(ctx: &Ctx<'_>, path: &Path, write: bool) -> io::Result<File> {
     Ok(file)
 }
 
+/// Gives the entry `path` itself to `uid` and `gid`.
+fn own(ctx: &Ctx<'_>, path: &Path, uid: u32, gid: u32) -> Result<()> {
+    ctx.entry(path)
+        .and_then(|(_dir, entry)| ctx.ops.lchown(&entry, uid, gid))
+        .map_err(|e| unchangeable(path, &e))
+}
+
 /// Writes `bytes` into `path` in place, so its inode, owner, mode and links stay, then sets its
 /// mtime.
 fn write_in_place(ctx: &Ctx<'_>, path: &Path, bytes: &[u8], mtime: SystemTime) -> Result<()> {
@@ -1621,25 +1743,31 @@ fn write_in_place(ctx: &Ctx<'_>, path: &Path, bytes: &[u8], mtime: SystemTime) -
     done.map_err(|e| unchangeable(path, &e))
 }
 
-/// `text` with each `old` path that is not part of a longer name replaced by `new`.
-fn replace_home(text: &[u8], old: &Path, new: &Path) -> Vec<u8> {
-    let (old, new) = (old.as_os_str().as_bytes(), new.as_os_str().as_bytes());
-    let mut out = Vec::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
-        if text[at..].starts_with(old)
-            && !text
-                .get(at + old.len())
-                .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-        {
-            out.extend_from_slice(new);
-            at += old.len();
-        } else {
-            out.push(text[at]);
-            at += 1;
-        }
+/// The socket of aaPanel's own database server, which old code names itself, and that of the
+/// system's MariaDB. A site here has a `/tmp` of its own, so no link there can lead it on.
+const PANEL_SOCKET: [&str; 2] = ["/tmp/mysql.sock", "/run/mysqld/mysqld.sock"];
+
+/// What becomes of `text` when the conversion of a `panel` server moves the home `old` to `new`.
+pub(crate) fn moved_paths(panel: Panel, text: &[u8], old: &Path, new: &Path) -> Rehomed {
+    let name = |path: &Path| path.to_string_lossy().into_owned();
+    let home = rehome_file(text, &[name(old)], &name(new));
+    if panel != Panel::Aapanel || home == Rehomed::Unsure {
+        return home;
     }
-    out
+    let text = match &home {
+        Rehomed::New(new) => new,
+        _ => text,
+    };
+    let [old, new] = PANEL_SOCKET;
+    match rehome_file(text, &[old.to_owned()], new) {
+        Rehomed::Same => home,
+        moved => moved,
+    }
+}
+
+/// What becomes of `text` when the home gets its new path.
+fn rehomed(ctx: &Ctx<'_>, text: &[u8]) -> Rehomed {
+    moved_paths(ctx.job.panel, text, ctx.old_home(), ctx.home())
 }
 
 /// Points the link `path` at `to` where it pointed at `from`, keeping its owner.
@@ -1839,22 +1967,7 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
                         with: Content::Sidecar { path: sidecar },
                     }),
                     (Err(e), Some(mode)) if e.kind() == io::ErrorKind::NotFound => {
-                        let made = |d: &Path| {
-                            out.iter()
-                                .any(|a| matches!(a, Action::MakeDir { path } if path == d))
-                        };
-                        let missing: Vec<PathBuf> = path
-                            .ancestors()
-                            .skip(1)
-                            .take_while(|d| !ctx.exists(&ctx.now(d)) && !made(d))
-                            .map(Path::to_path_buf)
-                            .collect();
-                        out.extend(
-                            missing
-                                .into_iter()
-                                .rev()
-                                .map(|path| Action::MakeDir { path }),
-                        );
+                        make_way(ctx, &path, &mut out);
                         out.push(Action::Create {
                             path,
                             with: sidecar,
@@ -1906,6 +2019,7 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
                         format!("{shown} already exists; the reader's rename cannot be made"),
                     ));
                 } else {
+                    make_way(ctx, &to, &mut out);
                     out.push(Action::Rename { from: path, to });
                 }
             }
@@ -1952,21 +2066,70 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
     Ok(out)
 }
 
+/// Has the missing folders above `path` made for the account before what comes next.
+fn make_way(ctx: &Ctx<'_>, path: &Path, out: &mut Vec<Action>) {
+    let made = |d: &Path| {
+        out.iter()
+            .any(|a| matches!(a, Action::MakeDir { path } if path == d))
+    };
+    let missing: Vec<PathBuf> = path
+        .ancestors()
+        .skip(1)
+        .take_while(|d| !ctx.exists(&ctx.now(d)) && !made(d))
+        .map(Path::to_path_buf)
+        .collect();
+    out.extend(
+        missing
+            .into_iter()
+            .rev()
+            .map(|path| Action::MakeDir { path }),
+    );
+}
+
 const TEXT_REWRITE_CAP: u64 = 1024 * 1024;
 
 /// G13: each text file that names the old home names the new one, each link into the old home
 /// points into the new one. A file the reader gave new bytes for is written once, with both.
 fn home_path_rewrites(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -> Result<()> {
-    let written: BTreeSet<PathBuf> = out
+    const UNSURE: &str = "this file names the old home beside serialized values whose length cannot be told; correct the path there by hand";
+    let written: BTreeMap<PathBuf, Content> = out
         .iter()
         .filter_map(|a| match a {
-            Action::Rewrite { path, .. } => Some(path.clone()),
+            Action::Rewrite { path, with, .. } => Some((path.clone(), with.clone())),
             _ => None,
         })
         .collect();
+    let renamed: Vec<(PathBuf, PathBuf)> = out
+        .iter()
+        .filter_map(|a| match a {
+            Action::Rename { from, to } => Some((from.clone(), to.clone())),
+            _ => None,
+        })
+        .collect();
+    // These changes come after the reader's renames.
+    let placed = |path: PathBuf| {
+        let found = renamed.iter().find_map(|(from, to)| {
+            let rest = path.strip_prefix(from).ok()?;
+            Some(to.components().chain(rest.components()).collect())
+        });
+        found.unwrap_or(path)
+    };
+    let mut left = |path: &Path, why: &str| {
+        notes.warn(
+            "text-rewrite-skipped",
+            why,
+            Some(path.display().to_string()),
+        );
+    };
     for path in &ctx.adopt.text_rewrites {
         let path = below_home(ctx, path)?;
-        if written.contains(&path) {
+        if let Some(with) = written.get(&path) {
+            if let Content::Sidecar { path: given } = with {
+                let text = fs::read(ctx.full(given)).map_err(|e| unreadable(given, &e))?;
+                if rehomed(ctx, &text) == Rehomed::Unsure {
+                    left(&path, UNSURE);
+                }
+            }
             continue;
         }
         let now = ctx.now(&path);
@@ -1978,7 +2141,7 @@ fn home_path_rewrites(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -
             if target.starts_with(ctx.old_home()) {
                 let to = ctx.rebase(&target);
                 out.push(Action::Relink {
-                    path,
+                    path: placed(path),
                     from: target,
                     to,
                 });
@@ -1986,18 +2149,22 @@ fn home_path_rewrites(ctx: &Ctx<'_>, notes: &mut Notes, out: &mut Vec<Action>) -
         } else if m.is_file() && m.size <= TEXT_REWRITE_CAP {
             let text = safe_path::read(&ctx.full(&now), TEXT_REWRITE_CAP)
                 .map_err(|e| unreadable(&now, &e))?;
-            if replace_home(&text, ctx.old_home(), Path::new("")).len() != text.len() {
-                out.push(Action::Rewrite {
-                    saved: ctx.saved(&path),
-                    path,
-                    with: Content::HomePath,
-                });
+            match rehomed(ctx, &text) {
+                Rehomed::New(_) => {
+                    let path = placed(path);
+                    out.push(Action::Rewrite {
+                        saved: ctx.saved(&path),
+                        path,
+                        with: Content::HomePath,
+                    });
+                }
+                Rehomed::Unsure => left(&path, UNSURE),
+                Rehomed::Same => {}
             }
         } else {
-            notes.warn(
-                "text-rewrite-skipped",
+            left(
+                &path,
                 "this file names the old home but is not a text file under 1 MB; check it by hand",
-                Some(path.display().to_string()),
             );
         }
     }

@@ -232,9 +232,10 @@ pub enum Engine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PhpHandler {
+    /// A record can still name `cgi` or `suphp`, two choices of earlier releases that never ran a
+    /// page: such a site runs through PHP-FPM.
+    #[serde(alias = "cgi", alias = "suphp")]
     Fpm,
-    Cgi,
-    Suphp,
     Lsphp,
 }
 

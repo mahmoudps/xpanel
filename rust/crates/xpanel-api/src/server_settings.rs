@@ -377,7 +377,7 @@ mod tests {
             b["_installedPhp"] = installed;
             put(&store, &b, &opts).unwrap()["settings"]["defaultPhpVersion"].clone()
         };
-        // Ubuntu 26.04 runs only its own PHP 8.5; the release default where the host has it.
+        // A server installed with `--php=8.5` runs only that; the release default where the host has it.
         assert_eq!(put_with(json!(["8.5"])), json!("8.5"));
         let mut cleared = store.get_server_settings().unwrap().unwrap().settings;
         cleared.default_php_version = None;

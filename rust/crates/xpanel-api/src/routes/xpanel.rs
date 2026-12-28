@@ -1,6 +1,5 @@
-//! xPanel account-owner routes (`/api/account/*`, `/api/domains/*`, `/api/files/*`,
-//! `/api/databases/*`, `/api/ssl/*`, `/api/backups/*`,
-//! `/api/git/*`, `/api/metrics/*`, `/api/apps/*`, `/api/terminal/tickets`).
+//! xPanel account-owner routes: `/api/account/*`, `/api/accounts/{account}/*`, `/api/domains/*`,
+//! `/api/databases/*`, `/api/mail/*` and what the owner shares with the server administrator.
 
 use crate::AppState;
 use crate::routes::{
@@ -38,10 +37,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/account/security/summary",
             get(account_security_summary),
-        )
-        .route(
-            "/api/account/ui-preferences",
-            get(ui_preferences_get).put(ui_preferences_put),
         )
         .route(
             "/api/auth/ui-preferences",
@@ -226,7 +221,6 @@ pub fn router() -> Router<AppState> {
         )
         // Files, Web Disk, SSH, Terminal Tickets, FTP & Account Backups
         .route("/api/accounts/{account}/files", post(account_files_exec))
-        .route("/api/files/{op}", post(owner_files_op))
         .route("/api/account/web-disk", get(account_web_disk_get))
         .route(
             "/api/account/ssh/keys",
@@ -240,7 +234,6 @@ pub fn router() -> Router<AppState> {
                 .post(account_terminal_ticket)
                 .delete(account_terminal_revoke),
         )
-        .route("/api/terminal/tickets", post(terminal_ticket_create))
         .route("/api/account/ftp/sessions", get(ftp_sessions_list))
         .route(
             "/api/account/ftp/sessions/disconnect",
@@ -572,11 +565,6 @@ pub fn router() -> Router<AppState> {
                 .patch(account_ssl_rename)
                 .delete(account_ssl_delete),
         )
-        .route("/api/ssl", get(owner_ssl_list))
-        .route(
-            "/api/ssl/{*rest}",
-            get(owner_ssl_compat_get).post(owner_ssl_compat_post),
-        )
         // Cron & Git
         .route(
             "/api/account/cron",
@@ -632,8 +620,6 @@ pub fn router() -> Router<AppState> {
             "/api/account/resources/folders",
             get(account_resources_folders),
         )
-        .route("/api/metrics/live", get(account_resources_live))
-        .route("/api/metrics/folders", get(account_resources_folders))
         .route("/api/account/site-health", get(account_site_health))
         .route("/api/account/traffic-monitor", get(traffic_monitor_get))
         .route(
@@ -4527,44 +4513,6 @@ async fn account_files_exec(
     agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
-async fn owner_files_op(
-    State(state): State<AppState>,
-    Path(op): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let (caller, account) = assert_active_owner(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/files/{op}"),
-        "files",
-    )
-    .await?;
-    state
-        .assert_account_features(&caller, &account, &["file-manager"])
-        .await?;
-    let mut parsed = parse_json_object(&body)?;
-    if !parsed.contains_key("op") {
-        let mapped = match op.as_str() {
-            "upload" => "put-bytes",
-            other => other,
-        };
-        parsed.insert("op".to_owned(), Value::String(mapped.to_owned()));
-    }
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/accounts/{}/files", account.username),
-            Some(Value::Object(parsed)),
-        )
-        .await?;
-    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
-}
-
 async fn account_web_disk_get(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -4759,50 +4707,6 @@ async fn account_terminal_revoke(
         )
         .await?;
     Ok(json_response(res))
-}
-
-async fn terminal_ticket_create(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
-    let caller = state
-        .authenticate_request(&headers, meta.as_deref())
-        .await?;
-    forbid_mailbox_principal(&caller, "mailbox principals cannot open terminal sessions")?;
-    let parsed = parse_json_object(&body)?;
-    if caller.is_root() {
-        let res = state
-            .db_op(
-                Some(&caller),
-                "terminal.server_ticket",
-                json!({ "caller": caller, "body": parsed }),
-            )
-            .await?;
-        return Ok(json_status(res, StatusCode::CREATED));
-    }
-    let account_id = caller.account_id().ok_or_else(|| {
-        ApiError::unchanged(
-            ErrorCode::Forbidden,
-            "hosting account owner or root access is required",
-        )
-    })?;
-    let account = state
-        .assert_can_access_account(&caller, account_id, "terminal.open", true)
-        .await?;
-    state
-        .assert_account_features(&caller, &account, &["terminal"])
-        .await?;
-    let res = state
-        .db_op(
-            Some(&caller),
-            "terminal.account_ticket",
-            json!({ "caller": caller, "account": account, "body": parsed }),
-        )
-        .await?;
-    Ok(json_status(res, StatusCode::CREATED))
 }
 
 async fn ftp_sessions_list(
@@ -5664,16 +5568,19 @@ async fn databases_list(
             "application": { "status": "unverified", "targetVerified": false },
         })));
     }
-    let account_id = query
-        .get("accountId")
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "accountId is required"))?;
-    let account = state
-        .assert_can_access_account(&caller, account_id, "database.list", false)
-        .await?;
+    let account_id = match query.get("accountId") {
+        Some(id) => {
+            let account = state
+                .assert_can_access_account(&caller, id, "database.list", false)
+                .await?;
+            Some(account.id)
+        }
+        None => None,
+    };
     let res = state
         .store_read(
             "databases.list_scoped",
-            json!({ "caller": caller, "accountId": account.id, "includeTrashed": include_trashed }),
+            json!({ "caller": caller, "accountId": account_id, "includeTrashed": include_trashed }),
         )
         .await?;
     Ok(json_response(res))
@@ -9845,94 +9752,6 @@ async fn account_ssl_delete(
             Some(&caller),
             Method::DELETE,
             &format!("/accounts/{}/ssl/{kind}/{id}", acc.username),
-            Some(Value::Object(parsed)),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn owner_ssl_list(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let (caller, account) = assert_active_owner(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/ssl",
-        "ssl.read",
-    )
-    .await?;
-    state
-        .assert_account_features(&caller, &account, &["ssl-certificates"])
-        .await?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::GET,
-            &format!("/accounts/{}/ssl", account.username),
-            None,
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn owner_ssl_compat_get(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let (caller, account) = assert_active_owner(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &format!("/api/ssl/{rest}"),
-        "ssl.read",
-    )
-    .await?;
-    state
-        .assert_account_features(&caller, &account, &["ssl-certificates"])
-        .await?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::GET,
-            &format!("/accounts/{}/ssl/{rest}", account.username),
-            None,
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn owner_ssl_compat_post(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let (caller, account) = assert_active_owner(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/ssl/{rest}"),
-        "ssl.create",
-    )
-    .await?;
-    state
-        .assert_account_features(&caller, &account, &["ssl-certificates"])
-        .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/accounts/{}/ssl/{rest}", account.username),
             Some(Value::Object(parsed)),
         )
         .await?;

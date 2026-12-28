@@ -823,6 +823,7 @@
     "assignedDomains": "Assigned domains",
     "removeStoredCertificate": "Remove stored certificate",
     "mailServiceCertificateInstalled": "Mail service certificate installed",
+    "mailKeepsLongerCertificate": "Saved. Mail keeps another certificate, which lasts longer.",
     "installFailed": "Install failed",
     "useMail": "Use for mail",
     "serverSslStorage": "Server SSL storage",

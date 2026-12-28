@@ -15,6 +15,7 @@ use xpanel_core::{ErrorCode, Result};
 use xpanel_os::crypto::{base64_decode, base64_encode, sha256, sha256_hex};
 
 use crate::error::xpanel_err;
+use crate::journal::{End, Journal};
 use crate::ports::now_iso_utc;
 
 pub const ROOT_AUTHORIZED_KEYS: &str = "/root/.ssh/authorized_keys";
@@ -494,40 +495,51 @@ fn auth_log_line(line: &str) -> Option<(u32, &str)> {
     Some((rest[..close].parse().ok()?, &rest[close + 3..]))
 }
 
+/// `accepted_root_keys` over the journal of this boot.
+async fn journal_root_keys(
+    journal: &Journal<'_>,
+    alive: impl Fn(u32) -> bool + Sync,
+) -> Option<Vec<String>> {
+    let args = [
+        "--no-pager",
+        "-b",
+        "-o",
+        "json",
+        "--output-fields=MESSAGE,_PID",
+        "--grep=^Accepted publickey for root from ",
+        "_COMM=sshd",
+        "_COMM=sshd-session",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let (mut keys, mut any) = (Vec::new(), false);
+    let mut take = |line: &str| {
+        any = true;
+        if let Ok(entry) = serde_json::from_str::<Value>(line)
+            && let Some(pid) = entry["_PID"].as_str().and_then(|p| p.parse().ok())
+            && let Some(message) = entry["MESSAGE"].as_str()
+        {
+            keys.extend(accepted_root_keys([(pid, message)].into_iter(), &alive));
+        }
+        true
+    };
+    let end = journal.each(args, &mut take).await;
+    // journalctl exits 1 when --grep matched nothing.
+    (end == End::All || (end == End::Failed(1) && !any)).then(|| {
+        keys.sort();
+        keys.dedup();
+        keys
+    })
+}
+
 /// Finds the keys of the root sessions in use: the journal of this boot first, then the auth
 /// log. `None` when neither can be read, so the guard cannot tell which key a session uses.
 pub async fn detect_session_keys(
     executor: &crate::executor::LinuxHostExecutor,
 ) -> Option<SessionKeys> {
     if Path::new("/usr/bin/journalctl").exists() {
-        let argv: Vec<String> = [
-            "/usr/bin/journalctl",
-            "--no-pager",
-            "-b",
-            "-o",
-            "json",
-            "--output-fields=MESSAGE,_PID",
-            "--grep=^Accepted publickey for root from ",
-            "_COMM=sshd",
-            "_COMM=sshd-session",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        // journalctl exits 1 when --grep matched nothing.
-        if let Ok(r) = executor.run_command(&argv).await
-            && (r.ok || (r.code == 1 && r.stdout.trim().is_empty()))
-        {
-            let rows: Vec<(u32, String)> = r
-                .stdout
-                .lines()
-                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                .filter_map(|v| {
-                    let pid = v["_PID"].as_str()?.parse().ok()?;
-                    Some((pid, v["MESSAGE"].as_str()?.to_owned()))
-                })
-                .collect();
-            let fingerprints =
-                accepted_root_keys(rows.iter().map(|(p, m)| (*p, m.as_str())), sshd_alive);
+        let journal = Journal::new(executor);
+        if let Some(fingerprints) = journal_root_keys(&journal, sshd_alive).await {
             return Some(SessionKeys {
                 method: "journal",
                 fingerprints,
@@ -780,5 +792,27 @@ mod tests {
             accepted_root_keys(log.lines().filter_map(auth_log_line), alive),
             vec![fp]
         );
+    }
+
+    #[tokio::test]
+    async fn the_key_of_an_open_session_is_found_behind_any_number_of_ended_ones() {
+        let dir = crate::test_dir::TestDir::new("xpanel-root-sessions");
+        let executor = crate::executor::LinuxHostExecutor::default();
+        let file = dir.join("journal");
+        let fp = format!("SHA256:{}", "A".repeat(43));
+        let entry = |pid: u32| {
+            let message =
+                format!("Accepted publickey for root from 192.0.2.1 port 5000 ssh2: ED25519 {fp}");
+            json!({ "_PID": pid.to_string(), "MESSAGE": message }).to_string() + "\n"
+        };
+        let log: String = (1..=15_000).map(entry).collect();
+        assert!(log.len() > crate::executor::DEFAULT_MAX_OUTPUT_BYTES);
+        fs::write(&file, log).unwrap();
+        let journal = Journal::of_file(&executor, &file);
+        let keys = journal_root_keys(&journal, |pid| pid == 15_000).await;
+        assert_eq!(keys, Some(vec![fp]));
+        // The exit code of a search that matched nothing, and of a file that cannot be read.
+        let missing = Journal::of_file(&executor, &dir.join("missing"));
+        assert_eq!(journal_root_keys(&missing, |_| true).await, Some(vec![]));
     }
 }

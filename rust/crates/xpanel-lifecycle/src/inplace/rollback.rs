@@ -2,6 +2,7 @@
 //! The run reads `rollback-failed` while it runs, so a rollback that stops part-way says so.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::machine::Engine;
@@ -10,13 +11,16 @@ use super::model::{DatabaseMove, Host, Phase, RunState, StepState, Undo};
 use super::panels::{cyberpanel, stack};
 use super::system::{
     INSTALL_LEAVES, Packager, RPM_KEY, UnitState, XPANEL_START, exists, is_database_unit,
-    is_setting, is_trigger_unit, loaded_units, needed_anew, quota_file, relink_alternatives, run,
-    run_ok, set_aside, sql, unit_state, valid_unit, xpanel_paths,
+    is_setting, is_trigger_unit, loaded_units, needed_anew, put_links, quota_file,
+    relink_alternatives, run, run_input, run_ok, say, set_aside, settle, sign_in_note, sql,
+    unit_state, valid_unit, xpanel_paths,
 };
-use super::{database, snapshot};
+use super::{built, database, snapshot};
 use crate::error::{LifecycleError, Result};
 use crate::safe_path;
 use crate::units::{COORDINATOR_UNIT_NAMES, MANAGED_UNIT_NAMES};
+
+const HOSTNAME: &str = "/etc/hostname";
 
 /// Why the run cannot be rolled back, or None when it can.
 pub fn refusal(engine: &Engine<'_>) -> Result<Option<&'static str>> {
@@ -48,7 +52,9 @@ pub fn roll_back(engine: &Engine<'_>) -> Result<RunState> {
         &journal.snapshot_files(id)?,
     )?;
     journal.set_state(id, RunState::RollbackFailed)?;
+    sign_in_note(engine.host, true);
     let mut left = Vec::new();
+    let mut stopped = false;
     for step in journal.steps(id)?.iter().rev() {
         if step.undo == Undo::None
             || !matches!(
@@ -58,18 +64,23 @@ pub fn roll_back(engine: &Engine<'_>) -> Result<RunState> {
         {
             continue;
         }
+        say(engine.host, &format!("back: {}", step.name));
         match undo(engine, &step.undo) {
             // The step that ended the run still says why.
-            Ok(()) => journal.set_step(
-                id,
-                &step.name,
-                StepState::Undone,
-                None,
-                step.error
-                    .as_deref()
-                    .filter(|e| !e.starts_with("rollback: ")),
-            )?,
+            Ok(()) => {
+                settle(engine.host);
+                journal.set_step(
+                    id,
+                    &step.name,
+                    StepState::Undone,
+                    None,
+                    step.error
+                        .as_deref()
+                        .filter(|e| !e.starts_with("rollback: ")),
+                )?;
+            }
             Err(e) => {
+                say(engine.host, &format!("back: {} failed: {e}", step.name));
                 journal.set_step(
                     id,
                     &step.name,
@@ -78,12 +89,23 @@ pub fn roll_back(engine: &Engine<'_>) -> Result<RunState> {
                     Some(&format!("rollback: {e}")),
                 )?;
                 left.push(step.name.clone());
+                // Nothing may start on the old place of the data, and no package go, without it.
+                stopped = matches!(step.undo, Undo::Install | Undo::DatabaseData { .. })
+                    && data_waits(engine)?;
+                if stopped {
+                    say(
+                        engine.host,
+                        "the way back stops here: the data of the old database server is not in its place yet, and every step before this one waits for it",
+                    );
+                    break;
+                }
             }
         }
     }
-    let differ = match engine.check(Pass::BeforeAgain) {
-        Ok(failures) => failures,
-        Err(e) => vec![e.to_string()],
+    let differ = if stopped {
+        Vec::new()
+    } else {
+        engine.check(Pass::BeforeAgain)?
     };
     let state = if left.is_empty() && differ.is_empty() {
         RunState::RolledBack
@@ -91,6 +113,7 @@ pub fn roll_back(engine: &Engine<'_>) -> Result<RunState> {
         RunState::RollbackFailed
     };
     journal.set_state(id, state)?;
+    sign_in_note(engine.host, state != RunState::RolledBack);
     Ok(state)
 }
 
@@ -101,9 +124,19 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
         Undo::Rename { from, to } => rename_back(engine, from, to),
         Undo::Restore { paths } => {
             snapshot::restore(host, dir, id, paths)?;
+            // The running name is the management name after a restart, and no longer resolves.
+            let name = Path::new(HOSTNAME);
+            if paths.iter().any(|p| name.starts_with(p)) && host.path(name).exists() {
+                run_ok(host, &["hostname", "-F", HOSTNAME])?;
+            }
             relink_alternatives(host)
         }
         Undo::Units { units } => {
+            // The package that went last made the list of libraries without those of the old panel.
+            let retired = &engine.run.plan.retired.paths;
+            if retired.iter().any(|p| p.starts_with("/etc/ld.so.conf.d")) {
+                run_ok(host, &["ldconfig"])?;
+            }
             let restored = restore_units(engine, units);
             // Written for CyberPanel only.
             match fs::read_to_string(host.path(&dir.join(snapshot::WATCHDOGS))) {
@@ -138,6 +171,12 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
             .iter()
             .try_for_each(|p| snapshot::restore_owners(host, dir, &recorded_as(engine, p)?, p)),
         Undo::Install => remove_install(engine),
+        // Its links last: the packages' alternatives take what lies in their place with them.
+        Undo::PackagesAhead { links } => {
+            remove_installed(engine)?;
+            put_links(host, links)
+        }
+        Undo::DatabaseData { from, to } => built::give_back(host, id, from, to),
         Undo::Adoption { account, change } => {
             engine.parts.unadopt(host, &engine.ctx, account, change)
         }
@@ -145,6 +184,14 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
         Undo::DatabaseUsers => snapshot::restore_database_users(host, dir),
         Undo::State { account } => engine.parts.unstate(host, &engine.ctx, account),
     }
+}
+
+/// Whether the run moved the data of a database server the panel built, and it is not back yet.
+fn data_waits(engine: &Engine<'_>) -> Result<bool> {
+    let steps = engine.journal.steps(engine.id())?;
+    Ok(steps.iter().any(|s| {
+        matches!(&s.undo, Undo::DatabaseData { from, .. } if !built::holds_data(engine.host, from))
+    }))
 }
 
 /// Whether a package belongs to one kernel release, and not to the one the server runs. A package
@@ -344,6 +391,12 @@ fn remove_install(engine: &Engine<'_>) -> Result<()> {
         }
     }
     stop_added_units(engine)?;
+    // Before the packages go: the purge of a database server's removes its data folder.
+    for step in engine.journal.steps(engine.id())? {
+        if let Undo::DatabaseData { from, to } = &step.undo {
+            built::give_back(host, engine.id(), from, to)?;
+        }
+    }
     // An enabled unit whose file went first leaves its link: `disable` no longer finds it.
     if let Ok(entries) = fs::read_dir(host.path(unit_dir)) {
         for wants in entries.flatten() {
@@ -360,7 +413,11 @@ fn remove_install(engine: &Engine<'_>) -> Result<()> {
     let bin = Path::new("/usr/local/bin");
     if let Ok(entries) = fs::read_dir(host.path(bin)) {
         for e in entries.flatten() {
-            if fs::read_link(e.path()).is_ok_and(|t| t.starts_with("/opt/xpanel")) {
+            let link = fs::read_link(e.path()).is_ok_and(|t| t.starts_with("/opt/xpanel"));
+            // `php`, which the agent writes to run the server's default version.
+            let mut head = [0; b"#!/bin/sh\n# Managed by xPanel".len()];
+            let read = fs::File::open(e.path()).and_then(|mut f| f.read_exact(&mut head));
+            if link || (read.is_ok() && head == *b"#!/bin/sh\n# Managed by xPanel") {
                 files.push(bin.join(e.file_name()));
             }
         }
@@ -405,18 +462,20 @@ fn stop_quotas(engine: &Engine<'_>) -> Result<()> {
 
 /// Stops and disables each recorded unit the server lacked before the run, while its unit file is
 /// still there: the purge of its package removes the file, and a server its package's scripts
-/// left running (PowerDNS on Ubuntu 22.04) would run on without a unit, holding its ports.
+/// left running (PowerDNS on Ubuntu 22.04) would run on without a unit, holding its ports. The
+/// firewall's unit too: once xPanel's drop-in for it is gone, a stop empties the tables of ufw and
+/// of every other program.
 fn stop_added_units(engine: &Engine<'_>) -> Result<()> {
     let host = engine.host;
     for was in snapshot::units(host, &engine.ctx.snapshot)? {
-        if was.loaded() {
+        if was.loaded() && was.unit != "nftables.service" {
             continue;
         }
         let now = unit_state(host, &was.unit)?;
-        if now.running() {
+        if now.running() && !was.running() {
             run_ok(host, &["systemctl", "stop", &was.unit])?;
         }
-        if now.is_enabled() {
+        if now.is_enabled() && !was.is_enabled() {
             run_ok(host, &["systemctl", "disable", &was.unit])?;
         }
     }
@@ -442,19 +501,28 @@ fn remove_installed(engine: &Engine<'_>) -> Result<()> {
     take_brought(engine)
 }
 
-/// Takes away each package the snapshot's list lacks and no other one needs anew.
+/// Takes away each package the snapshot's list lacks and no other one needs anew. A database
+/// server's stays, except the one that took the place of a server the panel built.
 fn take_brought(engine: &Engine<'_>) -> Result<()> {
     let host = engine.host;
+    if data_waits(engine)? {
+        return Err(LifecycleError::attention(
+            "INPLACE_DATABASE_AWAY",
+            "no package goes while the data of the old database server is not back in its place",
+        ));
+    }
+    let replaced = engine.run.plan.detection.built_database.is_some();
     let before = snapshot::recorded_packages(host, &engine.ctx.snapshot)?;
     let packager = engine.planner().packager()?;
     let (mut purge, mut leave) = (Vec::new(), Vec::new());
     for (name, installed) in packager.records(host)? {
-        if !installed || stack::kept(&name) {
+        if stack::kept(&name) && !replaced {
             continue;
         }
         match before.iter().find(|(n, _)| *n == name) {
-            Some((_, true)) => {}
-            Some((_, false)) => leave.push(name),
+            Some((_, false)) if installed => leave.push(name),
+            Some(_) => {}
+            // Of one whose purge was cut off the settings files are left.
             None => purge.push(name),
         }
     }
@@ -465,6 +533,14 @@ fn take_brought(engine: &Engine<'_>) -> Result<()> {
     let stay = needed_anew(&needs, &packager.needs(host)?, &names);
     leave.retain(|n| !stay.contains(n));
     purge.retain(|n| !stay.contains(n));
+    // The purge of a database server asks whether the data goes too, and an old answer may say yes.
+    let keep: String = (purge.iter())
+        .filter(|n| packager == Packager::Apt && n.starts_with("mariadb-server"))
+        .map(|n| format!("{n} {n}/postrm_remove_databases boolean false\n"))
+        .collect();
+    if !keep.is_empty() {
+        run_input(host, &["debconf-set-selections"], keep.as_bytes())?;
+    }
     packager.take_back(host, &leave, "--remove")?;
     packager.take_back(host, &purge, "--purge")?;
     packager.erase(host, &keys)

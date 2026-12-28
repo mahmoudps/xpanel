@@ -130,7 +130,10 @@ pub fn words(line: &str) -> Option<Vec<String>> {
 }
 
 fn privacy_line(line: &str) -> bool {
-    if line == "AuthType Basic" || line == "Require valid-user" {
+    if line == "AuthType Basic"
+        || line == "Require valid-user"
+        || crate::directory_privacy::is_section_line(line)
+    {
         return true;
     }
     if let Some(name) = line
@@ -694,6 +697,14 @@ mod tests {
     fn the_policy_allows_reviewed_lines_and_names_each_refusal() {
         assert!(codes("RewriteEngine On\nRewriteRule ^old$ /new [R=301,L]\nHeader set X-A \"1\"\n<IfModule mod_expires.c>\nExpiresActive On\n</IfModule>\nOptions -Indexes\nRequire all denied\n").is_empty());
         assert!(codes("# BEGIN xPanel directory-privacy\nAuthType Basic\nAuthName \"Area\"\nAuthUserFile \"/home/alice/.htpasswds/public_html/x/passwd\"\nRequire valid-user\n# END xPanel directory-privacy\n").is_empty());
+        let block = crate::directory_privacy::render_block("/home/alice", "x", "Area", true);
+        let block = block.join("\n");
+        assert!(
+            codes(&format!(
+                "# BEGIN xPanel directory-privacy\n{block}\n# END xPanel directory-privacy\n"
+            ))
+            .is_empty()
+        );
         assert!(codes("# BEGIN xPanel handlers\nOptions +ExecCGI\nAddHandler cgi-script .pl\n# END xPanel handlers\n").is_empty());
         for (text, code) in [
             ("SetHandler x\n", "directive"),

@@ -103,6 +103,7 @@ pub(crate) fn account_command(
         argv.push(format!("--property=ReadWritePaths={home}"));
     }
     argv.extend(run.properties.iter().map(|p| format!("--property={p}")));
+    argv.extend(crate::compiler::sendmail_bind_property().map(|p| format!("--property={p}")));
     argv.push(format!("--working-directory={cwd}"));
     argv.extend(run.env.iter().map(|(k, v)| format!("--setenv={k}={v}")));
     argv.push("--".to_owned());

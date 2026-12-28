@@ -8,7 +8,8 @@ use xpanel_core::validation::MAX_UPLOAD_MB;
 use xpanel_state::validate::{assert_email, validate_domain_name};
 
 use super::{
-    cpanel, cyberpanel, directadmin, existing, hestia, list_dir, notice, option, plesk, read_text,
+    cpanel, cyberpanel, db_client, directadmin, existing, hestia, list_dir, notice, option, plesk,
+    read_text, sql,
 };
 use crate::inplace::model::{Host, Notice, Panel, ServerFacts};
 
@@ -18,6 +19,8 @@ const WEB_ROOTS: &[&str] = &[
     "/etc/apache2",
     "/etc/httpd",
     "/usr/local/lsws/conf",
+    "/www/server/apache/conf",
+    "/www/server/panel/vhost/apache",
 ];
 
 /// Where PHP keeps its settings: the `.ini` and `.conf` files below are read.
@@ -32,6 +35,7 @@ const PHP_ROOTS: &[&str] = &[
     "/usr/local/php*",
     "/usr/local/lib/php.ini",
     "/usr/local/lsws/lsphp*",
+    "/www/server/php/*/etc",
 ];
 
 const WALK_DEPTH: usize = 6;
@@ -54,7 +58,8 @@ pub(super) fn read(
         Panel::Directadmin => directadmin::identity(host),
         Panel::Plesk => plesk::identity(host),
         Panel::Cyberpanel => cyberpanel::identity(host),
-        Panel::Generic => ServerFacts::default(),
+        // aaPanel keeps no name servers, and its administrator has no email.
+        Panel::Aapanel | Panel::Generic => ServerFacts::default(),
     };
     let mut defaulted = |what: &str, wrong: bool, taken: &str| {
         let why = if wrong {
@@ -124,11 +129,25 @@ pub(super) fn read(
             Some("upload limit"),
         ));
     }
+    let row = sql(
+        host,
+        &db_client(host, panel),
+        "SELECT @@GLOBAL.collation_server, @@GLOBAL.sql_mode, @@version",
+    )
+    .and_then(|rows| rows.into_iter().next());
+    let (database_collation, database_mode) = match row.as_deref() {
+        Some([collation, mode, version]) if version.contains("MariaDB") => {
+            (Some(collation.clone()), Some(mode.clone()))
+        }
+        _ => (None, None),
+    };
     ServerFacts {
         hostname,
         nameservers: Some(nameservers),
         admin_email: Some(admin_email),
         upload_mb,
+        database_collation,
+        database_mode,
     }
 }
 

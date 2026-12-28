@@ -10,7 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{BufReader, Read};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use flate2::read::MultiGzDecoder;
 use serde_json::{Value, json};
@@ -20,12 +22,14 @@ use xpanel_core::{ErrorCode, Result};
 use xpanel_lifecycle::inplace::model::{Feature, Limit};
 /// A stored mail, FTP or account password hash in the form this server keeps it.
 pub(super) use xpanel_os::service_password::kept as crypt_hash;
+pub(super) use xpanel_os::service_password::kept_for_mail as mail_hash;
 use xpanel_os::validate as v;
 
 use super::{
-    HomeEntry, Kind, Limits, PlanDomain, Planned, ReadResult, ReadState, Sink, assemble,
-    clean_path, clip, has_control, home_exclusion, invalid, is_hosted_address, note_mail_store,
-    read_archive, read_capped, resolve_link, stage_dump, store_home, text_of, unreadable,
+    HomeEntry, Kind, Limits, PlanDomain, Planned, ReadResult, ReadState, Sink, UserIniFile,
+    assemble, clean_path, clip, has_control, home_exclusion, invalid, is_hosted_address, names,
+    note_mail_store, php_directives, read_archive, read_capped, resolve_link, stage_dump,
+    store_home, text_of, unreadable,
 };
 use crate::error::xpanel_err;
 
@@ -118,7 +122,9 @@ fn panel_of(path: &str) -> Option<Origin> {
             Some(_) => Some(Origin::DirectAdmin),
             None => None,
         },
-        "addresses" if seg.len() == 1 => None,
+        // Plesk's stream has the grants of the database server here, in any order; a CyberPanel
+        // backup has its dumps here, and a `meta.xml` that tells it.
+        "addresses" | "grants.sql" if seg.len() == 1 => None,
         "aapanel.json" => Some(Origin::AaPanel),
         "generic.json" => Some(Origin::Generic),
         "hestia" | "vesta" | "pam" | "web" | "dns" | "mail" | "db" | "cron" | "user_dir"
@@ -129,7 +135,7 @@ fn panel_of(path: &str) -> Option<Origin> {
         "clients" | "resellers" | ".discovered" => Some(Origin::Plesk),
         t if seg.len() == 1 && plesk_xml(t) => Some(Origin::Plesk),
         t if seg.len() == 1
-            && [".sql", ".sql.gz", ".pem", ".backup.json"]
+            && [".sql", ".sql.gz", ".pem", ".backup.json", ".vhost.conf"]
                 .iter()
                 .any(|x| t.ends_with(x)) =>
         {
@@ -155,6 +161,9 @@ pub(super) fn survey_tar(
     let mut w = Walk::new(limits, None);
     let mut panel = None;
     let mut docs = BTreeMap::new();
+    // HestiaCP's stream and Plesk's both have this file, and it can come before one that names
+    // the panel.
+    let mut addresses = None;
     let mut done = false;
     w.tar(&mut src, &mut |w, e, body| {
         if done {
@@ -164,6 +173,9 @@ pub(super) fn survey_tar(
             panel = panel_of(&e.path);
         }
         match panel {
+            None if e.path == "addresses" && e.kind == Kind::File => {
+                addresses = w.text(body, super::META_CAP, &e.path)?;
+            }
             None => {}
             Some(Origin::CyberPanel) => {
                 // Each site's `vhost.conf` lies beside the description, in any order.
@@ -202,7 +214,11 @@ pub(super) fn survey_tar(
                 if under(&e.path, "home").is_some() {
                     done = true;
                 } else if e.kind == Kind::File
-                    && (site || matches!(e.path.as_str(), "pam/passwd" | "addresses"))
+                    && (site
+                        || matches!(
+                            e.path.as_str(),
+                            "pam/passwd" | "addresses" | "hestia/error-pages"
+                        ))
                     && let Some(t) = w.text(body, super::META_CAP, &e.path)?
                 {
                     docs.insert(e.path.clone(), t);
@@ -232,6 +248,11 @@ pub(super) fn survey_tar(
     let panel = panel.ok_or_else(|| {
         invalid("the archive is not an account backup of cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel")
     })?;
+    if panel == Origin::Hestia
+        && let Some(text) = addresses
+    {
+        docs.insert("addresses".to_owned(), text);
+    }
     Ok((panel, docs))
 }
 
@@ -285,10 +306,10 @@ pub(super) fn read_path(
         file,
         done: 0,
     };
-    let w = Walk::new(limits, sink.as_deref_mut());
     if panel == Origin::Cpanel {
-        return read_archive(f, target, limits, w.sink, now_iso);
+        return read_archive(f, target, limits, sink, now_iso);
     }
+    let w = Walk::new(limits, sink.as_deref_mut());
     let read = read_walk(
         panel,
         Source::Archive(unpacked(f)?),
@@ -380,6 +401,8 @@ enum Held {
     #[default]
     Absent,
     Text(Entry, String),
+    /// A sync does not bring it: the file that lies in the home here, and its text to be.
+    Here(UserIniFile, String),
     /// A link, or no text of a size to edit: it passed as it is.
     Closed,
 }
@@ -403,9 +426,15 @@ pub(super) type OnEntry<'f, 'k> =
     dyn FnMut(&mut Walk<'k>, &Entry, &mut dyn Read) -> Result<()> + 'f;
 
 impl<'k> Walk<'k> {
-    pub(super) fn new(limits: Limits, sink: Option<&'k mut Sink>) -> Self {
+    pub(super) fn new(limits: Limits, mut sink: Option<&'k mut Sink>) -> Self {
         Self {
-            s: ReadState::default(),
+            s: ReadState {
+                site_php: sink
+                    .as_mut()
+                    .map(|sink| std::mem::take(&mut sink.site_php))
+                    .unwrap_or_default(),
+                ..ReadState::default()
+            },
             sink,
             leftover: |_, _| None,
             limits,
@@ -444,13 +473,27 @@ impl<'k> Walk<'k> {
         }
     }
 
+    /// Takes what each site set for PHP at the source, by its name. An account converted where it
+    /// lies has no restore, which takes these values from the account's state: its read says what
+    /// goes to a site's own folder.
+    pub(super) fn own_php<'i>(
+        &mut self,
+        domains: &[PlanDomain],
+        ini: impl Fn(&str) -> Option<&'i BTreeMap<String, String>>,
+    ) {
+        if self.s.recorder.is_some() {
+            self.s.site_php = php_directives::of_planned_sites(domains, ini);
+        }
+    }
+
     /// The plan, with the old panel's leftovers this walk listed.
     pub(super) fn finish(mut self, mut planned: Planned, now_iso: &str) -> Result<ReadResult> {
         self.source_addresses(&mut planned);
         let empty: Vec<&str> = planned
             .domains
             .iter()
-            .filter(|d| d.kind != "alias" && d.redirect.is_none() && !self.holds_any(&d.doc_root))
+            .filter(|d| d.kind != "alias" && d.redirect.is_none() && !d.without_site)
+            .filter(|d| !self.holds_any(&d.doc_root))
             // The files of an application lie in its own folder, not in its domain's.
             .filter(|_| self.s.old_home_place != "application")
             .map(|d| d.name.as_str())
@@ -619,6 +662,7 @@ impl<'k> Walk<'k> {
                 Ok(())
             }
         })?;
+        super::live::name_refused(&mut self.s);
         tree.lend_databases(&mut self.s);
         Ok(())
     }
@@ -721,9 +765,88 @@ impl<'k> Walk<'k> {
         self.holds(folder) || self.stored.iter().any(|p| p.starts_with(&below))
     }
 
+    /// What the walk met below `folder` of the new home, relative to it.
+    pub(super) fn below<'w>(&'w self, folder: &'w str) -> impl Iterator<Item = &'w str> {
+        self.stored.iter().filter_map(move |p| under(p, folder))
+    }
+
+    /// Each mailbox folder of the new home, `mail/<domain>/<local>`, the walk met a message in.
+    pub(super) fn with_messages(&self) -> BTreeSet<String> {
+        let folder = |path: &String| {
+            let (at, _) = path.strip_prefix("mail/")?.rsplit_once('/')?;
+            let at = at
+                .strip_suffix("/cur")
+                .or_else(|| at.strip_suffix("/new"))?;
+            let mut parts = at.splitn(3, '/');
+            Some(format!("mail/{}/{}", parts.next()?, parts.next()?))
+        };
+        self.stored.iter().filter_map(folder).collect()
+    }
+
     /// Keeps the `.htaccess` of `folder` back, for [`Walk::edit_htaccess`].
     pub(super) fn hold_htaccess(&mut self, folder: &str) {
         self.held.entry(join(folder, ".htaccess")).or_default();
+    }
+
+    /// Takes the `.htaccess` of `folder`, which the reader held, from the home here where a sync
+    /// does not bring it. A list of names has no text to edit: there a file with nothing but this
+    /// server's own blocks counts as one the import makes.
+    pub(super) fn htaccess_from_home(&mut self, folder: &str) {
+        let path = join(folder, ".htaccess");
+        let Some(sink) = self.sink.as_deref_mut() else {
+            return;
+        };
+        let list = sink.placed.is_some();
+        let known = sink.home_here.as_ref();
+        let Some((home, uid)) = known.filter(|_| list || sink.cleanup.delta) else {
+            return;
+        };
+        if !matches!(self.held.get(&path), Some(Held::Absent)) {
+            return;
+        }
+        let file = |mode: u32, mtime: i64, text: &str| UserIniFile {
+            rel: path.clone(),
+            mode: mode & 0o777,
+            mtime: mtime.try_into().unwrap_or_default(),
+            body: text.as_bytes().to_vec(),
+            made: false,
+        };
+        let here = crate::share_links::open_below(home, &names::on_disk(&path), *uid);
+        let held = match here {
+            Ok((opened, meta)) => {
+                let mut text = String::new();
+                let read = opened.take(HTACCESS_MAX + 1).read_to_string(&mut text);
+                match read.is_ok_and(|n| n as u64 <= HTACCESS_MAX) {
+                    true => Held::Here(file(meta.mode(), meta.mtime(), &text), text),
+                    false => Held::Closed,
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Held::Here(file(0o644, 0, ""), String::new())
+            }
+            Err(_) => Held::Closed,
+        };
+        let Some(placed) = sink.placed.as_mut() else {
+            self.held.insert(path, held);
+            return;
+        };
+        let own = |t: &str| crate::htaccess_blocks::Htaccess::parse(t).own_text();
+        if matches!(&held, Held::Here(_, text) if own(text).trim().is_empty()) {
+            placed.push(super::home_list::Placed {
+                place: 0,
+                dest: path,
+                link: None,
+            });
+        }
+    }
+
+    /// The `.htaccess` of `folder`, where the reader held it and the source has one, or the home
+    /// here after [`Walk::htaccess_from_home`].
+    pub(super) fn htaccess(&self, folder: &str) -> Option<&str> {
+        match self.held.get(&join(folder, ".htaccess"))? {
+            Held::Text(_, text) | Held::Here(_, text) => Some(text),
+            _ => None,
+        }
     }
 
     /// Rewrites the `.htaccess` of `folder`, which the reader held, or makes it where the source
@@ -750,25 +873,73 @@ impl<'k> Walk<'k> {
                 *held = Held::Text(made_file(path, "", 0o644), edit(""));
                 true
             }
-            Held::Text(_, text) => {
+            Held::Text(_, text) | Held::Here(_, text) => {
                 *text = edit(text);
                 true
             }
         }
     }
 
-    /// Writes each `.htaccess` that was kept back.
+    /// Writes each `.htaccess` that was kept back, and one of the home here where it has another
+    /// text now.
     pub(super) fn release_htaccess(&mut self) -> Result<()> {
         for (path, held) in std::mem::take(&mut self.held) {
-            if let Held::Text(e, text) = held {
-                let e = Entry {
-                    size: text.len() as u64,
-                    ..e
-                };
-                self.home(&path, &e, &mut text.as_bytes(), &|_| None)?;
+            match held {
+                Held::Text(e, text) => {
+                    let e = Entry {
+                        size: text.len() as u64,
+                        ..e
+                    };
+                    self.home(&path, &e, &mut text.as_bytes(), &|_| None)?;
+                }
+                Held::Here(mut file, text) if file.body != text.as_bytes() => {
+                    file.body = text.into_bytes();
+                    if let Some(sink) = self.sink.as_deref_mut() {
+                        sink.store_user_ini(&[file])?;
+                    }
+                }
+                _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Adds the Error Pages block that shows each of a site's own pages for its status to the
+    /// `.htaccess` of `root`, but for the codes that file answers itself. The pages lie in
+    /// `folder` of the root.
+    pub(super) fn error_pages(&mut self, root: &str, folder: &str, mut pages: Vec<(u16, String)>) {
+        use crate::web_directives::{Model, render};
+        if pages.is_empty() {
+            return;
+        }
+        let done = self.edit_htaccess(root, |text| {
+            let own: Vec<u16> = text
+                .lines()
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace();
+                    let named = words
+                        .next()
+                        .is_some_and(|d| d.eq_ignore_ascii_case("ErrorDocument"));
+                    words.next().filter(|_| named)?.parse().ok()
+                })
+                .collect();
+            pages.retain(|(code, _)| !own.contains(code));
+            pages.sort();
+            pages.dedup();
+            crate::htaccess_blocks::Htaccess::parse(text)
+                .with_block("error-pages", &render(&Model::ErrorPages(pages)))
+        });
+        if !done {
+            self.s.warn(
+                "error-page-not-set",
+                format!(
+                    "the site's own error pages are in {}, but {} could not be edited to show them; set them in Error Pages",
+                    join(root, folder),
+                    join(root, ".htaccess")
+                ),
+                None,
+            );
+        }
     }
 
     /// Protects `folder` of the new home with Directory Privacy, as the source protected it:
@@ -792,7 +963,18 @@ impl<'k> Walk<'k> {
             "" => "Protected",
             t => t,
         };
-        let block = privacy::render_block(&self.s.new_home(), folder, true, title);
+        let within = |at: &&String| *at == folder || under(at, folder).is_some();
+        let kept_here = self.sink.as_ref().is_some_and(|s| s.cleanup.delta);
+        // A sync does not show the files that stayed the same: one may hold a `Satisfy`.
+        let satisfy_all = kept_here
+            || (self.s.satisfy.iter()).any(|at| within(&at) || under(folder, at).is_some());
+        let block = privacy::render_block(&self.s.new_home(), folder, title, satisfy_all);
+        let mut open: BTreeSet<&String> = self.s.late_access.iter().filter(within).collect();
+        open.extend(self.s.closed_htaccess.iter().filter(within));
+        if kept_here && self.htaccess(folder).is_none() {
+            open.extend(self.s.satisfy.iter().filter(within));
+        }
+        let open: Vec<String> = open.into_iter().cloned().collect();
         let done = privacy::assert_folder(folder).is_ok()
             && self.edit_htaccess(folder, |text| {
                 crate::htaccess_blocks::Htaccess::parse(text).with_block(privacy::BLOCK, &block)
@@ -806,6 +988,11 @@ impl<'k> Walk<'k> {
             let notice = super::web_config::open_notice(what, site);
             self.s.warn("protected-directory-open", notice, None);
             return Ok(());
+        }
+        self.s.password_folders.insert(folder.to_owned());
+        if !open.is_empty() {
+            let notice = super::web_config::open_notice(&clip(&open.join(", "), 1000), site);
+            self.s.warn("protected-directory-open", notice, None);
         }
         let kept: Vec<(String, String)> = users
             .iter()
@@ -876,6 +1063,8 @@ impl<'k> Walk<'k> {
                     .map_err(unreadable)?;
                 match String::from_utf8(head) {
                     Ok(text) if text.len() as u64 <= HTACCESS_MAX => {
+                        let folder = rel.rsplit_once('/').map_or("", |(folder, _)| folder);
+                        self.s.note_access(folder, &text);
                         self.held
                             .insert(rel.to_owned(), Held::Text(e.clone(), text));
                         return Ok(());
@@ -1073,10 +1262,11 @@ pub(super) fn rehome(text: &str, old_homes: &[String], new_home: &str) -> Option
     let mut rest = text;
     let mut changed = false;
     while let Some(c) = rest.chars().next() {
-        let starts_path = out
-            .chars()
-            .next_back()
-            .is_none_or(|p| !in_name(p) && p != '/');
+        let starts_path = match out.chars().next_back() {
+            // `file:///home/bob`, and never the host of `https://home/bob`.
+            Some('/') => out.ends_with("//"),
+            before => before.is_none_or(|p| !in_name(p)),
+        };
         let tail = old_homes
             .iter()
             .filter(|old| starts_path && old.as_str() != new_home)
@@ -1095,6 +1285,86 @@ pub(super) fn rehome(text: &str, old_homes: &[String], new_home: &str) -> Option
         }
     }
     changed.then_some(out)
+}
+
+/// A file of the home under the path the home has here.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Rehomed {
+    /// It does not name the old home, or is not a text.
+    Same,
+    New(Vec<u8>),
+    /// It names the old home beside a value whose length cannot be told: a new path would make the
+    /// value unreadable.
+    Unsure,
+}
+
+/// [`rehome`] for the bytes of a file, whatever its character set.
+pub(crate) fn rehome_file(bytes: &[u8], old_homes: &[String], new_home: &str) -> Rehomed {
+    // Asked first: a home holds far more pictures than texts, and this ends early on them.
+    if bytes.contains(&0) {
+        return Rehomed::Same;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let mut old = old_homes.iter().filter(|old| *old != new_home);
+    if !old.any(|old| text.contains(old.as_str())) {
+        return Rehomed::Same;
+    }
+    // One character a byte.
+    let old: Vec<String> = old_homes.iter().map(|h| wide(h.as_bytes())).collect();
+    let new = wide(new_home.as_bytes());
+    if rehome(&wide(bytes), &old, &new).is_none() {
+        return Rehomed::Same;
+    }
+    rehome_values(bytes, &old, &new, 0).map_or(Rehomed::Unsure, Rehomed::New)
+}
+
+fn wide(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+
+/// `bytes` with [`rehome`] applied beside and inside the strings PHP's `serialize` wrote, each of
+/// which begins with its length in bytes; None where such a length cannot be told.
+fn rehome_values(bytes: &[u8], old: &[String], new: &str, depth: usize) -> Option<Vec<u8>> {
+    /// How deep serialized values may lie in each other.
+    const DEPTH: usize = 16;
+    // `S` and `C` count in other ways, and a backslash is of a text around the value.
+    static VALUE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(r#"(?-u)([sSC]):([0-9]+):(\\*)""#).expect("static pattern")
+    });
+    let plain = |part: &[u8]| match rehome(&wide(part), old, new) {
+        Some(text) => text.chars().map(|c| c as u8).collect(),
+        None => part.to_vec(),
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    let (mut rest, mut from) = (bytes, 0);
+    while let Some(found) = VALUE.captures(&rest[from..]) {
+        let start = from + found.get(0)?.start();
+        let value = &rest[from + found.get(0)?.end()..];
+        let parts = std::str::from_utf8(&found[2])
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .filter(|_| found[1] == *b"s" && found[3].is_empty())
+            .and_then(|n: usize| value.split_at_checked(n))
+            .filter(|(_, after)| after.starts_with(b"\";"));
+        let Some((value, after)) = parts else {
+            // The end of a word, such as `css:12:"`.
+            if start > 0 && rest[start - 1].is_ascii_alphanumeric() {
+                from = start + 1;
+                continue;
+            }
+            return None;
+        };
+        if depth == DEPTH {
+            return None;
+        }
+        let value = rehome_values(value, old, new, depth + 1)?;
+        out.extend(plain(&rest[..start]));
+        out.extend(format!("s:{}:\"", value.len()).bytes());
+        out.extend(value);
+        (rest, from) = (after, 0);
+    }
+    out.extend(plain(rest));
+    Some(out)
 }
 
 /// The plan's account, in the cPanel reader's shape.
@@ -1141,6 +1411,41 @@ pub(super) fn account_json(s: &mut ReadState, primary: &str, f: AccountFacts) ->
         "passwordResetRequired": kept.is_none(),
         "authString": kept,
     })
+}
+
+/// The plan's account for a source that sets no limits: it has none here either.
+pub(super) fn unlimited_account(s: &mut ReadState, primary: &str, ips: Vec<String>) -> Value {
+    s.warn(
+        "no-limits",
+        "the source sets this account no limits, and it has none here: not for disk space, traffic, memory, CPU time or processes; xwhmapi account set-limits gives it some",
+        None,
+    );
+    let unlimited = |names: &[&str]| -> serde_json::Map<String, Value> {
+        let all = names.iter().map(|n| ((*n).to_owned(), json!("unlimited")));
+        all.collect()
+    };
+    let caps = [
+        "addonDomains",
+        "aliasDomains",
+        "subdomains",
+        "mailboxes",
+        "forwarders",
+        "mailingLists",
+        "ftpAccounts",
+        "databases",
+        "phpWorkers",
+    ];
+    let facts = AccountFacts {
+        contact: None,
+        plan: None,
+        ips,
+        disk_quota_mb: Some(json!("unlimited")),
+        bandwidth_mb: Some(json!("unlimited")),
+        caps: unlimited(&caps),
+    };
+    let mut account = account_json(s, primary, facts);
+    account["resources"] = json!(unlimited(&["memoryMb", "maxProcesses", "cpuPercent"]));
+    account
 }
 
 /// Notes each limit of `values` that `keys` names, in the panel's words and with the plan limit
@@ -1254,6 +1559,8 @@ pub(super) fn add_domain(
         redirect: None,
         suspended: false,
         force_https: false,
+        without_site: false,
+        doc_root_slash: false,
     });
 }
 
@@ -1279,6 +1586,18 @@ pub(super) fn add_wildcard(
     };
     let root = doc_root.and_then(|r| inside_home(s, r));
     super::answer_wildcard(s, d, doc_root, root, php);
+}
+
+/// A wildcard among the names of `site`: each name below `base` shows that site, also where `base`
+/// itself is another site of the account.
+pub(super) fn add_wildcard_name(s: &mut ReadState, out: &mut [PlanDomain], base: &str, site: &str) {
+    let alias = |d: &PlanDomain| d.kind == "alias" && d.parent.as_deref() == Some(site);
+    let same = base == site || out.iter().any(|d| d.name == base && alias(d));
+    let other = out.iter().find(|d| !same && d.name == site);
+    let (root, php) = other
+        .map(|d| (d.doc_root.clone(), d.php_version.clone()))
+        .unzip();
+    add_wildcard(s, out, base, root.as_deref(), php.flatten());
 }
 
 /// Makes `domain` answer with the redirect it had at the source; `keep_path` when the source
@@ -1450,9 +1769,6 @@ pub(super) fn db_user(
     hash: Option<&str>,
 ) -> Option<Value> {
     let name = super::map_prefixed(s, source, "database-user", xpanel_core::rules::DB_USER_MAX)?;
-    let hash = hash.map(str::trim).filter(|h| {
-        h.len() == 41 && h.starts_with('*') && h[1..].bytes().all(|b| b.is_ascii_hexdigit())
-    });
     let grants: Vec<Value> = grants
         .into_iter()
         .map(|(database, privs)| {
@@ -1461,12 +1777,21 @@ pub(super) fn db_user(
         })
         .collect();
     let mut user = json!({ "sourceName": source, "name": name, "hosts": hosts, "grants": grants, "passwordResetRequired": true });
+    give_hash(&mut user, hash);
+    Some(user)
+}
+
+/// Gives a database user of the plan its password at the source, where `hash` is one this server's
+/// MariaDB takes.
+pub(super) fn give_hash(user: &mut Value, hash: Option<&str>) {
+    let hash = hash.map(str::trim).filter(|h| {
+        h.len() == 41 && h.starts_with('*') && h[1..].bytes().all(|b| b.is_ascii_hexdigit())
+    });
     if let Some(h) = hash {
         user["authPlugin"] = json!("mysql_native_password");
         user["authString"] = json!(h.to_ascii_uppercase());
         user["passwordResetRequired"] = json!(false);
     }
-    Some(user)
 }
 
 /// Hosts a database user connects from, checked; each host but this server is collected with
@@ -1512,32 +1837,51 @@ pub(super) fn db_hosts(
     hosts
 }
 
-/// Names each host of `remote` with its users: a database user is granted here from this server
-/// and from the account's Remote database access list, which an import leaves as it is. The
-/// hosts that list could hold are returned.
-pub(super) fn remote_notice(s: &mut ReadState, remote: &RemoteHosts) -> Vec<String> {
-    if remote.is_empty() {
-        return Vec::new();
-    }
-    let named: Vec<String> = remote
-        .iter()
-        .map(|(host, users)| {
-            let users: Vec<&str> = users.iter().map(String::as_str).collect();
-            format!("{host} ({})", users.join(", "))
-        })
-        .collect();
-    let list = clip(&named.join("; "), 1000);
-    let message = if remote.contains_key(ANY_HOST) {
-        format!(
-            "remote MySQL access is not imported: {list}; this server refuses any host (%), so add each address a site still needs under Remote database access"
-        )
-    } else {
-        format!(
-            "remote MySQL access is not imported: {list}; add each address a site still needs under Remote database access"
-        )
+/// Answers the hosts of `remote` that go on the account's Remote database access list, and names
+/// what comes and what does not. The list opens an address to every database user of the account,
+/// so it takes only one that the source gave to each of `users`, the planned ones.
+pub(super) fn remote_notice(
+    s: &mut ReadState,
+    remote: &RemoteHosts,
+    users: &[Value],
+) -> Vec<String> {
+    let every = |held: &BTreeSet<String>| {
+        let mut names = users.iter().map(|u| u["sourceName"].as_str());
+        !users.is_empty() && names.all(|n| n.is_some_and(|n| held.contains(n)))
     };
-    s.warn("remote-mysql-hosts", message, None);
-    remote.keys().filter(|h| *h != ANY_HOST).cloned().collect()
+    let (given, left): (Vec<_>, Vec<_>) = remote
+        .iter()
+        .partition(|(host, held)| *host != ANY_HOST && every(held));
+    let given: Vec<String> = given.into_iter().map(|(host, _)| host.clone()).collect();
+    if !given.is_empty() {
+        let list = clip(&given.join(", "), 1000);
+        s.warn(
+            "remote-mysql-hosts-imported",
+            format!("every database user of this account could sign in from these addresses at the source, and Remote database access lets all of them in from there: {list}"),
+            None,
+        );
+    }
+    if !left.is_empty() {
+        let named: Vec<String> = left
+            .iter()
+            .map(|(host, held)| {
+                let held: Vec<&str> = held.iter().map(String::as_str).collect();
+                format!("{host} ({})", held.join(", "))
+            })
+            .collect();
+        let list = clip(&named.join("; "), 1000);
+        let message = if remote.contains_key(ANY_HOST) {
+            format!(
+                "remote MySQL access is not imported: {list}; this server refuses any host (%), and an address under Remote database access lets in every database user of the account, so add one only when all of them may sign in from it"
+            )
+        } else {
+            format!(
+                "remote MySQL access is not imported: {list}; an address under Remote database access lets in every database user of the account, so add one only when all of them may sign in from it"
+            )
+        };
+        s.warn("remote-mysql-hosts", message, None);
+    }
+    given
 }
 
 /// Whose stored password a reader is keeping.
@@ -1548,12 +1892,15 @@ pub(super) enum Login {
     Ftp,
 }
 
-/// A stored password hash in the form this server keeps it. A hash it does not check (MD5-crypt,
-/// scrypt, bcrypt or yescrypt at a cost over its limit) is named in the review once: that login
-/// needs a new password.
+/// A stored password hash in the form this server keeps it. A hash it does not check (scrypt,
+/// MD5-crypt but for a mailbox, bcrypt or yescrypt at a cost over its limit) is named in the
+/// review once: that login needs a new password.
 pub(super) fn kept_hash(s: &mut ReadState, login: Login, field: &str) -> Option<String> {
     let field = field.trim();
-    let kept = crypt_hash(field);
+    let kept = match login {
+        Login::Mailbox => mail_hash(field),
+        Login::Account | Login::Ftp => crypt_hash(field),
+    };
     if kept.is_none() && !field.is_empty() {
         let scheme = xpanel_os::service_password::scheme_name(field);
         let message = match login {
@@ -1582,34 +1929,105 @@ pub(super) fn kept_hash(s: &mut ReadState, login: Login, field: &str) -> Option<
     kept
 }
 
-/// The notices for every database user, mailbox and FTP login that needs a new password.
+/// Leaves out the yescrypt hashes of mailboxes and FTP logins on a server whose mail and FTP
+/// services cannot check them: those logins need new passwords.
+pub(super) fn without_yescrypt(read: &mut ReadResult) {
+    for (list, code, who) in [
+        ("mailboxes", "mailbox-password-not-kept", "mailboxes"),
+        ("ftpAccounts", "ftp-password-not-kept", "FTP accounts"),
+    ] {
+        let logins = read.plan[list].as_array_mut().into_iter().flatten();
+        let mut lost: Vec<String> = Vec::new();
+        for login in logins.filter_map(Value::as_object_mut) {
+            let hash = login.get("authString").and_then(Value::as_str);
+            let yescrypt = hash.is_some_and(|hash| hash.contains("$y$"));
+            if yescrypt {
+                login.remove("authString");
+                login.insert("passwordResetRequired".to_owned(), json!(true));
+                let name = login.get("address").or_else(|| login.get("login"));
+                lost.extend(name.and_then(Value::as_str).map(str::to_owned));
+            }
+        }
+        if !lost.is_empty() {
+            read.note(
+                "review",
+                code,
+                format!("{who} whose password hash (yescrypt) is not one this server checks need new passwords"),
+            );
+        }
+        for line in name_logins(code, &lost) {
+            read.note("review", code, line);
+        }
+    }
+}
+
+/// Names each of these logins, which need a new password here or should get one, in as many lines
+/// as they take: a name left out is a person who learns it at the sign-in. Each line ends with the
+/// command that sets the password.
+fn name_logins(code: &str, names: &[impl AsRef<str>]) -> Vec<String> {
+    let (head, command) = match code {
+        "mailbox-password-not-kept" => (
+            "these mailboxes arrive without a password this server can check; set a new one for each",
+            "mailbox set-password <address>",
+        ),
+        "mailbox-password-weak" => (
+            "the passwords of these mailboxes still work here, but the source stored them in an old, weak form (MD5-crypt); a new password is stored in a strong one",
+            "mailbox set-password <address>",
+        ),
+        "ftp-password-not-kept" => (
+            "these FTP accounts arrive without a password this server can check; set a new one for each",
+            "ftp-login set-password <login>",
+        ),
+        _ => (
+            "these database users arrive without a password this server can check; set a new one for each",
+            "database-user set-password <user>",
+        ),
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for name in names.iter().map(AsRef::as_ref) {
+        match lines.last_mut() {
+            Some(line) if line.len() + name.len() < 1000 => {
+                line.push_str(", ");
+                line.push_str(name);
+            }
+            _ => lines.push(format!("{head}: {name}")),
+        }
+    }
+    for line in &mut lines {
+        line.push_str(&format!(". Command: xwhmapi {command} password=@-"));
+    }
+    lines
+}
+
+/// The notices that name every database user, mailbox and FTP login that needs a new password, and
+/// every mailbox that keeps one in a weak form.
 pub(super) fn password_notices(
     s: &mut ReadState,
     db_users: &[Value],
     mailboxes: &[Value],
     ftp_accounts: &[Value],
 ) {
-    let new = |logins: &[Value]| logins.iter().any(|l| l["passwordResetRequired"] == true);
-    if new(db_users) {
-        s.warn(
-            "database-password-not-kept",
-            "database users without a stored mysql_native_password hash need new passwords",
-            None,
-        );
+    for (logins, key, code) in [
+        (db_users, "name", "database-password-not-kept"),
+        (mailboxes, "address", "mailbox-password-not-kept"),
+        (ftp_accounts, "login", "ftp-password-not-kept"),
+    ] {
+        let new = logins.iter().filter(|l| l["passwordResetRequired"] == true);
+        let names: Vec<&str> = new.filter_map(|l| l[key].as_str()).collect();
+        for line in name_logins(code, &names) {
+            s.warn(code, line, None);
+        }
     }
-    if new(mailboxes) {
-        s.warn(
-            "mailbox-password-not-kept",
-            "mailboxes without a password this server can keep need new passwords",
-            None,
-        );
-    }
-    if new(ftp_accounts) {
-        s.warn(
-            "ftp-password-not-kept",
-            "FTP accounts without a password this server can keep need new passwords",
-            None,
-        );
+    let weak: Vec<&str> = mailboxes
+        .iter()
+        .filter(|m| {
+            let hash = m["authString"].as_str();
+            hash.is_some_and(xpanel_os::service_password::mail_only)
+        })
+        .filter_map(|m| m["address"].as_str())
+        .collect();
+    for line in name_logins("mailbox-password-weak", &weak) {
+        s.warn("mailbox-password-weak", line, None);
     }
 }
 
@@ -1637,35 +2055,20 @@ fn long_txt(content: &str) -> Option<String> {
     xpanel_os::dns::quote_txt(&value).ok()
 }
 
-/// A zone from structured records, each checked as the zone editor checks it.
+/// A zone from structured records.
 pub(super) fn zone_from_records(
     s: &mut ReadState,
     zone: &str,
-    records: Vec<xpanel_os::types::RecordInput>,
+    mut records: Vec<xpanel_os::types::RecordInput>,
 ) -> Value {
-    let mut ok = Vec::new();
-    for mut r in records.into_iter().take(5000) {
+    for r in &mut records {
         if r.record_type.eq_ignore_ascii_case("TXT")
             && let Some(split) = long_txt(&r.content)
         {
             r.content = split;
         }
-        match xpanel_os::dns::validate_record(&r) {
-            Ok(rec) => ok.push(rec),
-            Err(e) => s.warn(
-                "dns-record-skipped",
-                format!(
-                    "{zone}: {} {} {}: {}",
-                    clip(&r.name, 100),
-                    clip(&r.record_type, 10),
-                    clip(&r.content, 100),
-                    clip(&e.message, 200)
-                ),
-                None,
-            ),
-        }
     }
-    super::zone_json(zone, &ok)
+    super::zone_json(s, zone, &records)
 }
 
 /// Forwarders of one domain in the plan's shape; destinations are checked addresses only.
@@ -1927,24 +2330,118 @@ pub(super) mod tests {
             None
         );
         assert_eq!(rehome("/home/bob/a", &old, "/home/bob"), None);
+        assert_eq!(
+            rehome("file:///home/bob/a https://home/bob/", &old, "/home/bobby").as_deref(),
+            Some("file:///home/bobby/a https://home/bob/")
+        );
 
         assert_eq!(panel_of("bob/cp/bob"), Some(Origin::Cpanel));
         assert_eq!(panel_of("bob/cp/fred"), None);
         assert_eq!(panel_of("bob"), None);
         assert_eq!(panel_of("cpmove-bob"), Some(Origin::Cpanel));
+        // The file of a child domain can be the first of a CyberPanel archive.
+        let child = panel_of("blog.shop.example.vhost.conf");
+        assert_eq!(child, Some(Origin::CyberPanel));
+    }
+
+    #[test]
+    fn a_serialized_value_that_names_the_old_home_keeps_a_right_length() {
+        let old = ["/home2/bob".to_owned()];
+        let new = |text: &str| rehome_file(text.as_bytes(), &old, "/home/bobby");
+        let becomes = |text: String, want: String| {
+            assert_eq!(new(&text), Rehomed::New(want.into_bytes()), "{text}");
+        };
+        let s = |value: &str| format!("s:{}:\"{value}\";", value.len());
+        // The value begins with the path; the one before it has nothing to change.
+        becomes(
+            "a:1:{s:3:\"dir\";s:16:\"/home2/bob/cache\";}".to_owned(),
+            "a:1:{s:3:\"dir\";s:17:\"/home/bobby/cache\";}".to_owned(),
+        );
+        // The path in the middle, two values in one file, and a path outside of any value.
+        becomes(
+            format!(
+                "/home2/bob|{}{}",
+                s("in /home2/bob, or"),
+                s("/home2/bob:/home2/bob/b")
+            ),
+            format!(
+                "/home/bobby|{}{}",
+                s("in /home/bobby, or"),
+                s("/home/bobby:/home/bobby/b")
+            ),
+        );
+        // The length counts bytes, also in a value with a quote or in another character set.
+        becomes(s("/home2/bob/قهوة\";"), s("/home/bobby/قهوة\";"));
+        assert_eq!(
+            rehome_file(
+                b"s:15:\"/home2/bob/\xe3\xca\xcc\xd1\";",
+                &old,
+                "/home/bobby"
+            ),
+            Rehomed::New(b"s:16:\"/home/bobby/\xe3\xca\xcc\xd1\";".to_vec())
+        );
+        // A value inside a value.
+        becomes(s(&s("/home2/bob/x")), s(&s("/home/bobby/x")));
+        // Text that only looks like one.
+        becomes(
+            "css:1:\"/home2/bob\"".to_owned(),
+            "css:1:\"/home/bobby\"".to_owned(),
+        );
+        // Lengths that cannot be told: another count, a dump's escapes, PHP's other forms.
+        for text in [
+            "s:99:\"/home2/bob\";",
+            "('s:10:\\\"/home2/bob\\\";')",
+            "C:11:\"ArrayObject\":20:{s:10:\"/home2/bob\";}",
+        ] {
+            assert_eq!(new(text), Rehomed::Unsure, "{text}");
+        }
+        let mut deep = s("/home2/bob");
+        for _ in 0..40 {
+            deep = s(&deep);
+        }
+        assert_eq!(new(&deep), Rehomed::Unsure);
+        // Nothing to change, and no text.
+        for text in ["s:99:\"/home2/bobby\";", "\0/home2/bob"] {
+            assert_eq!(new(text), Rehomed::Same, "{text}");
+        }
     }
 
     /// The plan of `archive` and the files its import puts in the new home.
     pub(crate) fn staged(archive: &[u8]) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
-        staged_as(archive, false)
+        staged_as(archive, &[], false, None)
     }
 
     /// As [`staged`], for the archive of a sync: only what changed on the source.
     pub(crate) fn staged_sync(archive: &[u8]) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
-        staged_as(archive, true)
+        staged_as(archive, &[], true, None)
     }
 
-    fn staged_as(archive: &[u8], delta: bool) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
+    /// As [`staged`], with the leftovers the review selected and the trash item of an earlier run.
+    pub(crate) fn staged_as(
+        archive: &[u8],
+        cleanup: &[Value],
+        delta: bool,
+        trash: Option<&str>,
+    ) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
+        staged_with(archive, |sink| {
+            sink.cleanup = super::super::cleanup::Selection::parse(cleanup, delta).unwrap();
+            sink.trash = trash.map(super::super::cleanup::trash_item);
+        })
+    }
+
+    /// As [`staged_sync`], onto the account's `home` here.
+    pub(crate) fn staged_onto(home: &Path, archive: &[u8]) -> BTreeMap<String, Vec<u8>> {
+        let set = |sink: &mut super::super::Sink| {
+            sink.cleanup.delta = true;
+            sink.home_here = Some((home.to_owned(), nix::unistd::getuid().as_raw()));
+        };
+        staged_with(archive, set).1
+    }
+
+    fn staged_with(
+        archive: &[u8],
+        set: impl FnOnce(&mut super::super::Sink),
+    ) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
         use nix::sys::memfd::{MFdFlags, memfd_create};
         use std::io::Seek;
         let dir = std::env::temp_dir().join(format!("xp-import-{}", uuid::Uuid::new_v4().simple()));
@@ -1954,7 +2451,7 @@ pub(super) mod tests {
         let mut file =
             std::fs::File::from(memfd_create("import-test", MFdFlags::MFD_CLOEXEC).unwrap());
         let mut sink = super::super::Sink::new(file.try_clone().unwrap(), dir.join("sql"));
-        sink.cleanup = super::super::cleanup::Selection::parse(&[], delta).unwrap();
+        set(&mut sink);
         let read = read_path(&path, None, Limits::default(), Some(&mut sink), NOW);
         std::fs::remove_dir_all(&dir).unwrap();
         let read = read.unwrap();
@@ -1970,6 +2467,59 @@ pub(super) mod tests {
             home.insert(name, bytes);
         }
         (read, home)
+    }
+
+    /// The source packs the settings of a stream in the order its disk gives, and behind them the
+    /// content, which begins at one of `content`. Whichever of the settings comes first, and with
+    /// all of them turned round, `stream` reads the same.
+    pub(crate) fn reads_in_any_order(stream: &[u8], content: &[&str]) {
+        let read = |archive: &[u8]| {
+            let (read, files) = staged(archive);
+            let mut plan = read.plan;
+            for (part, list) in plan.as_object_mut().unwrap() {
+                let Some(list) = list.as_array_mut() else {
+                    continue;
+                };
+                // The first of several entries gives a notice its path.
+                for notice in list.iter_mut().filter(|_| part == "warnings") {
+                    notice.as_object_mut().unwrap().remove("path");
+                }
+                list.sort_by_key(|x| x.to_string());
+            }
+            (plan, files)
+        };
+        let mut tar = tar::Archive::new(unpacked(stream).unwrap());
+        // DirectAdmin's own archive has the server's records behind it.
+        tar.set_ignore_zeros(true);
+        let (mut settings, mut rest) = (vec![], vec![]);
+        for entry in tar.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let path = entry.path().unwrap().into_owned();
+            let link = entry.link_name().unwrap().map(|to| to.into_owned());
+            let mut body = vec![];
+            entry.read_to_end(&mut body).unwrap();
+            let name = path.strip_prefix(".").unwrap_or(&path);
+            let last = !rest.is_empty() || content.iter().any(|top| name.starts_with(top));
+            let part = if last { &mut rest } else { &mut settings };
+            part.push((entry.header().clone(), path, link, body));
+        }
+        assert!(settings.len() > 1 && !rest.is_empty());
+        settings.reverse();
+        let whole = read(stream);
+        for _ in 0..settings.len() {
+            let mut b = tar::Builder::new(Vec::new());
+            for (header, path, link, body) in settings.iter().chain(&rest) {
+                let mut header = header.clone();
+                match link {
+                    Some(to) => b.append_link(&mut header, path, to),
+                    None => b.append_data(&mut header, path, body.as_slice()),
+                }
+                .unwrap();
+            }
+            let first = settings[0].1.display().to_string();
+            assert_eq!(read(&gz(&b.into_inner().unwrap())), whole, "{first} first");
+            settings.rotate_left(1);
+        }
     }
 
     pub(crate) fn codes(plan: &Value) -> Vec<String> {
@@ -1997,6 +2547,11 @@ pub(super) mod tests {
         assert_eq!(panel_of("hestia/user.conf"), Some(Origin::Hestia));
         assert_eq!(panel_of("meta.xml"), Some(Origin::CyberPanel));
         assert_eq!(panel_of("shop_wp.sql"), Some(Origin::CyberPanel));
+        assert_eq!(panel_of("grants.sql"), None);
+        assert_eq!(
+            panel_of("blog.bob.example.vhost.conf"),
+            Some(Origin::CyberPanel)
+        );
         assert_eq!(panel_of("backup_info_2612190000.xml"), Some(Origin::Plesk));
         assert_eq!(panel_of("clients/c1/x"), Some(Origin::Plesk));
         assert_eq!(panel_of("random/file"), None);
@@ -2291,6 +2846,8 @@ pub(super) mod tests {
             redirect: None,
             suspended: false,
             force_https: false,
+            without_site: false,
+            doc_root_slash: false,
         }
     }
 
@@ -2409,6 +2966,34 @@ pub(super) mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_wildcard_name_of_a_site_shows_that_site_and_not_its_parent() {
+        let mut s = ReadState {
+            target: "alice".to_owned(),
+            ..ReadState::default()
+        };
+        let mut out = vec![domain("a.test"), domain("any.a.test"), domain("b.test")];
+        out[1].doc_root = "wild".to_owned();
+        out[2].kind = "alias";
+        out[2].parent = Some("any.a.test".to_owned());
+        out[2].doc_root = "wild".to_owned();
+        out[1].php_version = Some("8.3".to_owned());
+        out[0].php_version = Some("8.3".to_owned());
+        for base in ["a.test", "any.a.test", "b.test"] {
+            add_wildcard_name(&mut s, &mut out, base, "any.a.test");
+        }
+        let made: Vec<_> = out
+            .iter()
+            .map(|d| (d.wildcard, d.wildcard_doc_root.as_deref()))
+            .collect();
+        assert_eq!(made, [(true, Some("wild")), (true, None), (true, None)]);
+        // The alias has no version of its own to compare.
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        out[1].php_version = Some("7.4".to_owned());
+        add_wildcard_name(&mut s, &mut out, "a.test", "any.a.test");
+        assert_eq!(messages(&s)[0].0, "wildcard-php-version");
     }
 
     #[test]
@@ -2547,6 +3132,58 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn each_login_that_needs_a_new_password_is_named_in_the_review() {
+        let boxes: Vec<Value> = (0..200)
+            .map(|n| json!({ "address": format!("person{n}@bob.example"), "passwordResetRequired": n != 7 }))
+            .chain((0..100).map(|n| {
+                let hash = "{MD5-CRYPT}$1$abcdefgh$0123456789012345678901";
+                json!({ "address": format!("old{n}@bob.example"), "passwordResetRequired": false, "authString": hash })
+            }))
+            .collect();
+        let mut s = ReadState::default();
+        password_notices(
+            &mut s,
+            &[
+                json!({ "name": "bob_old", "passwordResetRequired": true }),
+                json!({ "name": "bob_wp", "passwordResetRequired": false }),
+            ],
+            &boxes,
+            &[json!({ "login": "ftp@bob.example", "passwordResetRequired": true })],
+        );
+        let notes = messages(&s);
+        // The names of a line and the command it ends with.
+        fn parts(line: &str) -> (&str, &str) {
+            let (line, command) = line.rsplit_once(". Command: xwhmapi ").unwrap();
+            (line.rsplit_once(": ").unwrap().1, command)
+        }
+        let of = |code: &str| -> Vec<&str> {
+            let own = notes.iter().filter(|(c, _)| c == code);
+            own.map(|(_, m)| parts(m).0).collect()
+        };
+        assert_eq!(of("database-password-not-kept"), ["bob_old"]);
+        assert_eq!(of("ftp-password-not-kept"), ["ftp@bob.example"]);
+        // The names of an account with many mailboxes take several lines, and none is left out.
+        let lines = of("mailbox-password-not-kept");
+        assert!(lines.len() > 1 && lines.iter().all(|l| l.len() <= 1000));
+        let named: Vec<&str> = lines.iter().flat_map(|l| l.split(", ")).collect();
+        assert_eq!(named.len(), 199);
+        assert!(!named.contains(&"person7@bob.example"));
+        assert!(named.contains(&"person199@bob.example"));
+        // Those that keep a password in a weak form are named apart, without the hash.
+        let weak = of("mailbox-password-weak").join(", ");
+        assert_eq!(weak.split(", ").count(), 100);
+        assert!(weak.starts_with("old0@bob.example, old1@"));
+        assert!(!notes.iter().any(|(_, m)| m.contains("$1$")));
+        let arabic = xpanel_core::i18n::translator(xpanel_core::i18n::Locale::Ar);
+        for (_, message) in &notes {
+            let (names, command) = parts(message);
+            let said = arabic.translation(message).unwrap();
+            let end = format!("{names}. الأمر: \u{2066}xwhmapi {command}\u{2069}");
+            assert!(said.ends_with(&end), "{said}");
+        }
+    }
+
+    #[test]
     fn a_stored_hash_is_kept_or_its_scheme_named_once() {
         let mut s = ReadState::default();
         let sha = format!("$6$salt${}", "a".repeat(86));
@@ -2565,9 +3202,56 @@ pub(super) mod tests {
             assert_eq!(kept_hash(&mut s, login, &slow), None);
         }
         assert_eq!(kept_hash(&mut s, Login::Ftp, " "), None);
+        // An MD5-crypt hash still opens the mailbox, and nothing else.
+        let old = "$1$abcdefgh$0123456789012345678901";
+        assert_eq!(
+            kept_hash(&mut s, Login::Mailbox, old),
+            Some(format!("{{MD5-CRYPT}}{old}"))
+        );
+        let mut md5 = ReadState::default();
+        for login in [Login::Ftp, Login::Account] {
+            assert_eq!(kept_hash(&mut md5, login, old), None);
+        }
+        assert!(
+            messages(&md5)
+                .iter()
+                .all(|(_, m)| m.contains("(MD5-crypt)"))
+        );
         let notes = messages(&s);
         assert_eq!(notes.len(), 3, "{notes:?}");
         assert!(notes.iter().all(|(_, m)| m.contains("yescrypt")));
+
+        // On a server whose crypt(3) lacks it, no mailbox and no FTP login keeps such a hash.
+        let login = |hash: &str| json!({ "login": "x", "authString": hash, "passwordResetRequired": false });
+        let mut read = ReadResult {
+            plan: json!({
+                "mailboxes": [
+                    login("{BLF-CRYPT}$2y$05$abc"),
+                    { "login": "y", "passwordResetRequired": true },
+                ],
+                "ftpAccounts": [login("{CRYPT}$y$j9T$a$b"), login("{CRYPT}$6$a$b")],
+                "warnings": [],
+            }),
+            unmapped: Vec::new(),
+            certificates: Vec::new(),
+            dkim: BTreeMap::new(),
+            user_ini: Vec::new(),
+        };
+        without_yescrypt(&mut read);
+        let reset = |list: &str, n: usize| read.plan[list][n]["passwordResetRequired"].clone();
+        assert_eq!(reset("mailboxes", 0), false);
+        assert_eq!(
+            (reset("ftpAccounts", 0), reset("ftpAccounts", 1)),
+            (true.into(), false.into())
+        );
+        assert!(read.plan["ftpAccounts"][0]["authString"].is_null());
+        let said = read.plan["warnings"].to_string();
+        assert!(
+            said.contains("FTP accounts whose password hash (yescrypt)"),
+            "{said}"
+        );
+        assert!(said.contains("set a new one for each: x"), "{said}");
+        assert!(!said.contains("mailboxes"), "{said}");
         let codes: Vec<&str> = notes.iter().map(|(code, _)| code.as_str()).collect();
         assert_eq!(
             codes,

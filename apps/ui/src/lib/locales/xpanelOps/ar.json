@@ -232,7 +232,6 @@
   "software": {
     "noPhpDomainsAvailable": "لا توجد نطاقات PHP متاحة",
     "createSwitchDomainPhpSite": "أنشئ نطاقًا من نوع PHP لإدارة الإصدارات وإعدادات php.ini.",
-    "phpVersionHandler": "إصدار PHP والمعالج",
     "selectPhpDomain": "اختر نطاق PHP",
     "phpVersionUpdated": "تم تحديث إصدار PHP",
     "phpVersion": "إصدار PHP",

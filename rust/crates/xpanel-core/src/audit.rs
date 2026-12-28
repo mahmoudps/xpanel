@@ -877,7 +877,6 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "server.ops.resolvers.put" => Some("Saved the server resolvers"),
         "server.ops.system_mail.put" => Some("Saved system mailbox forwarding"),
         "server.ops.update_preferences.put" => Some("Saved the update preferences"),
-        "server.panel.dispatch" => Some("Changed a panel setting"),
         "server.panel_access.binding_applied" => Some("Moved the panel address"),
         "server.panel_access.binding_confirmed" => Some("Kept the new panel address"),
         "server.panel_access.binding_reverted" => Some("Went back to the previous panel address"),

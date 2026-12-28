@@ -169,6 +169,44 @@ fn every_token_route_of_the_router_is_in_the_contract() {
     );
 }
 
+/// A message that sends its reader to the command line names a command that is there.
+#[test]
+fn every_command_a_message_names_exists() {
+    let named = Regex::new(r"xwhmapi ([a-z-]+) ([a-z_-]+)").unwrap();
+    let mut seen = BTreeSet::new();
+    for texts in [
+        include_str!("../../xpanel-core/src/backend_ar.json"),
+        include_str!("../../xpanel-core/src/backend_ar_patterns.json"),
+    ] {
+        let texts: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(texts).unwrap();
+        for text in texts.keys() {
+            for words in named.captures_iter(text) {
+                let (noun, verb) = (words[1].to_owned(), words[2].to_owned());
+                // "xwhmapi is available" and "xwhmapi acts as" speak of the program.
+                if noun != "is" && noun != "acts" {
+                    seen.insert((noun, verb));
+                }
+            }
+        }
+    }
+    let there = |noun: &str, verb: &str| {
+        let command = XWHMAPI_COMMANDS
+            .iter()
+            .any(|c| (c.noun, c.verb) == (noun, verb));
+        let function = XWHMAPI_FUNCTIONS
+            .iter()
+            .any(|f| (f.module, f.fn_name) == (noun, verb));
+        command || function
+    };
+    assert!(seen.contains(&("mailbox".to_owned(), "set-password".to_owned())));
+    let missing: Vec<_> = seen
+        .iter()
+        .filter(|(noun, verb)| !there(noun, verb))
+        .collect();
+    assert!(missing.is_empty(), "no such command: {missing:?}");
+}
+
 #[test]
 fn every_operation_has_a_policy_and_a_role_on_its_surface() {
     for surface in Surface::ALL {

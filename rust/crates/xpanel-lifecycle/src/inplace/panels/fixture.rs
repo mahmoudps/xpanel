@@ -28,6 +28,7 @@ pub(crate) fn account(user: &str) -> Account {
         zones: Vec::new(),
         certificates: Vec::new(),
         cron_jobs: Vec::new(),
+        php_extensions: Default::default(),
         ftp_users: Vec::new(),
         backups: Vec::new(),
         logs: Vec::new(),

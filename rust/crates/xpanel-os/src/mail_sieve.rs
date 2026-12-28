@@ -501,16 +501,20 @@ fn base64_lines(s: &str) -> String {
 }
 
 // RFC 2045 base64 never contains '-', so user text cannot forge the boundary
-fn mime_alternative(text: &str, html: &str) -> String {
+fn mime_message(text: &str, html: &str) -> String {
     const B: &str = "xpanel-vacation-alternative";
     let part = |kind: &str, value: &str| {
         format!(
-            "--{B}\nContent-Type: text/{kind}; charset=UTF-8\nContent-Transfer-Encoding: base64\n\n{}\n",
+            "Content-Type: text/{kind}; charset=UTF-8\nContent-Transfer-Encoding: base64\n\n{}\n",
             base64_lines(value)
         )
     };
+    // A mail program that shows the plain part would show an empty message.
+    if text.trim().is_empty() {
+        return format!("MIME-Version: 1.0\n{}", part("html", html));
+    }
     format!(
-        "MIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=\"{B}\"\n\n{}{}--{B}--\n",
+        "MIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=\"{B}\"\n\n--{B}\n{}--{B}\n{}--{B}--\n",
         part("plain", text),
         part("html", html)
     )
@@ -568,7 +572,7 @@ fn vacation_chunk(v: &VacationInput) -> Result<SieveChunk> {
             sieve_text("vacation body", &v.body, 65536)?;
             sieve_text("vacation HTML body", html, 65536)?;
             parts.push(":mime".to_string());
-            parts.push(sieve_quote(&mime_alternative(&v.body, html)));
+            parts.push(sieve_quote(&mime_message(&v.body, html)));
         }
         None => parts.push(sieve_text("vacation body", &v.body, 65536)?),
     }
@@ -1555,6 +1559,14 @@ mod tests {
         assert!(s.contains("Content-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: base64\n\nUGxhaW4=\n"));
         assert!(s.contains("PHA+UGxhaW48L3A+\n--xpanel-vacation-alternative--\n\";"));
         assert!(!s.contains("vacation-seconds"));
+        let html_alone = render_vacation(VacationInput {
+            html_body: Some("<p>Plain</p>".to_string()),
+            ..vacation("Away", " \n")
+        })
+        .unwrap();
+        assert!(html_alone.contains(
+            ":mime \"MIME-Version: 1.0\nContent-Type: text/html; charset=UTF-8\nContent-Transfer-Encoding: base64\n\nPHA+UGxhaW48L3A+\n\";"
+        ));
         rejects(
             render_vacation(VacationInput {
                 start: Some("2026-10-25T00:00:00Z".to_string()),

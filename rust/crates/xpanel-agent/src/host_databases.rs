@@ -410,7 +410,7 @@ async fn handle_maintenance(state: &AgentAppState, body: &Value) -> Result<Value
         .filter(|s| {
             !s.is_empty()
                 && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         })
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "valid database name is required"))?;
     let (action, repair) = match body

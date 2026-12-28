@@ -84,6 +84,7 @@ fn plan_of(accounts: Vec<Account>, notices: Vec<Notice>) -> Plan {
             free_bytes: Vec::new(),
             ports: Vec::new(),
             database: None,
+            built_database: None,
         },
         inventory: Inventory {
             accounts,
@@ -98,6 +99,7 @@ fn plan_of(accounts: Vec<Account>, notices: Vec<Notice>) -> Plan {
         needed_bytes: 0,
         mail_roots: Vec::new(),
         backups: Vec::new(),
+        services: Vec::new(),
         server: ServerFacts::default(),
     }
 }
@@ -111,6 +113,7 @@ fn domain(name: &str, kind: &str, parent: Option<&str>, root: Option<&str>) -> D
         wildcard: false,
         wildcard_doc_root: None,
         suspended: false,
+        without_site: false,
         php: None,
         dkim_selector: None,
     }
@@ -144,6 +147,7 @@ fn db_user(
         name: name.to_owned(),
         xpanel_name: xpanel.map(str::to_owned),
         host: host.to_owned(),
+        xpanel_host: None,
         plugin: plugin.to_owned(),
         grants: grants
             .iter()
@@ -160,6 +164,13 @@ fn limit(name: &str, value: &str, xpanel: Option<&str>) -> Limit {
         source_name: name.to_owned(),
         source_value: value.to_owned(),
         xpanel_name: xpanel.map(str::to_owned),
+    }
+}
+
+fn task(line: &str, held: Option<&str>) -> CronJob {
+    CronJob {
+        line: line.to_owned(),
+        held: held.map(str::to_owned),
     }
 }
 
@@ -286,6 +297,17 @@ fn mapped_plan() -> Plan {
             &[("bob_old", &["SELECT"])],
         ),
         db_user("bob_gone", None, "%", "mysql_native_password", &[]),
+        // The plan does not open this address, so the user signs in at `localhost` alone.
+        DatabaseUser {
+            xpanel_host: Some("localhost".to_owned()),
+            ..db_user(
+                "bob-ro",
+                Some("bob_ro"),
+                "192.0.2.9",
+                "ed25519",
+                &[("bob-shop", &["SELECT"])],
+            )
+        },
         // Two hosts of one user, as CyberPanel makes them: here both sign in at `localhost`.
         db_user(
             "bob_wp",
@@ -298,24 +320,33 @@ fn mapped_plan() -> Plan {
     bob.ftp_users = vec![
         FtpUser {
             name: "bob_ftp".to_owned(),
+            xpanel_name: None,
             home: PathBuf::from("/home/bob/public_html/shop"),
             password: None,
         },
         FtpUser {
             name: "bob_up".to_owned(),
+            xpanel_name: None,
             home: PathBuf::from("/home/bob/uploads"),
             password: None,
         },
         FtpUser {
+            name: "bob_docs".to_owned(),
+            xpanel_name: Some("docs@example.test".to_owned()),
+            home: PathBuf::from("/home/bob/docs"),
+            password: None,
+        },
+        FtpUser {
             name: "bob_x".to_owned(),
+            xpanel_name: None,
             home: PathBuf::from("/home/bob"),
             password: None,
         },
     ];
     bob.cron_jobs = vec![
-        "*/5 * * * * php cron.php".to_owned(),
-        "0 3 * * * php nightly.php".to_owned(),
-        "0 4 * * * php gone.php".to_owned(),
+        task("*/5 * * * * php cron.php", None),
+        task("0 3 * * * php nightly.php", None),
+        task("0 4 * * * php gone.php", None),
     ];
     bob.zones = vec!["example.test".to_owned(), "shop.test".to_owned()];
     bob.backups = vec![
@@ -362,6 +393,13 @@ fn data(v: Value) -> String {
 /// mail servers' own answers.
 fn xpanel_server() -> Fixture {
     let mut fx = Fixture::new();
+    fx.file(
+        &format!("{STATE_ROOT}/{}", account_cron("bob")),
+        &json!([
+            {"schedule": "*/5 * * * *", "command": "php cron.php", "enabled": true},
+            {"schedule": "0 3 * * *", "command": "php nightly.php", "enabled": false}])
+        .to_string(),
+    );
     fx.answer(&["xwhmapi", "GET", "/api/plans"], &data(json!({"plans": [{
             "id": "p1", "featureListId": "f1",
             "resources": {"diskMb": 2048, "bandwidthMbMonth": "unlimited"},
@@ -394,14 +432,12 @@ fn xpanel_server() -> Fixture {
             {"id": INFO_ID, "login": "info@example.test", "services": {"email": true, "ftp": false}, "mailboxQuotaMb": 250},
             {"id": SALES_ID, "login": "sales@example.test", "services": {"email": true}, "mailboxQuotaMb": 100},
             {"login": "bob_ftp", "services": {"ftp": true}, "ftpDir": "public_html/shop/"},
+            {"login": "docs@example.test", "services": {"ftp": true}, "ftpDir": "docs"},
             {"login": "bob_up", "services": {"ftp": true}, "ftpDir": "/up"}]})))
         .answer(&["xwhmapi", "GET", "/api/databases", "accountId=a1"], &data(json!({
             "databases": [{"name": "bob_wp"}, {"name": "bob_shop"}],
             "databaseUsers": [{"name": "bob_wp"}, {"name": "bob_ro"}]})))
         .answer(&["xwhmapi", "GET", "/api/mail/autoresponders", "accountId=a1"], &data(json!({"autoresponders": [{"address": "INFO@example.test"}]})))
-        .answer(&["xuapi", "--user=bob", "GET", "/api/account/cron"], &data(json!({"jobs": [
-            {"schedule": "*/5 * * * *", "command": "php cron.php", "enabled": true},
-            {"schedule": "0 3 * * *", "command": "php nightly.php", "enabled": false}]})))
         .answer(&["xwhmapi"], &data(json!({})))
         .answer(&["xuapi"], &data(json!({})))
         .answer_with(&["mariadb"], |args, _| {
@@ -425,6 +461,40 @@ fn xpanel_server() -> Fixture {
             _ => failed(),
         });
     fx
+}
+
+#[test]
+fn the_tasks_that_ran_before_run_again_and_the_others_stay_paused() {
+    let mut bob = account("bob");
+    bob.cron_jobs = vec![
+        task("*/5 * * * * php cron.php", None),
+        task("0 3 * * * sudo service php reload", Some("cron-needs-sudo")),
+        task("0 4 * * * php refused.php", None),
+    ];
+    let mut eve = account("eve");
+    eve.suspended = true;
+    eve.cron_jobs = vec![task("@daily php x.php", None)];
+    let mut fx = Fixture::new();
+    fx.answer(&["xuapi", "--user=bob", "GET", "/api/account/cron"], &data(json!({"jobs": [
+        {"id": "j1", "schedule": "*/5 * * * *", "command": "php cron.php", "enabled": false},
+        {"id": "j2", "schedule": "0 3 * * *", "command": "sudo service php reload", "enabled": false},
+        {"id": "j3", "schedule": "0 4 * * *", "command": "php refused.php", "enabled": false},
+        {"id": "j4", "schedule": "0 5 * * *", "command": "php of-the-owner.php", "enabled": false}]})))
+        .answer_with(&["xuapi", "--no-wait", "--user=bob", "PATCH"], |call, _| {
+            assert_eq!(call[5], "enabled:=true");
+            match call[4].as_str() {
+                "/api/account/cron/j1" => ok(data(json!({"job": {}}))),
+                "/api/account/cron/j3" => Output {
+                    status: 1,
+                    ..ok(json!({"status": 422, "error": {"message": "no such program"}}).to_string())
+                },
+                other => panic!("switched on {other}"),
+            }
+        })
+        .answer(&["xwhmapi", "POST", "/api/server/reconcile"], &data(json!({})));
+    let (resumed, refused) = resume_tasks(&fx, &plan_of(vec![bob, eve], Vec::new())).unwrap();
+    assert_eq!(resumed, 1);
+    assert_eq!(refused, ["bob: 0 4 * * * php refused.php: no such program"]);
 }
 
 #[test]
@@ -485,6 +555,8 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
         ("bob", "database-user", "bob_wp@localhost", S),
         ("bob", "database-user", "bob-ro@localhost", C),
         ("bob", "database-user", "bob_gone@%", N),
+        ("bob", "database-user", "bob-ro@192.0.2.9", C),
+        ("bob", "grant", "bob-ro@192.0.2.9 on bob-shop", S),
         ("bob", "database-user", "bob_wp@127.0.0.1", C),
         ("bob", "grant", "bob_wp@127.0.0.1 on bob_wp", S),
         ("bob", "grant", "bob_wp@localhost on bob_wp", S),
@@ -492,6 +564,7 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
         ("bob", "grant", "bob-ro@localhost on bob_old", N),
         ("bob", "ftp", "bob_ftp", S),
         ("bob", "ftp", "bob_up", C),
+        ("bob", "ftp", "bob_docs", C),
         ("bob", "ftp", "bob_x", N),
         ("bob", "cron", "*/5 * * * * php cron.php", S),
         ("bob", "cron", "0 3 * * * php nightly.php", C),
@@ -556,6 +629,14 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
     assert_eq!(
         plugin.xpanel.as_deref(),
         Some("bob_ro@localhost mysql_native_password")
+    );
+    let renamed = row("bob", "ftp", "bob_docs");
+    assert_eq!(
+        (renamed.xpanel.as_deref(), renamed.note.as_deref()),
+        (
+            Some("docs@example.test ~/docs"),
+            Some("it signs in as docs@example.test here")
+        )
     );
     let contacts = row("bob", "webmail", "sales@example.test in roundcube.contacts");
     assert_eq!(
@@ -848,7 +929,15 @@ fn before_the_cutover_each_site_mailbox_and_database_is_probed_as_the_old_panel_
         .file("/backup/bob.2026-12-01.tar", "")
         .file("/backup/bob.2026-11-01.tar", "");
     probed_server(&mut fx, false);
-    let before = probe(&fx, &probed_plan(), Pass::Before).expect("probe");
+    let mut plan = probed_plan();
+    let mut mail = domain("mail.test", "addon", None, None);
+    mail.without_site = true;
+    plan.inventory.accounts[0].domains.push(mail);
+    let before = probe(&fx, &plan, Pass::Before).expect("probe");
+    assert!(
+        !before.iter().any(|c| c.subject == "mail.test"),
+        "a name without a website is no site to compare"
+    );
     let site = find(&before, "site", "example.test");
     assert_eq!(
         (site.state, site.before.as_deref(), site.critical),
@@ -957,6 +1046,19 @@ fn the_certificate_each_site_served_is_compared_by_its_fingerprint() {
         (CheckState::Failed, false),
         "one that had expired is named, not failed"
     );
+    // Once the run has passed, another one stands when the site's `tls` check passes with it.
+    let state = |tls: CheckState| {
+        let mut checks = other.clone();
+        checks.push(Check {
+            kind: "tls".into(),
+            state: tls,
+            ..changed.clone()
+        });
+        accept_renewed(&mut checks);
+        find(&checks, "certificate", "example.test").state
+    };
+    assert_eq!(state(CheckState::Passed), CheckState::Passed);
+    assert_eq!(state(CheckState::Failed), CheckState::Failed);
 }
 
 #[test]
@@ -1198,6 +1300,12 @@ fn after_the_cutover_xpanel_answers_for_what_it_serves_and_compare_names_each_di
         Some("220 host ESMTP ready")
     );
     assert_eq!(find(&after, "imap", "192.0.2.10").state, CheckState::Failed);
+    let closed = find(&after, "submission", "192.0.2.10");
+    assert_eq!((closed.state, closed.critical), (CheckState::Failed, false));
+    assert_eq!(
+        closed.detail.as_deref(),
+        Some("smtps://192.0.2.10:465/ gave no greeting")
+    );
     assert_eq!(
         probe(&fx, &plan, Pass::Final).expect("final").len(),
         after.len(),
@@ -1394,6 +1502,21 @@ fn what_visitors_write_during_a_run_fails_nothing_and_what_is_lost_does() {
             (Failed, true),
             (Failed, true),
         ),
+        // The old web server refused its own HTTPS.
+        (
+            "site",
+            "421 after 1 redirects",
+            "200 after 1 redirects",
+            (Passed, true),
+            (Failed, true),
+        ),
+        (
+            "site",
+            "403 after 0 redirects",
+            "200 after 0 redirects",
+            (Failed, true),
+            (Failed, true),
+        ),
         (
             "backup",
             "1 archives",
@@ -1549,6 +1672,61 @@ fn a_login_module_that_is_missing_fails_the_verification() {
         detail.contains("pam_hulk.so of /etc/pam.d/sshd"),
         "{detail}"
     );
+}
+
+/// The first page of a site can be a static one that its rules set before every PHP page.
+#[test]
+fn a_site_s_php_that_does_not_run_is_named_by_the_verification() {
+    let mut fx = Fixture::new();
+    let unit = "xpanel-php-fpm-bob-5.6.service";
+    fx.file(&format!("/etc/systemd/system/{unit}"), "");
+    fx.answer_with(&["systemctl", "show"], move |args, _| {
+        let is = match args.last() == Some(&unit.to_owned()) {
+            true => "LoadState=loaded\nActiveState=failed\nUnitFileState=enabled\n",
+            false => "LoadState=not-found\nActiveState=inactive\nUnitFileState=\n",
+        };
+        ok(is)
+    });
+    let after = after_checks(&fx, &plan_of(Vec::new(), Vec::new()), &[], &[]);
+    let services: Vec<&Check> = after.iter().filter(|c| c.kind == "service").collect();
+    assert_eq!(services.len(), 1, "{services:?}");
+    assert_eq!(services[0].subject, unit);
+    assert_eq!(services[0].state, CheckState::Failed);
+}
+
+/// A home over its disk limit still shows its pages, and takes no session and no letter.
+#[test]
+fn an_account_that_cannot_write_fails_the_verification() {
+    let mut fx = Fixture::new();
+    let unit = "xpanel-php-fpm-bob-5.6.service";
+    for name in [unit, "xpanel-php-fpm-bob-b-8.3.service"] {
+        fx.file(&format!("/etc/systemd/system/{name}"), "");
+    }
+    fx.answer(&["systemctl", "show", "--property=MainPID"], "412\n")
+        .answer(&["setpriv", "--reuid", "bob", "--regid", "bob"], "")
+        .answer_with(&["nsenter", "--mount", "--target", "412"], |args, _| {
+            assert_eq!(args[args.len() - 2..], ["/home/bob", "/home/bob/tmp"]);
+            Output {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: b"sh: 5: printf: printf: I/O error: Disk quota exceeded\n".to_vec(),
+            }
+        });
+    let php = xpanel_php_units(&fx);
+    let checks = writes(&fx, &account("bob"), &php);
+    let said: Vec<(&str, CheckState, bool)> = checks
+        .iter()
+        .map(|c| (c.subject.as_str(), c.state, c.critical))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("bob", CheckState::Passed, true),
+            (unit, CheckState::Failed, true)
+        ]
+    );
+    let detail = checks[1].detail.as_deref().unwrap();
+    assert!(detail.ends_with("Disk quota exceeded"), "{detail}");
 }
 
 /// Settings the old panel left in Postfix refuse every message with a passing error (451).
@@ -1815,4 +1993,38 @@ fn an_api_that_refuses_every_change_is_not_healthy() {
         read(quarantined),
         Some(("200, quarantined".to_owned(), false))
     );
+}
+
+#[test]
+fn a_closed_submission_port_gives_the_reason_xpanel_gives() {
+    let said = |open: &[&str]| {
+        let mut fx = Fixture::new();
+        let open: Vec<String> = open.iter().map(|u| (*u).to_owned()).collect();
+        fx.answer_with(&["curl"], move |args, _| Output {
+            status: 0,
+            stdout: Vec::new(),
+            stderr: if args.last().is_some_and(|u| open.contains(u)) {
+                b"< 220 host ESMTP ready\n".to_vec()
+            } else {
+                b"* Failed to connect\n".to_vec()
+            },
+        })
+        .answer(
+            &["xwhmapi", "GET", "/api/server/services/certificates"],
+            r#"{"status":200,"data":{"mailClosed":"no certificate; get one"}}"#,
+        );
+        let check = submission(&fx, "192.0.2.10");
+        (check.state, check.detail)
+    };
+    let (clear, tls) = ("smtp://192.0.2.10:587/", "smtps://192.0.2.10:465/");
+    assert_eq!(said(&[clear, tls]), (CheckState::Passed, None));
+    for open in [&[][..], &[clear], &[tls]] {
+        assert_eq!(
+            said(open),
+            (
+                CheckState::Failed,
+                Some("no certificate; get one".to_owned())
+            )
+        );
+    }
 }

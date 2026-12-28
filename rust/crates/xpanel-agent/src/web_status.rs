@@ -54,6 +54,27 @@ pub(crate) fn unload_server_pages(profile: &XpanelOsProfile) -> Option<HostActio
     })
 }
 
+/// Turns on the modules of [`DEBIAN_APACHE_MODULES`] a Debian or Ubuntu host lacks: one set up
+/// before the list had them gets them with its next generation. `None` where none is missing.
+///
+/// [`DEBIAN_APACHE_MODULES`]: xpanel_os::profiles::DEBIAN_APACHE_MODULES
+pub(crate) fn load_site_modules(profile: &XpanelOsProfile) -> Option<HostAction> {
+    let enabled = std::path::Path::new(&profile.paths.apache_modules_conf);
+    let a2enmod = profile.bin.a2enmod.clone()?;
+    if !enabled.is_dir() {
+        return None;
+    }
+    let missing: Vec<String> = xpanel_os::profiles::DEBIAN_APACHE_MODULES
+        .iter()
+        .filter(|m| !enabled.join(format!("{m}.load")).exists())
+        .map(|m| (*m).to_owned())
+        .collect();
+    (!missing.is_empty()).then(|| HostAction::Exec {
+        argv: [vec![a2enmod, "-q".to_owned()], missing].concat(),
+        run_as_user: None,
+    })
+}
+
 const UNLOAD_SERVER_PAGES: &str =
     r"s/^[[:space:]]*LoadModule[[:space:]]+(status|info)_module[[:space:]]/#&/I";
 
@@ -180,7 +201,8 @@ fn apr_object() -> String {
     format!("/dev/shm/ShM.{h:x}H{r:x}")
 }
 
-async fn apache_status(run: &impl HostRun, family: OsFamily) -> Option<Value> {
+/// Apache's parent process and the program it runs.
+async fn apache_parent(run: &impl HostRun, family: OsFamily) -> Option<(u32, &'static str)> {
     let (unit, binary) = match family {
         OsFamily::Debian => ("apache2.service", "/usr/sbin/apache2"),
         OsFamily::Rhel => ("httpd.service", "/usr/sbin/httpd"),
@@ -201,12 +223,71 @@ async fn apache_status(run: &impl HostRun, family: OsFamily) -> Option<Value> {
         )
         .await;
     let pid = main.stdout.trim().parse::<u32>().ok()?;
-    if !main.ok
-        || pid <= 1
-        || std::fs::read_link(format!("/proc/{pid}/exe")).ok()? != std::path::Path::new(binary)
-    {
-        return None;
+    let runs = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    (main.ok && pid > 1 && runs == std::path::Path::new(binary)).then_some((pid, binary))
+}
+
+/// The configuration Apache serves with: its parent process, which a restart changes, and the
+/// number a reload raises. With it, the processes of an earlier one that still end a request.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Serving {
+    parent: u32,
+    generation: u32,
+    earlier: usize,
+}
+
+/// `None` where Apache does not run or its scoreboard cannot be read.
+pub(crate) async fn serving(run: &impl HostRun, family: OsFamily) -> Option<Serving> {
+    let (parent, _) = apache_parent(run, family).await?;
+    let data = tokio::task::spawn_blocking(move || read_scoreboard(parent))
+        .await
+        .ok()??;
+    let (generation, earlier) = generations(&data)?;
+    Some(Serving {
+        parent,
+        generation,
+        earlier,
+    })
+}
+
+/// The time a reload that was asked for may take to begin.
+const RELOAD_BEGINS: Duration = Duration::from_secs(10);
+/// A process asks its PHP pool within moments of taking a request, and it takes none after the
+/// reload began.
+const REQUEST_PLACED: Duration = Duration::from_secs(3);
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+/// Waits until no request goes by the configuration Apache had before: what only that one names,
+/// such as a PHP pool, can end then. `before` is what [`serving`] answered ahead of the reload.
+pub(crate) async fn earlier_requests_end(
+    run: &impl HostRun,
+    family: OsFamily,
+    before: Option<Serving>,
+) {
+    let Some(before) = before else {
+        return tokio::time::sleep(REQUEST_PLACED).await;
+    };
+    let begun = tokio::time::Instant::now() + RELOAD_BEGINS;
+    loop {
+        let now = serving(run, family).await;
+        let same = now
+            .as_ref()
+            .is_some_and(|now| (now.parent, now.generation) == (before.parent, before.generation));
+        if !same || tokio::time::Instant::now() >= begun {
+            break;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
     }
+    let placed = tokio::time::Instant::now() + REQUEST_PLACED;
+    while tokio::time::Instant::now() < placed
+        && serving(run, family).await.is_none_or(|now| now.earlier > 0)
+    {
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+async fn apache_status(run: &impl HostRun, family: OsFamily) -> Option<Value> {
+    let (pid, binary) = apache_parent(run, family).await?;
     let version = run.run(vec![binary.to_owned(), "-v".to_owned()]).await;
     let number = version
         .stdout
@@ -351,6 +432,20 @@ fn prefork_slots(data: &[u8]) -> Option<usize> {
     Some(slots)
 }
 
+/// The configuration new requests are served with, and how many processes have an earlier one.
+fn generations(data: &[u8]) -> Option<(u32, usize)> {
+    let slots = prefork_slots(data)?;
+    let now: [u8; 4] = word(data, 8)?;
+    let (parents, []) = data[HEADER..HEADER + slots * PROCESS].as_chunks::<PROCESS>() else {
+        return None;
+    };
+    let earlier = |p: &&[u8; PROCESS]| p[..4] != [0; 4] && p[4..8] != now;
+    Some((
+        u32::from_ne_bytes(now),
+        parents.iter().filter(earlier).count(),
+    ))
+}
+
 fn worker_status(code: u8) -> Option<char> {
     b".S_RWKLDCGI ".get(code as usize).copied().map(char::from)
 }
@@ -443,6 +538,39 @@ mod tests {
         data[4..8].copy_from_slice(&1u32.to_ne_bytes());
         data[16..24].copy_from_slice(&1_000_000u64.to_ne_bytes());
         data
+    }
+
+    #[test]
+    fn a_process_of_an_earlier_configuration_counts_until_it_ends() {
+        let mut data = scoreboard(3);
+        data[8..12].copy_from_slice(&7u32.to_ne_bytes());
+        for (slot, pid, generation) in [(0, 0u32, 6u32), (1, 41, 6), (2, 42, 7)] {
+            let at = HEADER + slot * PROCESS;
+            data[at..at + 4].copy_from_slice(&pid.to_ne_bytes());
+            data[at + 4..at + 8].copy_from_slice(&generation.to_ne_bytes());
+        }
+        assert_eq!(generations(&data), Some((7, 1)));
+        data[HEADER + PROCESS..HEADER + PROCESS + 4].fill(0);
+        assert_eq!(generations(&data), Some((7, 0)));
+        assert_eq!(generations(&data[1..]), None);
+    }
+
+    #[test]
+    fn a_host_set_up_before_the_list_had_a_module_gets_it() {
+        let dir = crate::test_dir::TestDir::new("xpanel-apache2-modules");
+        let mut profile = xpanel_os::profile_for_raw("ID=ubuntu\nVERSION_ID=\"24.04\"\n").unwrap();
+        profile.paths.apache_modules_conf = dir.to_string_lossy().into_owned();
+        for module in xpanel_os::profiles::DEBIAN_APACHE_MODULES {
+            if *module != "expires" {
+                std::fs::write(dir.join(format!("{module}.load")), "").unwrap();
+            }
+        }
+        let Some(HostAction::Exec { argv, .. }) = load_site_modules(&profile) else {
+            panic!("nothing to turn on");
+        };
+        assert_eq!(argv, ["/usr/sbin/a2enmod", "-q", "expires"]);
+        std::fs::write(dir.join("expires.load"), "").unwrap();
+        assert!(load_site_modules(&profile).is_none(), "once is enough");
     }
 
     #[test]

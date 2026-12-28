@@ -95,8 +95,9 @@ pub async fn rename_database(
 }
 
 /// Reads `CHECK TABLE` / `REPAIR TABLE` output (Table, Op, Msg_type, Msg_text per row)
-/// into one result per table.
+/// into one result per table of `db`, whose own name can hold a dot.
 fn table_results(
+    db: &str,
     output: &str,
     repair: bool,
 ) -> std::collections::BTreeMap<String, (&'static str, String)> {
@@ -106,7 +107,11 @@ fn table_results(
         let [table, _op, kind, text] = cols[..] else {
             continue;
         };
-        let name = table.split_once('.').map_or(table, |(_, t)| t).to_owned();
+        let name = table
+            .strip_prefix(db)
+            .and_then(|t| t.strip_prefix('.'))
+            .unwrap_or(table)
+            .to_owned();
         let lower = text.to_ascii_lowercase();
         let verdict = if lower.contains("doesn't support") {
             "not-supported"
@@ -175,7 +180,7 @@ pub async fn maintenance(
         let output = exec
             .run_mariadb(&format!("{verb} TABLE {};", targets.join(", ")))
             .await?;
-        results = table_results(&output, repair);
+        results = table_results(&db, &output, repair);
     }
     let rows: Vec<Value> = tables
         .iter()
@@ -327,6 +332,20 @@ pub async fn event_scheduler_on(exec: &LinuxHostExecutor) -> Result<bool> {
     Ok(out.trim().eq_ignore_ascii_case("ON"))
 }
 
+/// The character set and the SQL mode of a connection that names none.
+pub async fn connection_defaults(exec: &LinuxHostExecutor) -> Result<(String, String)> {
+    let out = exec
+        .run_mariadb("SELECT @@GLOBAL.character_set_server, @@GLOBAL.sql_mode;")
+        .await?;
+    let (charset, mode) = out.trim_end_matches('\n').split_once('\t').ok_or_else(|| {
+        crate::error::xpanel_err(
+            xpanel_core::ErrorCode::ServiceUnavailable,
+            "MariaDB did not say its defaults",
+        )
+    })?;
+    Ok((charset.to_owned(), mode.to_owned()))
+}
+
 fn held_names(rows: &str) -> (Vec<String>, Vec<String>) {
     let of = |kind: &str| {
         rows.lines()
@@ -359,7 +378,8 @@ pub(crate) fn dump_path(home: &str, rel: &str) -> Result<(String, bool)> {
 
 /// Loads a dump from the account's home into one of its databases. The file is read as the
 /// account (so only its own files can be used) and loaded by the database's definer user, which
-/// reaches this one database only, so statements aimed at other databases fail.
+/// reaches this one database only, so statements aimed at other databases fail. A file that opens
+/// a database by another name is refused there: it may hold several, one over the other.
 pub async fn import_dump(
     exec: &LinuxHostExecutor,
     acc: &AccountRecord,
@@ -377,6 +397,7 @@ pub async fn import_dump(
         exec,
         acc,
         databases,
+        database,
         database,
         &reader,
         Some(&acc.account.username),
@@ -411,6 +432,24 @@ const DATA_ROWS: &str = "/^(INSERT|REPLACE) /b\n/^\\(/b\n";
 /// Without the clause the object belongs to the user that loads it.
 const DROP_DEFINERS: &str = "s/[[:space:]]DEFINER[[:space:]]*=[[:space:]]*(`[^`]*`|'[^']*'|[A-Za-z0-9_.%$-]+)@(`[^`]*`|'[^']*'|[A-Za-z0-9_.%$-]+)//g\n";
 
+/// Around an object made under another character set than the database has now, a dump switches the
+/// database to it and back by the name it had there. Without a name it is the one being loaded.
+const ALTER_HERE: &str =
+    "s/^ALTER DATABASE `([^`]|``)+` CHARACTER SET /ALTER DATABASE CHARACTER SET /\n";
+
+/// Leaves out the statements that make and open the database under `source`, its name where the
+/// dump was written: here it is made and open as `db`. Any other name stays, and is refused.
+fn drop_old_name(source: &str, db: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    if source == db || !source.bytes().all(plain) {
+        return String::new();
+    }
+    let name = source.replace('.', "[.]");
+    format!(
+        "/^(USE `{name}`|CREATE DATABASE [^`]*`{name}`( [^`]*)?|\\/\\*![0-9]+ DROP DATABASE IF EXISTS `{name}`\\*\\/);$/d\n"
+    )
+}
+
 /// MariaDB 11.5 made `uca1400` collations the default; an older server has none of them.
 const MAP_UCA1400: &str = "s/\\b(utf8mb3|utf8)_uca1400_[a-z0-9_]+/utf8_unicode_520_ci/g\n\
 s/\\b(utf8mb4|ucs2|utf16|utf32)_uca1400_[a-z0-9_]*_cs\\b/\\1_bin/g\n\
@@ -442,8 +481,8 @@ fn edited(reader: &[String], edits: &str) -> Vec<String> {
     argv
 }
 
-/// The sed commands for a dump of another server: no definers, and no collation this server
-/// lacks.
+/// The sed commands for a dump of another server: no definers, no name of another database, and
+/// no collation this server lacks.
 async fn foreign_dump_edits(exec: &LinuxHostExecutor) -> Result<String> {
     let known = exec
         .run_mariadb(
@@ -451,7 +490,7 @@ async fn foreign_dump_edits(exec: &LinuxHostExecutor) -> Result<String> {
              WHERE COLLATION_NAME IN ('utf8mb4_uca1400_ai_ci', 'utf8mb4_0900_ai_ci');",
         )
         .await?;
-    let mut edits = DROP_DEFINERS.to_owned();
+    let mut edits = [DROP_DEFINERS, ALTER_HERE].concat();
     if !known.contains("uca1400") {
         edits.push_str(MAP_UCA1400);
     }
@@ -492,11 +531,13 @@ impl Drop for Loading {
 /// Loads SQL from `reader` (run as `reader_user`, or root) into one of the account's databases.
 /// The load runs as the database's definer user, which reaches this one database only, so
 /// statements aimed at other databases fail. The user stays, locked, while a view, routine,
-/// trigger or event of the database runs as it; a database without any loses it again.
+/// trigger or event of the database runs as it; a database without any loses it again. `source`
+/// is the name the database had where the dump was written.
 pub async fn load_into_database(
     exec: &LinuxHostExecutor,
     acc: &AccountRecord,
     databases: &[crate::ports::DatabaseRecord],
+    source: &str,
     database: &str,
     reader: &[String],
     reader_user: Option<&str>,
@@ -510,7 +551,7 @@ pub async fn load_into_database(
     let definer = xpanel_os::db::definer_user(&db);
     let password = uuid::Uuid::new_v4().simple().to_string();
     let target = format!("{}@'localhost'", quote_string(&definer)?);
-    let edits = foreign_dump_edits(exec).await?;
+    let edits = drop_old_name(source, &db) + &foreign_dump_edits(exec).await?;
     exec.run_mariadb(&format!(
         "CREATE USER IF NOT EXISTS {target};\n\
          ALTER USER {target} IDENTIFIED BY {} ACCOUNT UNLOCK;\n\
@@ -703,6 +744,45 @@ mod tests {
     }
 
     #[test]
+    fn a_dump_loads_under_another_name_than_its_database_had() {
+        let loaded = |dump: &str, source: &str| {
+            let reader = ["/usr/bin/printf", "%s", dump].map(str::to_owned);
+            let edits = super::drop_old_name(source, "bob_stock") + super::ALTER_HERE;
+            let argv = super::edited(&reader, &edits);
+            let out = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        // mysqldump opens a listed database again before its views.
+        let listed = "\
+-- Current Database: `Stock.v2`
+/*!40000 DROP DATABASE IF EXISTS `Stock.v2`*/;
+CREATE DATABASE /*!32312 IF NOT EXISTS*/ `Stock.v2` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;
+USE `Stock.v2`;
+INSERT INTO `t` VALUES
+(1,'USE `Stock.v2`;');
+ALTER DATABASE `Stock.v2` CHARACTER SET latin1 COLLATE latin1_swedish_ci ;
+USE `Stock.v2`;
+";
+        let here = "\
+-- Current Database: `Stock.v2`
+INSERT INTO `t` VALUES
+(1,'USE `Stock.v2`;');
+ALTER DATABASE CHARACTER SET latin1 COLLATE latin1_swedish_ci ;
+";
+        assert_eq!(loaded(listed, "Stock.v2"), here);
+        // Another database in the same dump is still named, and the server refuses it.
+        let two = "CREATE DATABASE `Stockxv2`;\nUSE `Stockxv2`;\n";
+        assert_eq!(loaded(two, "Stock.v2"), two);
+        assert_eq!(loaded(two, "Stockxv2"), "");
+        assert_eq!(super::drop_old_name("bob_stock", "bob_stock"), "");
+        assert_eq!(super::drop_old_name("a`/d", "bob_stock"), "");
+    }
+
+    #[test]
     fn a_dump_of_another_server_loses_its_definers_and_unknown_collations_but_no_data() {
         let dump = "\
 CREATE TABLE t (n INT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
@@ -808,13 +888,15 @@ CREATE FUNCTION f() RETURNS INT RETURN 1 ;;
         let check = "app.t1\tcheck\tstatus\tOK\n\
                      app.t2\tcheck\twarning\tTable is marked as crashed\n\
                      app.t2\tcheck\terror\tCorrupt\n";
-        let r = table_results(check, false);
+        let r = table_results("app", check, false);
         assert_eq!(r["t1"].0, "ok");
         assert_eq!(r["t2"], ("corrupt", "Corrupt".to_owned()));
         let repair = "app.t1\trepair\tnote\tThe storage engine for the table doesn't support repair\n\
                       app.t3\trepair\tstatus\tOK\n";
-        let r = table_results(repair, true);
+        let r = table_results("app", repair, true);
         assert_eq!(r["t1"].0, "not-supported");
         assert_eq!(r["t3"].0, "repaired");
+        let dotted = "Stock-Cap.v2.t1\tcheck\tstatus\tOK\n";
+        assert_eq!(table_results("Stock-Cap.v2", dotted, false)["t1"].0, "ok");
     }
 }

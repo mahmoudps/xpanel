@@ -30409,268 +30409,6 @@
         "x-xpanel-scope": "analytics:read"
       }
     },
-    "/api/backups/destinations": {
-      "get": {
-        "operationId": "backups_destinations_list",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "backups:read"
-            ]
-          }
-        ],
-        "summary": "Backups: destinations list",
-        "tags": [
-          "backups"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-features": [
-          "backup"
-        ],
-        "x-xpanel-function": {
-          "fn": "destinations_list",
-          "module": "backups"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "transfer",
-        "x-xpanel-roles": [
-          "user",
-          "team"
-        ],
-        "x-xpanel-scope": "backups:read"
-      },
-      "post": {
-        "operationId": "backups_destinations_create",
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "backups:write"
-            ]
-          }
-        ],
-        "summary": "Backups: destinations create",
-        "tags": [
-          "backups"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-features": [
-          "backup"
-        ],
-        "x-xpanel-function": {
-          "fn": "destinations_create",
-          "module": "backups"
-        },
-        "x-xpanel-idempotent": false,
-        "x-xpanel-reseller-acl": "transfer",
-        "x-xpanel-roles": [
-          "user",
-          "team"
-        ],
-        "x-xpanel-scope": "backups:write"
-      }
-    },
-    "/api/backups/destinations/{id}": {
-      "delete": {
-        "description": "Destructive: it removes, replaces or stops something.",
-        "operationId": "backups_destinations_delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "backups:write"
-            ]
-          }
-        ],
-        "summary": "Backups: destinations delete",
-        "tags": [
-          "backups"
-        ],
-        "x-xpanel-effect": "destructive",
-        "x-xpanel-features": [
-          "backup"
-        ],
-        "x-xpanel-function": {
-          "fn": "destinations_delete",
-          "module": "backups"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "transfer",
-        "x-xpanel-roles": [
-          "user",
-          "team"
-        ],
-        "x-xpanel-scope": "backups:write"
-      }
-    },
-    "/api/backups/schedule": {
-      "get": {
-        "operationId": "backups_schedule_get",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "backups:read"
-            ]
-          }
-        ],
-        "summary": "Show the backup schedule",
-        "tags": [
-          "backups"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-features": [
-          "backup"
-        ],
-        "x-xpanel-function": {
-          "fn": "schedule_get",
-          "module": "backups"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "transfer",
-        "x-xpanel-roles": [
-          "user",
-          "team"
-        ],
-        "x-xpanel-scope": "backups:read"
-      },
-      "put": {
-        "operationId": "backups_schedule_update",
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "backups:write"
-            ]
-          }
-        ],
-        "summary": "Change the backup schedule, as enabled:=true frequency=daily kind=incremental selectedAccounts:=[\"alice\"]",
-        "tags": [
-          "backups"
-        ],
-        "x-xpanel-effect": "write",
-        "x-xpanel-features": [
-          "backup"
-        ],
-        "x-xpanel-function": {
-          "fn": "schedule_update",
-          "module": "backups"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "transfer",
-        "x-xpanel-roles": [
-          "user",
-          "team"
-        ],
-        "x-xpanel-scope": "backups:write"
-      }
-    },
     "/api/backups/snapshots": {
       "get": {
         "operationId": "backups_snapshots_list",
@@ -31010,7 +30748,7 @@
             ]
           }
         ],
-        "summary": "List the databases; give account= for one account",
+        "summary": "List the MariaDB databases; give account= for one account",
         "tags": [
           "databases"
         ],
@@ -34346,10 +34084,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -34789,10 +34525,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -35260,10 +34994,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -37012,10 +36744,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -37731,10 +37461,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -38121,10 +37849,8 @@
                           },
                           "handler": {
                             "examples": [
-                              "cgi",
                               "fpm",
-                              "lsphp",
-                              "suphp"
+                              "lsphp"
                             ],
                             "type": "string"
                           },
@@ -38338,10 +38064,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -39274,10 +38998,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },

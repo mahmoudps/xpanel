@@ -91,7 +91,7 @@ pub(crate) async fn run(
             None,
         )
         .await?;
-    translate_texts(&mut res, &["message"], reader_locale(&headers));
+    translate_texts(&mut res, &["message", "detail"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -291,11 +291,28 @@ pub(crate) async fn account_put(
         .filter_map(|d| d["phpVersion"].as_str())
         .map(str::to_owned)
         .collect();
-    let missing: Vec<String> = crate::transfer_runs::install_php_versions(&state, &caller, &wanted)
-        .await
-        .into_iter()
-        .filter_map(|o| o.missing)
-        .collect();
+    let extensions = parsed
+        .get("read")
+        .map(|read| read["plan"]["phpExtensions"].clone())
+        .unwrap_or_default();
+    let (mut missing, mut lacking) = (Vec::new(), Vec::new());
+    for php in
+        crate::transfer_runs::install_php_versions(&state, &caller, &wanted, &extensions, None)
+            .await
+    {
+        match php.missing {
+            // The sites answer without an extension as far as they do not call it.
+            Some(line) if php.code == crate::transfer_runs::PHP_EXTENSIONS => {
+                lacking.push((php.code, line));
+            }
+            other => missing.extend(other),
+        }
+    }
+    if let Some(read) = parsed.get_mut("read") {
+        crate::cpanel_imports::review_lines(read, lacking);
+        crate::cpanel_imports::password_warning(&state.store, read)
+            .map_err(ApiError::from_xpanel)?;
+    }
     if !missing.is_empty() {
         return Err(ApiError::unchanged(
             ErrorCode::PreconditionFailed,

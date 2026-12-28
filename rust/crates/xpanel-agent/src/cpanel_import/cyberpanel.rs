@@ -22,13 +22,13 @@ use xpanel_core::Result;
 
 use super::formats::{
     AccountFacts, Entry, Source, Walk, account_json, add_domain, crypt_hash, db_hosts, db_user,
-    forwarders_json, home_rel, join, mailbox_address, name_account, note_limits, parent_of,
-    password_notices, php_of, rehome, remote_notice, under, zone_from_records,
+    forwarders_json, home_rel, join, mail_hash, mailbox_address, name_account, note_limits,
+    parent_of, password_notices, php_of, rehome, remote_notice, under, zone_from_records,
 };
-use super::web_config::{Site, carry, litespeed_site, places};
+use super::web_config::{Site, carry, litespeed_site, outer_folders, own_rules, places};
 use super::{
-    Held, Kind, Planned, ReadResult, ReadState, Services, build_databases, build_db_users,
-    build_mailboxes, clip, invalid, is_address, is_local_part,
+    Held, Kind, MB, Planned, ReadResult, ReadState, Services, build_databases, build_db_users,
+    build_mailboxes, clip, invalid, is_address, is_local_part, mail_route,
 };
 
 fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
@@ -58,6 +58,8 @@ struct Meta {
     user: String,
     /// The panel user that owns the site: the panel names FTP accounts after it.
     owner: Option<String>,
+    /// That user may have customers of his own.
+    reseller: bool,
     php: Option<String>,
     contact: Option<String>,
     /// The owner's stored panel password.
@@ -156,6 +158,7 @@ fn parse_meta(xml: &str) -> Result<Meta> {
         master,
         user,
         owner: text(root, "userName"),
+        reseller: text(root, "aclName").as_deref() == Some("reseller"),
         php: text(root, "phpSelection"),
         contact: text(root, "email"),
         password: text(root, "userPassword"),
@@ -172,8 +175,16 @@ fn parse_meta(xml: &str) -> Result<Meta> {
 #[serde(default)]
 struct Stream {
     suspended: bool,
-    /// The addresses of the server, as the panel writes them into its zones.
+    /// The addresses of the server: the one the panel writes into its zones, then its own.
     addresses: Vec<String>,
+    /// The reseller above the site.
+    owner: Option<String>,
+    /// The panel user of the site where he is no reseller and has other sites too.
+    customer: Option<String>,
+    /// Whether the panel lets that user in; None where the stream does not say it.
+    signs_in: Option<bool>,
+    /// The names of the site the mail server takes mail for.
+    mail_domains: Option<Vec<String>>,
     /// The web server's password files its sites name, by path.
     passwords: BTreeMap<String, String>,
     /// The site's package: its name and limits, by CyberPanel's names.
@@ -189,10 +200,12 @@ struct Stream {
     mail_elsewhere: Vec<String>,
     /// The site's applications that run in containers.
     containers: Vec<String>,
+    /// Each folder of the home with files the panel wrote there for itself, and their bytes.
+    left_out: Vec<(String, u64)>,
     /// Type, name, content, priority and time of each DNS record below the site's names, and
     /// whether it is switched off. `meta.xml` holds the ones of one zone, without the last two.
     records: Vec<(String, String, String, Option<u16>, u32, bool)>,
-    /// The mailboxes of the child domains.
+    /// The mailboxes, with the ones of the child domains.
     emails: Vec<Email>,
     /// `SHOW GRANTS` of every account `meta.xml` names.
     grants: String,
@@ -280,9 +293,13 @@ fn on_entry(
             return w.home(&rel, e, body, &|t| maildir_rel(t, m));
         }
         // Dovecot keeps a mailbox's Sieve scripts beside its Maildir: this server writes its
-        // own from the filters and autoresponders saved here.
+        // own from the filters and autoresponders saved here. Dovecot 2.4 has the link to the
+        // script that runs, and its compiled form, beside that folder too.
         match mailbox_of(path, m) {
-            Some((domain, user, inner)) if inner == "sieve" || inner.starts_with("sieve/") => {
+            Some((domain, user, inner))
+                if matches!(inner, "sieve" | ".dovecot.sieve" | ".dovecot.svbin")
+                    || inner.starts_with("sieve/") =>
+            {
                 w.sieve(format!("{user}@{domain}"), e, body)?;
             }
             _ if e.kind == Kind::Dir => {}
@@ -358,7 +375,6 @@ pub(super) fn read(
     target: Option<&str>,
     now_iso: &str,
 ) -> Result<ReadResult> {
-    w.leftover = leftover;
     let xml = docs
         .get("meta.xml")
         .ok_or_else(|| invalid("the CyberPanel backup has no meta.xml"))?;
@@ -372,7 +388,11 @@ pub(super) fn read(
     )?;
     let sites = configured(docs, &m);
     for (name, site) in &sites {
-        w.hold_htaccess(&site_root(&m, name, site));
+        let root = site_root(&m, name, site);
+        w.hold_htaccess(&root);
+        for outer in outer_folders(&root) {
+            w.hold_htaccess(outer);
+        }
     }
     let mut seen = Seen::default();
     w.walk(src, &mut |w, e, body| on_entry(&m, &mut seen, w, e, body))?;
@@ -390,12 +410,36 @@ fn configured(docs: &BTreeMap<String, String>, m: &Meta) -> BTreeMap<String, Sit
                 true => "vhost.conf".to_owned(),
                 false => format!("{name}.vhost.conf"),
             };
-            let site = docs
-                .get(&file)
-                .map_or_else(Site::default, |t| litespeed_site(t, &home, name));
+            let site = docs.get(&file).map_or_else(Site::default, |t| {
+                litespeed_site(&unsuspended(t), &home, name)
+            });
             (name.to_owned(), site)
         })
         .collect()
+}
+
+/// A `vhost.conf` as it was before CyberPanel suspended the site: that puts a block of its own in
+/// front, and the site's rewrite rules behind a `#`. Older releases rename the folder instead.
+fn unsuspended(text: &str) -> String {
+    const END: &str = "# End Website Suspension Configuration";
+    let (mut added, mut hidden) = (false, false);
+    let mut out = String::new();
+    for line in text.lines() {
+        match line.trim() {
+            "# Website Suspension Configuration" => added = text.contains(END),
+            END => added = false,
+            "# Commented out during suspension"
+            | "# CyberPanel original rewrite during suspension" => hidden = true,
+            _ if added => {}
+            _ => {
+                let own = line.strip_prefix('#').filter(|_| hidden);
+                hidden = own.is_some_and(|l| l != "}");
+                out.push_str(own.unwrap_or(line));
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 /// The folder of `name` below the home: the one its web server serves, or the one the panel's
@@ -448,7 +492,7 @@ fn backup_db_users(
             names.push(user);
         }
     }
-    let remote = remote_notice(s, &remote);
+    let remote = remote_notice(s, &remote, &db_users);
     if !names.is_empty() {
         s.warn(
             "grants-not-in-backup",
@@ -563,6 +607,19 @@ pub(super) fn mail_routing(
 
 /// What the stream names and an import does not make here.
 fn name_the_rest(s: &mut ReadState, x: &Stream) {
+    if !x.left_out.is_empty() {
+        let folders = x.left_out.iter();
+        let folders =
+            folders.map(|(name, bytes)| format!("{} ({} MB)", clip(name, 40), bytes.div_ceil(MB)));
+        s.warn(
+            "panel-files-skipped",
+            format!(
+                "the files CyberPanel keeps for itself in these folders of the home (logs, backups and caches) do not become files of the account: {}",
+                folders.collect::<Vec<_>>().join(", ")
+            ),
+            None,
+        );
+    }
     if !x.mail_elsewhere.is_empty() {
         s.warn(
             "mail-not-carried",
@@ -639,27 +696,18 @@ fn ftp_accounts(
             .and_then(|p| f.user.strip_prefix(p))
             .unwrap_or(&f.user);
         let login = format!("{}@{}", name.to_ascii_lowercase(), m.master);
-        let before = out.len();
         super::add_ftp(
             s,
             own,
             mailboxes,
             &mut out,
-            &login,
+            super::FtpLogin {
+                login: &login,
+                source: &f.user,
+            },
             home_rel(&f.dir, &old_home),
             crypt_hash(&f.password),
         );
-        if out.len() > before {
-            s.warn(
-                "ftp-account-renamed",
-                format!(
-                    "FTP account {} signs in as {} here",
-                    clip(&f.user, 64),
-                    clip(&login, 100)
-                ),
-                None,
-            );
-        }
     }
     out
 }
@@ -732,8 +780,10 @@ fn finish(
         d.force_https = sites.get(&d.name).is_some_and(|site| site.force_https);
     }
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
-    // CyberPanel's own administrator owns every site no reseller made.
-    s.source_owner = m.owner.clone().filter(|o| o != "admin");
+    s.source_owner = match &stream {
+        Some(x) => x.owner.clone(),
+        None => m.owner.clone().filter(|_| m.reseller),
+    };
     let none = BTreeMap::new();
     let package = stream.as_ref().map_or(&none, |x| &x.package);
     // CyberPanel writes 0 for no limit.
@@ -792,14 +842,22 @@ fn finish(
             caps,
         },
     );
+    if let Some(customer) = stream.as_ref().and_then(|x| x.customer.as_deref()) {
+        account["customer"] = json!(clip(customer, 64));
+    }
     // The site's owner signs in here with the password of the old panel.
+    let shut_out = stream.as_ref().is_some_and(|x| x.signs_in == Some(false));
     match m.password.as_deref().and_then(bcrypt_hash) {
+        Some(_) if shut_out => s.warn(
+            "password-not-kept",
+            "the panel user of this site is suspended at the source and could not sign in; the account arrives without a password, so nobody signs in until one is set",
+            None,
+        ),
         Some(kept) => {
             account["authString"] = json!(kept);
             account["passwordResetRequired"] = json!(false);
         }
-        None => s.warn(
-            "password-not-kept",
+        None => s.warn(            "password-not-kept",
             "the account password is not imported; a reset is required",
             None,
         ),
@@ -824,6 +882,8 @@ fn finish(
             described.map(|(kind, name, content, prio)| (kind, name, content, prio, 0, false)),
         );
     }
+    // A zone here has an SOA record of its own.
+    records.retain(|r| !r.0.eq_ignore_ascii_case("SOA"));
     for (kind, name, content, priority, _, off) in &records {
         let name = name.trim();
         if *off {
@@ -865,7 +925,8 @@ fn finish(
                     .map(|r| r.4)
                     .min()
                     .unwrap_or(3600),
-                content: content.trim().to_owned(),
+                // Its DKIM tool puts each string of a value on a line of its own.
+                content: content.trim().replace(['\n', '\r', '\t'], " "),
                 priority: *priority,
             });
     }
@@ -886,7 +947,7 @@ fn finish(
             .entry(domain.clone())
             .or_default()
             .push(local.clone());
-        if let Some(h) = password.as_deref().and_then(crypt_hash) {
+        if let Some(h) = password.as_deref().and_then(mail_hash) {
             s.mail_shadow.entry(domain).or_default().insert(local, h);
         }
     }
@@ -945,7 +1006,11 @@ fn finish(
             })?;
         }
     }
+    for d in domains.iter().filter(|d| d.kind != "alias") {
+        own_rules(&mut w, &d.doc_root);
+    }
     w.release_htaccess()?;
+    web_logs(&mut w);
     w.dns_leftovers(
         &zones,
         &[("default._domainkey", &["TXT"], super::formats::OLD_DKIM)],
@@ -972,24 +1037,47 @@ fn finish(
             limits: Held::Read,
         },
     };
-    w.finish(planned, now_iso)
+    let mut read = w.finish(planned, now_iso)?;
+    if let Some(listed) = stream.and_then(|x| x.mail_domains) {
+        let listed = |d: &str| listed.iter().any(|x| x.eq_ignore_ascii_case(d));
+        mail_route::off_the_list(&mut read.plan, &own, listed);
+    } else {
+        mail_route::leave_to_dns(&mut read.plan, |_| false);
+    }
+    Ok(read)
 }
 
-/// CyberPanel's own items in the home.
-fn leftover(rel: &str, _: &Entry) -> Option<(String, &'static str)> {
-    (rel == "logs" || rel.starts_with("logs/")).then(|| {
-        (
-            "logs".to_owned(),
+/// Lists the logs the old web server kept in the home: their folder, or each log beside files of the
+/// customer's.
+fn web_logs(w: &mut Walk<'_>) {
+    let (logs, others): (BTreeSet<&str>, BTreeSet<&str>) = w.below("logs").partition(|n| {
+        let log = n.contains(".access_log") || n.contains(".error_log") || *n == "bwmeta";
+        log && !n.contains('/')
+    });
+    let found: Vec<String> = match others.is_empty() {
+        true => logs
+            .first()
+            .map(|_| "logs".to_owned())
+            .into_iter()
+            .collect(),
+        false => logs.iter().map(|n| format!("logs/{n}")).collect(),
+    };
+    for path in found {
+        w.s.clean(
+            "file",
+            &path,
             "CyberPanel's web server logs; this server keeps its own",
-        )
-    })
+        );
+    }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use serde_json::{Value, json};
 
-    use super::super::formats::tests::{Item, codes, gz, plan_of, staged, tar_of};
+    use super::super::formats::tests::{
+        Item, codes, gz, plan_of, reads_in_any_order, staged, staged_onto, tar_of,
+    };
 
     pub(crate) const META: &str = r#"<?xml version="1.0" ?>
 <metaFile>
@@ -1085,6 +1173,11 @@ pub(super) mod tests {
         assert_eq!(mb["address"], "info@shop.example");
         assert_eq!(mb["hasMaildir"], true);
         assert_eq!(mb["passwordResetRequired"], true);
+        assert!(
+            plan["warnings"]
+                .to_string()
+                .contains("set a new one for each: info@shop.example")
+        );
         let zone = &plan["dnsZones"][0];
         assert_eq!(zone["zone"], "shop.example");
         assert_eq!(zone["records"].as_array().unwrap().len(), 3);
@@ -1147,6 +1240,27 @@ pub(super) mod tests {
             filter["rule"]["actions"],
             json!([{ "type": "fileinto", "target": "Filtered" }])
         );
+    }
+
+    #[test]
+    fn the_script_that_runs_is_known_by_the_link_beside_the_scripts_too() {
+        let read = plan_of(&gz(&tar_of(&[
+            Item::Dir("./public_html"),
+            Item::File("./public_html/public_html/index.php", b"<?php echo 1;"),
+            Item::Symlink("./vmail/info/.dovecot.sieve", "sieve/answer.sieve"),
+            Item::File("./vmail/info/.dovecot.svbin", b"x"),
+            Item::File(
+                "./vmail/info/sieve/answer.sieve",
+                b"require [\"fileinto\", \"vacation\"];\n# Tagged\nif header :contains \"Subject\" \"[lab]\" { fileinto \"INBOX.Filtered\"; }\nvacation :days 1 :subject \"Out\" \"Back soon\";\n",
+            ),
+            Item::File("./meta.xml", META.as_bytes()),
+        ])))
+        .unwrap();
+        let plan = &read.plan;
+        assert_eq!(plan["autoresponders"][0]["address"], "info@shop.example");
+        assert_eq!(plan["autoresponders"][0]["enabled"], true);
+        assert_eq!(plan["mailFilters"][0]["rule"]["enabled"], true);
+        assert!(!codes(plan).contains(&"mail-not-carried".to_owned()));
     }
 
     #[test]
@@ -1231,7 +1345,7 @@ pub(super) mod tests {
     #[test]
     fn a_cyberpanel_site_is_what_its_web_server_serves() {
         let main = b"docRoot $VH_ROOT/public_html/web\n\
-            extprocessor shope1234 {\n  type lsapi\n  path /usr/local/lsws/lsphp83/bin/lsphp\n}\n\
+            extprocessor shope1234 {\n  type lsapi\n  maxConns 10\n  path /usr/local/lsws/lsphp83/bin/lsphp\n}\n\
             phpIniOverride {\nphp_value memory_limit \"300M\"\n}\n\
             rewrite {\n  enable 1\n  rules <<<END_rules\nRewriteRule ^/go$ /there [R=302,L]\n  END_rules\n}\n";
         let blog = b"docRoot /home/shop.example/blog\nrealm Staff {\n  userDB {\n    location /usr/local/lsws/conf/staff\n  }\n}\n\
@@ -1241,19 +1355,23 @@ pub(super) mod tests {
             "addresses": ["192.0.2.9"],
             "passwords": { "/usr/local/lsws/conf/staff": "ann:abJnggxhB/yWI\n" },
         });
-        let (read, files) = staged(&gz(&tar_of(&[
+        let stream = gz(&tar_of(&[
             Item::File("./stream.json", records.to_string().as_bytes()),
             Item::File("./vhost.conf", main),
             Item::File("./blog.shop.example.vhost.conf", blog),
+            Item::File("./shope_wp.sql.gz", &gz(b"CREATE TABLE t (id int);\n")),
             Item::File("./meta.xml", META.as_bytes()),
             Item::File("public_html/public_html/web/index.php", b"<?php"),
             Item::File("public_html/blog/index.html", b"blog"),
-        ])));
+        ]));
+        reads_in_any_order(&stream, &["public_html", "vmail", "child-vmail"]);
+        let (read, files) = staged(&stream);
         let plan = &read.plan;
         let domains = plan["domains"].as_array().unwrap();
         let named = |name: &str| domains.iter().find(|d| d["name"] == name).unwrap();
         assert_eq!(named("shop.example")["docRoot"], "public_html/web");
         assert_eq!(named("shop.example")["phpVersion"], "8.3");
+        assert_eq!(named("shop.example")["phpWorkers"], 10);
         assert_eq!(named("blog.shop.example")["phpVersion"], "8.1");
         assert_eq!(plan["account"]["sourceIps"], json!(["192.0.2.9"]));
         let text = |path: &str| String::from_utf8(files[path].clone()).unwrap();
@@ -1390,7 +1508,8 @@ pub(super) mod tests {
             ],
             "pipes": ["robot@shop.example"],
             "patterns": ["^order-.*@ (shop.example)"],
-            "emails": [{ "email": "team@blog.shop.example", "password": format!("{{CRYPT}}{sha}") }],
+            "emails": [{ "email": "team@blog.shop.example", "password": format!("{{CRYPT}}{sha}") },
+                { "email": "old@blog.shop.example", "password": "{CRYPT}$1$abcdefgh$0123456789012345678901" }],
             "grants": grants,
         });
         let meta = live_meta();
@@ -1450,11 +1569,25 @@ pub(super) mod tests {
         assert_eq!(privileges(&user("shope_ro")), ["SELECT"]);
         assert_eq!(user("shope_ro")["grants"][0]["database"], "shope_wp");
         assert_eq!(user("shope_ro")["authString"], NATIVE);
-        assert_eq!(plan["remoteDbHosts"], json!(["203.0.113.7"]));
+        // `shope_ro` signs in from the source itself only, and the account's list is for every user.
+        assert_eq!(plan["remoteDbHosts"], json!([]));
+        assert!(
+            message(plan, "remote-mysql-hosts")
+                .starts_with("remote MySQL access is not imported: 203.0.113.7 (shope_wp); ")
+        );
 
         // The mailbox of a child domain comes with its password and its mail.
-        let team = plan["mailboxes"].as_array().unwrap();
-        let team = team
+        let boxes = plan["mailboxes"].as_array().unwrap();
+        // An MD5-crypt password still opens a mailbox.
+        let old = boxes
+            .iter()
+            .find(|m| m["address"] == "old@blog.shop.example")
+            .unwrap();
+        assert_eq!(
+            old["authString"],
+            "{MD5-CRYPT}$1$abcdefgh$0123456789012345678901"
+        );
+        let team = boxes
             .iter()
             .find(|m| m["address"] == "team@blog.shop.example")
             .unwrap();
@@ -1476,8 +1609,8 @@ pub(super) mod tests {
         assert_eq!(
             plan["ftpAccounts"],
             json!([{
-                "login": "uploads@shop.example", "ftpDir": "public_html/uploads",
-                "passwordResetRequired": false, "authString": format!("{{SHA512-CRYPT}}{sha}"),
+                "login": "uploads@shop.example", "sourceLogin": "admin_uploads",
+                "ftpDir": "public_html/uploads", "passwordResetRequired": false, "authString": format!("{{SHA512-CRYPT}}{sha}"),
             }])
         );
         assert_eq!(
@@ -1561,6 +1694,176 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_stream_says_who_stands_above_the_site_and_where_its_mail_goes() {
+        let read = |more: Value| {
+            let mut records = json!({
+                "addresses": ["203.0.113.5", "192.0.2.10"],
+                "mail_domains": ["shop.example"],
+                "records": [
+                    ["SOA", "other.example", "ns1.host.example hostmaster.host.example 1 10800 3600 604800 3600", 0, 60, false],
+                    ["MX", "other.example", "mx.elsewhere.test", 10, 60, false],
+                    ["MX", "shop.example", "mx.elsewhere.test", 10, 60, false],
+                    ["MX", "blog.shop.example", "mail.blog.shop.example", 10, 60, false],
+                    ["A", "mail.blog.shop.example", "192.0.2.10", 0, 60, false],
+                ],
+            });
+            let more = more.as_object().unwrap().clone();
+            records.as_object_mut().unwrap().extend(more);
+            plan_of(&gz(&tar_of(&[
+                Item::File("./stream.json", records.to_string().as_bytes()),
+                Item::File("./meta.xml", live_meta().as_bytes()),
+            ])))
+            .unwrap()
+            .plan
+        };
+        let plan = read(json!({ "owner": "agency", "customer": "ann", "signs_in": true }));
+        assert_eq!(plan["account"]["owner"], "agency");
+        assert_eq!(plan["account"]["customer"], "ann");
+        assert_eq!(plan["account"]["passwordResetRequired"], false);
+        // The mail server takes no mail for the one, and the other has it on this server.
+        assert_eq!(
+            plan["mailRoutes"],
+            json!([{ "domain": "other.example", "mode": "remote" }])
+        );
+        assert!(!codes(&plan).contains(&"dns-record-skipped".to_owned()));
+
+        // Nobody above it, and a panel user who was not let in.
+        let plan = read(json!({ "signs_in": false }));
+        assert_eq!(plan["account"]["owner"], Value::Null);
+        assert_eq!(plan["account"]["passwordResetRequired"], true);
+        assert!(message(&plan, "password-not-kept").contains("suspended at the source"));
+    }
+
+    #[test]
+    fn a_suspended_site_keeps_its_own_rules_and_not_the_ones_of_the_suspension() {
+        let own = "docRoot $VH_ROOT/public_html\nrewrite  {\n  enable 1\n  rules <<<END_rules\n\
+                   # its own\nRewriteRule ^/go$ /there [R=302,L]\n  END_rules\n}\nindex {\n  indexFiles a.html\n}\n";
+        let added = "# Website Suspension Configuration\nrewrite {\n  enable 1\n  rules <<<END_rules\n\
+                     RewriteRule ^ /cyberpanel_suspension_page.html [L]\nEND_rules\n}\n\
+                     # End Website Suspension Configuration\n";
+        let (before, rest) = own.split_at(own.find("rewrite").unwrap());
+        let (rules, after) = rest.split_at(rest.find("index").unwrap());
+        let hidden: String = rules.lines().map(|l| format!("#{l}\n")).collect();
+        for (start, end) in [
+            ("# Commented out during suspension\n", ""),
+            (
+                "# CyberPanel original rewrite during suspension\n",
+                "# End CyberPanel original rewrite during suspension\n",
+            ),
+        ] {
+            let suspended = format!("{added}{before}{start}{hidden}{end}{after}");
+            let left = super::unsuspended(&suspended);
+            assert_eq!(left.replace(end.trim_end(), "").replace("\n\n", "\n"), own);
+        }
+        assert_eq!(super::unsuspended(own), own);
+    }
+
+    #[test]
+    fn the_rules_of_an_outer_folder_do_not_count_for_a_site_inside_it() {
+        let blog = b"docRoot /home/shop.example/public_html/in/blog\n";
+        let (_, files) = staged(&gz(&tar_of(&[
+            Item::File("./stream.json", b"{}"),
+            Item::File("./vhost.conf", b"docRoot $VH_ROOT/public_html\n"),
+            Item::File("./blog.shop.example.vhost.conf", blog),
+            Item::File("./meta.xml", META.as_bytes()),
+            Item::File(
+                "public_html/public_html/.htaccess",
+                b"RewriteEngine On\nRewriteRule ^ https://shop.example/ [R=301,L]\n",
+            ),
+            Item::File(
+                "public_html/public_html/in/blog/.htaccess",
+                b"Options -Indexes\n",
+            ),
+        ])));
+        let text = |path: &str| String::from_utf8(files[path].clone()).unwrap();
+        assert_eq!(
+            text("public_html/in/blog/.htaccess"),
+            format!("{OWN_REWRITES}Options -Indexes\n")
+        );
+        assert!(!text("public_html/.htaccess").contains("IfModule"));
+        assert!(!files.contains_key("public_html/in/.htaccess"));
+    }
+
+    /// The block that ends the rewrites of an outer folder.
+    const OWN_REWRITES: &str = "# BEGIN xPanel site-rules\n<IfModule mod_rewrite.c>\n\
+        RewriteEngine On\n</IfModule>\n# END xPanel site-rules\n";
+
+    #[test]
+    fn a_sync_with_one_file_of_the_pair_gives_a_site_inside_another_its_own_rules() {
+        let outer: &[u8] = b"RewriteEngine On\nRewriteRule ^ https://shop.example/ [R=301,L]\n";
+        let inner = "Options -Indexes\n";
+        let (outer_path, inner_path) = ("public_html/.htaccess", "public_html/in/blog/.htaccess");
+        // The files that lie here, and the ones the sync brings.
+        let synced = |here: &[(&str, &[u8])], sent: &[(&str, &[u8])]| {
+            let home = crate::test_dir::TestDir::new("xpanel-sync-home");
+            for (path, text) in here {
+                std::fs::create_dir_all(home.join(path).parent().unwrap()).unwrap();
+                std::fs::write(home.join(path), text).unwrap();
+            }
+            let sent: Vec<(String, &[u8])> = sent
+                .iter()
+                .map(|(path, text)| (format!("public_html/{path}"), *text))
+                .collect();
+            let blog = b"docRoot /home/shop.example/public_html/in/blog\n";
+            let mut items = vec![
+                Item::File("./stream.json", b"{}"),
+                Item::File("./vhost.conf", b"docRoot $VH_ROOT/public_html\n"),
+                Item::File("./blog.shop.example.vhost.conf", blog),
+                Item::File("./meta.xml", META.as_bytes()),
+            ];
+            items.extend(sent.iter().map(|(path, text)| Item::File(path, text)));
+            staged_onto(&home, &gz(&tar_of(&items)))
+        };
+        let own = format!("{OWN_REWRITES}{inner}").into_bytes();
+        // Only the inner file changed.
+        let files = synced(&[(outer_path, outer)], &[(inner_path, inner.as_bytes())]);
+        assert_eq!(files[inner_path], own);
+        assert!(!files.contains_key(outer_path));
+        // The outer file has its first rules, and the inner one lies here or nowhere.
+        let files = synced(&[(inner_path, inner.as_bytes())], &[(outer_path, outer)]);
+        assert_eq!(files[inner_path], own);
+        let files = synced(&[], &[(outer_path, outer)]);
+        assert_eq!(files[inner_path], OWN_REWRITES.as_bytes());
+        // Nothing to add, and rules that went.
+        let files = synced(&[(inner_path, &own)], &[(outer_path, outer)]);
+        assert!(!files.contains_key(inner_path));
+        let files = synced(&[(inner_path, &own)], &[(outer_path, b"# none\n")]);
+        assert_eq!(files[inner_path], inner.as_bytes());
+    }
+
+    #[test]
+    fn a_site_inside_a_closed_folder_asks_for_a_password_only_where_it_did() {
+        let inner = |blog: &[u8]| {
+            // The file of the child domain is the first of the archive.
+            let (_, files) = staged(&gz(&tar_of(&[
+                Item::File("./blog.shop.example.vhost.conf", blog),
+                Item::File("./stream.json", b"{}"),
+                Item::File("./vhost.conf", b"docRoot $VH_ROOT/public_html\n"),
+                Item::File("./meta.xml", META.as_bytes()),
+                Item::File(
+                    "public_html/public_html/in/.htaccess",
+                    b"AuthType Basic\nRequire valid-user\n",
+                ),
+                Item::File("public_html/public_html/in/blog/index.html", b"x"),
+            ])));
+            String::from_utf8(files["public_html/in/blog/.htaccess"].clone()).unwrap()
+        };
+        let open = "docRoot /home/shop.example/public_html/in/blog\n";
+        assert_eq!(
+            inner(open.as_bytes()),
+            "# BEGIN xPanel site-rules\nRequire all granted\n# END xPanel site-rules\n"
+        );
+        let closed = format!(
+            "{open}realm team {{\n  userDB  {{\n    location /home/shop.example/team\n  }}\n}}\n\
+             context / {{\n  realm team\n  location $DOC_ROOT/\n}}\n"
+        );
+        let text = inner(closed.as_bytes());
+        assert!(text.contains("Require valid-user"), "{text}");
+        // For the day this folder's own protection is taken off.
+        assert!(text.contains("\n# Require all granted\n"), "{text}");
+    }
+
+    #[test]
     fn a_stream_keeps_record_times_and_names_what_stays_at_the_source() {
         let records = json!({
             "records": [
@@ -1569,10 +1872,12 @@ pub(super) mod tests {
                 ["MX", "shop.example", "mail.shop.example", 10, 0, false],
                 ["TXT", "off.shop.example", "gone", 0, 60, true],
                 ["TXT", "_check.other.example", "\"kept\"", 0, 120, false],
+                ["TXT", "_lines.other.example", "\"first \"\n\t  \"second\"", 0, 120, false],
             ],
             "forwardings": [["@shop.example", "a@elsewhere.test"], ["@shop.example", "b@elsewhere.test"]],
             "mail_elsewhere": ["old@shop.example"],
             "containers": ["shop-app"],
+            "left_out": [["backup", 3_000_000], ["logs", 10]],
         });
         let plan = plan_of(&gz(&tar_of(&[
             Item::File("./stream.json", records.to_string().as_bytes()),
@@ -1589,6 +1894,7 @@ pub(super) mod tests {
         // The zone of a child domain, which the site's description does not hold.
         let child = zones.iter().find(|z| z["zone"] == "other.example");
         assert_eq!(child.unwrap()["records"][0]["ttl"], 120);
+        assert!(child.unwrap().to_string().contains("second"));
         let ttl = |kind: &str| {
             let mut all = zone["records"].as_array().unwrap().iter();
             all.find(|r| r["type"] == kind).unwrap()["ttl"].clone()
@@ -1599,6 +1905,8 @@ pub(super) mod tests {
         assert!(message(&plan, "default-address-truncated").contains("went to 2 places"));
         assert!(message(&plan, "mail-not-carried").contains("old@shop.example"));
         assert!(message(&plan, "app-not-carried").contains("shop-app"));
+        let left = message(&plan, "panel-files-skipped");
+        assert!(left.ends_with("backup (3 MB), logs (1 MB)"), "{left}");
         let php = message(&plan, "php-version-differs");
         assert!(
             php.contains("runs PHP 8.3") && php.contains("says 8.2"),

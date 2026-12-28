@@ -20,6 +20,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
+import { FREEABLE_PHP_FUNCTIONS, phpFunctionMeaning, runsCommands } from '../../../lib/php-functions.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -126,8 +127,6 @@ const INI_KEYS = [
   'max_input_vars',
   'display_errors',
 ] as const
-
-const DANGEROUS_FUNCTIONS = ['exec', 'shell_exec', 'system', 'passthru', 'proc_open', 'popen'] as const
 
 export function PhpPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
@@ -861,14 +860,15 @@ export function PhpPage(props: WorkspacePageProps) {
                             {({ id }) => <Input id={id} value={excReason} maxLength={500} onChange={e => setExcReason(e.target.value)} disabled={busy} />}
                           </Field>
                         </div>
-                        <div className="flex flex-wrap gap-x-8 gap-y-2">
-                          {DANGEROUS_FUNCTIONS.map(fn => (
+                        <div className="grid grid-cols-1 items-start gap-x-8 gap-y-4 md:grid-cols-2">
+                          {FREEABLE_PHP_FUNCTIONS.map(fn => (
                             <Switch
                               key={fn}
                               checked={excFunctions[fn] === true}
                               onCheckedChange={v => setExcFunctions(prev => ({ ...prev, [fn]: v }))}
                               disabled={busy}
                               label={fn}
+                              description={phpFunctionMeaning(locale, fn)}
                             />
                           ))}
                         </div>
@@ -880,17 +880,17 @@ export function PhpPage(props: WorkspacePageProps) {
                             busy ||
                             !manage ||
                             !excAccount.trim() ||
-                            !DANGEROUS_FUNCTIONS.some(fn => excFunctions[fn])
+                            !FREEABLE_PHP_FUNCTIONS.some(fn => excFunctions[fn])
                           }
                           onClick={() => {
-                            const fns = DANGEROUS_FUNCTIONS.filter(fn => excFunctions[fn])
+                            const fns = FREEABLE_PHP_FUNCTIONS.filter(fn => excFunctions[fn])
                             setConfirmState({
                               title: translate(locale, 'xwhmSoftware.php.allowFnsAccount', {
                                 fns: fns.join(', '),
                                 account: excAccount.trim(),
                               }),
                               reversible: true,
-                              description: translate(locale, 'xwhmSoftware.php.sitesAccountRunCommandsServer'),
+                              description: translate(locale, runsCommands(fns) ? 'xwhmSoftware.php.sitesAccountRunCommandsServer' : 'xwhmSoftware.php.sitesAccountCreateLinks'),
                               targetLabel: excAccount.trim(),
                               destructive: true,
                               onConfirm: async () => {
@@ -922,7 +922,7 @@ export function PhpPage(props: WorkspacePageProps) {
                       getRowId={r => r.account}
                       getRowLabel={r => r.account}
                       emptyTitle={translate(locale, 'xwhmSoftware.php.noExceptions')}
-                      emptyDescription={translate(locale, 'xwhmSoftware.php.allSixRestrictedFunctionsRemain')}
+                      emptyDescription={translate(locale, 'xwhmSoftware.php.allRestrictedFunctionsRemain')}
                     />
                   </div>
                 ),

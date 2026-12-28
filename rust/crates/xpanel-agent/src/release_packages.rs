@@ -9,14 +9,17 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage};
-use xpanel_os::{ReleaseFeature, XpanelOsProfile, profile_for_supported_os, release_features};
+use xpanel_os::{
+    PHP_REPOSITORY_BUILD, ReleaseFeature, XpanelOsProfile, profile_for_supported_os,
+    release_features,
+};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
-use crate::host_jobs::{JobPlan, JobStep, PACKAGE_ENV};
+use crate::host_jobs::{INTERRUPTED, JobPlan, JobStep, PACKAGE_ENV};
 use crate::host_packages::{install_argv, installed_packages};
-use crate::ports::now_iso_millis_utc;
+use crate::ports::{AgentDbPort, DurableJobRecord, now_iso_millis_utc};
 use crate::routes::AgentAppState;
 
 pub const JOB_KIND: &str = "system.packages.release";
@@ -25,6 +28,7 @@ const INSTALLER: &str = "/opt/xpanel/current/scripts/install.sh";
 /// package re-read of the verification decides the outcome.
 const DEBIAN_TRY: &[i32] = &[0, 100];
 const RHEL_TRY: &[i32] = &[0, 1];
+const INSTALLER_TRY: &[i32] = &[0, 1];
 /// systemctl exits 5 on a unit that is not loaded, which is what a failed install leaves.
 const SYSTEMCTL_TRY: &[i32] = &[0, 1, 5];
 
@@ -134,21 +138,28 @@ pub fn retry_steps(
     }
     for (f, missing) in &wanted {
         for b in f.builds.iter().filter(|b| missing.contains(&b.id)) {
-            steps.push(
-                JobStep::new(
-                    &format!("build-{}", b.id),
+            let (title, option) = if b.id == PHP_REPOSITORY_BUILD {
+                (
+                    StoredMessage::new("Add the PHP package repository", json!({})),
+                    "--add-php-repository".to_owned(),
+                )
+            } else {
+                (
                     StoredMessage::new(
                         "Build {name} from its pinned source",
                         json!({ "name": b.id }),
                     ),
-                    vec![
-                        "/bin/bash".into(),
-                        INSTALLER.into(),
-                        format!("--el-source-build={}", b.id),
-                    ],
+                    format!("--el-source-build={}", b.id),
+                )
+            };
+            steps.push(
+                JobStep::new(
+                    &format!("build-{}", b.id),
+                    title,
+                    vec!["/bin/bash".into(), INSTALLER.into(), option],
                     1800,
                 )
-                .with_ok_codes(RHEL_TRY),
+                .with_ok_codes(INSTALLER_TRY),
             );
         }
     }
@@ -199,6 +210,12 @@ fn kind(state: &AgentAppState) -> String {
     format!("{JOB_KIND}:{}", state.lifecycle.current_version)
 }
 
+/// The newest package job of the running release.
+async fn newest_job(db: &dyn AgentDbPort, kind: &str) -> Result<Option<DurableJobRecord>> {
+    let jobs = db.list_durable_jobs(Some(kind), None, 20).await?;
+    Ok(jobs.into_iter().find(|j| j.kind == kind))
+}
+
 /// `GET /host/upgrade/packages`.
 pub async fn read_view(state: &AgentAppState) -> Result<Value> {
     let release = state.lifecycle.current_version.clone();
@@ -210,13 +227,7 @@ pub async fn read_view(state: &AgentAppState) -> Result<Value> {
     let Ok(seen) = observe(&state.executor, state).await else {
         return Ok(view);
     };
-    let kind = kind(state);
-    let job = state
-        .db
-        .list_durable_jobs(Some(&kind), None, 20)
-        .await?
-        .into_iter()
-        .find(|j| j.kind == kind);
+    let job = newest_job(state.db.as_ref(), &kind(state)).await?;
     let active = job
         .as_ref()
         .is_some_and(|j| j.status == "queued" || j.status == "running");
@@ -337,18 +348,25 @@ pub async fn retry(state: &AgentAppState, body: &Value, actor: &str) -> Result<V
     Ok(json!({ "job": { "id": job.id, "status": job.status } }))
 }
 
-/// Spacing of [`tick`]; the first run is at agent start, right after an upgrade.
+/// Spacing of [`tick`]; the first run is at agent start, once the units of the release are in place.
 pub const INTERVAL_SECS: u64 = 3600;
 
+/// No job of the release came to an end of its own yet. One that a restart cut off says nothing
+/// about the packages, so it is not left for the operator as a failed one is.
+fn never_ended(newest: Option<&DurableJobRecord>) -> bool {
+    newest.is_none_or(|j| j.status == "failed" && j.error.as_deref() == Some(INTERRUPTED))
+}
+
 /// Queues the install job of the running release when it declares packages the host lacks and
-/// no job of this release ran yet. A failed job is left for the operator's retry. An agent
-/// that is not root cannot install packages, so it queues nothing.
+/// no job of this release ran to its end yet. A failed job is left for the operator's retry. An
+/// agent that is not root cannot install packages, so it queues nothing.
 pub async fn tick(state: &AgentAppState) -> Result<String> {
     if !nix::unistd::geteuid().is_root() {
         return Ok("agent is not root".to_owned());
     }
     let view = read_view(state).await?;
-    if view["summary"] != "missing" || view["jobStatus"] != "none" {
+    let newest = newest_job(state.db.as_ref(), &kind(state)).await?;
+    if view["summary"] != "missing" || !never_ended(newest.as_ref()) {
         return Ok(format!(
             "{}, job {}",
             view["summary"].as_str().unwrap_or("unavailable"),
@@ -368,6 +386,9 @@ pub async fn tick(state: &AgentAppState) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_jobs::{HostJobRunner, HostStepRunner, RUNNER_MARK};
+    use crate::ports::now_iso_utc;
+    use crate::state_store::LocalAgentDb;
     use xpanel_os::ReleaseSourceBuild;
 
     fn feature(id: &str, packages: &[&str], selected_by: &[&str]) -> ReleaseFeature {
@@ -403,6 +424,109 @@ mod tests {
             ]
         );
         assert_eq!(missing_names(&rows), ["jq", "awstats", "webalizer"]);
+    }
+
+    #[tokio::test]
+    async fn a_job_cut_off_by_a_restart_is_queued_again_and_a_failed_one_is_not() {
+        let dir = crate::test_dir::TestDir::new("xpanel-release-packages");
+        let db: Arc<dyn AgentDbPort> = Arc::new(LocalAgentDb::new(Path::new(":memory:"), &dir));
+        let kind = format!("{JOB_KIND}:0.1.9");
+        assert!(never_ended(
+            newest_job(db.as_ref(), &kind).await.unwrap().as_ref()
+        ));
+
+        let job: DurableJobRecord = serde_json::from_value(json!({
+            "id": uuid::Uuid::new_v4().to_string(), "kind": kind, "status": "running", "actor": "root",
+            "detail": { "runner": RUNNER_MARK }, "createdAt": now_iso_utc(), "updatedAt": now_iso_utc(),
+        }))
+        .unwrap();
+        db.enqueue_durable_job(job).await.unwrap();
+        let running = newest_job(db.as_ref(), &kind).await.unwrap().unwrap();
+        assert!(!never_ended(Some(&running)));
+
+        // The next start of the agent finds the job its restart cut off.
+        let next = HostJobRunner::start(db.clone(), Arc::new(HostStepRunner), Arc::new(|| false));
+        assert_eq!(next.recover().await.unwrap(), 1);
+        let cut = newest_job(db.as_ref(), &kind).await.unwrap().unwrap();
+        assert!(never_ended(Some(&cut)));
+
+        for (status, error) in [
+            ("failed", Some("still missing: jq")),
+            ("cancelled", None),
+            ("succeeded", None),
+        ] {
+            let ended = DurableJobRecord {
+                status: status.into(),
+                error: error.map(str::to_owned),
+                ..cut.clone()
+            };
+            assert!(!never_ended(Some(&ended)), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_server_installed_without_its_php_repository_gets_it_from_the_installer() {
+        let profile = profile_for_supported_os(&xpanel_os::SupportedOs {
+            family: OsFamily::Debian,
+            id: xpanel_os::SupportedOsId::Ubuntu,
+            version_id: "26.04".into(),
+            major: 26,
+            codename: "resolute".into(),
+        })
+        .unwrap();
+        let features = release_features(&profile).unwrap();
+        let packages = features.iter().flat_map(|f| f.packages.iter().cloned());
+        let installed: BTreeMap<String, String> = packages.map(|p| (p, "1".into())).collect();
+        let rows = feature_rows(&features, &installed, |_| false);
+        assert_eq!(missing_names(&rows), [PHP_REPOSITORY_BUILD]);
+        let steps = retry_steps(&profile, &features, &rows);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(
+            steps[1].argv,
+            ["/bin/bash", INSTALLER, "--add-php-repository"]
+        );
+        assert!(missing_names(&feature_rows(&features, &installed, |_| true)).is_empty());
+    }
+
+    #[test]
+    fn an_updated_server_gets_the_old_names_of_time_zones_where_they_are_a_package() {
+        let missing = |release: &str| {
+            let os = xpanel_os::parse_os_release(release)
+                .and_then(|r| xpanel_os::classify_release(&r))
+                .unwrap();
+            let profile = profile_for_supported_os(&os).unwrap();
+            let features = release_features(&profile).unwrap();
+            let packages = features.iter().flat_map(|f| f.packages.iter().cloned());
+            let installed = packages
+                .filter(|p| p != "tzdata-legacy")
+                .map(|p| (p, "1".into()))
+                .collect();
+            let rows = feature_rows(&features, &installed, |_| true);
+            let steps = retry_steps(&profile, &features, &rows);
+            let last = steps.last().and_then(|s| s.argv.last().cloned());
+            (missing_names(&rows), last)
+        };
+        for release in [
+            "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n",
+            "ID=ubuntu\nVERSION_ID=\"26.04\"\nVERSION_CODENAME=resolute\n",
+            "ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n",
+        ] {
+            let (names, installs) = missing(release);
+            assert_eq!(names, ["tzdata-legacy"], "{release}");
+            assert_eq!(installs.as_deref(), Some("tzdata-legacy"));
+        }
+        for release in [
+            "ID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION_CODENAME=jammy\n",
+            "ID=debian\nVERSION_ID=\"12\"\nVERSION_CODENAME=bookworm\n",
+        ] {
+            assert!(missing(release).0.is_empty(), "{release}");
+        }
+        let installer = include_str!("../../../../scripts/install.sh");
+        assert!(
+            installer.contains(
+                r"=~ ^(ubuntu22\.04|debian12)$ ]] || BOOTSTRAP_PACKAGES+=(tzdata-legacy)"
+            )
+        );
     }
 
     #[test]

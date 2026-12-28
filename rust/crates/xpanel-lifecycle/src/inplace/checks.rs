@@ -7,16 +7,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use xpanel_state::paths::{STATE_ROOT, account_cron};
 
 use crate::error::Result;
 use crate::inplace::model::{
-    Account, Check, CheckState, Domain, Host, Mapping, MappingState, Notice, Pass, Plan,
+    Account, Check, CheckState, CronJob, DatabaseUser, Domain, Host, Mapping, MappingState, Notice,
+    Pass, Plan,
 };
 use crate::inplace::panels::stack;
 use crate::inplace::panels::{
     db_client, list, mysql_program, panel_name, run_quiet, sql, text, unhex, xpanel_home,
 };
-use crate::inplace::system::{START_SERVERS, START_SITES, last_line, unit_state};
+use crate::inplace::system::{
+    START_SERVERS, START_SITES, last_line, run, unit_state, xpanel_php_units,
+};
 use crate::safe_path;
 
 /// The largest Roundcube file of a mailbox that is opened.
@@ -73,7 +77,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
             Pass::Before | Pass::BeforeAgain => BTreeMap::new(),
             Pass::After | Pass::Final => principals_of(&account_service_users(host, a)),
         };
-        for d in a.domains.iter().filter(|d| !d.name.starts_with("*.")) {
+        for d in (a.domains.iter()).filter(|d| !d.name.starts_with("*.") && !d.without_site) {
             let closed = matches!(pass, Pass::After | Pass::Final) && is_suspended(a, d);
             let site = |kind: &str, scheme: &str, critical: bool| {
                 let answer = site_answer(host, &addresses, scheme, &d.name);
@@ -219,7 +223,10 @@ fn after_checks(
         out.push(portal(host, addresses, port, backend, name));
     }
     out.push(login(host));
-    for unit in START_SERVERS.iter().chain(START_SITES) {
+    // A site can answer its first page without PHP, by a static page before it.
+    let php = xpanel_php_units(host);
+    let servers = START_SERVERS.iter().chain(START_SITES).copied();
+    for unit in servers.chain(php.iter().map(String::as_str)) {
         let Ok(is) = unit_state(host, unit) else {
             continue;
         };
@@ -240,6 +247,7 @@ fn after_checks(
     let resolves = resolves_names(host, client);
     let mut seen = BTreeSet::new();
     for a in &plan.inventory.accounts {
+        out.extend(writes(host, a, &php));
         for c in a
             .certificates
             .iter()
@@ -249,7 +257,7 @@ fn after_checks(
         }
         for u in &a.database_users {
             let name = u.xpanel_name.as_deref().unwrap_or(&u.name);
-            let grants = show_grants(host, client, name, host_here(&u.host, resolves));
+            let grants = show_grants(host, client, name, signs_in_from(u, resolves));
             let missing: Vec<String> = u
                 .grants
                 .iter()
@@ -325,12 +333,9 @@ fn after_checks(
             out.extend(receives(host, &m.address));
         }
     }
-    if plan
-        .inventory
-        .accounts
-        .iter()
-        .any(|a| !a.mailboxes.is_empty())
-    {
+    let mailboxes = (plan.inventory.accounts.iter()).any(|a| !a.mailboxes.is_empty());
+    // Sites send through it where no mailbox came over too.
+    if mailboxes || host.path(Path::new("/etc/postfix/xpanel")).is_dir() {
         out.push(banner(
             host,
             "smtp",
@@ -338,6 +343,8 @@ fn after_checks(
             &format!("smtp://{first}:25/"),
             "< 220",
         ));
+    }
+    if mailboxes {
         out.push(banner(
             host,
             "imap",
@@ -345,8 +352,95 @@ fn after_checks(
             &format!("imaps://{first}:993/"),
             "< * OK",
         ));
+        out.push(submission(host, &first));
     }
     out
+}
+
+/// Whether mail programs outside can send: both of their ports greet on the server's address. The
+/// reason they do not is the one xPanel's own page gives.
+fn submission(host: &dyn Host, address: &str) -> Check {
+    let ports = ["smtp://{}:587/", "smtps://{}:465/"].map(|url| {
+        let url = url.replace("{}", address);
+        banner(host, "submission", address, &url, "< 220")
+    });
+    let [clear, tls] = ports;
+    if clear.state == CheckState::Passed && tls.state == CheckState::Passed {
+        return clear;
+    }
+    let mut closed = if tls.state == CheckState::Passed {
+        clear
+    } else {
+        tls
+    };
+    let argv = [XWHMAPI, "GET", "/api/server/services/certificates"];
+    if let Ok(view) = api(host, &argv)
+        && let Some(why) = view["mailClosed"].as_str()
+    {
+        closed.detail = Some(why.to_owned());
+    }
+    closed
+}
+
+/// Writes 4 KiB into each folder it is given, reads them back and removes them.
+const WRITE_AND_READ: &str = r#"text=$(printf %4096s x)
+for dir; do
+    file=$(mktemp "$dir/.xpanel-check.XXXXXX") || exit
+    printf %s "$text" > "$file" && [ "$(cat "$file")" = "$text" ]
+    code=$?
+    rm -f "$file"
+    [ $code -eq 0 ] || exit $code
+done"#;
+
+/// Whether the account can write into its home and into the folder its PHP keeps sessions and
+/// uploads in, as its own user: on the server itself, and as each of its PHP pools sees the server.
+/// A disk limit that is reached, a wrong owner and a folder that is closed to PHP all show here.
+fn writes(host: &dyn Host, a: &Account, php: &[String]) -> Vec<Check> {
+    let user = a.xpanel_user.as_deref().unwrap_or(&a.user);
+    let home = xpanel_home(a).to_string_lossy().into_owned();
+    let sessions = format!("{home}/tmp");
+    let pool = format!("xpanel-php-fpm-{user}-");
+    let own = php.iter().filter(|unit| {
+        let version = unit.strip_prefix(&pool);
+        version.is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+    });
+    let pools = own.filter_map(|unit| {
+        let show = ["systemctl", "show", "--property=MainPID", "--value", unit];
+        let said = run_quiet(host, &show)?;
+        let pid = String::from_utf8_lossy(&said.stdout).trim().to_owned();
+        // One that does not run is named by its own check.
+        (pid.parse::<u32>().ok()? > 0).then(|| (unit.clone(), Some(pid)))
+    });
+    std::iter::once((a.user.clone(), None))
+        .chain(pools)
+        .map(|(subject, pid)| {
+            let mut argv = Vec::new();
+            if let Some(pid) = &pid {
+                argv.extend(["nsenter", "--mount", "--target", pid, "--"]);
+            }
+            argv.extend([
+                "setpriv",
+                "--reuid",
+                user,
+                "--regid",
+                user,
+                "--clear-groups",
+            ]);
+            argv.extend(["--", "sh", "-c", WRITE_AND_READ, "sh", &home, &sessions]);
+            let failed = match run(host, &argv) {
+                Ok(done) if done.ok() => None,
+                Ok(done) => Some(last_line(&done.stderr)),
+                Err(e) => Some(e.to_string()),
+            };
+            let state = match failed {
+                None => CheckState::Passed,
+                Some(_) => CheckState::Failed,
+            };
+            let detail =
+                failed.map(|why| format!("{user} cannot write into {home} or {sessions}: {why}"));
+            check("write", &subject, state, true, None, None, detail)
+        })
+        .collect()
 }
 
 /// One mailbox that Dovecot does not find can be a fault of its own. When it finds none, the
@@ -423,6 +517,20 @@ pub fn compare(pass: Pass, before: &[Check], now: Vec<Check>) -> Vec<Check> {
     out
 }
 
+/// Once a run has passed, AutoSSL renews a site's certificate and its owner may set another. Such a
+/// one is as good when it names the site and is valid, which the site's `tls` check says.
+pub fn accept_renewed(checks: &mut [Check]) {
+    let good: Vec<String> = (checks.iter())
+        .filter(|c| c.kind == "tls" && c.state == CheckState::Passed)
+        .map(|c| c.subject.clone())
+        .collect();
+    for c in checks {
+        if c.kind == "certificate" && c.state == CheckState::Failed && good.contains(&c.subject) {
+            c.state = CheckState::Passed;
+        }
+    }
+}
+
 /// What an answer other than the one before the cutover means.
 enum Change {
     Fine,
@@ -434,8 +542,11 @@ enum Change {
 /// Visitors and senders write while the run goes on: a mailbox, a webmail store or a database with
 /// more in it is as it was, and one with less is named, unless a table or all of its content is
 /// gone. A site that gives the same status after other redirects serves: one without a certificate
-/// goes to HTTPS only once AutoSSL issued it. HTTPS differs only where it is worse.
+/// goes to HTTPS only once AutoSSL issued it. One the old web server failed to serve by itself is
+/// better off here. HTTPS differs only where it is worse.
 fn change(kind: &str, was: &str, is: &str, again: bool) -> Change {
+    // Not 503, which a site that its owner closed for a while answers too.
+    const FAILED: [&str; 4] = ["421", "500", "502", "504"];
     let serves = |answer: &str| answer.starts_with(['2', '3']);
     let status = |answer: &str| answer.split(' ').next().map(str::to_owned);
     let counts = |answer: &str| -> Vec<u64> {
@@ -447,6 +558,7 @@ fn change(kind: &str, was: &str, is: &str, again: bool) -> Change {
     match kind {
         "https" if !(serves(was) && !serves(is)) => Change::Fine,
         "site" if !again && status(was) == status(is) => Change::Less,
+        "site" if !again && serves(is) && FAILED.iter().any(|s| was.starts_with(s)) => Change::Fine,
         "mailbox" | "webmail" | "database" => match (&counts(was)[..], &counts(is)[..]) {
             ([.., held], [.., 0]) if *held > 0 => Change::Differs,
             ([tables, _], [now, _]) if now < tables => Change::Differs,
@@ -1291,6 +1403,11 @@ fn host_here(source: &str, resolves: bool) -> &str {
     }
 }
 
+/// The host `u` signs in from here.
+fn signs_in_from(u: &DatabaseUser, resolves: bool) -> &str {
+    host_here(u.xpanel_host.as_deref().unwrap_or(&u.host), resolves)
+}
+
 /// The grants of `user@host` as (database, privileges); None when the server has no such user.
 fn show_grants(
     host: &dyn Host,
@@ -1476,12 +1593,11 @@ impl Held {
             )
             .map(|d| list(&d["certificates"]).cloned().collect())
             .unwrap_or_default(),
-            cron: api(
-                host,
-                &[XUAPI, &format!("--user={user}"), "GET", "/api/account/cron"],
-            )
-            .map(|d| list(&d["jobs"]).cloned().collect())
-            .unwrap_or_default(),
+            // From the saved list: a closed account, or one whose plan has no tasks, may not ask.
+            cron: std::fs::read(host.path(&Path::new(STATE_ROOT).join(account_cron(user))))
+                .ok()
+                .and_then(|saved| serde_json::from_slice(&saved).ok())
+                .unwrap_or_default(),
             account: Some(found["account"].clone()),
             ..Self::default()
         };
@@ -1492,13 +1608,69 @@ impl Held {
         }
         for u in &a.database_users {
             let name = u.xpanel_name.clone().unwrap_or_else(|| u.name.clone());
-            let at = host_here(&u.host, server.resolves);
+            let at = signs_in_from(u, server.resolves);
             if let Some(g) = show_grants(host, &server.client, &name, at) {
                 held.grants.insert((name, at.to_owned()), g);
             }
         }
         held
     }
+}
+
+/// A job of xPanel's API as the plan holds a task.
+fn cron_line(job: &Value) -> Option<String> {
+    Some(format!(
+        "{} {}",
+        text(&job["schedule"])?,
+        text(&job["command"])?
+    ))
+}
+
+/// Switches on the tasks that ran under the old panel, which the import left paused: how many, and
+/// what xPanel refused. The old schedule is gone by now, so none of them runs twice.
+pub fn resume_tasks(host: &dyn Host, plan: &Plan) -> Result<(usize, Vec<String>)> {
+    let (mut resumed, mut refused) = (0, Vec::new());
+    for a in plan.inventory.accounts.iter().filter(|a| !a.suspended) {
+        let ran: Vec<&str> = (a.cron_jobs.iter())
+            .filter(|j| j.held.is_none())
+            .map(|j| j.line.as_str())
+            .collect();
+        if ran.is_empty() {
+            continue;
+        }
+        let user = a.xpanel_user.as_deref().unwrap_or(&a.user);
+        let who = format!("--user={user}");
+        let jobs = match api(host, &[XUAPI, &who, "GET", "/api/account/cron"]) {
+            Ok(data) => list(&data["jobs"]).cloned().collect::<Vec<_>>(),
+            Err(why) => {
+                refused.push(format!("{user}: {why}"));
+                continue;
+            }
+        };
+        for job in jobs.iter().filter(|j| j["enabled"] == Value::Bool(false)) {
+            let (Some(line), Some(id)) = (cron_line(job), text(&job["id"])) else {
+                continue;
+            };
+            if !ran.contains(&line.as_str()) {
+                continue;
+            }
+            let route = format!("/api/account/cron/{id}");
+            match api(
+                host,
+                &[XUAPI, "--no-wait", &who, "PATCH", &route, "enabled:=true"],
+            ) {
+                Ok(_) => resumed += 1,
+                Err(why) => refused.push(format!("{user}: {line}: {why}")),
+            }
+        }
+    }
+    if resumed > 0 {
+        let out = run(host, &[XWHMAPI, "POST", "/api/server/reconcile"])?;
+        if !out.ok() {
+            refused.push(format!("the reconcile: {}", last_line(&out.stderr)));
+        }
+    }
+    Ok((resumed, refused))
 }
 
 /// The data of an `xwhmapi` or `xuapi` answer (`{"status", "data"}`), or the API's reason.
@@ -1993,7 +2165,7 @@ fn map_items(
     for u in &a.database_users {
         let name = u.xpanel_name.clone().unwrap_or_else(|| u.name.clone());
         let subject = format!("{}@{}", u.name, u.host);
-        let at = host_here(&u.host, server.resolves).to_owned();
+        let at = signs_in_from(u, server.resolves).to_owned();
         let plugin = server.plugins.get(&(name.clone(), at.clone()));
         match plugin {
             Some(plugin) if users.contains(&name) => {
@@ -2051,23 +2223,28 @@ fn map_items(
             .to_string_lossy()
             .trim_matches('/')
             .to_owned();
-        match ftp.get(&f.name) {
-            None => rows.missing("ftp", &f.name, Some(rel), "the FTP user is not in xPanel"),
-            Some(dir) => rows.compare(
+        let name = f.xpanel_name.as_ref().unwrap_or(&f.name);
+        let source = format!("{} ~/{rel}", f.name);
+        match ftp.get(name) {
+            None => rows.missing(
                 "ftp",
                 &f.name,
-                rel,
-                dir.trim_matches('/').to_owned(),
-                || "its folder differs here".to_owned(),
+                Some(source),
+                "the FTP user is not in xPanel",
             ),
+            Some(dir) => {
+                let dir = dir.trim_matches('/');
+                rows.compare("ftp", &f.name, source, format!("{name} ~/{dir}"), || {
+                    let login = (*name != f.name).then(|| format!("it signs in as {name} here"));
+                    let folder = (dir != rel).then(|| "its folder differs here".to_owned());
+                    let said: Vec<String> = login.into_iter().chain(folder).collect();
+                    said.join("; ")
+                });
+            }
         }
     }
-    for job in &a.cron_jobs {
-        let found = here.cron.iter().find(|j| {
-            text(&j["schedule"])
-                .zip(text(&j["command"]))
-                .is_some_and(|(s, c)| format!("{s} {c}") == *job)
-        });
+    for CronJob { line: job, held } in &a.cron_jobs {
+        let found = here.cron.iter().find(|j| cron_line(j) == Some(job.clone()));
         match found {
             None => rows.missing("cron", job, Some(job.clone()), "the job is not in xPanel"),
             Some(j) if j["enabled"] == Value::Bool(false) => rows.push(
@@ -2076,7 +2253,10 @@ fn map_items(
                 Some(job.clone()),
                 Some(job.clone()),
                 MappingState::Converted,
-                Some("paused here until it is switched on (cron-paused)".to_owned()),
+                Some(format!(
+                    "paused here until it is switched on ({})",
+                    held.as_deref().unwrap_or("cron-paused")
+                )),
             ),
             Some(_) => rows.push(
                 "cron",

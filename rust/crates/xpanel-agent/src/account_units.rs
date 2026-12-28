@@ -42,7 +42,7 @@ const FAMILIES: [&str; 12] = [
     "webdisk",
     "webdiskd",
 ];
-const PHP_POOL: &str = "php-fpm";
+pub const PHP_POOL: &str = "php-fpm";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountUnit<'a> {
@@ -102,6 +102,8 @@ pub struct AccountUnitFailures<'a> {
     /// The account whose own change is being applied.
     changing: Option<&'a str>,
     changed_files: &'a BTreeSet<&'a str>,
+    /// New PHP pools whose sites leave a pool that runs.
+    replacing: BTreeSet<&'a str>,
     failed: BTreeMap<String, UnitFailure>,
     failing_time: Duration,
 }
@@ -116,8 +118,31 @@ impl<'a> AccountUnitFailures<'a> {
             usernames: usernames.collect(),
             changing,
             changed_files,
+            replacing: BTreeSet::new(),
             failed: BTreeMap::new(),
             failing_time: Duration::ZERO,
+        }
+    }
+
+    /// Refuses the change when one of these pools does not start, whoever makes it: the pool it
+    /// replaces still runs, and the sites go on with that one.
+    pub fn replacing(mut self, pools: BTreeSet<&'a str>) -> Self {
+        self.replacing = pools;
+        self
+    }
+
+    /// Says of a pool in [`Self::replacing`] what its failure means for the sites.
+    pub fn explained(&self, unit: &str, err: XpanelError) -> XpanelError {
+        match account_unit(unit) {
+            Some(pool) if self.replacing.contains(unit) => {
+                let (version, username) = (pool.name, pool.username);
+                let message = format!(
+                    "PHP {version} did not start for the account {username}, so its sites stay on the PHP version they had: {}",
+                    err.message
+                );
+                XpanelError { message, ..err }
+            }
+            _ => err,
         }
     }
 
@@ -188,7 +213,7 @@ impl<'a> AccountUnitFailures<'a> {
         let Some((unit, owner, written)) = self.owned(action) else {
             return Err(err);
         };
-        if written && self.changing == Some(owner.username) {
+        if written && (self.changing == Some(owner.username) || self.replacing.contains(unit)) {
             return Err(err);
         }
         tracing::warn!(account = owner.username, unit, error = %err.message, "a unit of one account did not start; the change goes on");
@@ -585,6 +610,20 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(failures.into_list().len(), 2);
+        // A pool that replaces one that runs refuses the change of anyone, and says what follows.
+        let unit = "xpanel-php-fpm-bob-8.3.service";
+        let mut failures =
+            AccountUnitFailures::new(users(), None, &changed).replacing(BTreeSet::from([unit]));
+        let why = failures.explained(unit, refused());
+        assert!(
+            why.message
+                .starts_with("PHP 8.3 did not start for the account bob, so its sites stay on"),
+            "{why}"
+        );
+        assert!(failures.pass(&pool("bob"), why, Duration::ZERO).is_err());
+        failures
+            .pass(&pool("alice"), refused(), Duration::ZERO)
+            .unwrap();
         // The change of one of them is still refused for its own pool.
         let mut failures = AccountUnitFailures::new(users(), Some("bob"), &changed);
         assert!(

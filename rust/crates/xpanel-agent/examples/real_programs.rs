@@ -9,6 +9,7 @@ mod full_server;
 
 use std::collections::BTreeSet;
 
+use xpanel_agent::directory_privacy;
 use xpanel_agent::dns_host::{self, DnssecRequest, DnssecView};
 use xpanel_agent::executor::{HostAction, LinuxHostExecutor};
 use xpanel_agent::system_updates::{list_updates, reboot_required};
@@ -63,6 +64,9 @@ async fn configure(os: &SupportedOs, php: &str) {
         wrote.unwrap_or_else(|e| panic!("{}: {}", f.path, e.message));
     }
     println!("ok {} files written", compiled.files.len());
+    // The script puts it into a folder beside lines of the account that let everybody in.
+    let block = directory_privacy::render_block("/home/bob", "public_html/staff", "Staff", true);
+    std::fs::write("/root/password-block", block.join("\n") + "\n").unwrap();
 
     let mut failed = BTreeSet::new();
     for test in &compiled.tests {

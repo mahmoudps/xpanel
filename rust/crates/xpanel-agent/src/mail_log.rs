@@ -1,6 +1,6 @@
 //! The server's Postfix delivery log: one bounded journal window read as JSON, trusted by the
-//! journald `_EXE` field (SYSLOG_IDENTIFIER is text any local user can set), correlated by queue
-//! id into messages, then projected as the delivery report, the monitor summary, or the
+//! fields journald sets itself (SYSLOG_IDENTIFIER is text any local user can set), correlated by
+//! queue id into messages, then projected as the delivery report, the monitor summary, or the
 //! relayer and sent-domain reports.
 
 use std::collections::{BTreeMap, HashMap};
@@ -13,11 +13,11 @@ use time::format_description::well_known::Rfc3339;
 use xpanel_core::{ErrorCode, Result};
 
 use crate::error::xpanel_err;
-use crate::executor::LinuxHostExecutor;
+use crate::executor::{DEFAULT_MAX_OUTPUT_BYTES, LinuxHostExecutor};
+use crate::journal::Journal;
 use crate::mail_queue::is_queue_id;
 use crate::ports::{StateSnapshot, now_iso_millis_utc};
 
-const JOURNALCTL: &str = "/usr/bin/journalctl";
 /// journalctl(1) -t matches SYSLOG_IDENTIFIER; Postfix daemons log as postfix/<service>.
 const IDENTIFIERS: [&str; 12] = [
     "postfix/smtp",
@@ -34,7 +34,6 @@ const IDENTIFIERS: [&str; 12] = [
     "spamd",
 ];
 pub const MAX_LINES: usize = 20_000;
-const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WINDOW_SECONDS: i64 = 7 * 24 * 3600;
 const MESSAGE_BUDGET: usize = 900 * 1024;
 const MAX_OUT: usize = 200;
@@ -173,13 +172,11 @@ impl Window {
         })
     }
 
-    /// journalctl(1) over the Postfix and scanner identifiers in the window, as JSON records,
-    /// newest first.
-    pub fn argv(&self) -> Vec<String> {
+    /// journalctl(1) over the lines of Postfix and the scanners in the window, as JSON records.
+    fn args(&self) -> Vec<String> {
         // systemd.time(7): "YYYY-MM-DD HH:MM:SS UTC" is an absolute timestamp.
         let at = |v: &str| format!("{} {} UTC", &v[..10], &v[11..19]);
-        let mut argv: Vec<String> = [
-            JOURNALCTL,
+        let mut args: Vec<String> = [
             "--no-pager",
             "-o",
             "json",
@@ -187,19 +184,18 @@ impl Window {
         ]
         .map(str::to_owned)
         .into();
-        argv.extend([
+        args.extend([
             "--since".to_owned(),
             at(&self.since),
             "--until".to_owned(),
             at(&self.until),
-            "--reverse".to_owned(),
-            "-n".to_owned(),
-            MAX_LINES.to_string(),
         ]);
         for id in IDENTIFIERS {
-            argv.extend(["-t".to_owned(), id.to_owned()]);
+            args.extend(["-t".to_owned(), id.to_owned()]);
         }
-        argv
+        args.extend(crate::mail_policy::ENGINE_UNITS.map(|u| format!("_SYSTEMD_UNIT={u}")));
+        args.extend(crate::journal::postfix_matches());
+        args
     }
 }
 
@@ -609,9 +605,7 @@ pub fn observe_text(stdout: &str, window: &Window) -> Observation {
     let lines: Vec<&str> = stdout
         .lines()
         .filter(|l| !l.trim().is_empty() && l.trim() != "-- No entries --")
-        .take(MAX_LINES)
         .collect();
-    obs.line_limit_reached = lines.len() >= MAX_LINES;
     let [records, events, skipped, unparsed, untrusted] = &mut obs.counts;
     let mut open: HashMap<String, Built> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
@@ -711,11 +705,17 @@ fn unavailable(window: &Window, reason: &'static str) -> Observation {
 
 /// Reads the journal window once.
 pub async fn observe(window: &Window) -> Observation {
-    let reader = LinuxHostExecutor::with_limits(60_000, MAX_OUTPUT_BYTES + 1);
-    match reader.run_command(&window.argv()).await {
-        Ok(r) if r.ok && r.stdout.len() > MAX_OUTPUT_BYTES => unavailable(window, "output_limit"),
-        Ok(r) if r.ok => observe_text(&crate::journal::oldest_first(&r.stdout), window),
-        _ => unavailable(window, "journal_unavailable"),
+    let executor = LinuxHostExecutor::with_limits(60_000, DEFAULT_MAX_OUTPUT_BYTES);
+    observe_journal(&Journal::new(&executor), window).await
+}
+
+async fn observe_journal(journal: &Journal<'_>, window: &Window) -> Observation {
+    match journal.newest(window.args(), MAX_LINES).await {
+        Some((log, cut)) => Observation {
+            line_limit_reached: cut,
+            ..observe_text(&log, window)
+        },
+        None => unavailable(window, "journal_unavailable"),
     }
 }
 
@@ -1118,15 +1118,15 @@ mod tests {
     }
 
     #[test]
-    fn window_and_argv_are_bounded_and_fixed() {
+    fn a_window_is_bounded_and_names_its_services() {
         let w = window();
-        let argv = w.argv();
-        assert_eq!(argv[0], JOURNALCTL);
-        assert_eq!(argv[6], "2025-12-16 00:00:00 UTC");
-        assert_eq!(argv[8], "2025-12-17 00:00:00 UTC");
-        assert_eq!(argv[9], "--reverse");
-        assert_eq!(argv[11], "20000");
-        assert_eq!(argv.len(), 12 + IDENTIFIERS.len() * 2);
+        let args = w.args();
+        assert_eq!(args[5], "2025-12-16 00:00:00 UTC");
+        assert_eq!(args[7], "2025-12-17 00:00:00 UTC");
+        let matches = &args[8 + IDENTIFIERS.len() * 2..];
+        for unit in ["postfix.service", "postfix@-.service", "rspamd.service"] {
+            assert!(matches.contains(&format!("_SYSTEMD_UNIT={unit}")));
+        }
         for (s, u) in [
             ("2025-12-16T00:00:00Z", "2025-12-24T00:00:01Z"),
             ("2025-12-16T00:00:00Z", "2025-12-16T00:00:00Z"),
@@ -1139,6 +1139,32 @@ mod tests {
         assert!(Filters::parse(get).is_err());
         let get = |k: &str| (k == "dsn").then(|| "5.7".to_owned());
         assert_eq!(Filters::parse(get).unwrap().dsn.as_deref(), Some("5.7"));
+    }
+
+    #[tokio::test]
+    async fn a_long_log_shows_its_newest_messages_and_says_that_older_ones_are_left_out() {
+        let dir = crate::test_dir::TestDir::new("xpanel-mail-log");
+        let executor = LinuxHostExecutor::default();
+        let file = dir.join("journal");
+        // Newest first, as the journal is asked for it.
+        let log: Vec<String> = (0..MAX_LINES as u64)
+            .rev()
+            .map(|n| {
+                rec(
+                    1_765_872_000_000 + n,
+                    "postfix/smtp",
+                    "/usr/lib/postfix/sbin/smtp",
+                    &format!("{n:06X}: to=<x@remote.example>, relay=none, delay=1, delays=0/0/0/0, dsn=2.0.0, status=sent (250 Ok)"),
+                )
+            })
+            .collect();
+        let log = log.join("\n");
+        assert!(log.len() > DEFAULT_MAX_OUTPUT_BYTES);
+        std::fs::write(&file, log).unwrap();
+        let journal = Journal::of_file(&executor, &file);
+        let o = observe_journal(&journal, &window()).await;
+        assert_eq!((o.state, o.line_limit_reached), ("read", true));
+        assert_eq!(o.messages.len(), MAX_LINES);
     }
 
     #[test]

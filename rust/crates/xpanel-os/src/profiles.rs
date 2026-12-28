@@ -57,29 +57,46 @@ const RHEL_LSPHP_MODULES: &[&str] = &[
     "process", "zip", "sodium", "json",
 ];
 
-const DEBIAN_APACHE_MODULES: &[&str] = &[
+/// Apache's modules on Debian and Ubuntu, whose package turns few of them on: what xPanel's own
+/// configuration needs, and what a site's `.htaccess` can use and other panels turn on for it. On
+/// Enterprise Linux the package loads all of them.
+pub const DEBIAN_APACHE_MODULES: &[&str] = &[
+    "access_compat",
+    "actions",
     "alias",
-    "dir",
-    "mime",
+    "auth_basic",
+    "auth_digest",
+    "authn_anon",
+    "authn_core",
+    "authn_dbm",
+    "authn_file",
     "authz_core",
+    "authz_dbm",
+    "authz_groupfile",
     "authz_host",
-    "setenvif",
-    "rewrite",
+    "authz_owner",
+    "authz_user",
+    "autoindex",
+    "brotli",
+    "cgi",
+    "deflate",
+    "dir",
+    "env",
+    "expires",
+    "fcgid",
+    "filter",
     "headers",
-    "remoteip",
-    "ssl",
+    "include",
+    "mime",
+    "negotiation",
     "proxy",
     "proxy_fcgi",
-    "actions",
-    "cgi",
+    "remoteip",
+    "rewrite",
+    "setenvif",
+    "ssl",
+    "substitute",
     "suexec",
-    "fcgid",
-    "auth_basic",
-    "authn_core",
-    "authn_file",
-    "authz_user",
-    "include",
-    "negotiation",
 ];
 const DEBIAN_DISABLED_MODULES: &[&str] = &["status"];
 const DEBIAN_DISABLED_CONFS: &[&str] = &["serve-cgi-bin"];
@@ -131,11 +148,14 @@ fn ships_webalizer(os: &SupportedOs) -> bool {
     )
 }
 
-/// The PHP a system takes from its own archive because no PHP repository builds for it.
-/// shortcut: Ubuntu 26.04 gets its PHP 8.5 only, as the PPA's resolute index was empty on
-/// 2026-12-21; add the PPA here and in scripts/install.sh once it builds for resolute.
-fn distribution_php(p: &XpanelOsProfile) -> Option<&'static str> {
-    (p.id == SupportedOsId::Ubuntu && p.version_id == "26.04").then_some("8.5")
+/// What `scripts/install.sh --add-php-repository` makes on a server that an earlier release
+/// installed without Sury's repository.
+pub const PHP_REPOSITORY_BUILD: &str = "php-repository";
+
+/// Debian and Ubuntu 26.04 take PHP from Sury's own repository; the PPA builds for Ubuntu 22.04 and
+/// 24.04 only (its resolute index was empty on 2026-12-27).
+fn php_from_sury(p: &XpanelOsProfile) -> bool {
+    p.id == SupportedOsId::Debian || (p.id == SupportedOsId::Ubuntu && p.version_id == "26.04")
 }
 
 pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
@@ -228,6 +248,36 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     services.insert(ServiceRole::Sshd, "ssh".to_string());
     services.insert(ServiceRole::Nftables, "nftables".to_string());
 
+    // add-apt-repository enables Ubuntu's universe and the PHP PPA; Debian 13 no longer ships it.
+    let mut bootstrap_packages = str_vec(if ubuntu {
+        &[
+            "software-properties-common",
+            "ca-certificates",
+            "gnupg",
+            "adduser",
+            "acl",
+            "openssl",
+            "zstd",
+            "logrotate",
+            "python3",
+        ]
+    } else {
+        &[
+            "ca-certificates",
+            "gnupg",
+            "adduser",
+            "acl",
+            "openssl",
+            "zstd",
+            "logrotate",
+            "python3",
+        ]
+    });
+    // PHP programs name zones such as `US/Eastern` and `PRC`; the older systems have them in tzdata.
+    if !matches!(os.version_id.as_str(), "22.04" | "12") {
+        bootstrap_packages.push("tzdata-legacy".to_string());
+    }
+
     Ok(XpanelOsProfile {
         family: OsFamily::Debian,
         id: os.id,
@@ -235,31 +285,7 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
         major: os.major,
         codename: os.codename.clone(),
         package_manager: PackageManager::Apt,
-        // add-apt-repository enables Ubuntu's universe and the PHP PPA; Debian 13 no longer ships it.
-        bootstrap_packages: str_vec(if ubuntu {
-            &[
-                "software-properties-common",
-                "ca-certificates",
-                "gnupg",
-                "adduser",
-                "acl",
-                "openssl",
-                "zstd",
-                "logrotate",
-                "python3",
-            ]
-        } else {
-            &[
-                "ca-certificates",
-                "gnupg",
-                "adduser",
-                "acl",
-                "openssl",
-                "zstd",
-                "logrotate",
-                "python3",
-            ]
-        }),
+        bootstrap_packages,
         extra_system_users: str_vec(&["nginx"]),
         packages,
         services,
@@ -529,6 +555,49 @@ pub fn detect_os() -> Result<XpanelOsProfile> {
     profile_for_release(&release)
 }
 
+/// The distribution package of a curated extension; Remi names some PECL builds its own way.
+pub fn extension_package(family: OsFamily, version: &str, key: &str) -> String {
+    match family {
+        OsFamily::Debian => format!("php{version}-{key}"),
+        OsFamily::Rhel => {
+            let remi = match key {
+                "mysql" => "mysqlnd",
+                "zip" => remi_zip_module(version),
+                "redis" => "pecl-redis5",
+                "imagick" => "pecl-imagick-im7",
+                "xdebug" => "pecl-xdebug3",
+                other => other,
+            };
+            format!("php{}-php-{remi}", version.replace('.', ""))
+        }
+    }
+}
+
+/// The packages that may bring a module, named as `php -m` prints it, the likeliest first: it has a
+/// package of its own or shares one, and Remi packs many as PECL builds.
+pub fn extension_packages(family: OsFamily, version: &str, module: &str) -> Vec<String> {
+    let own = module.replace('_', "-");
+    let key = match module {
+        "mysql" | "mysqli" | "pdo_mysql" => "mysql",
+        "pdo_pgsql" => "pgsql",
+        "pdo_odbc" => "odbc",
+        "pdo_dblib" | "mssql" | "sybase_ct" if family == OsFamily::Debian => "sybase",
+        "pdo_firebird" => "interbase",
+        _ => own.as_str(),
+    };
+    let mut out = vec![extension_package(family, version, key)];
+    if family == OsFamily::Rhel {
+        let scl = format!("php{}-php", version.replace('.', ""));
+        out.push(format!("{scl}-{own}"));
+        out.push(format!("{scl}-pecl-{own}"));
+        // Each PHP has the last build of this one that still runs on it.
+        if module == "redis" {
+            out.extend(["6", "4"].map(|n| format!("{scl}-pecl-redis{n}")));
+        }
+    }
+    out
+}
+
 impl XpanelOsProfile {
     pub fn service_unit(&self, role: ServiceRole) -> &str {
         self.services.get(&role).map(String::as_str).unwrap_or("")
@@ -540,6 +609,12 @@ impl XpanelOsProfile {
 
     /// Whether systemd has `LoadCredential=` (247) and `OnSuccess=` (249): Enterprise Linux 8 ships 239.
     pub fn systemd_is_current(&self) -> bool {
+        !(self.family == OsFamily::Rhel && self.major == 8)
+    }
+
+    /// Whether crypt(3), with which Dovecot and Pure-FTPd check a password, knows yescrypt
+    /// (libxcrypt 4.3): Enterprise Linux 8 ships 4.1.
+    pub fn crypt_reads_yescrypt(&self) -> bool {
         !(self.family == OsFamily::Rhel && self.major == 8)
     }
 
@@ -572,8 +647,8 @@ impl XpanelOsProfile {
     }
 
     /// The PHP versions this system's package source builds, oldest first: every known version
-    /// from the Ubuntu PPA, the Sury repository on Debian and Remi on Enterprise Linux 8, PHP 7.4 and
-    /// later from Remi on 9 and 10, and the one version a system without such a source ships itself.
+    /// from the Ubuntu PPA, the Sury repository and Remi on Enterprise Linux 8, PHP 7.4 and later
+    /// from Remi on 9 and 10.
     pub fn php_versions(&self) -> &'static [&'static str] {
         let at = |v: &str| {
             SUPPORTED_PHP_VERSIONS
@@ -581,9 +656,6 @@ impl XpanelOsProfile {
                 .position(|known| *known == v)
                 .unwrap_or(0)
         };
-        if let Some(own) = distribution_php(self) {
-            return &SUPPORTED_PHP_VERSIONS[at(own)..=at(own)];
-        }
         match self.family {
             OsFamily::Debian => SUPPORTED_PHP_VERSIONS,
             OsFamily::Rhel if self.major == 8 => SUPPORTED_PHP_VERSIONS,
@@ -600,14 +672,12 @@ impl XpanelOsProfile {
         }
         let first = built.first().copied().unwrap_or_default();
         let last = built.last().copied().unwrap_or_default();
-        let message = if first == last {
-            format!("PHP {ver} is not built for this system: it has only its own PHP {first}")
-        } else {
+        Err(XpanelError::new(
+            ErrorCode::Validation,
             format!(
                 "PHP {ver} is not built for this system: its package source builds PHP {first} to {last}"
-            )
-        };
-        Err(XpanelError::new(ErrorCode::Validation, message))
+            ),
+        ))
     }
 
     /// The packages of one version. `json` is its own package below PHP 8.0 and `opcache` below
@@ -676,14 +746,6 @@ impl XpanelOsProfile {
         Ok(match self.family {
             OsFamily::Debian => format!("/usr/sbin/php-fpm{ver}"),
             OsFamily::Rhel => format!("/opt/remi/php{}/root/usr/sbin/php-fpm", php_compact(ver)?),
-        })
-    }
-
-    pub fn php_cgi_binary(&self, version: &str) -> Result<String> {
-        let ver = assert_php_version(version)?;
-        Ok(match self.family {
-            OsFamily::Debian => format!("/usr/bin/php-cgi{ver}"),
-            OsFamily::Rhel => format!("/opt/remi/php{}/root/usr/bin/php-cgi", php_compact(ver)?),
         })
     }
 
@@ -949,9 +1011,9 @@ fn dnf_install_actions(
     Ok(vec![exec_action(argv, None)?])
 }
 
-/// Ubuntu's universe and, where it builds for the release, the PHP PPA. On Debian the Sury PHP
-/// source is added by scripts/install.sh, which checks its signing key against a pinned
-/// fingerprint before apt trusts it.
+/// Ubuntu's universe and, where it builds for the release, the PHP PPA. The Sury PHP source is
+/// added by scripts/install.sh, which checks its signing key against a pinned fingerprint before
+/// apt trusts it.
 fn debian_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
     let mut actions = vec![apt_update_action(p)?];
     actions.extend(apt_install_actions(p, &p.bootstrap_packages)?);
@@ -967,7 +1029,7 @@ fn debian_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
         let mut univ = base_add.clone();
         univ.push("universe".to_string());
         actions.push(exec_action(univ, None)?);
-        if php && distribution_php(p).is_none() {
+        if php && !php_from_sury(p) {
             let mut ppa = base_add;
             ppa.push(ONDREJ_PHP_PPA.to_string());
             actions.push(exec_action(ppa, None)?);
@@ -1800,6 +1862,18 @@ pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
             daemons_off: Vec::new(),
         });
     }
+    if php_from_sury(p) {
+        out.push(ReleaseFeature {
+            id: "package-sources".to_string(),
+            packages: Vec::new(),
+            selected_by: Vec::new(),
+            builds: vec![ReleaseSourceBuild {
+                id: PHP_REPOSITORY_BUILD.to_string(),
+                path: "/etc/apt/sources.list.d/php.sources".to_string(),
+            }],
+            daemons_off: Vec::new(),
+        });
+    }
     for &version in p.php_versions() {
         let pkgs = p.php_packages(version)?;
         let selected_by = pkgs.iter().take(1).cloned().collect();
@@ -1874,6 +1948,72 @@ pub fn acme_dir_action() -> HostAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The modules a `.htaccess` can use that each source turns on by itself, as read on
+    /// 2026-12-28: cPanel's build of Apache with its default profile, Debian's package with what
+    /// HestiaCP's installer adds, Plesk's and DirectAdmin's manuals (which name a part), aaPanel's
+    /// build and Enterprise Linux's package. LiteSpeed, below CyberPanel, reads rewrite rules only.
+    const HTACCESS_MODULES: [(&str, &str); 7] = [
+        (
+            "cPanel",
+            "access_compat actions alias auth_basic authn_core authn_file authz_core \
+             authz_groupfile authz_host authz_user autoindex deflate dir expires filter headers \
+             include mime negotiation rewrite setenvif",
+        ),
+        (
+            "HestiaCP",
+            "access_compat actions alias auth_basic authn_core authn_file authz_core authz_host \
+             authz_user autoindex deflate dir env filter headers mime negotiation rewrite setenvif",
+        ),
+        (
+            "Plesk",
+            "access_compat actions alias auth_basic auth_digest authn_anon authn_file authz_host \
+             authz_user env mime",
+        ),
+        ("DirectAdmin", "deflate expires"),
+        ("CyberPanel", "rewrite"),
+        (
+            "aaPanel",
+            "access_compat alias auth_basic authn_core authn_file authz_core authz_groupfile \
+             authz_host authz_user autoindex deflate dir env expires filter headers mime rewrite \
+             setenvif",
+        ),
+        (
+            "Enterprise Linux",
+            "access_compat actions alias auth_basic auth_digest authn_anon authn_core authn_dbm \
+             authn_file authz_core authz_dbm authz_groupfile authz_host authz_owner authz_user \
+             autoindex brotli deflate dir env expires filter headers include mime negotiation \
+             rewrite setenvif substitute",
+        ),
+    ];
+
+    #[test]
+    fn what_a_htaccess_could_use_on_another_panel_is_on_here() {
+        let profile = profile_for_raw("ID=ubuntu\nVERSION_ID=\"24.04\"\n").unwrap();
+        let actions = apache_module_actions(&profile).unwrap();
+        let HostAction::Exec { argv: enabled, .. } = &actions[0] else {
+            panic!("no a2enmod: {actions:?}");
+        };
+        for (panel, modules) in HTACCESS_MODULES {
+            for module in modules.split_whitespace() {
+                assert!(enabled.iter().any(|m| m == module), "{panel}: {module}");
+            }
+        }
+        // Off: pages about the whole server, writing over HTTP, code in the server's own process,
+        // a proxy to any address, and what only the server's own files can set up.
+        for module in [
+            "status",
+            "info",
+            "dav",
+            "lua",
+            "proxy_http",
+            "userdir",
+            "ext_filter",
+            "speling",
+        ] {
+            assert!(!enabled.iter().any(|m| m == module), "{module}");
+        }
+    }
 
     #[test]
     fn an_install_enables_nginx_and_leaves_apache_to_the_first_generation() {

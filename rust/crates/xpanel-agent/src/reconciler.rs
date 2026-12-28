@@ -3,7 +3,9 @@
 
 use crate::Reconciler;
 use crate::account_pools::Pool;
-use crate::account_units::{AccountUnitFailures, HomeFailures, UnitFailure};
+use crate::account_units::{
+    AccountUnitFailures, HomeFailures, PHP_POOL, UnitFailure, account_unit,
+};
 use crate::crypto_util::{base64url_encode, sha256_hex};
 use crate::db_adapter::run_blocking;
 use crate::disk_limits::DiskLimitGap;
@@ -727,6 +729,52 @@ fn stops_when_obsolete(unit: &str) -> bool {
     unit.starts_with("xpanel-") || (unit.starts_with("run-xpanelftp-") && unit.ends_with(".mount"))
 }
 
+/// The unit of a PHP pool of one account, or its socket.
+fn is_php_pool(unit: &str) -> bool {
+    account_unit(unit).is_some_and(|u| u.family == PHP_POOL)
+}
+
+fn is_php_pool_file(path: &str) -> bool {
+    path.strip_prefix("/etc/systemd/system/")
+        .is_some_and(is_php_pool)
+        || account_config::owner_of(path).is_some_and(|(_, part)| part == Part::PhpFpm)
+}
+
+/// The pools a change adds for accounts that had one before: their sites leave a pool that runs.
+fn replacing_pools<'a>(
+    previous: Option<&GenerationManifest>,
+    diff: &'a ManifestDiff,
+) -> BTreeSet<&'a str> {
+    let had: BTreeSet<&str> = previous
+        .iter()
+        .flat_map(|m| &m.managed_units)
+        .filter_map(|unit| account_unit(unit).filter(|u| u.family == PHP_POOL))
+        .map(|u| u.username)
+        .collect();
+    diff.added
+        .iter()
+        .filter_map(|f| f.path.strip_prefix("/etc/systemd/system/"))
+        .filter(|unit| {
+            account_unit(unit).is_some_and(|u| u.family == PHP_POOL && had.contains(u.username))
+        })
+        .collect()
+}
+
+/// Files that also hold lines of the distribution or the administrator: a generation that leaves
+/// one out does not delete it. Postfix's two are left out only while Postfix is not installed, and
+/// keep the panel's block: a Postfix that comes back without it would take mail by the
+/// distribution's rules alone, without the holds and the recipients of this server.
+fn holds_lines_of_others(path: &str) -> bool {
+    [
+        "/etc/postfix/main.cf",
+        "/etc/postfix/master.cf",
+        "/etc/hosts",
+        xpanel_os::mail::SYSTEM_ALIASES_PATH,
+    ]
+    .contains(&path)
+        || path.starts_with(crate::compiler::CLOUD_INIT_TEMPLATES)
+}
+
 pub fn diff_manifests(
     previous: Option<&GenerationManifest>,
     candidate: &GenerationManifest,
@@ -760,7 +808,8 @@ pub fn diff_manifests(
     }
     if let Some(prev) = previous {
         for prev_entry in &prev.files {
-            if !cand_set.contains(prev_entry.path.as_str()) {
+            let path = prev_entry.path.as_str();
+            if !cand_set.contains(path) && !holds_lines_of_others(path) {
                 services.insert(prev_entry.service.clone());
                 diff.removed.push(prev_entry.clone());
             }
@@ -1859,7 +1908,8 @@ impl HostReconciler {
             .accounts
             .iter()
             .map(|a| a.account.username.as_str());
-        let mut unit_failures = AccountUnitFailures::new(usernames, changing, &changed);
+        let mut unit_failures = AccountUnitFailures::new(usernames, changing, &changed)
+            .replacing(replacing_pools(previous_manifest.as_ref(), &diff));
         let homes = snapshot
             .accounts
             .iter()
@@ -1905,50 +1955,13 @@ impl HostReconciler {
                     journal_record.switched_file_paths.push(f.path.clone());
                 }
             }
-            // An obsolete unit stops while its files still exist: systemd reads the unit's
-            // environment file to run its stop command, and a stop it cannot run waits out the
-            // stop timeout and ends in SIGKILL.
-            let mut stopped_any_unit = false;
-            for unit in &diff.removed_units {
-                if !stops_when_obsolete(unit) {
-                    continue;
-                }
-                self.waiting.forget_pool(unit)?;
-                // A unit that failed stays listed as failed after its file is gone, so its state is cleared.
-                for verb in ["stop", "disable", "reset-failed"] {
-                    let _ = self
-                        .executor
-                        .run_command(&[
-                            "/usr/bin/systemctl".to_string(),
-                            verb.to_string(),
-                            "--".to_string(),
-                            unit.clone(),
-                        ])
-                        .await;
-                }
-                if let Some(dir) = xpanel_os::web_backend::fpm_socket_dir_of(unit)
-                    && let Err(err) = self.executor.remove_path(&dir).await
-                {
-                    tracing::warn!(dir, error = %err.message, "the folder of a pool's socket was not removed");
-                }
-                stopped_any_unit = true;
-            }
-            for rem in &diff.removed {
-                // Someone's own `php` in the place of the panel's stays.
-                if rem.path == crate::compiler::PHP_COMMAND
-                    && crate::compiler::php_command_taken(Path::new(&rem.path))
-                {
-                    continue;
-                }
-                if let Err(err) = self.executor.remove_path(&rem.path).await {
-                    if !in_account_folder(Path::new(&rem.path)) {
-                        return Err(err);
-                    }
-                    tracing::warn!(path = rem.path, error = %err.message, "a file in an account's folder was not removed");
-                    continue;
-                }
-                journal_record.removed_file_paths.push(rem.path.clone());
-            }
+            // Its pages are still asked of a pool this change retires: that one ends last.
+            let (pool_units, units): (Vec<_>, Vec<_>) =
+                diff.removed_units.iter().partition(|unit| is_php_pool(unit));
+            let (pool_files, files): (Vec<_>, Vec<_>) =
+                diff.removed.iter().partition(|file| is_php_pool_file(&file.path));
+            let gone = &mut journal_record.removed_file_paths;
+            let stopped_any_unit = self.end_obsolete(&units, &files, gone).await?;
             // A change to the server's PHP tests the pool of every account. The tests only read,
             // so as many run at once as the server has processors.
             let at_once = std::thread::available_parallelism().map_or(1, usize::from);
@@ -1996,6 +2009,12 @@ impl HostReconciler {
                     .await;
             }
             post_started = true;
+            let apache = os_prof.service_unit(xpanel_os::types::ServiceRole::Apache);
+            let served = if pool_files.is_empty() {
+                None
+            } else {
+                crate::web_status::serving(self.executor.as_ref(), self.os.family).await
+            };
             let units = generation_units(
                 diff.added
                     .iter()
@@ -2056,13 +2075,14 @@ impl HostReconciler {
                             .collect();
                         let at_once = crate::account_pools::at_once();
                         let done = crate::account_pools::restart(pools, at_once, |pool| {
-                            let tried = &pools_tried;
+                            let (tried, failures) = (&pools_tried, &unit_failures);
                             async move {
                                 tried
                                     .lock()
                                     .unwrap_or_else(PoisonError::into_inner)
                                     .insert(pool.unit);
-                                self.executor.run_action(pool.action).await
+                                let ran = self.executor.run_action(pool.action).await;
+                                ran.map_err(|err| failures.explained(pool.unit, err))
                             }
                         })
                         .await;
@@ -2201,9 +2221,27 @@ impl HostReconciler {
                 }
                 .await;
                 if let Err(err) = ran {
+                    let err = match action {
+                        HostAction::RestartOnChange { unit, .. } => {
+                            unit_failures.explained(unit, err)
+                        }
+                        _ => err,
+                    };
                     unit_failures.pass(action, err, began.elapsed())?;
                 }
                 journal_record.completed_post_actions += 1;
+            }
+            if !pool_files.is_empty() {
+                let run = self.executor.as_ref();
+                if compiled.post_actions.iter().any(
+                    |a| matches!(a, HostAction::Systemd { verb, unit } if verb == "reload" && unit == apache),
+                ) {
+                    crate::web_status::earlier_requests_end(run, self.os.family, served).await;
+                }
+                let gone = &mut journal_record.removed_file_paths;
+                if self.end_obsolete(&pool_units, &pool_files, gone).await? {
+                    run.run_action(&HostAction::SystemdDaemonReload).await?;
+                }
             }
             Ok(())
         })
@@ -2570,6 +2608,61 @@ impl HostReconciler {
         let enabled = enabled_units(Path::new("/etc/systemd/system"));
         let (known, rest) = UnitStates::listed(&units, &switched, &list, &enabled);
         known.and(self.unit_states(&rest).await)
+    }
+
+    /// Stops obsolete units and removes the files of them and others. True when a unit was stopped.
+    ///
+    /// An obsolete unit stops while its files still exist: systemd reads the unit's environment
+    /// file to run its stop command, and a stop it cannot run waits out the stop timeout and ends
+    /// in SIGKILL.
+    async fn end_obsolete(
+        &self,
+        units: &[&String],
+        files: &[&OwnedFileEntry],
+        gone: &mut Vec<String>,
+    ) -> Result<bool> {
+        let mut stopped_any = false;
+        for unit in units {
+            if !stops_when_obsolete(unit) {
+                continue;
+            }
+            self.waiting.forget_pool(unit)?;
+            // A unit that failed stays listed as failed after its file is gone, so its state is cleared.
+            for verb in ["stop", "disable", "reset-failed"] {
+                let _ = self
+                    .executor
+                    .run_command(&[
+                        "/usr/bin/systemctl".to_string(),
+                        verb.to_string(),
+                        "--".to_string(),
+                        (*unit).clone(),
+                    ])
+                    .await;
+            }
+            if let Some(dir) = xpanel_os::web_backend::fpm_socket_dir_of(unit)
+                && let Err(err) = self.executor.remove_path(&dir).await
+            {
+                tracing::warn!(dir, error = %err.message, "the folder of a pool's socket was not removed");
+            }
+            stopped_any = true;
+        }
+        for rem in files {
+            // Someone's own `php` in the place of the panel's stays.
+            if rem.path == crate::compiler::PHP_COMMAND
+                && crate::compiler::php_command_taken(Path::new(&rem.path))
+            {
+                continue;
+            }
+            if let Err(err) = self.executor.remove_path(&rem.path).await {
+                if !in_account_folder(Path::new(&rem.path)) {
+                    return Err(err);
+                }
+                tracing::warn!(path = rem.path, error = %err.message, "a file in an account's folder was not removed");
+                continue;
+            }
+            gone.push(rem.path.clone());
+        }
+        Ok(stopped_any)
     }
 
     /// The steps that bring back what the activation ends: the units of removed files and those
@@ -3289,13 +3382,95 @@ mod tests {
         // The executor runs real commands, so the step order is checked in the source.
         let src = include_str!("reconciler.rs");
         let stop = src
-            .find(concat!("for unit in &diff.", "removed_units {"))
+            .find(concat!("for unit in units ", "{\n            if !stops"))
             .unwrap();
         let remove = src
             .find(concat!("remove_path(&rem.", "path).await {"))
             .unwrap();
         assert!(stop < remove);
         assert!(src[stop..remove].contains(concat!("\"reset-", "failed\"")));
+    }
+
+    #[test]
+    fn a_retired_php_pool_ends_after_the_web_server_left_it() {
+        let src = include_str!("reconciler.rs");
+        let at = |step: &str| src.find(step).unwrap();
+        let steps = [
+            at(concat!("self.end_obsolete(&", "units, &files")),
+            at(concat!("for action in &compiled.", "post_actions {")),
+            at(concat!("web_status::earlier_", "requests_end(run")),
+            at(concat!("self.end_obsolete(&", "pool_units, &pool_files")),
+        ];
+        assert!(steps.is_sorted(), "{steps:?}");
+
+        for of_a_pool in [
+            "/etc/systemd/system/xpanel-php-fpm-alice-8.3.service",
+            "/etc/systemd/system/xpanel-php-fpm-alice-8.3.socket",
+            "/etc/xpanel/accounts/alice/php-fpm/8.3.conf",
+        ] {
+            assert!(super::is_php_pool_file(of_a_pool), "{of_a_pool}");
+        }
+        for other in [
+            "/etc/systemd/system/xpanel-redis-alice.service",
+            "/etc/systemd/system/xpanel-phpmyadmin-fpm.service",
+            "/etc/xpanel/accounts/alice/apache/site-a.test.conf",
+        ] {
+            assert!(!super::is_php_pool_file(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_pool_replaces_one_only_for_an_account_that_had_a_pool() {
+        let os = test_os();
+        let unit = |user: &str, version: &str| RenderedConfigFile {
+            path: format!("/etc/systemd/system/xpanel-php-fpm-{user}-{version}.service"),
+            content: String::new(),
+            mode: 0o644,
+            owner: "root".to_string(),
+            group: "root".to_string(),
+        };
+        let manifest = |files: &[RenderedConfigFile]| {
+            super::build_generation_manifest(1, "", "", "", "test", files, &[], &[], &os)
+        };
+        let before = manifest(&[unit("alice", "8.3")]);
+        let after = manifest(&[unit("alice", "7.4"), unit("bob", "7.4")]);
+        let diff = diff_manifests(Some(&before), &after);
+        assert_eq!(
+            super::replacing_pools(Some(&before), &diff),
+            std::collections::BTreeSet::from(["xpanel-php-fpm-alice-7.4.service"])
+        );
+    }
+
+    /// What the change to a generation without any file removes of `paths`.
+    fn removed_of(paths: &[&str]) -> Vec<String> {
+        let files: Vec<RenderedConfigFile> = paths
+            .iter()
+            .map(|path| RenderedConfigFile {
+                path: path.to_string(),
+                content: String::new(),
+                mode: 0o644,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            })
+            .collect();
+        let manifest = |files: &[RenderedConfigFile]| {
+            super::build_generation_manifest(1, "", "", "", "test", files, &[], &[], &test_os())
+        };
+        let diff = diff_manifests(Some(&manifest(&files)), &manifest(&[]));
+        diff.removed.into_iter().map(|f| f.path).collect()
+    }
+
+    #[test]
+    fn the_system_aliases_stay_without_saved_forwards() {
+        let own = "/etc/postfix/xpanel/virtual_aliases";
+        assert_eq!(removed_of(&["/etc/aliases", own]), [own]);
+    }
+
+    #[test]
+    fn the_hosts_file_and_its_cloud_init_template_stay() {
+        let own = "/etc/sysctl.d/90-xpanel-forward.conf";
+        let template = "/etc/cloud/templates/hosts.debian.tmpl";
+        assert_eq!(removed_of(&["/etc/hosts", template, own]), [own]);
     }
 
     #[test]
@@ -4132,6 +4307,13 @@ mod tests {
         };
         let default = content("/etc/nginx/conf.d/000-xpanel-default.conf");
         assert!(default.contains("server_name _;"), "{default}");
+        // A site an in-place conversion has not brought yet is asked for again later.
+        assert!(
+            default.contains(
+                "if (-f /etc/nginx/xpanel-converting) { set $xpanel_retry 120; return 503; }"
+            ) && default.contains("add_header Retry-After $xpanel_retry always;"),
+            "{default}"
+        );
         assert!(
             content("/etc/xpanel/accounts/alice/nginx/site.conf")
                 .contains("server_name alice.example.test")
@@ -4800,6 +4982,11 @@ mod tests {
                 .ends_with(&format!("Restart=on-failure\nRestartSec={after}\n"))
             );
         }
+        assert!(
+            content("/etc/systemd/system/nftables.service.d/90-xpanel.conf").ends_with(
+                "\nExecStop=\nExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n"
+            )
+        );
         let apache_include = content("/etc/apache2/sites-enabled/xpanel-accounts.conf");
         let includes: Vec<&str> = apache_include
             .lines()
@@ -4815,12 +5002,16 @@ mod tests {
         assert!(
             content("/etc/apache2/sites-enabled/000-xpanel-base.conf").contains("<VirtualHost ")
         );
-        // The folders above a site's document root take .htaccess too, as on Apache elsewhere.
+        // The home opens the site's files and takes .htaccess, so what a folder above the
+        // document root asks for holds: the site's own folder has no `Require` to replace it.
         let alice_site = content("/etc/xpanel/accounts/alice/apache/site-alice.example.test.conf");
         let home = alice_site
-            .find("<Directory \"/home/alice\">\n        AllowOverride All\n    </Directory>")
+            .find("<Directory \"/home/alice\">\n        AllowOverride All\n        Require all granted\n    </Directory>")
             .unwrap_or_else(|| panic!("{alice_site}"));
-        assert!(home < alice_site.find("<Directory \"/home/alice/").unwrap());
+        let (_, own) = alice_site.split_once("<Directory \"/home/alice/").unwrap();
+        assert!(home < alice_site.len() - own.len());
+        let own = own.split("</Directory>").next().unwrap();
+        assert!(!own.contains("Require") && own.contains("Options -Indexes"));
         let mut load_order: Vec<&str> = compiled
             .files
             .iter()
@@ -5008,6 +5199,20 @@ mod tests {
                     && !f.path.contains("/etc/postfix/")
             }));
             assert!(!out.files.is_empty());
+            // The panel's own tables go with Postfix, the distribution's two files stay.
+            let manifest = |files| {
+                super::build_generation_manifest(1, "", "", "", "test", files, &[], &[], &test_os())
+            };
+            let diff = diff_manifests(Some(&manifest(&whole.files)), &manifest(&out.files));
+            let gone = |path: &str| diff.removed.iter().any(|f| f.path == path);
+            for (path, goes) in [
+                ("/etc/postfix/xpanel/virtual_domains", true),
+                ("/etc/postfix/main.cf", false),
+                ("/etc/postfix/master.cf", false),
+            ] {
+                assert!(whole.files.iter().any(|f| f.path == path), "{path}");
+                assert_eq!(gone(path), goes, "{path}");
+            }
             let out = whole;
             assert!(!file(&out, dovecot).contains("ssl_cert"));
             let master_cf = file(&out, "/etc/postfix/master.cf");
@@ -5442,6 +5647,36 @@ mod tests {
                 .content
                 .contains("auth_mechanisms = plain login\n")
         );
+        // Dovecot 2.4 is told to check an MD5-crypt hash only while a mailbox holds one.
+        let trixie = SupportedOs {
+            family: OsFamily::Debian,
+            id: SupportedOsId::Debian,
+            version_id: "13".to_string(),
+            major: 13,
+            codename: "trixie".to_string(),
+        };
+        let mut old = snap.clone();
+        for (hash, weak) in [
+            ("{MD5-CRYPT}$1$abcdefgh$0123456789012345678901", true),
+            ("{SHA512-CRYPT}$6$salt$hash", false),
+        ] {
+            old.service_users[0].password_hash = Some(hash.to_string());
+            let compiled =
+                compile_desired_generation_for_root(&old, &trixie, Some(&dir), None).unwrap();
+            let text = |path: &str| {
+                let file = compiled.files.iter().find(|f| f.path == path);
+                file.unwrap().content.as_str()
+            };
+            assert_eq!(
+                text("/etc/dovecot/conf.d/10-auth.conf")
+                    .contains("auth_allow_weak_schemes = yes\n"),
+                weak
+            );
+            assert!(
+                text("/etc/dovecot/xpanel/domains/alice.example.test.passwd")
+                    .contains(&format!("info@alice.example.test:{hash}:"))
+            );
+        }
         assert!(
             file("/etc/dovecot/conf.d/11-xpanel-mailboxes.conf")
                 .content

@@ -361,13 +361,23 @@ pub fn record_watchdogs(host: &dyn Host, dir: &Path) -> Result<()> {
 }
 
 /// Records each unit's state. An alias of another unit of the list is left out: it follows its
-/// unit, and systemd enables no alias by its own name once its unit file is gone.
-pub fn record_units(host: &dyn Host, dir: &Path, units: &[String]) -> Result<Vec<UnitState>> {
+/// unit, and systemd enables no alias by its own name once its unit file is gone. Those of `run`
+/// have a program that runs, whatever systemd says of them.
+pub fn record_units(
+    host: &dyn Host,
+    dir: &Path,
+    units: &[String],
+    run: &[String],
+) -> Result<Vec<UnitState>> {
     let mut states = Vec::new();
     for u in units {
         let id = unit_id(host, u)?;
         if id == *u || !units.contains(&id) {
-            states.push(unit_state(host, u)?);
+            let mut state = unit_state(host, u)?;
+            if state.loaded() && run.contains(u) {
+                "active".clone_into(&mut state.active);
+            }
+            states.push(state);
         }
     }
     let text = serde_json::to_vec_pretty(&states).map_err(LifecycleError::json_with(UNITS))?;
@@ -624,36 +634,45 @@ fn unescape(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The uids of the accounts' users, from `/etc/passwd`; root is never one.
-pub fn account_uids(host: &dyn Host, users: &[&str]) -> Result<Vec<u32>> {
+/// An account's user as `/etc/passwd` has it.
+pub struct AccountUser {
+    pub ids: (u32, u32),
+    pub home: PathBuf,
+}
+
+/// The accounts' users, one of each uid; root is never one.
+pub fn account_users(host: &dyn Host, users: &[&str]) -> Result<Vec<AccountUser>> {
     let passwd = Path::new(IDENTITY_FILES[0]);
     let text =
         fs::read_to_string(host.path(passwd)).map_err(io(format!("read {}", passwd.display())))?;
-    let mut uids: Vec<u32> = text
+    let mut found: Vec<AccountUser> = text
         .lines()
         .filter_map(|l| {
-            let mut cols = l.split(':');
-            let name = cols.next()?;
-            let uid = cols.nth(1)?.parse().ok()?;
-            (users.contains(&name) && uid != 0).then_some(uid)
+            let cols: Vec<&str> = l.split(':').collect();
+            let ids = (cols.get(2)?.parse().ok()?, cols.get(3)?.parse().ok()?);
+            (users.contains(&cols[0]) && ids.0 != 0).then(|| AccountUser {
+                ids,
+                home: PathBuf::from(cols.get(5).copied().unwrap_or_default()),
+            })
         })
         .collect();
-    uids.sort_unstable();
-    uids.dedup();
-    Ok(uids)
+    found.sort_by_key(|u| u.ids.0);
+    found.dedup_by_key(|u| u.ids.0);
+    Ok(found)
 }
 
-/// `owners.tsv`: for each adopted tree a `T uid gid path` line with the owner of its top, then a
+/// `owners.tsv`: for each adopted tree a `T uid gid path` line with the owner of its top, an
+/// `A uid gid` line with the account whose home it is, then a
 /// `P uid gid path` line (path below the top) for each entry whose owner is not its folder's, so
 /// an entry made after the snapshot reads as its folder's owner's; then a
-/// `U uid gid path` line for every other entry one of `uids` owns on a local filesystem, as
+/// `U uid gid path` line for every other entry one of `accounts` owns on a local filesystem, as
 /// `find <mount> -xdev -uid` lists them, outside the trees and `skip` (G14). Returns the number of
 /// `U` lines.
 pub fn record_owners(
     host: &dyn Host,
     dir: &Path,
     trees: &[PathBuf],
-    uids: &[u32],
+    accounts: &[AccountUser],
     skip: &[PathBuf],
 ) -> Result<usize> {
     let mut out = String::new();
@@ -678,6 +697,11 @@ pub fn record_owners(
                     escape(name.as_os_str().as_bytes())
                 ));
             }
+            if kind == "T"
+                && let Some(a) = accounts.iter().find(|a| a.home == *tree)
+            {
+                out.push_str(&format!("A\t{}\t{}\t\n", a.ids.0, a.ids.1));
+            }
             if meta.is_dir() {
                 folders.insert(rel.to_path_buf(), ids);
             }
@@ -686,7 +710,7 @@ pub fn record_owners(
     }
     let mut seen: HashSet<(u64, u64)> = HashSet::new();
     let mut files = 0;
-    if !uids.is_empty() {
+    if !accounts.is_empty() {
         let left_out = |server: &Path| trees.iter().chain(skip).any(|t| server.starts_with(t));
         for mount in local_mounts(host)? {
             let real = host.path(&mount);
@@ -698,7 +722,8 @@ pub fn record_owners(
                 |rel| left_out(&mount.join(rel)),
                 |rel, meta| {
                     // A bind mount shows the same file twice.
-                    if uids.contains(&meta.uid()) && seen.insert((meta.dev(), meta.ino())) {
+                    let an_account = accounts.iter().any(|a| a.ids.0 == meta.uid());
+                    if an_account && seen.insert((meta.dev(), meta.ino())) {
                         out.push_str(&format!(
                             "U\t{}\t{}\t{}\n",
                             meta.uid(),
@@ -731,6 +756,8 @@ pub fn owned_by(host: &dyn Host, dir: &Path, uid: u32) -> Result<Vec<PathBuf>> {
 
 struct Owners {
     top: (u32, u32),
+    /// The account whose home the tree is.
+    account: Option<(u32, u32)>,
     differs: HashMap<PathBuf, (u32, u32)>,
 }
 
@@ -770,17 +797,22 @@ fn read_owners(host: &dyn Host, dir: &Path) -> Result<OwnerList> {
                     path.clone(),
                     Owners {
                         top: ids,
+                        account: None,
                         differs: HashMap::new(),
                     },
                 );
                 current = Some(path);
             }
-            "P" => {
+            "A" | "P" => {
                 let tree = current
                     .as_ref()
                     .and_then(|c| list.trees.get_mut(c))
                     .ok_or_else(bad)?;
-                tree.differs.insert(path, ids);
+                if kind == "A" {
+                    tree.account = Some(ids);
+                } else {
+                    tree.differs.insert(path, ids);
+                }
             }
             "U" => list.files.push((path, ids)),
             _ => return Err(bad()),
@@ -789,49 +821,63 @@ fn read_owners(host: &dyn Host, dir: &Path) -> Result<OwnerList> {
     Ok(list)
 }
 
-/// Gives back the owners `owners.tsv` recorded for `recorded` (a tree, or a path at or above files
-/// of the source's uids) to what lies at `at` now: `recorded` itself, or where a rename of the run
-/// moved it. Each listed entry of a tree gets its own owner, any other its folder's.
+/// Gives back the owners `owners.tsv` recorded for `recorded` (a tree, or a path at or above trees
+/// and files of the source's uids) to what lies at `at` now: `recorded` itself, or where a rename
+/// of the run moved it. Each listed entry of a tree gets its own owner, any other its folder's.
 pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -> Result<()> {
     let list = read_owners(host, dir)?;
-    let tree = list.trees.get(recorded);
+    let trees: Vec<(&PathBuf, &Owners)> = list
+        .trees
+        .iter()
+        .filter(|(p, _)| p.starts_with(recorded))
+        .collect();
     let files: Vec<&(PathBuf, (u32, u32))> = list
         .files
         .iter()
         .filter(|(p, _)| p.starts_with(recorded))
         .collect();
-    if tree.is_none() && files.is_empty() {
+    if trees.is_empty() && files.is_empty() {
         return Err(LifecycleError::attention(
             "INPLACE_NO_OWNER_RECORD",
             format!("the snapshot holds no owners of {}", recorded.display()),
         ));
     }
-    let give_back = |real: &Path, meta: &fs::Metadata, want: (u32, u32), own: (u32, u32)| {
-        // A change of owner clears the set-user-ID and set-group-ID bits. They stay as they are
-        // for the account itself; a file it may have put here gets them for nobody else.
-        let mode = meta.mode() & 0o7777;
-        let its_own = want.0 == own.0 && (want.1 == own.1 || want.1 == meta.gid());
-        let mode = (!meta.is_symlink() && mode & 0o6000 != 0 && its_own).then_some(mode);
-        if (meta.uid(), meta.gid()) == want {
-            return Ok(());
-        }
-        let given = match safe_path::entry(real, false) {
-            // The account changed its folder since it was listed.
-            Err(_) if safe_path::in_account_folder(real) => return Ok(()),
-            opened => opened.and_then(|(_dir, entry)| give(&entry, mode, want)),
+    let give_back =
+        |real: &Path, meta: &fs::Metadata, want: (u32, u32), own: Option<(u32, u32)>| {
+            // A change of owner clears the set-user-ID and set-group-ID bits. They stay as they are
+            // for the account itself; a file it may have put here gets them for nobody else.
+            let mode = meta.mode() & 0o7777;
+            let its_own =
+                own.is_some_and(|own| want.0 == own.0 && (want.1 == own.1 || want.1 == meta.gid()));
+            let mode = (!meta.is_symlink() && mode & 0o6000 != 0 && its_own).then_some(mode);
+            if (meta.uid(), meta.gid()) == want {
+                return Ok(());
+            }
+            let given = match safe_path::entry(real, false) {
+                // The account changed its folder since it was listed.
+                Err(_) if safe_path::in_account_folder(real) => return Ok(()),
+                opened => opened.and_then(|(_dir, entry)| give(&entry, mode, want)),
+            };
+            given.map_err(io(format!("give {} back to its owner", at.display())))
         };
-        given.map_err(io(format!("give {} back to its owner", at.display())))
-    };
     let real = host.path(at);
-    if let Some(owners) = tree {
+    for (path, owners) in trees {
+        let below = path.strip_prefix(recorded).unwrap_or(Path::new(""));
+        let top = real_of(&real, below);
+        // A tree the run moved away from below this path has its own undo.
+        if path != recorded && fs::symlink_metadata(&top).is_err() {
+            continue;
+        }
+        // A home may be root's own folder (HestiaCP's), and root is nobody's account.
+        let own = owners.account.or((owners.top.0 != 0).then_some(owners.top));
         let mut folders: HashMap<PathBuf, (u32, u32)> = HashMap::new();
-        walk(&real, |rel, meta| {
+        walk(&top, |rel, meta| {
             let folder = rel.parent().map_or(owners.top, |folder| folders[folder]);
             let want = owners.differs.get(rel).copied().unwrap_or(folder);
             if meta.is_dir() {
                 folders.insert(rel.to_path_buf(), want);
             }
-            give_back(&real_of(&real, rel), meta, want, owners.top)
+            give_back(&real_of(&top, rel), meta, want, own)
         })?;
     }
     for (path, want) in files {
@@ -839,7 +885,7 @@ pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -
         let file = real_of(&real, below);
         // A file gone since the snapshot (a session, a mail read and deleted) has no owner left.
         if let Ok(meta) = fs::symlink_metadata(&file) {
-            give_back(&file, &meta, *want, *want)?;
+            give_back(&file, &meta, *want, Some(*want))?;
         }
     }
     Ok(())

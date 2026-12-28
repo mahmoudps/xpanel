@@ -102,7 +102,7 @@ test('install.sh installs each PHP version the page offers on the systems the pa
     dryRun('debian', version, 0),
     dryRun('el8', version, 0),
     dryRun('rocky', version, aptOnly ? 1 : 0),
-    dryRun('resolute', version, version === model.ownPhp ? 0 : 1),
+    dryRun('resolute', version, 0),
   ]))
 })
 

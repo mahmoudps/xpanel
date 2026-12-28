@@ -92,6 +92,15 @@ fn openssl(args: &[&str], input: &str) -> std::result::Result<String, ()> {
     String::from_utf8(out.stdout).map_err(|_| ())
 }
 
+/// Whether the certificate chain in `file` ends at an authority this server trusts, or at one of
+/// the file `roots`.
+pub(crate) fn trusted(file: &str, roots: Option<&str>) -> bool {
+    let mut args = vec!["verify", "-purpose", "sslserver", "-untrusted", file];
+    args.extend(roots.map(|r| ["-CAfile", r]).into_iter().flatten());
+    args.push(file);
+    openssl(&args, "").is_ok()
+}
+
 // ---- PEM -----------------------------------------------------------------------------------
 
 /// RFC 7468 strict text: only BEGIN/END lines and canonical base64, rewrapped at 64 columns.
@@ -1592,8 +1601,8 @@ pub fn prepare_domain_certificate(
 }
 
 /// A certificate from the server store for a service. Only the mail services take one: Postfix
-/// and Dovecot serve the certificate that covers the server hostname. The panel listener keeps
-/// its own TLS lifecycle and FTP takes none.
+/// and Dovecot serve the certificate that covers the server hostname, and `mailUses` says whether
+/// that is this one. The panel listener keeps its own TLS lifecycle and FTP takes none.
 pub fn prepare_service_certificate(
     store: &StateStore,
     ssl_dir: &Path,
@@ -1657,7 +1666,27 @@ pub fn prepare_service_certificate(
         &material.fullchain_pem,
         &material.private_key_pem,
     )?;
-    Ok(acknowledgement(&id, &material))
+    let saved: Vec<crate::ports::CertificateRecord> =
+        serde_json::from_value(json!(store.read_snapshot()?.certificates)).map_err(|e| {
+            XpanelError::new(
+                ErrorCode::ServiceUnavailable,
+                format!("read the saved certificates: {e}"),
+            )
+        })?;
+    let mut certs = crate::compiler::to_os_certificates(&saved);
+    certs.push(xpanel_os::types::Certificate {
+        id: id.clone(),
+        account_id: None,
+        names: material.names.clone(),
+        source: xpanel_os::types::CertificateSource::Upload,
+        challenge: None,
+        not_after: material.leaf.not_after.clone(),
+        auto_renew: false,
+    });
+    let chosen = crate::mail_certificate::chosen(&hostname, &certs, now_ms());
+    let mut out = acknowledgement(&id, &material);
+    out["mailUses"] = json!(chosen.is_some_and(|pair| pair.cert_file.contains(&id)));
+    Ok(out)
 }
 
 #[cfg(test)]

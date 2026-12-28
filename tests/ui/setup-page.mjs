@@ -12,12 +12,12 @@ const axe = readFileSync(new URL(import.meta.resolve('axe-core/axe.min.js')), 'u
 
 const words = Object.fromEntries(['en', 'ar'].map(tag => [tag, JSON.parse(readFileSync(join(root, `apps/ui/src/lib/locales/setup/${tag}.json`), 'utf8'))]))
 const suggested = {
-  hostname: 'panel.example.com', certificate: true, addresses: ['203.0.113.10'], email: 'admin@example.com', acceptTerms: false, php: '8.5',
+  hostname: 'panel.example.com', certificate: true, addresses: ['203.0.113.10'], email: 'admin@example.com', acceptTerms: false, php: '8.3',
   mail: true, dns: false, dnsAddress: '203.0.113.10', ftp: true, mariadb: true, modsecurity: false,
 }
 const survey = {
   release: '0.1.300', system: 'Ubuntu 26.04 LTS', processors: 4, memoryBytes: 8 * 1024 ** 3, diskFreeBytes: 100 * 1024 ** 3, addresses: ['203.0.113.10'],
-  suggested, hostnameSource: 'server', phpVersions: ['8.5'], unavailable: ['modsecurity'],
+  suggested, hostnameSource: 'server', phpVersions: ['8.3', '8.5'], unavailable: ['modsecurity'],
   checks: [
     { id: 'system', state: 'ok', reason: 'supported', facts: { system: 'Ubuntu 26.04 LTS' } }, { id: 'panel', state: 'ok', reason: 'clean', facts: {} },
     { id: 'memory', state: 'warn', reason: 'small', facts: { totalBytes: 1024 ** 3 } }, { id: 'ports', state: 'warn', reason: 'known', facts: { ports: '80, 443', name: 'nginx' } },

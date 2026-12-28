@@ -59,7 +59,7 @@ STACK_PACKAGES_RHEL=(httpd 'httpd-*' mod_ssl nginx 'nginx-*' php 'php-*' 'php[0-
   mariadb-server mariadb-server-utils mariadb-backup mariadb-errmsg mariadb-gssapi-server
   mariadb-common 'MariaDB-*' mysql-server exim postfix dovecot 'dovecot-*' bind bind-chroot
   pdns 'pdns-*' vsftpd pure-ftpd proftpd opendkim roundcubemail phpMyAdmin spamassassin clamd
-  clamav-update)
+  clamav-update clamav-freshclam)
 STACK_CONFIG=(/etc/apache2 /etc/httpd /etc/nginx /etc/php /etc/php.d /etc/php-fpm.d /etc/php.ini
   /etc/mysql /etc/my.cnf /etc/my.cnf.d /etc/exim4 /etc/postfix /etc/dovecot /etc/bind
   /etc/named.conf /etc/powerdns /etc/pdns /etc/vsftpd.conf /etc/pure-ftpd /etc/proftpd

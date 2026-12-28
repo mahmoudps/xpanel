@@ -49,6 +49,8 @@ function settingLabel(item: CpanelSettingItem, locale: LocaleCode): string {
     case 'defaultPhpVersion': return translate(locale, 'xwhmServer.sourceSettings.defaultPhpVersion')
     case 'sql.autotuneLimits': return translate(locale, 'xwhmServer.sourceSettings.setOpenFilesLimitMax')
     case 'sql.innodbBufferPoolByRam': return translate(locale, 'xwhmServer.sourceSettings.sizeInnodbBufferPoolServer')
+    case 'sql.defaultCollation': return translate(locale, 'xwhmServer.panelSettings.tweaks.defaultCollation.label')
+    case 'sql.defaultMode': return translate(locale, 'xwhmServer.panelSettings.tweaks.defaultMode.label')
     default: return item.group === 'feature-list'
       ? translate(locale, 'xwhmServer.sourceSettings.featureListSource', { source: item.source[0] ?? '' })
       : item.source.join(', ')

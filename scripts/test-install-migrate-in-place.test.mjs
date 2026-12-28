@@ -23,11 +23,10 @@ function migrate(t, args) {
   return { status: run.status, stdout: run.stdout, stderr: run.stderr, calls: recorded }
 }
 
-test('--migrate-in-place prints the plan, then runs the engine with the installer options after --', linux, (t) => {
+test('--migrate-in-place runs the engine, which plans once, with the installer options after --', linux, (t) => {
   const run = migrate(t, ['--migrate-in-place', '--cleanup-after-verify', '--with-mail', '--php=8.3'])
   assert.equal(run.status, 0, run.stderr)
   assert.deepEqual(run.calls, [
-    'inplace plan -- --with-mail --php=8.3',
     'inplace apply --cleanup-after-verify -- --with-mail --php=8.3',
   ])
 })
@@ -36,7 +35,6 @@ test('a dry run of the migration is the engine\'s dry run, not the installer\'s'
   const run = migrate(t, ['--dry-run', '--migrate-in-place', '--no-auto-rollback', '--with-dns', '--dns-address=192.0.2.10'])
   assert.equal(run.status, 0, run.stderr)
   assert.deepEqual(run.calls, [
-    'inplace plan -- --with-dns --dns-address=192.0.2.10',
     'inplace apply --no-auto-rollback --dry-run -- --with-dns --dns-address=192.0.2.10',
   ])
 })

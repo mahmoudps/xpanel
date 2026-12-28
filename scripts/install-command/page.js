@@ -97,7 +97,6 @@ async function copy(button) {
 
 byId('engine').dataset.default = PAGE.defaults.engine
 byId('php').dataset.default = PAGE.defaults.php
-byId('php-hint').dataset.own = PAGE.model.ownPhp
 byId('options').addEventListener('input', update)
 byId('options').addEventListener('change', update)
 byId('options').addEventListener('submit', (event) => event.preventDefault())

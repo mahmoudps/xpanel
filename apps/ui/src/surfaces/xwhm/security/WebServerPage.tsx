@@ -8,6 +8,7 @@ import {
   CardFooter,
   CardHeader,
   Columns,
+  ConfirmDialog,
   Field,
   Input,
   LiveFormNotice,
@@ -272,6 +273,13 @@ export function WebServerPage(props: WorkspacePageProps) {
   const [previewResult, setPreviewResult] = useState<WebStackPreviewResponse | null>(null)
   const [previewPending, setPreviewPending] = useState(false)
 
+  const [switchAsked, setSwitchAsked] = useState(false)
+  /** OpenLiteSpeed reads only the rewrite rules of a `.htaccess`, so a switch to it opens protected folders. */
+  const saveOrAsk = () => {
+    if (engine === 'openlitespeed' && settingsResp?.settings?.engine === 'apache') setSwitchAsked(true)
+    else void handleSaveSettings()
+  }
+
   const handleSaveSettings = async () => {
     if (!settingsResp?.settings || !edgeCheck.check()) return
     const protocols: string[] = []
@@ -430,7 +438,7 @@ export function WebServerPage(props: WorkspacePageProps) {
         label: t('xwhmSecurity.common.saveChanges'),
         icon: <Save className="size-4" aria-hidden="true" />,
         disabled: saving || !s,
-        onClick: () => void handleSaveSettings(),
+        onClick: saveOrAsk,
       }}
       secondaryActions={[
         {
@@ -748,7 +756,7 @@ export function WebServerPage(props: WorkspacePageProps) {
                     <Button
                       variant="primary"
                       loading={saving}
-                      onClick={() => void handleSaveSettings()}
+                      onClick={saveOrAsk}
                     >
                       {t('xwhmSecurity.common.saveChanges')}
                     </Button>
@@ -925,6 +933,17 @@ export function WebServerPage(props: WorkspacePageProps) {
           ]}
         />
       )}
+      <ConfirmDialog
+        open={switchAsked}
+        onOpenChange={setSwitchAsked}
+        title={t('xwhmSecurity.webServer.switchOpenlitespeed')}
+        description={t('xwhmSecurity.webServer.openlitespeedOpensProtectedFolders')}
+        targetLabel={settingsResp?.settings?.hostname ?? ''}
+        reversible
+        destructive
+        confirmLabel={t('xwhmSecurity.webServer.switchEngine')}
+        onConfirm={handleSaveSettings}
+      />
     </SecurityPageShell>
   )
 }

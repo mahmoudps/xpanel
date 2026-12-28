@@ -2,6 +2,7 @@
 //! queue id at a time. A command's exit status never proves an effect: every action is followed
 //! by a fresh `postqueue -j` read, and the outcome says what that read found.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -128,45 +129,74 @@ fn parse_line(line: &str) -> Option<Value> {
     }))
 }
 
-/// The queue view from `postqueue -j` output: messages (first sighting of an id wins, since the
-/// queue moves while it is listed), counts per queue and a revision over the message identities.
-/// `None` when a line is malformed. `max_bytes` bounds the listed messages, not the counts.
-pub fn parse_queue(stdout: &str, max_bytes: usize) -> Option<Value> {
-    let mut seen = std::collections::HashSet::new();
-    let mut counts: serde_json::Map<String, Value> =
-        QUEUES.iter().map(|q| (q.to_string(), json!(0))).collect();
-    let mut messages = Vec::new();
-    let mut identity = Vec::new();
-    let mut bytes = 0usize;
-    let mut truncated = false;
-    for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
-        let m = parse_line(line)?;
+/// The queue view from the lines of `postqueue -j`: messages (first sighting of an id wins, since
+/// the queue moves while it is listed), counts per queue and a revision over the message
+/// identities. `max_bytes` bounds the listed messages, not the counts.
+struct Listing {
+    max_bytes: usize,
+    bytes: usize,
+    seen: HashSet<String>,
+    counts: serde_json::Map<String, Value>,
+    messages: Vec<Value>,
+    identity: Vec<String>,
+    truncated: bool,
+    malformed: bool,
+}
+
+impl Listing {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            bytes: 0,
+            seen: Default::default(),
+            counts: QUEUES.iter().map(|q| (q.to_string(), json!(0))).collect(),
+            messages: Vec::new(),
+            identity: Vec::new(),
+            truncated: false,
+            malformed: false,
+        }
+    }
+
+    fn line(&mut self, line: &str) {
+        if self.malformed || line.trim().is_empty() {
+            return;
+        }
+        let Some(m) = parse_line(line) else {
+            self.malformed = true;
+            return;
+        };
         let id = m["queueId"].as_str().unwrap_or_default().to_owned();
-        if !seen.insert(id.clone()) {
-            continue;
+        if !self.seen.insert(id.clone()) {
+            return;
         }
         let queue = m["queue"].as_str().unwrap_or_default().to_owned();
-        counts[&queue] = json!(counts[&queue].as_u64().unwrap_or(0) + 1);
-        identity.push(format!(
+        self.counts[&queue] = json!(self.counts[&queue].as_u64().unwrap_or(0) + 1);
+        self.identity.push(format!(
             "{queue} {id} {} {}",
             m["arrivalTime"].as_str().unwrap_or_default(),
             m["sizeBytes"]
         ));
-        bytes += m.to_string().len() + 1;
-        if messages.len() >= MAX_MESSAGES || bytes > max_bytes {
-            truncated = true;
+        self.bytes += m.to_string().len() + 1;
+        if self.messages.len() >= MAX_MESSAGES || self.bytes > self.max_bytes {
+            self.truncated = true;
         } else {
-            messages.push(m);
+            self.messages.push(m);
         }
     }
-    identity.sort();
-    Some(json!({
-        "state": "read",
-        "revision": sha256_hex(identity.join("\n").as_bytes()),
-        "truncated": truncated,
-        "counts": counts,
-        "messages": messages,
-    }))
+
+    /// `None` when a line was malformed.
+    fn view(mut self) -> Option<Value> {
+        self.identity.sort();
+        (!self.malformed).then(|| {
+            json!({
+                "state": "read",
+                "revision": sha256_hex(self.identity.join("\n").as_bytes()),
+                "truncated": self.truncated,
+                "counts": self.counts,
+                "messages": self.messages,
+            })
+        })
+    }
 }
 
 fn unavailable(reason: &str) -> Value {
@@ -182,17 +212,50 @@ fn unavailable(reason: &str) -> Value {
 }
 
 async fn read(executor: &LinuxHostExecutor, max_bytes: usize) -> Value {
-    let argv = [POSTQUEUE.to_owned(), "-j".to_owned()];
-    match executor.run_command(&argv).await {
-        Ok(r) if r.ok => match parse_queue(&r.stdout, max_bytes) {
-            Some(mut v) => {
-                v["observedAt"] = json!(now_iso_millis_utc());
-                v
-            }
-            None => unavailable("malformed_output"),
-        },
-        _ => unavailable("command_failed"),
+    read_from(executor, &[POSTQUEUE, "-j"], max_bytes).await
+}
+
+/// `None` when the command did not end well.
+async fn list(executor: &LinuxHostExecutor, argv: &[&str], max_bytes: usize) -> Option<Listing> {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    let mut listing = Listing::new(max_bytes);
+    let mut line = |line: &str| listing.line(line);
+    let done = executor.run_command_lines_as(&argv, None, &mut line).await;
+    done.is_ok_and(|r| r.ok).then_some(listing)
+}
+
+async fn read_from(executor: &LinuxHostExecutor, argv: &[&str], max_bytes: usize) -> Value {
+    match list(executor, argv, max_bytes).await.map(Listing::view) {
+        Some(Some(mut v)) => {
+            v["observedAt"] = json!(now_iso_millis_utc());
+            v
+        }
+        Some(None) => unavailable("malformed_output"),
+        None => unavailable("command_failed"),
     }
+}
+
+/// The IDs of `known` that are in the queue no more; none when it was not read to its end.
+pub async fn gone(executor: &LinuxHostExecutor, known: &BTreeMap<String, u32>) -> HashSet<String> {
+    gone_from(executor, &[POSTQUEUE, "-j"], known).await
+}
+
+async fn gone_from(
+    executor: &LinuxHostExecutor,
+    argv: &[&str],
+    known: &BTreeMap<String, u32>,
+) -> HashSet<String> {
+    let mut gone: HashSet<String> = known.keys().cloned().collect();
+    // A message that moves to another queue during a listing can be missing in it, so two decide.
+    // The mail log is then read up to a whole second, which has to lie after the first one.
+    for pause in [1, 0] {
+        match list(executor, argv, 0).await {
+            Some(listing) if !listing.malformed => gone.retain(|id| !listing.seen.contains(id)),
+            _ => return HashSet::new(),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+    }
+    gone
 }
 
 /// `GET /host/mail/queue`.
@@ -465,7 +528,7 @@ pub async fn drain(executor: &LinuxHostExecutor, body: &Value) -> Result<Value> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const LISTING: &str = r#"{"queue_name":"deferred","queue_id":"3F2A1B4C5D","arrival_time":1765880000,"message_size":2048,"forced_expire":false,"sender":"info@alice.example","recipients":[{"address":"x@remote.example","delay_reason":"connect to mx.remote.example: Connection refused"}]}
@@ -536,6 +599,63 @@ mod tests {
         assert_eq!(delivered(runs, |_| async {}).await, Some(1));
         assert_eq!(delivered(|| async { None }, |_| async {}).await, None);
         assert_eq!(started.elapsed().as_secs(), 62);
+    }
+
+    pub(crate) fn parse_queue(log: &str, max_bytes: usize) -> Option<Value> {
+        let mut listing = Listing::new(max_bytes);
+        log.lines().for_each(|line| listing.line(line));
+        listing.view()
+    }
+
+    #[tokio::test]
+    async fn a_long_queue_is_counted_in_full_and_its_list_says_that_it_is_cut() {
+        let dir = crate::test_dir::TestDir::new("xpanel-mail-queue");
+        let file = dir.join("queue");
+        let message = LISTING.lines().next().unwrap();
+        let mut one: Value = serde_json::from_str(message).unwrap();
+        let queue = one["queue_name"].as_str().unwrap().to_owned();
+        let log: String = (0..12_000)
+            .map(|n| {
+                one["queue_id"] = json!(format!("{:010X}", 0x3F_0000_0000_u64 + n));
+                format!("{one}\n")
+            })
+            .collect();
+        assert!(log.len() > crate::executor::DEFAULT_MAX_OUTPUT_BYTES);
+        std::fs::write(&file, log).unwrap();
+        let executor = LinuxHostExecutor::default();
+        let argv = ["/bin/cat", file.to_str().unwrap()];
+        let view = read_from(&executor, &argv, MAX_LISTING_BYTES).await;
+        assert_eq!(
+            (&view["state"], &view["truncated"]),
+            (&json!("read"), &json!(true))
+        );
+        assert_eq!(view["counts"][&queue], 12_000);
+        let shown = view["messages"].as_array().unwrap().len();
+        assert!((1_000..12_000).contains(&shown), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn a_message_is_gone_only_when_the_whole_queue_was_read_without_it() {
+        let dir = crate::test_dir::TestDir::new("xpanel-mail-queue-gone");
+        let file = dir.join("queue");
+        let file = file.to_str().unwrap();
+        let waiting = parse_queue(LISTING, usize::MAX).unwrap()["messages"][0]["queueId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let known = [(waiting, 20001), ("4kGoneGone".to_owned(), 20002)].into();
+        let executor = LinuxHostExecutor::default();
+        std::fs::write(file, LISTING).unwrap();
+        assert_eq!(
+            gone_from(&executor, &["/bin/cat", file], &known).await,
+            ["4kGoneGone".to_owned()].into()
+        );
+        // It prints the queue and then fails.
+        let cut = ["/bin/cat", file, "/nonexistent"];
+        assert!(gone_from(&executor, &cut, &known).await.is_empty());
+        std::fs::write(file, format!("{LISTING}\n{{\"queue_name\":\"x\"}}\n")).unwrap();
+        let malformed = ["/bin/cat", file];
+        assert!(gone_from(&executor, &malformed, &known).await.is_empty());
     }
 
     #[test]

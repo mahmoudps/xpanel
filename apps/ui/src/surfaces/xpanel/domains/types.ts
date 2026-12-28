@@ -9,7 +9,7 @@ export interface WorkspacePageProps {
 
 export type DomainKind = 'primary' | 'addon' | 'alias' | 'subdomain'
 export type SiteType = 'php' | 'static' | 'proxy' | 'node' | 'python'
-export type PhpHandler = 'fpm' | 'cgi' | 'suphp' | 'lsphp'
+export type PhpHandler = 'fpm' | 'lsphp'
 export type FpmMode = 'ondemand' | 'dynamic' | 'static'
 export type LimitValue = number | 'unlimited'
 

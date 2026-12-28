@@ -29,13 +29,16 @@ pub(crate) enum Method<'a> {
 /// The panels whose own backup tool is run. cPanel and plain servers have their own methods.
 /// CyberPanel's tool is not run: its backup has no place for a site's forwarders, FTP accounts,
 /// cron jobs and suspension, for the mail of its child domains or for what its database users
-/// are granted.
-const BACKUP_PANELS: [&str; 3] = ["directadmin", "plesk", "hestia"];
+/// are granted. Nor is HestiaCP's, which leaves out the database users made beside the panel, in
+/// older releases the events, the settings of a site's PHP, and what the customer keeps out of
+/// backups. Nor is Plesk's, which leaves out a database that has a view whose definer is gone, the
+/// database users made beside the panel, and every file the site's own user cannot read.
+const BACKUP_PANELS: [&str; 1] = ["directadmin"];
 
 /// The panels whose accounts [`PANEL_STREAM`] can send. DirectAdmin's come from its own backup
 /// only: no stream was measured against a DirectAdmin server.
 /// `linux` is a server without a panel.
-pub(super) const STREAM_PANELS: [&str; 5] = ["plesk", "hestia", "cyberpanel", "aapanel", "linux"];
+const STREAM_PANELS: [&str; 5] = ["plesk", "hestia", "cyberpanel", "aapanel", "linux"];
 
 /// Whether accounts of `panel` are fetched as its backup or as its stream.
 pub(super) fn is_panel(panel: &str) -> bool {
@@ -220,32 +223,32 @@ pub(super) fn aapanel() -> String {
 /// Reads a file that a site's configuration names.
 const NAMED_FILE: &str = include_str!("named_file.py");
 
+/// The comment among the grants of a source whose `mysql.user` cannot be read.
+pub(crate) const USERS_SHUT: &str = "-- mysql.user cannot be read";
+
 /// `script` with [`DUMP_DATABASE`] and the options of every dump where it names them.
 fn with_dumps(script: &str) -> String {
     script
         .replace("\n@DUMP_DATABASE@\n", DUMP_DATABASE)
         .replace("@AAPANEL@", &aapanel())
+        .replace("@CYBERPANEL@", include_str!("cyberpanel.py"))
         .replace("@NAMED_FILE@", NAMED_FILE)
+        .replace("@USERS_SHUT@", USERS_SHUT)
         .replace("@DUMP_OPTIONS@", &xpanel_os::db::DUMP_OPTIONS.join(" "))
 }
 
 /// Runs the source panel's own backup of one account and moves the archive to the private export
 /// folder. The archive's reader tells its packing from its bytes, so one name serves all.
-///
-/// HestiaCP has one backup folder and drops its oldest archive at the package's limit: an account
-/// at that limit is refused, and the record of the moved archive is removed again.
 pub(super) const PANEL_EXPORT: &str = r#"
 set -eu
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 panel=$1 account=$2 dir=$3 out=$4
 made=$(mktemp -d "$dir/XXXXXXXXXXXX")
-: > "$dir/start"
 one() {
     [ "$#" -eq 1 ] || { echo "the panel made $# archives" >&2; exit 1; }
     mv -- "$1" "$out"
 }
-newer() { find "$1" -maxdepth 1 -type f -name "$2" -newer "$dir/start"; }
 case "$panel" in
 directadmin)
     # The account passes through; nobody else knows the name, and no folder above lists it.
@@ -291,46 +294,6 @@ directadmin)
         fi
     fi
     ;;
-plesk)
-    # Plesk's backup reads a site as its system user and leaves out what that user may not read.
-    # The stream reads it as root and names what it leaves; the caller takes it when this fails.
-    root=$(awk '$1 == "HTTPD_VHOSTS_D" { print $2; exit }' /etc/psa/psa.conf)
-    root=${root:-/var/www/vhosts}/$account closed=
-    if [ -d "$root" ]; then
-        root=$(readlink -e -- "$root")
-        owner=$(stat -c %U -- "$root")
-        cd /
-        closed=$(runuser -u "$owner" -- find "$root" -mindepth 1 -path "$root/logs" -prune -o \
-            ! -type l \( ! -readable -o -type d ! -executable \) -print -quit 2>/dev/null) || :
-    fi
-    [ -z "$closed" ] || { echo "the site's user cannot read $closed" >&2; exit 1; }
-    /usr/sbin/plesk bin pleskbackup --domains-name "$account" "--output-file=$made/export.tar" >&2
-    one "$made"/*
-    ;;
-hestia)
-    HESTIA=
-    for base in $(sed -n "s/^export \(HESTIA\|VESTA\)=['\"]\{0,1\}\([^'\"]*\).*/\2/p" \
-        /etc/profile.d/hestia.sh /etc/profile.d/vesta.sh 2>/dev/null || :) /usr/local/hestia /usr/local/vesta; do
-        [ -n "$HESTIA" ] || [ ! -d "$base/data/users" ] || HESTIA=$base
-    done
-    export HESTIA
-    settings=$HESTIA/conf/hestia.conf
-    [ -f "$settings" ] || settings=$HESTIA/conf/vesta.conf
-    backups=$(sed -n "s/^BACKUP='\([^']*\)'.*/\1/p" "$settings" | head -n 1)
-    backups=${backups:-/backup}
-    kept() { find "$backups" -maxdepth 1 -type f -name "$account.[0-9]*.tar" | wc -l; }
-    limit=$(sed -n "s/^BACKUPS='\([0-9]*\)'.*/\1/p" "$HESTIA/data/users/$account/user.conf")
-    records=$(grep -c "^BACKUP='" "$HESTIA/data/users/$account/backup.conf" || :)
-    grep -q "^BACKUP_SYSTEM='local'" "$settings"
-    if [ "$(kept)" -ge "$limit" ] || [ "${records:-0}" -ge "$limit" ]; then
-        echo "the account is at its backup limit" >&2
-        exit 1
-    fi
-    "$HESTIA/bin/v-backup-user" "$account" no >&2
-    archive=$(newer "$backups" "$account.[0-9]*.tar")
-    one $archive
-    "$HESTIA/bin/v-delete-user-backup" "$account" "${archive##*/}" >&2
-    ;;
 *) exit 1 ;;
 esac
 [ -f "$out" ] && [ ! -L "$out" ] && [ -s "$out" ]
@@ -375,15 +338,17 @@ pub(super) fn stream_command<'c>(
 ///
 /// Each panel's settings are taken the way its own backup takes them: HestiaCP's from the
 /// account's records as `v-backup-user` copies them, Plesk's with `pleskbackup -c`, CyberPanel's
-/// with its `prepareBackupMeta` (no status file, no backup record) and `createDatabaseBackup`.
-/// `pleskbackup` keeps its working files in Plesk's own dump folders while it runs; CyberPanel
-/// writes its description in `/tmp` first, and its dump options file when it has none yet.
+/// from its records in the form of its `meta.xml`. `pleskbackup` keeps its working files in
+/// Plesk's own dump folders while it runs.
 ///
 /// A stream also carries what the server holds and the panel's backup leaves out. Every dump has
 /// the database's routines and events. HestiaCP's has `hestia/grants.sql` and
 /// `hestia/grants-auth.json`: every account granted one of the databases with all it is granted
 /// and its stored password, as cPanel's `mysql.sql` and `mysql.sql-auth.json` hold them; and each
-/// site's server files, whose PHP-FPM socket names the version behind a pool template.
+/// site's server files, whose PHP-FPM socket names the version behind a pool template, with the
+/// pool itself as `php-<version>.conf`; `hestia/error-pages` has the hash of every site's error
+/// pages and of the ones a new site gets.
+/// Plesk's has `grants.sql` and `grants-auth.json` with the same.
 /// CyberPanel's has `stream.json` (the site's suspension, its user's crontab, its FTP accounts,
 /// mail forwardings and pipes, the mailboxes of its child domains, its DNS records with their
 /// times, and `SHOW GRANTS` of every database account) and `child-vmail/<domain>`, the mail folders of those child domains; its
@@ -425,6 +390,33 @@ roots_way() {
 }
 # A path as tar's --transform must read it: every character for itself.
 rx() { printf '%s' "$1" | sed 's/[][\\.*^$,]/\\&/g'; }
+# Every account with a grant on database $1, one made beside the panel too, with all it is granted
+# and its stored password. The server keeps the name with `_` escaped. `raw` is the panel's client.
+take_grants() {
+    local users=mysql.user granted
+    # MariaDB's `mysql.user` is a view, which nobody can read once its owner `mariadb.sys` is deleted,
+    # as the installer of HestiaCP 1.4 did. The accounts themselves are in `mysql.global_priv`.
+    if ! raw -e "SELECT 1 FROM mysql.user LIMIT 1" > /dev/null; then
+        users="(SELECT User, Host, JSON_VALUE(Priv, '\$.plugin') plugin,
+            JSON_VALUE(Priv, '\$.authentication_string') authentication_string FROM mysql.global_priv)"
+        echo '@USERS_SHUT@' >> "$dir/grants"
+    fi
+    granted="FROM $users u JOIN mysql.db d ON d.User = u.User AND d.Host = u.Host
+        WHERE REPLACE(d.Db, CHAR(92), '') = '$1'"
+    raw -e "SELECT DISTINCT CONCAT('SHOW GRANTS FOR ', QUOTE(u.User), '@', QUOTE(u.Host), ';') $granted" > "$dir/show"
+    raw < "$dir/show" | sed 's/$/;/' >> "$dir/grants"
+    raw -e "SELECT u.User, u.Host, u.plugin, u.authentication_string $granted" >> "$dir/auth"
+}
+# All that was taken, to folder $1. Only a name, a host and a hash that need no escaping are written.
+write_grants() {
+    sort -u "$dir/grants" > "$1/grants.sql"
+    sort -u "$dir/auth" | awk -F'\t' '
+        $1 ~ /^[A-Za-z0-9_.-]+$/ && $2 ~ /^[A-Za-z0-9_.%:-]+$/ && $3 == "mysql_native_password" && $4 ~ /^[*][0-9A-Fa-f]+$/ {
+            hosts[$1] = hosts[$1] (hosts[$1] == "" ? "" : ",") "\"" $2 "\":{\"auth_plugin\":\"" $3 "\",\"pass_hash\":\"" $4 "\"}"
+        }
+        END { printf "{"; for (u in hosts) { printf "%s\"%s\":{%s}", sep, u, hosts[u]; sep = "," }; print "}" }
+    ' > "$1/grants-auth.json"
+}
 # Whether the records are sent without a dump.
 records=
 case $part in settings|list) records=1 ;; esac
@@ -477,6 +469,11 @@ hestia)
                         ;;
                     esac
                 done
+                # The site's PHP settings, in a pool of its own or in the one of the account.
+                for f in "/etc/php/"*"/fpm/pool.d/$account.conf" "/etc/php/"*"/fpm/pool.d/$d.conf"; do
+                    v=${f#/etc/php/}
+                    [ ! -f "$f" ] || cp -- "$f" "$s/web/$d/conf/php-${v%%/*}.conf"
+                done
                 ;;
             mail) set -- "$data/mail/$d".* "$data/mail/"*"@$d".* ;;
             dns) set -- "$data/dns/$d.conf" ;;
@@ -484,11 +481,15 @@ hestia)
             for f; do [ ! -f "$f" ] || cp -- "$f" "$s/$kind/$d/hestia/"; done
         done < <(lines "$data/$kind.conf")
     done
+    # Which error pages HestiaCP made and which the customer did, by their content.
+    for f in "$HESTIA/data/templates/web/skel/document_errors/"*.html "$root/web/"*/document_errors/*.html; do
+        if [ -f "$f" ] && roots_way "$f"; then sha256sum -- "$f"; fi
+    done > "$s/hestia/error-pages"
     dump=/usr/bin/mariadb-dump client=/usr/bin/mariadb
     [ -f "$dump" ] || dump=mysqldump
     [ -f "$client" ] || client=mysql
 @DUMP_DATABASE@
-    sql() { "$client" "--defaults-file=$dir/login" -NBr "$@"; }
+    raw() { "$client" "--defaults-file=$dir/login" -NBr "$@"; }
     : > "$dir/grants"
     : > "$dir/auth"
     while IFS= read -r line; do
@@ -516,22 +517,9 @@ hestia)
             dump_database "$db" "--defaults-file=$dir/login" \
                 | gzip > "$s/db/$db/$db.mysql.sql.gz"
         fi
-        # Every account with a grant on this database, one made beside the panel too, with all
-        # it is granted and its stored password. The server keeps the name with `_` escaped.
-        granted="FROM mysql.user u JOIN mysql.db d ON d.User = u.User AND d.Host = u.Host
-            WHERE REPLACE(d.Db, CHAR(92), '') = '$db'"
-        sql -e "SELECT DISTINCT CONCAT('SHOW GRANTS FOR ', QUOTE(u.User), '@', QUOTE(u.Host), ';') $granted" > "$dir/show"
-        sql < "$dir/show" | sed 's/$/;/' >> "$dir/grants"
-        sql -e "SELECT u.User, u.Host, u.plugin, u.authentication_string $granted" >> "$dir/auth"
+        take_grants "$db"
     done < <(lines "$data/db.conf")
-    sort -u "$dir/grants" > "$s/hestia/grants.sql"
-    # Only a name, a host and a hash that need no escaping are written.
-    sort -u "$dir/auth" | awk -F'\t' '
-        $1 ~ /^[A-Za-z0-9_.-]+$/ && $2 ~ /^[A-Za-z0-9_.%:-]+$/ && $3 == "mysql_native_password" && $4 ~ /^[*][0-9A-Fa-f]+$/ {
-            hosts[$1] = hosts[$1] (hosts[$1] == "" ? "" : ",") "\"" $2 "\":{\"auth_plugin\":\"" $3 "\",\"pass_hash\":\"" $4 "\"}"
-        }
-        END { printf "{"; for (u in hosts) { printf "%s\"%s\":{%s}", sep, u, hosts[u]; sep = "," }; print "}" }
-    ' > "$s/hestia/grants-auth.json"
+    write_grants "$s/hestia"
     # The home without HestiaCP's own server files, its scratch folder and the web logs.
     options=(--anchored --no-wildcards-match-slash "--exclude=$root/conf"
         "--exclude=$root/tmp" "--exclude=$root/web/*/logs/*"
@@ -541,6 +529,7 @@ hestia)
 plesk)
     psa() { awk -v k="$1" '$1 == k { print $2; exit }' /etc/psa/psa.conf; }
     sql() { /usr/sbin/plesk db -Ne "$1"; }
+    raw() { /usr/sbin/plesk db -NBr "$@"; }
     vhosts=$(psa HTTPD_VHOSTS_D) boxes=$(psa PLESK_MAILNAMES_D)
     vhosts=${vhosts:-/var/www/vhosts} boxes=${boxes:-/var/qmail/mailnames}
     vhosts=${vhosts%/} boxes=$(readlink -m -- "$boxes")
@@ -569,14 +558,18 @@ plesk)
     # Plesk's first local server is its own; the dump command reaches no other. The review names a
     # database on another server, and one whose name is no file name.
     databases=$(sql "SELECT b.name FROM data_bases b JOIN domains d ON d.id = b.dom_id WHERE b.type = 'mysql' AND COALESCE(b.db_server_id, 0) IN (0, (SELECT MIN(id) FROM DatabaseServers WHERE type = 'mysql' AND host = 'localhost')) AND (d.id = $id OR d.webspace_id = $id)")
+    : > "$dir/grants"
+    : > "$dir/auth"
     while IFS= read -r db; do
         case $db in ''|[-.]*|*[!A-Za-z0-9_.-]*) continue ;; esac
+        take_grants "$db"
         if [ -n "$records" ]; then
             printf '%s\n' "$db" >> "$dir/databases"
             continue
         fi
         /usr/sbin/plesk db dump @DUMP_OPTIONS@ "$db" | gzip > "$s/databases/$db.sql.gz"
     done <<< "$databases"
+    write_grants "$s"
     # What the subscription's system user owns in its folder, the folders its sites are served
     # from whoever owns them, and the mail of each of its domains.
     served=$(sql "SELECT DISTINCT SUBSTRING_INDEX(SUBSTR(h.www_root, CHAR_LENGTH('$vhosts/$account/') + 1), '/', 1) FROM hosting h JOIN domains d ON d.id = h.dom_id WHERE LEFT(h.www_root, CHAR_LENGTH('$vhosts/$account/')) = '$vhosts/$account/' AND (d.id = $id OR d.webspace_id = $id)")
@@ -620,139 +613,23 @@ cyberpanel)
     # A home on another disk is a link in /home, which only root can write.
     home=$(readlink -f -- "/home/$account") && [ -d "$home" ] || fail "CyberPanel has no site $account"
     home=${home#/}
-    # The site's description and its dumps by the panel's own functions, the rest as its backup copies it.
-    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir/excluded" "$dir/childmail" "$records" "$dir/databases" "$dir/certificates" "$home" <<'PY'
-import json, os, re, shutil, subprocess, sys
-sys.path.insert(0, '/usr/local/CyberCP')
-from xml.etree import ElementTree
-from plogical.backupUtilities import backupUtilities
-from plogical.mysqlUtilities import mysqlUtilities
-from plogical.backupExcludes import SITE_BACKUP_EXCLUDED_NAMES
-from django.db.utils import ProgrammingError
-from websiteFunctions.models import Websites
-from mailServer.models import Domains, EUsers, Forwardings, Pipeprograms
-from ftp.models import Users as FtpUsers
-@NAMED_FILE@
-site, out, excluded, childmail, records, databases, certificates, home = sys.argv[1:]
-made, why, meta = backupUtilities.prepareBackupMeta(site, 'stream', out, out, 0)
-if made != 1:
-    sys.exit('the site description was not made: %s' % why)
-tree = ElementTree.parse(meta)
-os.remove(meta)
-# The owner's key to the old panel's API opens nothing on the new server: it stays behind.
-for token in tree.getroot().findall('token'):
-    tree.getroot().remove(token)
-tree.write(out + '/meta.xml', encoding='utf-8', xml_declaration=True)
-# The panel's dump command leaves routines and events out and names no character set; it takes the options.
-build = getattr(mysqlUtilities, 'buildMysqldumpCommand', None)
-if build:
-    mysqlUtilities.buildMysqldumpCommand = staticmethod(lambda *a: build(*a) + ' @DUMP_OPTIONS@')
-for name in tree.findall('Databases/database/dbName'):
-    if records:
-        with open(databases, 'a') as f:
-            f.write(name.text + '\n')
-    elif mysqlUtilities.createDatabaseBackup(name.text, out, use_compression=False) != 1:
-        sys.exit('database %s was not dumped' % name.text)
-children = [c.text for c in tree.findall('ChildDomains/domain/domain')]
-passwords = {}
-for name, prefix in [(site, '')] + [(c, c + '.') for c in children]:
-    for folder in (name, name + '-suspended'):
-        conf = '%s/conf/vhosts/%s/vhost.conf' % (backupUtilities.Server_root, folder)
-        if os.path.exists(conf):
-            shutil.copy(conf, '%s/%svhost.conf' % (out, prefix))
-            break
-    else:
-        conf = os.devnull
-    with open(conf, errors='replace') as f:
-        served = f.read()
-    # The password files its folders ask, and a certificate that lies elsewhere.
-    for path in re.findall(r'userDB\s*\{[^}]*?location\s+(\S+)', served):
-        path = path.replace('$VH_ROOT', '/home/' + site).replace('$VH_NAME', name)
-        text = named_file(path, ('nobody', 'lsadm', Websites.objects.get(domain=site).externalApp))
-        if text is not None:
-            passwords[path] = text.decode(errors='replace')
-    named = [re.search(r'^\s*%s\s+(\S+)' % key, served, re.M) for key in ('certFile', 'keyFile')]
-    own = [m.group(1) for m in named if m]
-    live = '/etc/letsencrypt/live/' + name
-    texts = [] if len(own) < 2 or own[0].startswith(live + '/') else [named_file(p) for p in own]
-    if texts and None not in texts:
-        for text, kind in zip(texts, ('fullchain', 'privkey')):
-            with open('%s/%s.%s.pem' % (out, name, kind), 'wb') as f:
-                f.write(text)
-        with open(certificates, 'a') as f:
-            f.write(own[0] + '\n')
-    elif os.path.isfile(live + '/fullchain.pem') and os.path.isfile(live + '/privkey.pem'):
-        backupUtilities.copyCertificateFiles(live, out, destinationPrefix=name + '.')
-        with open(certificates, 'a') as f:
-            f.write(live + '/fullchain.pem\n')
-# What the panel's backup has no place for, from the panel's own records and the servers behind it.
-website = Websites.objects.get(domain=site)
-mail = {site} | set(Domains.objects.filter(domain__in=children).values_list('domain', flat=True))
-# The mail server opens the folder a mailbox's record names: the domain's is two above it.
-boxes, elsewhere = {}, []
-for u in EUsers.objects.filter(emailOwner_id__in=mail).order_by('email'):
-    local, domain = u.email.rsplit('@', 1)
-    named = re.fullmatch(r'maildir:(/[^\t\n]*)/%s/Maildir/?' % re.escape(local), u.mail or '')
-    if not named and u.mail or named and boxes.setdefault(domain, named.group(1)) != named.group(1):
-        elsewhere.append(u.email)
-try:
-    from websiteFunctions.models import DockerSites
-    containers = [d.SiteName for d in DockerSites.objects.filter(admin=website)]
-except (ImportError, ProgrammingError):
-    containers = []
-from dns.models import Records
-# The site's description holds a zone only where it has the site's own name, and no times. A child
-# domain has another zone, and a site below a registered domain is in that one's.
-below = tuple('.' + d for d in [site] + children + [a.text for a in tree.findall('Aliases/alias') if a.text])
-of_site = lambda rows: [r for r in rows if r.source.rsplit('@', 1)[-1] in mail]
-try:
-    from mailServer.models import PatternForwarding
-    patterns = ['%s (%s)' % (p.pattern, p.domain_id) for p in PatternForwarding.objects.filter(domain_id__in=mail)]
-except (ImportError, ProgrammingError):
-    patterns = []
-accounts = {(u.findtext('dbUser'), u.findtext('dbHost')) for u in tree.findall('Databases/database/databaseUsers')}
-cursor = mysqlUtilities.setupConnection()[1]
-grants = []
-for account in sorted(accounts):
-    cursor.execute('SHOW GRANTS FOR %s@%s', account)
-    grants += [row[0].decode() if isinstance(row[0], bytes) else row[0] for row in cursor.fetchall()]
-cron = subprocess.run(['crontab', '-l', '-u', website.externalApp], capture_output=True, text=True)
-# The address the panel writes into its zones.
-addresses = []
-if os.path.isfile('/etc/cyberpanel/machineIP'):
-    with open('/etc/cyberpanel/machineIP') as f:
-        addresses = f.read().split()
-with open(out + '/stream.json', 'w') as f:
-    json.dump({
-        'addresses': addresses,
-        'passwords': passwords,
-        'suspended': website.state == 0,
-        'package': {f: str(getattr(website.package, f)) for f in (
-            'packageName', 'diskSpace', 'enforceDiskLimits', 'bandwidth', 'emailAccounts', 'dataBases',
-            'ftpAccounts', 'allowedDomains', 'allowFullDomain') if getattr(website.package, f, None) is not None},
-        'cron': cron.stdout if cron.returncode == 0 else '',
-        'ftp': [{'user': u.user, 'dir': u.dir, 'password': u.password, 'active': str(u.status) == '1'}
-                for u in FtpUsers.objects.filter(domain=website)],
-        'forwardings': [[r.source, r.destination] for r in of_site(Forwardings.objects.all())],
-        'pipes': [r.source for r in of_site(Pipeprograms.objects.all())],
-        'patterns': patterns,
-        'mail_elsewhere': elsewhere,
-        'containers': containers,
-        'records': [[r.type or '', r.name or '', r.content or '', r.prio, max(r.ttl or 0, 0), bool(r.disabled)]
-                    for r in Records.objects.order_by('id') if ('.' + (r.name or '').strip('. ').lower()).endswith(below)],
-        'emails': [{'email': u.email, 'password': u.password}
-                   for u in EUsers.objects.filter(emailOwner_id__in=mail - {site})],
-        'grants': ''.join(g + ';\n' for g in grants),
-    }, f)
-with open(excluded, 'w') as f:
-    f.writelines('%s/%s\n' % (home, name) for name in SITE_BACKUP_EXCLUDED_NAMES)
-with open(childmail, 'w') as f:
-    f.writelines('%s\t%s\n' % (d, boxes.get(d, '/home/vmail/' + d)) for d in sorted(mail))
+    /usr/local/CyberCP/bin/python - "$account" "$s" "$dir" "$home" <<'PY'
+@CYBERPANEL@
 PY
-    for f in "$s"/*.sql; do [ ! -f "$f" ] || gzip -- "$f"; done
+    dump=$(command -v mariadb-dump || command -v mysqldump)
+@DUMP_DATABASE@
+    while IFS= read -r db; do
+        named "$db"
+        if [ -n "$records" ]; then
+            printf '%s\n' "$db" >> "$dir/databases"
+        else
+            dump_database "$db" "--defaults-file=$dir/login" | gzip > "$s/$db.sql.gz"
+        fi
+    done < "$dir/dumps"
     u=$(rx "$account")
-    options=(--anchored "--exclude-from=$dir/excluded" "--transform=s,^home/vmail/$u\(/\|\$\),vmail\1,rhS"
+    options=(--anchored "--transform=s,^home/vmail/$u\(/\|\$\),vmail\1,rhS"
         "--transform=s,^home/vmail/,child-vmail/,rhS" "--transform=s,^$(rx "$home")\(/\|\$\),public_html\1,rhS")
+    while IFS= read -r name; do options+=("--exclude=$home/$name"); done < "$dir/excluded"
     members=("$home")
     # The mail of a child domain lies beside the site's own, in a folder named after that domain.
     while IFS=$'\t' read -r d folder; do
@@ -783,7 +660,8 @@ PY
         fi
     done < "$dir/dumps"
     root=$(cat -- "$dir/folder")
-    options=("--transform=s,^$(rx "$root")\(/\|\$\),home\1,rhS")
+    options=(--anchored --no-wildcards "--exclude-from=$dir/excluded"
+        "--transform=s,^$(rx "$root")\(/\|\$\),home\1,rhS")
     members=("$root")
     while IFS=$'\t' read -r d folder; do
         plain "$d"
@@ -980,24 +858,24 @@ mod tests {
     #[test]
     fn a_panel_backup_names_its_account_as_the_panel_does() {
         let body = |panel: &str, account: &str| json!({"method":"panel", "panel":panel, "sourceAccount":account});
+        assert!(matches!(
+            Method::parse("bob", &body("directadmin", "bob"), false),
+            Ok(Method::Panel { .. })
+        ));
+        assert!(PANEL_EXPORT.contains("\ndirectadmin)\n"));
+        // The own backups of CyberPanel, HestiaCP and Plesk leave much of an account behind: their
+        // tools are never run, and an account asked for that way comes as the stream.
         for (panel, account) in [
+            ("cyberpanel", "shop.example.test"),
             ("hestia", "bob.smith"),
-            ("directadmin", "bob"),
             ("plesk", "shop.example.test"),
         ] {
+            assert!(!PANEL_EXPORT.contains(panel));
             assert!(matches!(
                 Method::parse("bob", &body(panel, account), false),
-                Ok(Method::Panel { .. })
+                Ok(Method::PanelStream { .. })
             ));
-            assert!(PANEL_EXPORT.contains(&format!("\n{panel})\n")));
         }
-        // CyberPanel's own backup leaves much of a site behind: its tool is never run, and a
-        // site asked for that way comes as the stream.
-        assert!(!PANEL_EXPORT.contains("cyberpanel"));
-        assert!(matches!(
-            Method::parse("bob", &body("cyberpanel", "shop.example.test"), false),
-            Ok(Method::PanelStream { .. })
-        ));
         for (panel, account) in [
             ("cpanel", "bob"),
             ("hestia", "--all"),
@@ -1007,60 +885,6 @@ mod tests {
         ] {
             assert!(Method::parse("bob", &body(panel, account), false).is_err());
         }
-    }
-
-    /// Plesk's backup step, run by sh as the site's user with the panel's tools stood in for.
-    #[test]
-    fn a_plesk_site_with_files_its_user_cannot_read_is_left_to_the_stream() {
-        use std::os::unix::fs::PermissionsExt;
-        if nix::unistd::geteuid().is_root() {
-            return xpanel_core::testing::skip("root may write and read everywhere");
-        }
-        let start = PANEL_EXPORT.find("\nplesk)\n").expect("plesk") + "\nplesk)\n".len();
-        let step = &PANEL_EXPORT[start..];
-        let step = &step[..step.find("    ;;\n").expect("end of plesk")];
-        let dir = crate::test_dir::TestDir::new("xpanel-export-plesk");
-        let site = dir.join("vhosts/shop.example.test");
-        let folder = site.join("httpdocs/closed");
-        std::fs::create_dir_all(&folder).expect("site");
-        let psa = dir.join("psa.conf");
-        std::fs::write(&psa, format!("HTTPD_VHOSTS_D {}/vhosts\n", dir.display())).expect("conf");
-        let step = step.replace("/etc/psa/psa.conf", psa.to_str().expect("utf8"));
-        let step = step.replace("/usr/sbin/plesk", "plesk");
-        let script = format!(
-            "set -eu\naccount=$1 made=$2\nplesk() {{ echo packed; }}\none() {{ :; }}\n\
-             runuser() {{ shift 3; \"$@\"; }}\n{step}"
-        );
-        let run = |account: &str| {
-            let ran = std::process::Command::new("sh")
-                .args(["-c", &script, "export", account, "made"])
-                .output()
-                .expect("sh");
-            let said = String::from_utf8_lossy(&ran.stderr).into_owned();
-            (ran.status.success(), said)
-        };
-        let mode = |path: &Path, mode: u32| {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
-        };
-        let file = site.join("httpdocs/a file.txt");
-        std::fs::write(&file, "x").expect("file");
-        std::os::unix::fs::symlink("nowhere", site.join("httpdocs/link")).expect("link");
-        std::fs::create_dir(site.join("logs")).expect("logs");
-        mode(&site.join("logs"), 0);
-        assert_eq!(run("shop.example.test"), (true, "packed\n".to_owned()));
-        // A subscription without a site has no folder.
-        assert!(run("mail.example.test").0);
-        for closed in [&file, &folder] {
-            mode(closed, 0);
-            let (ok, said) = run("shop.example.test");
-            mode(closed, 0o755);
-            assert!(
-                !ok && said.contains(closed.to_str().expect("utf8")),
-                "{said}"
-            );
-            assert!(!said.contains("packed"), "{said}");
-        }
-        mode(&site.join("logs"), 0o755);
     }
 
     /// The real folder script and the real export run against a stand-in that does what
@@ -1172,21 +996,53 @@ mod tests {
         };
         write("data/shop/public/index.php", "<?php");
         write("data/app/server.js", "js");
+        write("vmail/post.example/b/cur/1", "Subject: b\n");
         write("server/nginx/sbin/nginx", "");
         write("server/nginx/conf/enable-php-74.conf", "# php 7.4\n");
+        let beside = at("server/panel/vhost/nginx/*.conf");
+        write(
+            "server/nginx/conf/nginx.conf",
+            &format!(
+                "http {{\n    # server {{\n    server {{\n        listen 888;\n        location / {{ allow all; }}\n        include enable-php-74.conf;\n    }}\n    include {beside};\n}}\n"
+            ),
+        );
+        // One file of an administrator, and one that the panel lays beside the sites itself.
+        write(
+            "server/panel/vhost/nginx/0-own.conf",
+            "deny 198.51.100.7;\n",
+        );
+        write(
+            "server/panel/vhost/nginx/waf2monitor_data.conf",
+            "map $http_host $waf2monitor_blocked {\n    default \"\";\n}\n",
+        );
         write("server/pass/staff.pass", "ann:abJnggxhB/yWI\n");
         // The web server of a source reads this file, whatever mask the test runs under.
         let readable = std::os::unix::fs::PermissionsExt::from_mode(0o644);
         std::fs::set_permissions(dir.join("server/pass/staff.pass"), readable).unwrap();
         write("server/panel/data/iplist.txt", "192.0.2.9");
+        // The panel records the shop's databases with the shop; the application uses one of them.
+        write(
+            "data/app/.env",
+            "DB_DATABASE=shop-live\nDB_USERNAME=shop\nDB_PASSWORD=word1\n",
+        );
+        let hash = "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19";
+        write(
+            "server/mysql/bin/mysql",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n*u.authentication_string*) printf 'shop\\tlocalhost\\tmysql_native_password\\t{hash}\\n' ;;\nesac\n"
+            ),
+        );
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(dir.join("server/mysql/bin/mysql"), runs).unwrap();
         write(
             "cron/root",
-            "5 3 * * * flock -xn /tmp/a.lock -c /www/server/cron/aaa1 >> /x.log 2>&1\n@daily /www/server/cron/aaa2\n",
+            "5 3 * * * flock -xn /tmp/a.lock -c /www/server/cron/aaa1 >> /x.log 2>&1\n@daily /www/server/cron/aaa2\n7 * * * * /www/server/cron/aaa5\n",
         );
         write(
             "server/panel/vhost/nginx/shop.example.conf",
             &format!(
-                "server {{\n    server_name shop.example;\n    root {};\n    include {};\n    #include enable-php-74.conf;\n}}\n",
+                "proxy_cache_path {} levels=1:2 keys_zone=shop_cache:20m;\nserver {{\n    server_name shop.example;\n    root {};\n    include {};\n    #include enable-php-74.conf;\n}}\n",
+                at("data/shop/kept[1]"),
                 at("server/stop"),
                 at("server/panel/vhost/nginx/dir_auth/shop.example/*.conf")
             ),
@@ -1195,34 +1051,91 @@ mod tests {
             "server/panel/vhost/nginx/dir_auth/shop.example/staff.conf",
             &format!("auth_basic_user_file {};\n", at("server/pass/staff.pass")),
         );
+        write("data/shop/kept[1]/a/b1", "a page kept for a day");
+        // The firewall writes its defaults for every site; what an administrator added differs.
+        write(
+            "server/panel/vhost/nginx/btwaf.conf",
+            "init_by_lua_file init.lua;",
+        );
+        for (file, text) in [
+            (
+                "config",
+                r#"{"open": true, "cc": {"open": true, "cycle": 60, "limit": 120, "endtime": 300}, "ua_black": ["BadBot"],
+                "drop_abroad": {"open": true}, "cc_uri_frequency": {"/login": {"frequency": "10", "cycle": "60"}}}"#,
+            ),
+            (
+                "site",
+                r#"{"shop.example": {"open": true, "disable_php_path": ["^/upload/", "^/files/"], "disable_upload_ext": ["php", "jsp"],
+                "disable_path": [], "url_rule": [["^/search", "union"]], "drop_abroad": false,
+                "cc": {"open": true, "cycle": 60, "limit": 30, "endtime": 300}}, "app": {"open": false}}"#,
+            ),
+            (
+                "rule/ip_black",
+                "[[[192, 0, 2, 10], [192, 0, 2, 20]], [3221225985, 3221225985], [\"$(x)\"], 7]",
+            ),
+            ("rule/ip_black_v6", r#"[["2001:db8::/32"]]"#),
+            (
+                "rule/reg_tions",
+                r#"[{"site": {"allsite": "1"}}, {"site": {"app": "1"}}, {"site": 3}]"#,
+            ),
+            ("rule/url_black", "[\"cut"),
+            ("rule/url_request_mode", "[]"),
+        ] {
+            write(&format!("server/btwaf/{file}.json"), text);
+        }
         let records = format!(
             r#"
 import sqlite3
 c = sqlite3.connect('{panel}/data/default.db')
 c.executescript("""
-CREATE TABLE sites (id, name, path, status, service_type, project_type, project_config, parent_id);
+CREATE TABLE sites (id, name, path, status, service_type, project_type, project_config, parent_id, edate);
 CREATE TABLE domain (id, pid, name, port);
 CREATE TABLE binding (id, pid, domain, path, port);
 CREATE TABLE databases (id, pid, name, username, password, db_type, conn_config, sid, type);
 CREATE TABLE ftps (id, pid, name, password, path, status);
 CREATE TABLE crontab (id, name, echo, sName, sBody, sType, urladdress);
 CREATE TABLE config (id, mysql_root);
-INSERT INTO sites VALUES (1, 'shop.example', '{data}/shop', '0', 'nginx', 'PHP', '', 0);
+CREATE TABLE dk_sites (id, name);
+INSERT INTO dk_sites VALUES (1, 'Cloud.example'), (2, 'shop.example');
+INSERT INTO sites VALUES (1, 'shop.example', '{data}/shop', '0', 'nginx', 'PHP', '', 0, '2027-01-31');
 INSERT INTO sites VALUES (2, 'app', '{data}/app', '1', '', 'Node',
-    '{{"project_script": "start", "pkg_manager": "npm", "port": 3900, "project_env": "KEY=secret-value"}}', '');
-INSERT INTO sites VALUES (3, 'shop.example/wiki', '{data}/shop/wiki', '1', '', 'PHP', '', 1);
+    '{{"project_script": "start", "pkg_manager": "npm", "port": 3900, "project_env": "KEY=secret-value"}}', '', '0000-00-00');
+INSERT INTO sites VALUES (3, 'shop.example/wiki', '{data}/shop/wiki', '1', '', 'PHP', '', 1, '0000-00-00');
+INSERT INTO sites VALUES (4, 'Chat_bot', '{data}/shop/bot', '1', '', 'Python', '{{}}', 0, '0000-00-00');
+INSERT INTO sites VALUES (5, 'chat-bot', '{data}/bot2', '1', '', 'Python', '{{}}', 0, '0000-00-00');
 INSERT INTO domain VALUES (1, 1, 'Shop.Example', 80), (2, 1, 'موقع.example', 80), (3, 2, 'app.example', 80);
+INSERT INTO domain VALUES (4, 5, 'shop.example', 8081), (5, 5, '192.0.2.5', 80), (6, 1, 'new.example', '8080');
 INSERT INTO binding VALUES (1, 1, 'forum.example', '/forum', 80);
-INSERT INTO crontab VALUES (1, 'send', 'aaa1', '', 'sh {data}/shop/send.sh', 'toShell', '');
-INSERT INTO crontab VALUES (2, 'tidy', 'aaa2', '', 'sh {data}/shop/tidy.sh', 'toShell', '');
+INSERT INTO crontab VALUES (1, 'send', 'aaa1', '', 'sudo -u www bash -c ''sh {data}/shop/send.sh''', 'toShell', '');
+INSERT INTO crontab VALUES (2, 'tidy', 'aaa2', '', 'sh {data}/shop/tidy.sh %F', 'toShell', '');
 INSERT INTO crontab VALUES (3, 'paused', 'aaa3', '', 'sh {data}/shop/old.sh', 'toShell', '');
 INSERT INTO crontab VALUES (4, 'renew', 'aaa4', '', '{panel}/class/acme.py', 'toShell', '');
+INSERT INTO crontab VALUES (5, 'answer', 'aaa5', '', 'python {data}/shop/bot/answer.py', 'toShell', '');
+INSERT INTO crontab VALUES (6, 'every site', 'aaa6', 'ALL', '', 'site', '');
+INSERT INTO crontab VALUES (7, 'hook', 'aaa7', '', '', 'to_post', 'https://shop.example/hook');
+INSERT INTO crontab VALUES (8, 'folder', 'aaa8', '{data}/shop/files', '', 'path', '');
+INSERT INTO crontab VALUES (9, 'its database', 'aaa9', 'shop', '', 'database', '');
+INSERT INTO crontab VALUES (10, 'another site', 'aab1', 'app', '', 'site', '');
+INSERT INTO crontab VALUES (11, 'another database', 'aab2', 'orphan', '', 'database', '');
+INSERT INTO crontab VALUES (12, 'cut the logs', 'aab3', 'ALL', '', 'logs', '');
 INSERT INTO databases VALUES (1, 0, 'orphan', 'orphan', 'word', 0, '{{}}', 0, 'MySQL');
+INSERT INTO databases VALUES (2, 1, 'shop-live', 'shop', 'word1', 0, '{{}}', 0, 'MySQL');
+INSERT INTO databases VALUES (3, 1, 'shop', 'shop', 'word', 0, '{{}}', 0, 'MySQL');
+INSERT INTO config VALUES (1, 'word');
+""")
+c.commit()
+c = sqlite3.connect('{mail}/postfixadmin.db')
+c.executescript("""
+CREATE TABLE domain (domain);
+CREATE TABLE mailbox (username, password, quota, active);
+INSERT INTO domain VALUES ('shop.example'), ('forum.example'), ('post.example'), ('empty.example');
+INSERT INTO mailbox VALUES ('a@forum.example', '$6$s$a', 0, 1), ('b@post.example', '$6$s$b', 0, 1);
 """)
 c.commit()
 "#,
             panel = at("server/panel"),
             data = at("data"),
+            mail = at("vmail"),
         );
         let python = |script: &str, args: &[&str]| {
             let ran = std::process::Command::new("python3")
@@ -1240,14 +1153,21 @@ c.commit()
         python(&records, &[]);
         let script = aapanel()
             .replace("/www/server", &at("server"))
+            .replace("/www/vmail", &at("vmail"))
             .replace("/var/spool/cron", &at("cron"));
 
         let list = python(&script, &[]);
         let rows: Vec<Vec<&str>> = list.lines().map(|l| l.split('\t').collect()).collect();
-        assert_eq!(rows.len(), 2, "{list}");
+        assert_eq!(rows.len(), 5, "{list}");
         assert_eq!(rows[0][..3], ["account", "shop.example", "shop.example"]);
         assert_eq!(rows[0][5..], ["yes", "yes"]);
         assert_eq!(rows[1][..3], ["account", "app.example", "app.example"]);
+        // Sites that no domain opens without a port: each has an account name of its own.
+        for (row, name) in [(2, "chat-bot.internal"), (3, "chat-bot-5.internal")] {
+            assert_eq!(rows[row][..3], ["account", name, name]);
+        }
+        // A mail domain that no site has a name of, once it has a mailbox.
+        assert_eq!(rows[4][..3], ["account", "post.example", "post.example"]);
 
         let described = |account: &str| -> Value {
             let (out, work) = (dir.join("out"), dir.join("work"));
@@ -1260,8 +1180,15 @@ c.commit()
             serde_json::from_slice(&std::fs::read(format!("{out}/aapanel.json")).unwrap()).unwrap()
         };
         let shop = described("shop.example");
-        assert_eq!(shop["names"], json!(["shop.example", "xn--4gbrim.example"]));
-        assert_eq!(shop["suspended"], true);
+        assert_eq!(
+            shop["names"],
+            json!(["shop.example", "xn--4gbrim.example", "new.example"])
+        );
+        assert_eq!(shop["ports"], json!(["new.example:8080"]));
+        assert_eq!(
+            (&shop["suspended"], &shop["ends"]),
+            (&json!(true), &json!("2027-01-31"))
+        );
         // A site that is off is read as it was while it was on.
         let config = shop["config"].as_str().unwrap();
         assert!(config.contains(&format!("root {};", at("data/shop"))));
@@ -1270,6 +1197,15 @@ c.commit()
                 .as_str()
                 .unwrap()
                 .contains("7.4")
+        );
+        let around = shop["server_files"].as_array().unwrap().iter();
+        let around: Vec<&Value> = around.map(|file| &file[0]).collect();
+        assert_eq!(
+            around,
+            [
+                &json!(at("server/nginx/conf/nginx.conf")),
+                &json!(at("server/panel/vhost/nginx/0-own.conf"))
+            ]
         );
         assert_eq!(
             shop["passwords"][at("server/pass/staff.pass")],
@@ -1280,27 +1216,109 @@ c.commit()
             json!([{"name": "forum.example", "folder": "forum"}])
         );
         assert_eq!(shop["children"], json!(["shop.example/wiki"]));
+        assert_eq!(shop["docker_sites"], json!(["cloud.example"]));
         assert_eq!(shop["loose_databases"], json!(["orphan"]));
-        assert_eq!(shop["addresses"], json!(["192.0.2.9"]));
+        assert_eq!(shop["auth"]["shop"]["localhost"]["pass_hash"], hash);
+        assert_eq!(shop["addresses"][0], "192.0.2.9");
         assert_eq!(
             shop["cron"],
             format!(
-                "5 3 * * * sh {0}/shop/send.sh\n@daily sh {0}/shop/tidy.sh",
+                "5 3 * * * sh {0}/shop/send.sh\n@daily sh {0}/shop/tidy.sh \\%F",
                 at("data")
             )
         );
-        assert_eq!(shop["tasks_left"], json!(["paused (off)"]));
+        // A backup of all sites is of this one too, and no task of another site is named here.
+        assert_eq!(
+            shop["tasks_left"],
+            json!([
+                "paused (off)",
+                "every site",
+                "hook",
+                "folder",
+                "its database"
+            ])
+        );
+        assert_eq!(
+            shop["firewall"],
+            json!({
+                "folder": at("server/btwaf"),
+                "blocked": 4,
+                "addresses": ["192.0.2.10-192.0.2.20", "192.0.2.1", "2001:db8::/32"],
+                "rules": ["rule/url_black (?)", "reg_tions (1)", "ua_black (1)", "disable_php_path (1)", "url_rule (1)"],
+                "limits": ["30/60", "/login 10/60"],
+            })
+        );
+        // The files that come along, chosen by the stream's own lines and the real tar.
+        let stream = super::super::panel_stream_script();
+        let lines = |from: &str, to: &str| {
+            let rest = &stream[stream.find(from).unwrap()..];
+            rest[..rest.find(to).unwrap()].to_owned()
+        };
+        let packed = std::process::Command::new("bash")
+            .args(["-c", &format!(
+                "set -eu\ndir=$1\n{}{}tar --create \"${{options[@]}}\" --directory=/ \"${{members[@]}}\" | tar --list",
+                lines("rx() {", "# Every account"),
+                lines("    root=$(cat -- \"$dir/folder\")\n", "    ;;\n"),
+            )])
+            .args(["_", &at("work")])
+            .output()
+            .unwrap();
+        let packed = String::from_utf8_lossy(&packed.stdout).into_owned();
+        assert!(packed.contains("home/public/index.php\n"), "{packed}");
+        assert!(!packed.contains("kept"), "{packed}");
         let real = std::fs::canonicalize(dir.join("data/shop")).unwrap();
         assert_eq!(
             python(&script, &["shop.example", "folder", "-"]).trim(),
             real.to_str().unwrap()
         );
 
+        assert_eq!(shop["mailboxes"][0]["address"], "a@forum.example");
+        assert_eq!(shop["mail_only"], false);
+        assert_eq!(
+            shop["mail_domains"],
+            json!(["shop.example", "forum.example"])
+        );
+
+        let post = described("post.example");
+        assert_eq!(post["mail_only"], true);
+        assert_eq!(post["firewall"], Value::Null);
+        assert_eq!(post["mailboxes"].as_array().unwrap().len(), 1);
+        assert_eq!(post["mailboxes"][0]["address"], "b@post.example");
+        let work = std::fs::canonicalize(dir.join("work/empty")).unwrap();
+        assert_eq!(post["real"], work.to_str().unwrap());
+        assert_eq!(std::fs::read_dir(work).unwrap().count(), 0);
+        let its_mail = std::fs::canonicalize(dir.join("vmail/post.example")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("work/mail")).unwrap(),
+            format!("post.example\t{}\n", its_mail.display()).replace("\t/", "\t")
+        );
+
+        // Its folder lies in the shop's, whose tasks do not name the one that runs here.
+        std::fs::create_dir_all(dir.join("data/shop/bot")).unwrap();
+        std::fs::create_dir_all(dir.join("data/bot2")).unwrap();
+        let bot = described("chat-bot.internal");
+        assert_eq!(
+            bot["cron"],
+            format!("7 * * * * python {}/shop/bot/answer.py", at("data"))
+        );
+        assert_eq!(
+            (&bot["recorded_name"], &bot["ends"]),
+            (&json!("Chat_bot"), &json!(""))
+        );
+        let by_port = described("chat-bot-5.internal");
+        assert_eq!(by_port["names"], json!(["192.0.2.5"]));
+        assert_eq!(by_port["ports"], json!(["shop.example:8081"]));
+
         let app = described("app.example");
         assert_eq!(app["app"]["command"], "npm run start");
         assert_eq!(app["app"]["port"], "3900");
+        assert_eq!(app["firewall"], Value::Null, "off for this site");
         assert_eq!(app["app"]["variables"], json!(["KEY"]));
         assert!(!app.to_string().contains("secret-value"));
+        assert_eq!(shop["shared_databases"], json!([]));
+        assert_eq!(app["shared_databases"], json!(["shop-live"]));
+        let dumps = std::fs::read_to_string(dir.join("work/dumps")).unwrap();
+        assert!(dumps.ends_with("\tshop-live\n") && dumps.lines().count() == 1);
     }
 
     #[test]
@@ -1391,13 +1409,13 @@ dump_database shop "$dir/dump" "$2"
             // Routines and events in every dump.
             r#"dump_database "$db" "--defaults-file=$dir/login" \"#,
             &format!(r#"/usr/sbin/plesk db dump {options} "$db""#),
-            &format!("build(*a) + ' {options}'"),
-            // HestiaCP: every account granted a database, with its grants and stored password.
-            r#"sort -u "$dir/grants" > "$s/hestia/grants.sql""#,
-            r#"' > "$s/hestia/grants-auth.json""#,
+            // HestiaCP and Plesk: every account granted a database, with its grants and password.
+            r#"sort -u "$dir/grants" > "$1/grants.sql""#,
+            r#"' > "$1/grants-auth.json""#,
+            r#"write_grants "$s/hestia""#,
+            r#"write_grants "$s""#,
             // CyberPanel: the records its backup has no place for, the mail of its child
-            // domains, and never the owner's key to the old panel's API.
-            "tree.getroot().remove(token)",
+            // domains.
             "with open(out + '/stream.json', 'w') as f:",
             // The plan's name, which neither panel's own backup holds.
             r#"AND t.type = 'domain' LIMIT 1" > "$s/plan""#,
@@ -1406,8 +1424,220 @@ dump_database shop "$dir/dump" "$2"
         ] {
             assert!(PANEL_STREAM.contains(part), "{part}");
         }
-        // The description is written once, after the key is taken out of it.
-        assert_eq!(PANEL_STREAM.matches("/meta.xml'").count(), 1);
+        // And never the owner's key to the old panel's API.
+        assert!(!include_str!("cyberpanel.py").contains("token"));
+    }
+
+    /// The panel's own modules as release 2.0 has them, with rows instead of a database.
+    const CYBERPANEL_MODELS: &str = r#"
+import sys, types
+from types import SimpleNamespace as Row
+
+
+class Rows(list):
+    def filter(self, **asked):
+        def fits(row):
+            for name, value in asked.items():
+                name, _, how = name.partition('__')
+                held = getattr(row, name)
+                if not (held in value if how == 'in' else held == value):
+                    return False
+            return True
+        return Rows(r for r in self if fits(r))
+    def get(self, **asked):
+        return self.filter(**asked)[0]
+    def all(self):
+        return self
+    def order_by(self, name):
+        return Rows(sorted(self, key=lambda r: getattr(r, name)))
+    def values_list(self, name, flat):
+        return Rows(getattr(r, name) for r in self)
+    def first(self):
+        return self[0] if self else None
+    def count(self):
+        return len(self)
+
+
+class Cursor:
+    rows = []
+    def execute(self, query, asked=()):
+        if query.startswith('SHOW GRANTS'):
+            self.rows = [(b'GRANT USAGE ON *.* TO `%s`@`%s`' % tuple(a.encode() for a in asked),)]
+        else:
+            self.rows = [('shop_wp', 'localhost', r'shop\_wp'), ('by_hand', '192.0.2.7', 'shop_wp'),
+                         ('ann', 'localhost', 'shop_wp'), ('root', 'localhost', 'shop_wp'),
+                         ('other', 'localhost', 'shopXwp')]
+    def fetchall(self):
+        return self.rows
+
+
+def module(name, **held):
+    sys.modules[name] = types.ModuleType(name)
+    sys.modules[name].__dict__.update(held)
+
+
+table = lambda *rows: Row(objects=Rows(rows))
+root = Row(pk=1, userName='admin', owner=1, state='ACTIVE', acl=Row(adminStatus=1, createNewUser=0, resellerCenter=0))
+agency = Row(pk=2, userName='agency', owner=1, state='ACTIVE', acl=Row(adminStatus=0, createNewUser=1, resellerCenter=1))
+ann = Row(pk=3, userName='ann', owner=2, state='SUSPENDED', password='hash', email='ann@shop.example',
+          acl=Row(adminStatus=0, createNewUser=0, resellerCenter=0))
+package = Row(packageName='Default', diskSpace=100, bandwidth=0, emailAccounts=1, dataBases=1, ftpAccounts=1,
+              allowedDomains=1, allowFullDomain=1)
+child = Row(domain='blog.shop.example', phpSelection='PHP 7.4', path='/home/shop.example/blog')
+shop = Row(domain='shop.example', admin=ann, package=package, phpSelection='PHP 7.4', externalApp='shop1', state=0,
+           childdomains_set=Rows([child]), aliasdomains_set=Rows([Row(aliasDomain='shop.net')]),
+           databases_set=Rows([Row(dbName='shop_wp', dbUser='shop_wp')]))
+second = Row(domain='second.example', admin=ann)
+module('django', setup=lambda: None)
+module('django.db')
+module('django.db.utils', ProgrammingError=KeyError)
+module('backup')
+module('backup.models', DBUsers=table(Row(user='shop_wp', host='localhost', password='*A'),
+                                      Row(user='by_hand', host='192.0.2.7', password='*B')))
+module('databases')
+module('databases.models', GlobalUserDB=table(Row(username='ann')))
+module('dns')
+module('dns.models', Records=table(
+    Row(id=1, type='A', name='shop.example', content='192.0.2.5', prio=0, ttl=60, disabled=0),
+    Row(id=2, type='A', name='notshop.example', content='192.0.2.6', prio=0, ttl=60, disabled=0)))
+module('ftp')
+module('ftp.models', Users=table(Row(domain=shop, user='ann_up', dir='/home/shop.example', password='h', status='0')))
+module('loginSystem')
+module('loginSystem.models', Administrator=table(root, agency, ann))
+module('mailServer')
+module('mailServer.models', Domains=table(Row(domain='shop.example'), Row(domain='second.example')),
+       EUsers=table(Row(emailOwner_id='shop.example', email='info@shop.example', password='p', mail='')),
+       Forwardings=table(Row(source='a@shop.example', destination='b@elsewhere.test'),
+                         Row(source='a@second.example', destination='c@elsewhere.test')),
+       Pipeprograms=table())
+module('plogical')
+module('plogical.mysqlUtilities', mysqlUtilities=Row(setupConnection=lambda: (1, Cursor())))
+module('websiteFunctions')
+module('websiteFunctions.models', Websites=table(shop, second))
+"#;
+
+    #[test]
+    fn a_cyberpanel_site_of_an_early_release_is_described_from_its_records() {
+        let dir = crate::test_dir::TestDir::new("xpanel-cyberpanel-records");
+        let at = |rel: &str| dir.join(rel).display().to_string();
+        for folder in ["out", "vhosts/shop.example-suspended", "etc", "ftp"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        std::fs::write(
+            dir.join("vhosts/shop.example-suspended/vhost.conf"),
+            "docRoot x\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("etc/mysqlPassword"), "a\\b\n").unwrap();
+        std::fs::write(dir.join("etc/machineIP"), "192.0.2.5").unwrap();
+        let query = |more: &str| {
+            let text = format!("MYSQLGetPW SELECT Password FROM users WHERE User='\\L'{more}\n");
+            std::fs::write(dir.join("ftp/pureftpd-mysql.conf"), text).unwrap();
+        };
+        let script = include_str!("cyberpanel.py")
+            .replace("@NAMED_FILE@", NAMED_FILE)
+            .replace("/usr/local/lsws/conf/vhosts", &at("vhosts"))
+            .replace("/etc/cyberpanel", &at("etc"))
+            .replace("/etc/pure-ftpd", &at("ftp"));
+        let lies = |rel: &str| {
+            std::fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(rel), "x").unwrap();
+        };
+        for rel in [
+            ".wp-cli/config.yml",
+            ".wp-cli/cache/core/a.zip",
+            "logs/shop.example.access_log",
+            "logs/shop.example.error_log.2026_12_01.gz",
+            "backup/status",
+            "backup/backup-shop.example-12.27.2026_10-20-30.tar.gz",
+            "backup/backup-ann-10-20-30-Sun-Dec-2026/meta.xml",
+            "backup/backup-2024.zip",
+            "incbackup/notes.txt",
+            "incrementalbackups/config",
+            "incrementalbackups/data/00/x",
+            "incrementalbackups/keys/x",
+            "incrementalbackups/snapshots/x",
+            "lscache/0/a",
+        ] {
+            lies(&format!("home/{rel}"));
+        }
+        let home = at("home")[1..].to_owned();
+        let described = || -> Value {
+            let ran = std::process::Command::new("python3")
+                .args(["-I", "-c", &format!("{CYBERPANEL_MODELS}\n{script}")])
+                .args(["shop.example", &at("out"), &at(""), &home])
+                .output()
+                .unwrap();
+            assert!(
+                ran.status.success(),
+                "{}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
+            serde_json::from_slice(&std::fs::read(dir.join("out/stream.json")).unwrap()).unwrap()
+        };
+        query("");
+        let stream = described();
+        assert_eq!(stream["owner"], "agency");
+        assert_eq!(stream["customer"], "ann");
+        assert_eq!(stream["signs_in"], false);
+        assert_eq!(stream["suspended"], true);
+        assert_eq!(stream["addresses"][0], "192.0.2.5");
+        assert_eq!(stream["mail_domains"], json!(["shop.example"]));
+        assert_eq!(stream["emails"][0]["email"], "info@shop.example");
+        assert_eq!(
+            stream["forwardings"],
+            json!([["a@shop.example", "b@elsewhere.test"]])
+        );
+        assert_eq!(stream["records"].as_array().map(Vec::len), Some(1));
+        let left = stream["left_out"].as_array().unwrap();
+        let folders: Vec<&str> = left.iter().map(|x| x[0].as_str().unwrap()).collect();
+        assert_eq!(
+            folders,
+            [".wp-cli", "logs", "backup", "incrementalbackups", "lscache"]
+        );
+        assert!(left.iter().all(|x| x[1].as_u64() > Some(0)), "{left:?}");
+        let excluded = std::fs::read_to_string(dir.join("excluded")).unwrap();
+        let mut excluded: Vec<&str> = excluded.lines().collect();
+        excluded.sort_unstable();
+        assert_eq!(
+            excluded,
+            [
+                ".wp-cli/cache",
+                "backup/backup-ann-10-20-30-Sun-Dec-2026",
+                "backup/backup-shop.example-12.27.2026_10-20-30.tar.gz",
+                "backup/status",
+                "incrementalbackups",
+                "logs",
+                "lscache",
+            ]
+        );
+        // The FTP server does not ask for the status, until its own query does.
+        assert_eq!(stream["ftp"][0]["active"], true);
+        query(" AND Status='1'");
+        assert_eq!(described()["ftp"][0]["active"], false);
+
+        let read = |rel: &str| std::fs::read_to_string(dir.join(rel)).unwrap();
+        let meta = read("out/meta.xml");
+        for part in [
+            "<BackupWholeDir>1</BackupWholeDir>",
+            "<domain>blog.shop.example</domain><phpSelection>PHP 7.4</phpSelection><path>/home/shop.example/blog</path><state>1</state>",
+            "<alias>shop.net</alias>",
+            "<dbUser>shop_wp</dbUser><dbHost>localhost</dbHost><password>*A</password>",
+            "<dbUser>by_hand</dbUser><dbHost>192.0.2.7</dbHost><password>*B</password>",
+        ] {
+            assert!(meta.contains(part), "{part} in {meta}");
+        }
+        assert_eq!(meta.matches("<dbUser>").count(), 2, "{meta}");
+        assert_eq!(read("out/vhost.conf"), "docRoot x\n");
+        assert_eq!(read("dumps"), "shop_wp\n");
+        assert_eq!(
+            read("login"),
+            "[client]\nuser=\"root\"\npassword=\"a\\\\b\"\n"
+        );
+        assert_eq!(
+            read("childmail"),
+            "shop.example\t/home/vmail/shop.example\n"
+        );
     }
 
     /// The script's own lines, run by bash.
@@ -1543,15 +1773,22 @@ dump_database shop "$dir/dump" "$2"
         if nix::unistd::geteuid().is_root() {
             std::os::unix::fs::lchown(&link, Some(65534), None).expect("owner");
         }
+        // The site's own pool, and the one a server keeps for a whole account.
+        write("php/8.5/fpm/pool.d/a.example.conf", "site\n");
+        write("php/8.5/fpm/pool.d/bob.conf", "account\n");
+        write("php/7.4/fpm/pool.d/bob.conf", "account\n");
+        write("srv/bob/web/a.example/document_errors/404.html", "own\n");
+        let skeleton = "panel/data/templates/web/skel/document_errors/404.html";
+        write(skeleton, "stock\n");
         let check = PANEL_STREAM.find("roots_way() {").expect("link check");
         let check = &PANEL_STREAM[check..];
         let check = &check[..check.find("\n}\n").expect("its end") + 3];
         let script = format!(
-            "set -euo pipefail\ncd \"$1\"\naccount=bob data=data s=s root=srv/bob\n\
-             plain() {{ :; }}\n{check}\
+            "set -euo pipefail\ncd \"$1\"\naccount=bob data=data s=s root=srv/bob HESTIA=panel\n\
+             mkdir -p s/hestia\nplain() {{ :; }}\n{check}\
              field() {{ printf '%s\\n' \"$1\" | sed -n \"s/^\\(.* \\)\\?$2='\\([^']*\\)'.*/\\2/p\"; }}\n\
              lines() {{ [ ! -f \"$1\" ] || cat -- \"$1\"; }}\n{}",
-            &PANEL_STREAM[start..end]
+            PANEL_STREAM[start..end].replace("/etc/php/", "php/")
         );
         let ran = std::process::Command::new("bash")
             .args(["-c", &script, "records"])
@@ -1575,6 +1812,55 @@ dump_database shop "$dir/dump" "$2"
         assert!(read("s/web/a.example/conf/nginx.conf_own").is_none());
         assert!(read("s/web/b.example/hestia/web.conf").is_some());
         assert!(read("s/web/b.example/conf/nginx.conf").is_none());
+        let pool =
+            |site: &str, version: &str| read(&format!("s/web/{site}/conf/php-{version}.conf"));
+        assert_eq!(pool("a.example", "8.5").as_deref(), Some("site\n"));
+        assert_eq!(pool("a.example", "7.4").as_deref(), Some("account\n"));
+        assert_eq!(pool("b.example", "8.5").as_deref(), Some("account\n"));
+        let pages = read("s/hestia/error-pages").expect("error pages");
+        let pages: Vec<(&str, &str)> = pages.lines().filter_map(|l| l.split_once("  ")).collect();
+        assert_eq!(
+            pages.iter().map(|(_, path)| *path).collect::<Vec<_>>(),
+            [skeleton, "srv/bob/web/a.example/document_errors/404.html"]
+        );
+        assert!(pages[0].0.len() == 64 && pages[0].0 != pages[1].0);
+    }
+
+    /// `raw` answers as MariaDB does once `mariadb.sys` is deleted.
+    #[test]
+    fn database_users_are_read_where_nobody_can_read_their_view() {
+        let at = |text: &str| PANEL_STREAM.find(text).expect("helpers");
+        let helpers = &PANEL_STREAM[at("take_grants() {")..at("# Whether the records")];
+        let answers = r#"raw() {
+    case "${2:-}" in
+    *"mysql.user "*) return 1 ;;
+    "SELECT DISTINCT CONCAT"*"mysql.global_priv) u"*) echo "SHOW GRANTS FOR 'bob_wp'@'localhost';" ;;
+    "SELECT u.User"*"'$.authentication_string'"*) printf 'bob_wp\tlocalhost\tmysql_native_password\t*%040d\n' 7 ;;
+    *) cat > /dev/null; printf 'GRANT SELECT ON `bob_wp`.* TO `bob_wp`@`localhost`\n' ;;
+    esac
+}
+"#;
+        let dir = crate::test_dir::TestDir::new("xpanel-stream-grants");
+        let ran = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "set -euo pipefail\nexport LC_ALL=C\ndir=$1\n{helpers}{answers}take_grants bob_wp\nwrite_grants \"$dir\""
+            ))
+            .arg("stream")
+            .arg(&*dir)
+            .output()
+            .expect("bash");
+        assert!(ran.status.success(), "{ran:?}");
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect("file");
+        assert_eq!(
+            read("grants.sql"),
+            format!("{USERS_SHUT}\nGRANT SELECT ON `bob_wp`.* TO `bob_wp`@`localhost`;\n")
+        );
+        let auth: Value = serde_json::from_str(&read("grants-auth.json")).expect("json");
+        assert_eq!(
+            auth["bob_wp"]["localhost"]["pass_hash"],
+            format!("*{:040}", 7)
+        );
     }
 
     /// The whole Plesk step, run by bash with the panel's tools and records stood in for.
@@ -1621,6 +1907,11 @@ dump_database shop "$dir/dump" "$2"
         let answers = r#"plesk() {
     if [ "$1" = bin ]; then tar --create --file="${!##*=}" --files-from=/dev/null; return; fi
     if [ "$2" = dump ]; then echo "-- ${!#}"; return; fi
+    case "$2 ${4:-}" in
+    "-NBr ") cat > /dev/null; printf 'GRANT SELECT ON `shop`.* TO `far`@`203.0.113.9`\n'; return ;;
+    "-NBr SELECT DISTINCT CONCAT"*) echo "SHOW GRANTS FOR 'far'@'203.0.113.9';"; return ;;
+    "-NBr SELECT u.User"*) printf 'far\t203.0.113.9\tmysql_native_password\t*%040d\n' 7; return ;;
+    esac
     case $3 in
     "SELECT id FROM domains"*) echo 7 ;;
     "SELECT s.login FROM hosting"*) echo "$login" ;;
@@ -1677,6 +1968,16 @@ dump_database shop "$dir/dump" "$2"
         );
         assert_eq!(read("settings/left"), format!("/{base}/mail/c.example\n"));
         assert_eq!(read("settings/quotas"), "up\t1048576\n");
+        // A user made beside the panel is in no record of Plesk; MariaDB names it.
+        assert_eq!(
+            read("settings/grants.sql"),
+            "GRANT SELECT ON `shop`.* TO `far`@`203.0.113.9`;\n"
+        );
+        let auth: Value = serde_json::from_str(&read("settings/grants-auth.json")).expect("json");
+        assert_eq!(
+            auth["far"]["203.0.113.9"]["auth_plugin"],
+            "mysql_native_password"
+        );
         // An older Plesk has no public addresses; the account comes without them.
         assert_eq!(read("settings/addresses"), "");
         for (name, dumped) in [("shop", true), ("shop.old", true), ("odd$name", false)] {
@@ -1805,14 +2106,13 @@ dump_database shop "$dir/dump" "$2"
 
     #[test]
     fn the_settings_part_alone_has_no_dump_and_no_content_and_names_the_databases() {
-        // HestiaCP, Plesk and aaPanel each name a database instead of dumping it, CyberPanel too.
+        // HestiaCP, Plesk, CyberPanel and aaPanel each name a database instead of dumping it.
         assert_eq!(
             PANEL_STREAM
                 .matches(r#"printf '%s\n' "$db" >> "$dir/databases""#)
                 .count(),
-            3
+            4
         );
-        assert!(PANEL_STREAM.contains("    if records:\n"));
         // The one tar then carries the settings folder and no member.
         assert!(PANEL_STREAM.contains("settings) members=() ;;"));
     }

@@ -14,11 +14,10 @@ use crate::account_logs;
 use crate::crypto::sha256_hex;
 use crate::time_util::{now_epoch_millis, parse_iso_millis};
 use crate::types::{
-    AccountEdgePolicyExt, AccountRenderExt, Certificate, CertificateSource, ConfigTest,
-    DefaultSitePolicy, DefaultSiteResponse, Domain, EdgeExtras, HostAction, HostHeaderMode,
-    ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, NginxWorkers, ProxyOptions,
-    RatePer, ServerSettings, SiteOptions, SiteResponses, WafGlobalPolicy, WafSitePolicy,
-    XpanelOsProfile,
+    AccountEdgePolicyExt, AccountRenderExt, Certificate, ConfigTest, DefaultSitePolicy,
+    DefaultSiteResponse, Domain, EdgeExtras, HostAction, HostHeaderMode, ModsecurityRuleEngine,
+    ModsecuritySettings, NginxHttp2Style, NginxWorkers, ProxyOptions, RatePer, ServerSettings,
+    SiteOptions, SiteResponses, WafGlobalPolicy, WafSitePolicy, XpanelOsProfile,
 };
 use crate::validate::{
     MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, NOFILE_MAX, Upstream, UpstreamAddressClass,
@@ -279,8 +278,13 @@ fn site_upstream(d: &Domain, settings: &ServerSettings) -> Result<Upstream> {
 }
 
 pub fn cert_covers(cert: &Certificate, host: &str) -> bool {
+    names_cover(&cert.names, host)
+}
+
+/// Whether one of a certificate's names, one `*.` label included, covers `host`.
+pub fn names_cover(names: &[String], host: &str) -> bool {
     let host_l = host.to_ascii_lowercase();
-    cert.names.iter().any(|pattern| {
+    names.iter().any(|pattern| {
         let p = pattern.to_ascii_lowercase();
         if p == host_l {
             return true;
@@ -294,30 +298,6 @@ pub fn cert_covers(cert: &Certificate, host: &str) -> bool {
             false
         }
     })
-}
-
-/// The certificate mail clients get for the server hostname: the latest-expiring issued or
-/// uploaded certificate that covers it and has not expired at `now_ms`. Self-signed ones are
-/// skipped, since mail clients refuse them.
-pub fn mail_hostname_certificate<'a>(
-    hostname: &str,
-    certs: &'a [Certificate],
-    now_ms: i64,
-) -> Option<&'a Certificate> {
-    if !hostname.contains('.') {
-        return None;
-    }
-    certs
-        .iter()
-        .filter_map(|c| {
-            let expires = parse_iso_millis(&c.not_after)?;
-            (c.source != CertificateSource::SelfSigned
-                && expires > now_ms
-                && cert_covers(c, hostname))
-            .then_some((expires, c))
-        })
-        .max_by_key(|(expires, _)| *expires)
-        .map(|(_, c)| c)
 }
 
 pub fn cert_for_name<'a>(
@@ -2936,6 +2916,10 @@ pub fn validate_default_site_policy(policy: &DefaultSitePolicy) -> Result<()> {
     }
 }
 
+/// While it lies there an in-place conversion runs: a name no site answers yet may be one of the old
+/// panel's, so the default site says "later" and not "gone".
+pub const CONVERTING_FILE: &str = "/etc/nginx/xpanel-converting";
+
 pub fn render_default_site(
     settings: Option<&ServerSettings>,
     cert: Option<&Certificate>,
@@ -2981,6 +2965,12 @@ pub fn render_default_site(
         "access_log {NGINX_DEFAULT_ACCESS_LOG} xpanel_metrics;"
     ));
     body.push("if ($xpanel_waf_deny_ip) { return 403; }".to_string());
+    // An empty value sends no header.
+    body.push("set $xpanel_retry \"\";".to_string());
+    body.push(format!(
+        "if (-f {CONVERTING_FILE}) {{ set $xpanel_retry 120; return 503; }}"
+    ));
+    body.push("add_header Retry-After $xpanel_retry always;".to_string());
     body.extend(acme_location());
     body.push(format!("root {XP_DEFAULT_SITE_DIR};"));
     body.push("error_page 404 /index.html;".to_string());

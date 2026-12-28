@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
-use xpanel_os::db::{TWEAK_AUTOTUNE_LIMITS, TWEAK_INNODB_BY_RAM};
+use xpanel_os::db::{
+    TWEAK_AUTOTUNE_LIMITS, TWEAK_DEFAULT_COLLATION, TWEAK_DEFAULT_MODE, TWEAK_INNODB_BY_RAM,
+};
 use xpanel_state::StateStore;
 use xpanel_state::validate::panel_config_revision;
 
@@ -15,7 +17,13 @@ const NAMESPACE: &str = "tweak-settings";
 
 enum Kind {
     Boolean(bool),
-    Integer { default: i64, min: i64, max: i64 },
+    Integer {
+        default: i64,
+        min: i64,
+        max: i64,
+    },
+    /// Empty when unset; the check sees every other text.
+    Text(fn(&str) -> bool),
 }
 
 struct Tweak {
@@ -39,6 +47,18 @@ const TWEAKS: &[Tweak] = &[
         label: "Size the InnoDB buffer pool from server memory",
         description: "Sets innodb_buffer_pool_size to a quarter of server memory, at least 128 MiB. Off keeps the MariaDB default.",
         kind: Kind::Boolean(TWEAK_INNODB_BY_RAM.1),
+    },
+    Tweak {
+        key: TWEAK_DEFAULT_COLLATION,
+        label: "Default collation",
+        description: "The collation, and with it the character set, of every connection that names none, as PHP's mysqli does. For old sites that write in another character set; new sites want utf8mb4, which every database made in xPanel has. Empty keeps the MariaDB default.",
+        kind: Kind::Text(is_collation),
+    },
+    Tweak {
+        key: TWEAK_DEFAULT_MODE,
+        label: "Default SQL mode",
+        description: "The SQL mode of every connection that names none, as MariaDB writes it: names with commas between them, or 0 for no mode. For old sites; new sites want the MariaDB default and utf8mb4. Empty keeps that default.",
+        kind: Kind::Text(is_sql_mode),
     },
     Tweak {
         key: "sql.slowQueryLog",
@@ -65,11 +85,28 @@ const TWEAKS: &[Tweak] = &[
     },
 ];
 
+fn words(text: &str, longest: usize) -> bool {
+    text.len() <= longest
+        && text
+            .split('_')
+            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// A collation, not the name of a character set: MariaDB does not start with the latter.
+fn is_collation(text: &str) -> bool {
+    text == "binary" || (text.contains('_') && words(text, 64))
+}
+
+fn is_sql_mode(text: &str) -> bool {
+    text == "0" || text.split(',').all(|mode| words(mode, 64))
+}
+
 impl Tweak {
     fn default_value(&self) -> Value {
         match self.kind {
             Kind::Boolean(b) => json!(b),
             Kind::Integer { default, .. } => json!(default),
+            Kind::Text(_) => json!(""),
         }
     }
 
@@ -77,6 +114,7 @@ impl Tweak {
         match self.kind {
             Kind::Boolean(_) => v.is_boolean(),
             Kind::Integer { min, max, .. } => v.as_i64().is_some_and(|n| (min..=max).contains(&n)),
+            Kind::Text(check) => v.as_str().is_some_and(|t| t.is_empty() || check(t)),
         }
     }
 
@@ -89,6 +127,7 @@ impl Tweak {
                 def["min"] = json!(min);
                 def["max"] = json!(max);
             }
+            Kind::Text(_) => def["type"] = json!("text"),
         }
         def
     }
@@ -222,5 +261,38 @@ mod tests {
         assert!(parse_values(&json!({ "sql.longQueryTime": 0 })).is_err());
         assert!(parse_values(&json!({ "security.apiShell": "no" })).is_err());
         assert!(parse_values(&json!({ "made.up": true })).is_err());
+        // A rollback names a saved key the older release does not know, by the packed list. These are
+        // older than that list.
+        let older = [
+            TWEAK_AUTOTUNE_LIMITS.0,
+            TWEAK_INNODB_BY_RAM.0,
+            "sql.slowQueryLog",
+            "sql.longQueryTime",
+            "security.apiShell",
+        ];
+        let listed: Vec<&str> = xpanel_state::state_keys::names_beside_fields().collect();
+        for t in TWEAKS {
+            assert!(
+                older.contains(&t.key) || listed.contains(&t.key),
+                "{}",
+                t.key
+            );
+        }
+        for (key, value, taken) in [
+            (TWEAK_DEFAULT_COLLATION, "latin1_swedish_ci", true),
+            (TWEAK_DEFAULT_COLLATION, "binary", true),
+            (TWEAK_DEFAULT_COLLATION, "", true),
+            (TWEAK_DEFAULT_COLLATION, "latin1", false),
+            (TWEAK_DEFAULT_COLLATION, "latin1_a\nport=1", false),
+            (TWEAK_DEFAULT_MODE, "STRICT_TRANS_TABLES,ANSI", true),
+            (TWEAK_DEFAULT_MODE, "0", true),
+            (TWEAK_DEFAULT_MODE, "ANSI, ANSI", false),
+        ] {
+            assert_eq!(
+                parse_values(&json!({ key: value })).is_ok(),
+                taken,
+                "{key} {value:?}"
+            );
+        }
     }
 }

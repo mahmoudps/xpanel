@@ -1202,6 +1202,14 @@
         "label": "Set open_files_limit and max_allowed_packet",
         "description": "Writes the server values for open files and the largest packet to the xPanel MariaDB configuration file."
       },
+      "defaultCollation": {
+        "label": "Default collation",
+        "description": "The collation, and with it the character set, of every connection that names none, as PHP's mysqli does. For old sites that write in another character set; new sites want utf8mb4, which every database made in xPanel has. Empty keeps the MariaDB default."
+      },
+      "defaultMode": {
+        "label": "Default SQL mode",
+        "description": "The SQL mode of every connection that names none, as MariaDB writes it: names with commas between them, or 0 for no mode. For old sites; new sites want the MariaDB default and utf8mb4. Empty keeps that default."
+      },
       "innodbBufferPoolByRam": {
         "label": "Size the InnoDB buffer pool from server memory",
         "description": "Sets innodb_buffer_pool_size to a quarter of server memory, at least 128 MiB. Off keeps the MariaDB default."
@@ -1764,6 +1772,7 @@
       "cleanup": "Cleanup",
       "dns": "DNS",
       "smtp": "SMTP",
+      "submission": "Sending from mail programs",
       "imap": "IMAP",
       "login": "Password sign-in",
       "service": "Service",
@@ -2526,6 +2535,7 @@
       "mailboxes": "Check these mailboxes and create the missing ones.",
       "domains": "Check these domains and the folder each one opens.",
       "passwords": "Set a new password where the old one could not be kept, and give it to its owner.",
+      "weakPasswords": "Ask the owners of these mailboxes to choose a new password. The old one works until then.",
       "cron": "Review the scheduled tasks and switch on the ones you need. They arrive paused.",
       "php": "Check the PHP version and settings of these sites.",
       "remoteDatabase": "Add the outside addresses that still need the database.",

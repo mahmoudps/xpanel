@@ -126,6 +126,11 @@ pub trait Parts {
     /// The mapping report, read from xPanel's saved state and the servers after the cutover.
     fn mapping(&self, host: &dyn Host, plan: &Plan) -> Result<Vec<Mapping>>;
 
+    /// Fetches the packages [`Parts::install`] needs and installs those the old panel, which still
+    /// serves, does not notice.
+    fn packages_ahead(&self, host: &dyn Host, plan: &Plan, installer_args: &[String])
+    -> Result<()>;
+
     /// Installs xPanel with the operator's installer options and the roles the plan names. Returns
     /// what the installer went on without.
     fn install(
@@ -172,7 +177,12 @@ pub trait Parts {
     /// Saves xPanel's server settings from what the plan read of the old panel, with the engine
     /// the installer options name, once xPanel's API runs and before the first compile: the web
     /// servers' base files come from them. A refusal is an error.
-    fn settings(&self, host: &dyn Host, plan: &Plan, installer_args: &[String]) -> Result<()>;
+    fn settings(
+        &self,
+        host: &dyn Host,
+        plan: &Plan,
+        installer_args: &[String],
+    ) -> Result<Vec<Notice>>;
 
     /// Puts the adopted `account` into xPanel's state through the import, with the uid and home
     /// its adoption gave it and without restoring anything. Returns the import's mapping rows,

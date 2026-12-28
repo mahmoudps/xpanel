@@ -6,10 +6,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use xpanel_core::{Account, AccountStatus, Engine, ErrorCode, PhpHandler, Result, SiteType};
-use xpanel_os::validate::{DANGEROUS_FUNCTIONS, PHP_EXCEPTION_FUNCTIONS};
+use xpanel_os::validate::{DANGEROUS_FUNCTIONS, PHP_EXCEPTION_FUNCTIONS, php_function_switch};
 
 use crate::error::xpanel_err_detail;
-use crate::ports::{DomainRecord, ServerSettingsRecord};
+use crate::ports::{DomainRecord, ServerSettingsRecord, now_iso_utc};
 use crate::state_store::read_json_if_exists;
 
 pub const STATE_KEY: &str = "php-functions";
@@ -18,16 +18,30 @@ pub const STATE_KEY: &str = "php-functions";
 pub fn read(root: &Path) -> Result<Option<Vec<String>>> {
     let rel = xpanel_state::paths::server_file(&format!("security-tools/{STATE_KEY}.json"));
     Ok(read_json_if_exists::<Value>(&root.join(rel))?.map(|saved| {
+        let names = |key: &str, f: &str| {
+            saved[key]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|v| v == f))
+        };
+        // A list without `allowed` is older than the switches of these three: they stay off.
+        let unasked =
+            |f: &str| saved["allowed"].is_null() && matches!(f, "putenv" | "symlink" | "link");
         PHP_EXCEPTION_FUNCTIONS
             .iter()
-            .filter(|f| {
-                saved["disabled"]
-                    .as_array()
-                    .is_some_and(|l| l.iter().any(|v| v == *f))
-            })
+            .filter(|f| names("disabled", f) || unasked(f))
             .map(|f| (*f).to_owned())
             .collect()
     }))
+}
+
+/// What is saved for the list: `allowed` shows which functions it was asked about.
+pub fn saved(disabled: &[String]) -> Value {
+    let allowed: Vec<&str> = PHP_EXCEPTION_FUNCTIONS
+        .iter()
+        .copied()
+        .filter(|f| !disabled.iter().any(|d| d == f))
+        .collect();
+    json!({ "disabled": disabled, "allowed": allowed, "updatedAt": now_iso_utc() })
 }
 
 /// Distinct functions the server may switch, in their fixed order. The rest stay disabled
@@ -60,18 +74,18 @@ pub fn always_disabled() -> Vec<&'static str> {
     DANGEROUS_FUNCTIONS
         .iter()
         .copied()
-        .filter(|f| !PHP_EXCEPTION_FUNCTIONS.contains(f))
+        .filter(|f| php_function_switch(f).is_none())
         .collect()
 }
 
-/// The switchable functions a rendered pool or virtual host disables; `None` without the line.
+/// The functions with a switch that a rendered pool or virtual host disables; `None` without the line.
 fn rendered(text: &str) -> Option<Vec<&str>> {
     let line = text.lines().find(|l| {
         l.trim_start().starts_with("php_admin_value") && l.contains("disable_functions")
     })?;
     Some(
         line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .filter(|w| PHP_EXCEPTION_FUNCTIONS.contains(w))
+            .filter(|w| php_function_switch(w).is_some())
             .collect(),
     )
 }
@@ -135,7 +149,9 @@ pub fn observe(
         let expected: Vec<&str> = DANGEROUS_FUNCTIONS
             .iter()
             .copied()
-            .filter(|f| disabled.iter().any(|d| d == f) && !freed(f))
+            .filter(|f| {
+                php_function_switch(f).is_some_and(|s| disabled.iter().any(|d| d == s) && !freed(s))
+            })
             .collect();
         matching += usize::from(found == Some(Some(expected)));
     }
@@ -166,8 +182,28 @@ mod tests {
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }
-        assert!(always_disabled().contains(&"pcntl_fork"));
-        assert!(!always_disabled().contains(&"exec"));
+        for (name, fixed) in [("pcntl_fork", true), ("exec", false), ("proc_close", false)] {
+            assert_eq!(always_disabled().contains(&name), fixed, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_list_older_than_a_switch_leaves_its_function_off() {
+        let dir = crate::test_dir::TestDir::new("xpanel-php-functions");
+        let file = dir.join("server/security-tools/php-functions.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let read_back = |list: Value| {
+            std::fs::write(&file, list.to_string()).unwrap();
+            read(&dir).unwrap().unwrap()
+        };
+        assert_eq!(
+            read_back(json!({ "disabled": ["exec"] })),
+            ["exec", "putenv", "symlink", "link"]
+        );
+        let chosen = ["exec".to_owned(), "link".to_owned()];
+        assert_eq!(read_back(saved(&chosen)), chosen);
+        // Everything freed is a choice too.
+        assert!(read_back(saved(&[])).is_empty());
     }
 
     #[test]
@@ -208,6 +244,9 @@ mod tests {
         assert_eq!(view(line, without_exec)["application"], "applied");
         assert_eq!(view(line, line)["application"], "drift");
         assert_eq!(view(line, "")["matching"], 1);
+        // `proc_open` is allowed, and a file of an older release still keeps its companions off.
+        let closed = "php_admin_value[disable_functions] = \"exec,system,proc_close,pcntl_fork\"\n";
+        assert_eq!(view(closed, without_exec)["matching"], 1);
         assert_eq!(
             observe(&settings, &accounts, &[], &disabled, |_| None)["application"],
             "no_sites"

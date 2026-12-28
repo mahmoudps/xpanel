@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::validation::validate_username;
 use xpanel_core::{Account, AccountStatus, ErrorCode, Result, ShellAccess};
+use xpanel_os::web_backend::SITE_SENDMAIL;
 
 use crate::dns_host::HostRun;
 use crate::error::{xpanel_err, xpanel_err_detail};
@@ -64,6 +65,8 @@ const HIDDEN_PATHS: [&str; 5] = [
     "/var/spool",
 ];
 const MAX_EXCEPTIONS: usize = 200;
+const SENDMAIL: &str = "/usr/sbin/sendmail";
+const POSTFIX: &str = "/usr/sbin/postfix";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -178,6 +181,10 @@ fn inside_namespace(policy: &Policy, bases: &[String]) -> Vec<String> {
         l.push("umount -l \"$view\"".into());
         l.push("rmdir \"$view\"".into());
     }
+    // The shell may gain no privileges, which Postfix's sendmail needs.
+    l.push(format!(
+        "[ ! -x {SITE_SENDMAIL} ] || [ ! -x {POSTFIX} ] || mount --bind {SITE_SENDMAIL} {SENDMAIL} || :"
+    ));
     l.push(format!("exec {DROP} {JAIL_SHELL}"));
     l
 }
@@ -568,6 +575,7 @@ mod tests {
             "hidepid=2",
             "tmpfs /etc/xpanel",
             "chmod 0644 \"$view/passwd\" \"$view/group\"",
+            "[ ! -x /usr/sbin/postfix ] || mount --bind /opt/xpanel/current/rust/bin/xpanel-sendmail /usr/sbin/sendmail || :",
         ] {
             assert!(body.contains(part), "{part}");
         }

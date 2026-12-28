@@ -446,6 +446,24 @@ fn clean(value: &str) -> String {
     }
 }
 
+/// What the server's resolvers say to each question, a name and a record type, as [`parse_dig`]
+/// reads it. A few are asked at a time; one without an answer after `limit` in all timed out.
+pub(crate) async fn look_up_all(
+    executor: &LinuxHostExecutor,
+    questions: &[(String, &'static str)],
+    limit: Duration,
+) -> Vec<Value> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let asked = questions.iter().map(|(name, rtype)| async move {
+        let argv = dig_argv(name, rtype);
+        match tokio::time::timeout_at(deadline, executor.run_command(&argv)).await {
+            Ok(Ok(out)) => parse_dig(out.code, &out.stdout, rtype),
+            _ => parse_dig(9, "", rtype),
+        }
+    });
+    crate::dns_host::at_most(asked.collect()).await
+}
+
 /// dig output: the header status and the answers of the asked type (a CNAME chain is skipped).
 pub fn parse_dig(code: i32, stdout: &str, rtype: &str) -> Value {
     static STATUS: OnceLock<Regex> = OnceLock::new();

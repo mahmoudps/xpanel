@@ -260,7 +260,7 @@ fn package_paths(family: OsFamily) -> &'static [&'static str] {
 }
 
 /// The modification times of [`package_paths`]: equal while no package, list or source changed.
-fn package_state(paths: &[&str]) -> String {
+pub(crate) fn package_state(paths: &[&str]) -> String {
     let stamp = |p: &Path| {
         p.metadata()
             .and_then(|m| m.modified())

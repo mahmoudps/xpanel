@@ -1,9 +1,12 @@
 //! Mail, FTP and Web Disk passwords: the hash this server stores for one, and the hashes of
 //! another panel it keeps on import. SHA-512-crypt is the one scheme every supported Dovecot and
 //! Pure-FTPd reads (EL 9's Dovecot is built without libsodium, so not ARGON2ID); both also read
-//! bcrypt, which HestiaCP and CyberPanel store, and yescrypt through the system's crypt(3)
-//! (libxcrypt), which a current Debian or Ubuntu gives its system users.
+//! bcrypt, which HestiaCP and CyberPanel store, and yescrypt, which a current Debian or Ubuntu
+//! gives its system users, where the system's crypt(3) does
+//! (`XpanelOsProfile::crypt_reads_yescrypt`). A mailbox also keeps an MD5-crypt hash, which
+//! Dovecot checks itself, until it gets a new password.
 
+use md5::Md5;
 use rand::RngExt;
 use sha2::{Digest, Sha512};
 
@@ -148,6 +151,38 @@ pub fn hash(password: &str) -> String {
     format!("{{SHA512-CRYPT}}{}", sha512_crypt_hash(password))
 }
 
+/// MD5-crypt, to check a mailbox's kept hash. No new hash is made with it.
+pub fn md5_crypt(password: &str, salt: &str) -> String {
+    let (key, salt) = (password.as_bytes(), salt.as_bytes());
+    let alternate = Md5::digest([key, salt, key].concat());
+    let mut first = [key, b"$1$", salt].concat();
+    first.extend(alternate.iter().cycle().take(key.len()));
+    let mut left = key.len();
+    while left > 0 {
+        first.push(if left & 1 == 1 { 0 } else { key[0] });
+        left >>= 1;
+    }
+    let mut result = Md5::digest(first);
+    for round in 0..1000 {
+        let mut ctx = Md5::new();
+        ctx.update(if round & 1 == 1 { key } else { &result[..] });
+        if round % 3 != 0 {
+            ctx.update(salt);
+        }
+        if round % 7 != 0 {
+            ctx.update(key);
+        }
+        ctx.update(if round & 1 == 1 { &result[..] } else { key });
+        result = ctx.finalize();
+    }
+    let mut out = format!("$1${}$", String::from_utf8_lossy(salt));
+    for (a, b, c) in [(0, 6, 12), (1, 7, 13), (2, 8, 14), (3, 9, 15), (4, 10, 5)] {
+        crypt_b64_24(result[a], result[b], result[c], 4, &mut out);
+    }
+    crypt_b64_24(0, 0, result[11], 2, &mut out);
+    out
+}
+
 fn crypt64(text: &str) -> bool {
     text.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'/')
@@ -168,6 +203,13 @@ pub fn sha512_crypt_parts(hash: &str) -> Option<(usize, &str)> {
     let shaped =
         (1..=16).contains(&salt.len()) && body.len() == 86 && crypt64(salt) && crypt64(body);
     (shaped && (1000..=100_000).contains(&rounds)).then_some((rounds, salt))
+}
+
+/// The salt of a whole `$1$` hash.
+pub fn md5_crypt_salt(hash: &str) -> Option<&str> {
+    let (salt, body) = hash.strip_prefix("$1$")?.split_once('$')?;
+    ((1..=8).contains(&salt.len()) && body.len() == 22 && crypt64(salt) && crypt64(body))
+        .then_some(salt)
 }
 
 /// The highest bcrypt cost a sign-in checks without stalling.
@@ -247,6 +289,32 @@ pub fn movable(hash: &str) -> bool {
     kept(hash).as_deref() == Some(hash)
 }
 
+/// As [`kept`], for a mailbox: also an MD5-crypt hash, as `{MD5-CRYPT}$1$…`. Dovecot names that
+/// scheme `MD5` too.
+pub fn kept_for_mail(field: &str) -> Option<String> {
+    kept(field).or_else(|| {
+        let field = field.trim();
+        let (scheme, hash) = match field.strip_prefix('{') {
+            Some(rest) => rest.split_once('}')?,
+            None => ("CRYPT", field),
+        };
+        let named = ["MD5-CRYPT", "MD5", "CRYPT"]
+            .iter()
+            .any(|own| scheme.eq_ignore_ascii_case(own));
+        (named && md5_crypt_salt(hash).is_some()).then(|| format!("{{MD5-CRYPT}}{hash}"))
+    })
+}
+
+/// Whether `hash` is in the form [`kept_for_mail`] gives.
+pub fn movable_for_mail(hash: &str) -> bool {
+    kept_for_mail(hash).as_deref() == Some(hash)
+}
+
+/// Whether a stored hash is one that only a mailbox keeps: FTP and Web Disk do not take it.
+pub fn mail_only(hash: &str) -> bool {
+    hash.starts_with("{MD5-CRYPT}")
+}
+
 /// The scheme a crypt(3) hash names, for the review of a password that is not kept.
 pub fn scheme_name(hash: &str) -> &'static str {
     let hash = hash.trim();
@@ -322,6 +390,55 @@ mod tests {
         assert_eq!(scheme_name("$y$j9T$x$y"), "yescrypt");
         assert_eq!(scheme_name("{CRYPT}$2b$12$x"), "bcrypt");
         assert_eq!(scheme_name("!!"), "unknown scheme");
+    }
+
+    #[test]
+    fn an_md5_crypt_hash_is_kept_for_a_mailbox_alone() {
+        // Made with `openssl passwd -1`: a short, a long and an Arabic password.
+        for (password, hash) in [
+            ("x", "$1$a$TYcRT0JumNkKBBlirG1X4/"),
+            (
+                "a longer pass phrase of forty-two letters",
+                "$1$Zz./19ab$nIX7QJFM9HkvHvWkQDdBD0",
+            ),
+            ("كلمة-مرور", "$1$saltsalt$c.eSedrC2isGvC2TzXPDT1"),
+        ] {
+            let salt = md5_crypt_salt(hash).unwrap();
+            assert_eq!(md5_crypt(password, salt), hash);
+            assert_ne!(md5_crypt("another", salt), hash);
+            let own = format!("{{MD5-CRYPT}}{hash}");
+            for field in [
+                format!(" {hash}\n"),
+                format!("{{CRYPT}}{hash}"),
+                format!("{{md5}}{hash}"),
+                own.clone(),
+            ] {
+                assert_eq!(kept_for_mail(&field).as_deref(), Some(own.as_str()));
+                assert_eq!(
+                    kept(&field),
+                    None,
+                    "FTP and the panel sign-in take no MD5-crypt"
+                );
+            }
+            assert!(movable_for_mail(&own) && mail_only(&own) && !movable(&own));
+            assert!(!movable_for_mail(hash));
+        }
+        let sha = hash("Mail-pass-1");
+        assert_eq!(kept_for_mail(&sha), Some(sha.clone()));
+        assert!(!mail_only(&sha));
+        let body = "a".repeat(22);
+        for refused in [
+            format!("{{PLAIN-MD5}}$1$salt${body}"),
+            format!("{{SHA512-CRYPT}}$1$salt${body}"),
+            format!("$apr1$salt${body}"),
+            format!("$1$ninechars${body}"),
+            format!("$1$$${body}"),
+            format!("$1$sa:t${body}"),
+            "$1$salt$short".to_owned(),
+            format!("!$1$salt${body}"),
+        ] {
+            assert_eq!(kept_for_mail(&refused), None, "{refused}");
+        }
     }
 
     #[test]

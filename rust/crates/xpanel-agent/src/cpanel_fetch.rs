@@ -206,7 +206,7 @@ pub async fn host_keys(body: &Value) -> Result<Value> {
 /// than needed.
 async fn scan(source: &Source, confirmed: Option<&str>) -> Result<HostKey> {
     let executor = LinuxHostExecutor::with_limits(KEYSCAN_TIMEOUT_MS, 256 * 1024);
-    let mut another = false;
+    let (mut another, mut silent) = (false, false);
     for key_type in ["ed25519", "ecdsa", "rsa"] {
         let out = executor
             .run_command(&keyscan_argv(source, key_type))
@@ -217,6 +217,7 @@ async fn scan(source: &Source, confirmed: Option<&str>) -> Result<HostKey> {
             }
             another = true;
         }
+        silent |= !answered(&out.stderr);
         if ["Connection closed by", "Connection reset by"]
             .iter()
             .any(|said| out.stderr.contains(said))
@@ -224,7 +225,8 @@ async fn scan(source: &Source, confirmed: Option<&str>) -> Result<HostKey> {
             return Err(shut_out());
         }
     }
-    Err(if another {
+    // Without an answer for each type, the confirmed key may be the one that was not shown.
+    Err(if another && !silent {
         xpanel_err(
             ErrorCode::Forbidden,
             "the source SSH host key does not match the confirmed fingerprint",
@@ -235,6 +237,11 @@ async fn scan(source: &Source, confirmed: Option<&str>) -> Result<HostKey> {
             "the source did not present an SSH host key; check the host and port",
         )
     })
+}
+
+/// Whether an SSH server answered `ssh-keyscan`, which then shows its version, a key or not.
+fn answered(stderr: &str) -> bool {
+    stderr.contains(" SSH-")
 }
 
 fn shut_out() -> xpanel_core::XpanelError {
@@ -430,7 +437,7 @@ fn disk_bytes(text: &str) -> Option<u64> {
 
 pub mod account;
 pub(crate) mod export;
-mod facts;
+pub mod facts;
 pub mod inbox;
 mod inventory;
 use export::{Method, Part};
@@ -502,9 +509,10 @@ impl Remote {
 }
 
 /// The source server's own settings as its files hold them: Tweak Settings
-/// (`cpanel.config`), the basic setup (`wwwacct.conf`), every feature list and the system PHP
-/// version. Read only; what each maps to here is decided by the API.
-pub async fn server_settings(body: &Value) -> Result<Value> {
+/// (`cpanel.config`), the basic setup (`wwwacct.conf`), every feature list, the system PHP
+/// version and the defaults of its database server beside those of this one, which `here` reaches.
+/// Read only; what each maps to here is decided by the API.
+pub async fn server_settings(body: &Value, here: &LinuxHostExecutor) -> Result<Value> {
     let remote = Remote::open(body, "settings").await?;
     let tweak = remote
         .run(&[CAT, "--", CPANEL_CONFIG], "reading Tweak Settings")
@@ -564,13 +572,57 @@ pub async fn server_settings(body: &Value) -> Result<Value> {
             "reading the PHP settings",
         )
         .await?;
+    // A source without a database server that answers its root has no defaults to give.
+    let client = "$(command -v mariadb || command -v mysql)";
+    let query = format!("'{DATABASE_DEFAULTS}'");
+    let there = remote
+        .run(&[client, "-NBe", &query], "reading the database server")
+        .await
+        .unwrap_or_default();
     Ok(json!({
         "tweakSettings": parse_cpanel_config(&tweak),
         "basicSetup": parse_wwwacct(&basic),
         "featureLists": parse_feature_lists(&features),
         "phpDefault": parse_php_default(&php),
         "phpIni": parse_php_inis(&ini),
+        "databaseDefaults": database_defaults(&there, here).await,
     }))
+}
+
+const DATABASE_DEFAULTS: &str = "SELECT @@GLOBAL.collation_server, @@GLOBAL.sql_mode";
+
+/// The default collation and SQL mode of a database server, from one line of its client.
+fn parse_database_defaults(line: &str) -> Option<[&str; 2]> {
+    let (collation, mode) = line.trim_end_matches(['\r', '\n']).split_once('\t')?;
+    // Both go into a statement here.
+    let plain = |s: &str| {
+        s.len() <= MAX_VALUE
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b','))
+    };
+    (!collation.is_empty() && plain(collation) && plain(mode)).then_some([collation, mode])
+}
+
+/// The defaults of the source's database server that `there` holds, each beside this server's and
+/// whether the database server here knows it; null while one of the two is not read.
+async fn database_defaults(there: &str, here: &LinuxHostExecutor) -> Value {
+    let said = here
+        .run_mariadb(DATABASE_DEFAULTS)
+        .await
+        .unwrap_or_default();
+    let (Some(there), Some(ours)) = (
+        parse_database_defaults(there),
+        parse_database_defaults(&said),
+    ) else {
+        return Value::Null;
+    };
+    let mut out = json!({});
+    for (i, name) in ["collation_server", "sql_mode"].into_iter().enumerate() {
+        let try_it = format!("SET SESSION {name} = '{}'", there[i]);
+        let known = here.run_mariadb(&try_it).await.is_ok();
+        out[name] = json!({ "there": there[i], "here": ours[i], "known": known });
+    }
+    out
 }
 
 /// Keys and values the settings readers keep; anything longer is not a setting of these files.
@@ -943,63 +995,48 @@ pub(crate) async fn fetch_for(
     let remote_dir = format!("{place}/xpanel-transfer-{}", uuid::Uuid::new_v4());
     let folder = ExportFolder::open(&source, &known_hosts, &remote_dir, mode).await?;
     // Only a whole cPanel account needs them: its archive does not carry the server's defaults.
-    let (php, web_files) = if home.is_none()
-        && !matches!(method, Method::Site { .. })
-        && !matches!(method, Method::Panel { .. } | Method::PanelStream { .. })
-    {
+    let php = if home.is_none() && matches!(method, Method::Tar) {
         let files = executor
             .run_command(&ssh_argv(
                 &source,
                 &known_hosts,
                 &[
-                    "/usr/bin/cat",
+                    CAT,
                     "/etc/cpanel/ea4/php.conf",
+                    "/etc/cl.selector/selector.conf",
                     "/etc/cl.selector/defaults.cfg",
+                    ";",
+                    "/usr/bin/ls",
+                    source_php::SELECTOR,
                 ],
             ))
             .await?;
-        // An administrator's own web server lines for a site live outside the account, so its archive
-        // has none of them. A server without the folder answers with nothing.
-        let web = executor
-            .run_command(&ssh_argv(
-                &source,
-                &known_hosts,
-                &[
-                    FIND,
-                    WEB_USERDATA_DIR,
-                    NGINX_USER_DIR,
-                    "-type",
-                    "f",
-                    "-path",
-                    &format!("'*/{user}/*.conf'"),
-                ],
-            ))
-            .await?;
-        // A server without CloudLinux has no second file; what was read still counts.
-        (
-            source_php::server_versions(&files.stdout),
-            json!(own_web_files(&web.stdout, user)),
-        )
+        // A server without CloudLinux has only the first file; what was read still counts.
+        files.stdout
     } else {
-        (Value::Null, Value::Null)
+        String::new()
     };
     // A sync brings files; what the review names was said when the account first came.
-    let facts = if home.is_none() {
+    let said = if home.is_none() {
         let name = match &method {
             Method::Panel { account, .. } | Method::PanelStream { account, .. } => account,
             _ => user,
         };
         let words = ["/bin/bash", "-s", "--", facts::panel(&method), name];
-        let said = executor
+        let timeout = STEP_TIMEOUT.as_millis() as u64;
+        let said = LinuxHostExecutor::with_limits(timeout, facts::MAX_ANSWER)
             .run_command_input(
                 &ssh_argv(&source, &known_hosts, &words),
                 None,
                 Some(facts::script(lies_in.as_deref()).as_bytes()),
             )
             .await?;
-        facts::parse(&said.stdout)
+        Some(facts::Said {
+            php,
+            facts: facts::whole(said)?,
+        })
     } else {
-        Value::Null
+        None
     };
     let remote_file = format!("{remote_dir}/cpmove-{user}.tar.gz");
     let target_dir = state_root.join("server/transfers/cpanel");
@@ -1023,9 +1060,23 @@ pub(crate) async fn fetch_for(
     )
     .await;
     folder.remove().await;
-    let ((bytes, sha256, started), home) = outcome?;
-    let fetched = json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started, "sourcePhp": php, "sourceWebFiles": web_files, "sourceFacts": facts });
-    Ok((fetched, home))
+    let (archive, home) = outcome?;
+    Ok((received(state_root, id, archive, said.as_ref())?, home))
+}
+
+/// The answer of the fetch of import `id`, whose archive has the size, the digest and the source's
+/// time `archive`. Whoever follows the job reads that answer, so what the source `said` of the
+/// account, with stored passwords and the web server's files, stays here for the archive's reader.
+pub fn received(
+    state_root: &Path,
+    id: &str,
+    (bytes, sha256, started): (u64, String, u64),
+    said: Option<&facts::Said>,
+) -> Result<Value> {
+    if let Some(said) = said {
+        facts::keep(state_root, id, said)?;
+    }
+    Ok(json!({ "archive": id, "bytes": bytes, "sha256": sha256, "sourceStartedAt": started }))
 }
 
 /// `copy`, or the stop asked of the job once `exported` says that only streams are left, which
@@ -1158,17 +1209,10 @@ async fn copy_archive(
             )
             .await?;
         if !out.ok {
-            let mut failed = fetch_failed("the source panel's account backup", &out.stderr);
-            // A panel that cannot pack the account (its backup limit reached since the review, a
-            // tool that fails) still lets root read it: the account comes as a stream where
-            // there is one.
-            if !export::STREAM_PANELS.contains(panel) {
-                return Err(failed);
-            }
-            return stream(panel, account, here).await.map_err(|e| {
-                failed.message = format!("{}; then {}", failed.message, e.message);
-                failed
-            });
+            return Err(fetch_failed(
+                "the source panel's account backup",
+                &out.stderr,
+            ));
         }
     } else if let Method::Site {
         uid,
@@ -1432,20 +1476,24 @@ async fn store_script_output(
     Ok(())
 }
 
-/// The `<domain>/<name>.conf` files of [`WEB_USERDATA_DIR`] and [`NGINX_USER_DIR`] for `user`, each
-/// named once. WP Toolkit
-/// writes the same protections for every site, which are not the administrator's.
+/// The account and the `<site>/<name>.conf` of a file of [`WEB_USERDATA_DIR`] or [`NGINX_USER_DIR`];
+/// one beside the folders of the sites has no site.
+pub(crate) fn web_file(path: &str) -> Option<(&str, &str)> {
+    let of_an_account = match path.strip_prefix(WEB_USERDATA_DIR) {
+        Some(rest) => rest.splitn(4, '/').nth(3)?,
+        None => path.strip_prefix(NGINX_USER_DIR)?.strip_prefix('/')?,
+    };
+    of_an_account.split_once('/')
+}
+
+/// The names of the files `found` that are for `user`, each once. WP Toolkit writes the same
+/// protections for every site, which are not the administrator's.
 pub(crate) fn own_web_files(found: &str, user: &str) -> Vec<String> {
     let mut names: Vec<String> = found
         .lines()
-        .filter_map(|l| {
-            let of_the_account = match l.strip_prefix(WEB_USERDATA_DIR) {
-                Some(rest) => rest.splitn(4, '/').nth(3)?,
-                None => l.strip_prefix(NGINX_USER_DIR)?.strip_prefix('/')?,
-            };
-            let (account, name) = of_the_account.split_once('/')?;
-            (account == user).then(|| name.to_owned())
-        })
+        .filter_map(web_file)
+        .filter(|(account, _)| *account == user)
+        .map(|(_, name)| name.to_owned())
         .filter(|n| !n.ends_with("wp-toolkit.conf") && !n.chars().any(char::is_control))
         .collect();
     names.sort();
@@ -1751,6 +1799,7 @@ mod tests {
         assert_eq!(keys[0].fingerprint, ED_FP);
         assert_eq!(keys[0].line, format!("[cp.example.com]:2222 {ED}"));
         assert!(parse_keyscan(&source, "garbage\n# only a comment\n").is_empty());
+        assert!(answered("# 192.0.2.5:22 SSH-2.0-OpenSSH_9.6p1\n") && !answered(""));
     }
 
     /// OpenSSH counts a scan as a connection that never signed in and shuts the address out after
@@ -1994,6 +2043,28 @@ mod tests {
                 "8.2": { "memory_limit": "256M" },
             })
         );
+    }
+
+    #[test]
+    fn database_defaults_are_taken_only_as_plain_names() {
+        assert_eq!(
+            parse_database_defaults("latin1_swedish_ci\tNO_ENGINE_SUBSTITUTION,ANSI\n"),
+            Some(["latin1_swedish_ci", "NO_ENGINE_SUBSTITUTION,ANSI"])
+        );
+        assert_eq!(
+            parse_database_defaults("utf8mb4_general_ci\t\n"),
+            Some(["utf8mb4_general_ci", ""]),
+            "no mode is a mode"
+        );
+        for refused in [
+            "",
+            "latin1",
+            "\tANSI",
+            "latin1'; DROP x\tANSI",
+            "a_b\tANSI\nc_d\tANSI",
+        ] {
+            assert_eq!(parse_database_defaults(refused), None, "{refused:?}");
+        }
     }
 
     #[test]

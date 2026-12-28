@@ -217,7 +217,7 @@ pub(super) fn identity(host: &dyn Host) -> ServerFacts {
                 .collect(),
         ),
         admin_email: first("SELECT email FROM clients WHERE type = 'admin' ORDER BY id LIMIT 1"),
-        upload_mb: None,
+        ..ServerFacts::default()
     }
 }
 

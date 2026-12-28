@@ -749,7 +749,8 @@ mod tests {
                 "recipients": [{ "address": "a@example.net", "delay_reason": "timed out" }] })
             .to_string()
         };
-        let queue = |rows: &[String]| crate::mail_queue::parse_queue(&rows.join("\n"), 1 << 20);
+        let queue =
+            |rows: &[String]| crate::mail_queue::tests::parse_queue(&rows.join("\n"), 1 << 20);
         let full = queue(&[
             line("active", "A1A1A1"),
             line("deferred", "B2B2B2"),

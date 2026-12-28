@@ -4,6 +4,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;
 use crate::cpanel_import::formats::tests::{Item, NOW, gz, plan_of, staged, tar_of};
+use crate::cpanel_import::{Rehomed, rehome_file};
 use crate::test_dir::TestDir;
 
 /// What the stream script writes for the settings: the records on its output, and each file of
@@ -67,6 +68,8 @@ impl Server {
                 out: out.clone(),
             },
             &self.now,
+            // Without a server that answers, nothing is asked of a real one.
+            &|_| Vec::new(),
         )
         .unwrap();
         assert_eq!(mode_of(&out), 0o600, "the plan file is private");
@@ -112,6 +115,13 @@ impl Host for Server {
             let said = crate::cpanel_import::generic::tests::facts(&self.dir, argv[3], &answers);
             return Ok(ok(said));
         }
+        if argv.get(3) == Some(&"aapanel") && argv.len() == 5 {
+            let said = self.answers.iter().find(|(key, _)| *key == "facts");
+            return Ok(ok(said.expect("facts").1.clone()));
+        }
+        if argv.get(3) == Some(&"phtml") {
+            return Ok(ok("phtml\tno\n"));
+        }
         if argv.first() == Some(&"/bin/bash") {
             let (records, files) = self.stream.as_ref().expect("a stream panel");
             let dir = self.path(Path::new(argv[5]));
@@ -133,7 +143,7 @@ impl Host for Server {
                 account: flag("--account").unwrap().into(),
                 out: PathBuf::from(flag("--out").unwrap()),
             };
-            return Ok(match read(self, &req, NOW) {
+            return Ok(match read(self, &req, NOW, &|_| Vec::new()) {
                 Ok(_) => ok(""),
                 Err(e) => Output {
                     status: 1,
@@ -216,13 +226,27 @@ fn adopted(root: &Path, adopt: &Value) -> BTreeMap<String, Vec<u8>> {
             files.insert(format!("{to}{}", &k[from.len()..]), b);
         }
     };
+    let old_home = [home.to_string_lossy().into_owned()];
+    let here = |bytes: Vec<u8>| match rehome_file(
+        &bytes,
+        &old_home,
+        adopt["homeTarget"].as_str().unwrap(),
+    ) {
+        Rehomed::New(new) => new,
+        _ => bytes,
+    };
+    for path in adopt["textRewrites"].as_array().unwrap() {
+        if let Some(text) = files.get_mut(&rel(path.as_str().unwrap())) {
+            *text = here(std::mem::take(text));
+        }
+    }
     for e in adopt["edits"].as_array().unwrap() {
         let path = rel(e["path"].as_str().unwrap());
         match e["action"].as_str().unwrap() {
             "rewrite" if e["sidecar"].is_string() => {
                 let sidecar = Path::new(e["sidecar"].as_str().unwrap());
                 assert_eq!(mode_of(sidecar), 0o600, "a sidecar is private");
-                files.insert(path, std::fs::read(sidecar).unwrap());
+                files.insert(path, here(std::fs::read(sidecar).unwrap()));
             }
             "rename" => moved(&mut files, &path, &rel(e["to"].as_str().unwrap())),
             "trash" | "skip" => files.retain(|k, _| !under(k, &path)),
@@ -778,8 +802,15 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
         Item::File("./mail/bob.example/hestia/mail.conf", b"DOMAIN='bob.example' DKIM='no' CATCHALL=''\n"),
         Item::File("./mail/bob.example/hestia/bob.example.conf", b"ACCOUNT='info' ALIAS='' FWD='' FWD_ONLY='' MD5='{SHA512-CRYPT}$6$x$y' QUOTA='100' SUSPENDED='no'\n"),
         Item::File("./db/bob_wp/hestia/db.conf", b"DB='bob_wp' DBUSER='bob_wp' MD5='*6BB4837EB74329105EE4568DDA7DC67ED2CA2AD9' HOST='localhost' TYPE='mysql' CHARSET='utf8mb4' SUSPENDED='no'\n"),
+        Item::File("./hestia/error-pages", b"0a  usr/local/hestia/data/templates/web/skel/document_errors/50x.html\n0b  home/bob/web/bob.example/document_errors/404.html\n0a  home/bob/web/bob.example/document_errors/50x.html\n"),
     ];
-    let home: [(&str, &[u8]); 3] = [
+    let home: [(&str, &[u8]); 6] = [
+        ("web/bob.example/document_errors/404.html", b"our own page"),
+        (
+            "web/bob.example/document_errors/50x.html",
+            b"the panel's page",
+        ),
+        ("web/bob.example/document_errors/img/logo.svg", b"<svg/>"),
         (".bashrc", b"export EDITOR=vi\n"),
         ("web/bob.example/public_html/index.php", b"<?php echo 1;"),
         ("mail/bob.example/info/cur/1", b"Subject: hi\n"),
@@ -856,6 +887,21 @@ fn a_hestia_account_reads_live_as_its_stream_and_leaves_its_panel_folders() {
         adopt["backups"],
         json!(["/backup/bob.2026-12-01_05-00-00.tar"])
     );
+    // The site's own error page, and what lies beside it, keep their address; the panel's go.
+    let site = adopted(server.root(), adopt);
+    let below = "web/bob.example/public_html";
+    assert_eq!(
+        site[&format!("{below}/error/404.html")],
+        b"our own page",
+        "{adopt}"
+    );
+    assert_eq!(site[&format!("{below}/error/img/logo.svg")], b"<svg/>");
+    let shown = String::from_utf8_lossy(&site[&format!("{below}/.htaccess")]).into_owned();
+    assert!(
+        shown.contains("ErrorDocument 404 /error/404.html"),
+        "{shown}"
+    );
+    assert!(!site.keys().any(|f| f.contains("50x.html")), "{site:?}");
     // HestiaCP's home is root's: the account's ids are its login's, and the home's owner is
     // another owner, whose entries stay theirs.
     assert_eq!(adopt["owners"]["uid"], 40917);
@@ -889,6 +935,7 @@ fn an_account_whose_owner_would_be_root_is_refused() {
             out: out.clone(),
         },
         NOW,
+        &|_| Vec::new(),
     )
     .unwrap_err();
     assert!(err.message.contains("belongs to root"), "{}", err.message);
@@ -1177,9 +1224,78 @@ fn a_plesk_subscription_behind_a_link_reads_live_where_psa_conf_puts_it() {
 }
 
 #[test]
+fn a_live_plesk_site_keeps_the_php_settings_its_neighbour_does_not_have() {
+    use crate::cpanel_import::plesk::tests::{described, passwords};
+    let php = |values: &str| {
+        format!(
+            r#"<limits-and-permissions><scripting php="true" php_handler_id="plesk-php83-fpm" php_version="8.3"/></limits-and-permissions><php-settings>{values}</php-settings>"#
+        )
+    };
+    let set = |name: &str, value: &str| {
+        format!("<setting><name>{name}</name><value>{value}</value></setting>")
+    };
+    let both = set("display_errors", "off");
+    let blog = r#"<phosting www-root="blog.shop.example"/>"#;
+    let main = [
+        &both,
+        &set("memory_limit", "300M"),
+        &set("post_max_size", "64M"),
+    ];
+    let xml = described(false)
+        .replacen(
+            "<content>",
+            &format!("{}<content>", php(&main.map(String::as_str).concat())),
+            1,
+        )
+        .replacen(
+            blog,
+            &blog.replace("/>", &format!(">{}</phosting>", php(&both))),
+            1,
+        );
+    let mut server = Server::new();
+    server
+        .file(
+            "/etc/passwd",
+            b"shopuser:x:10001:1003::/var/www/vhosts/shop.example:/bin/false\n",
+        )
+        .file("/var/www/vhosts/shop.example/httpdocs/index.php", b"<?php")
+        .file(
+            "/var/www/vhosts/shop.example/httpdocs/.user.ini",
+            b"post_max_size = 8M\n",
+        )
+        .file(
+            "/var/www/vhosts/shop.example/blog.shop.example/index.php",
+            b"<?php",
+        );
+    server.stream = Some((
+        gz(&tar_of(&[
+            Item::File("./backup_pd_1.tzst", &passwords()),
+            Item::File("./backup_info_1.xml", xml.as_bytes()),
+        ])),
+        vec![(
+            "members",
+            "var/www/vhosts/shop.example/httpdocs\0var/www/vhosts/shop.example/blog.shop.example\0"
+                .into(),
+        )],
+    ));
+    let (_, file) = server.read(Panel::Plesk, "shop.example");
+    let files = adopted(server.root(), &file["adopt"]);
+    let ini = String::from_utf8_lossy(&files["httpdocs/.user.ini"]);
+    assert!(ini.contains("\nmemory_limit = 300M\n"), "{ini}");
+    // The folder's own value stays, and what both sites have is their pool's.
+    assert!(ini.starts_with("post_max_size = 8M\n"), "{ini}");
+    assert!(
+        !ini.contains("64M") && !ini.contains("display_errors"),
+        "{ini}"
+    );
+    assert!(!files.contains_key("blog.shop.example/.user.ini"));
+}
+
+#[test]
 fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
     use crate::cpanel_import::cyberpanel::tests::META;
     let grants = json!({
+        "left_out": [["backup", 7], ["logs", 1]],
         "grants": "GRANT USAGE ON *.* TO `shope_wp`@`localhost` IDENTIFIED BY PASSWORD '*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19';\nGRANT ALL PRIVILEGES ON `shope\\_wp`.* TO `shope_wp`@`localhost`;\n",
     })
     .to_string();
@@ -1191,7 +1307,9 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
         Item::File("./meta.xml", META.as_bytes()),
     ];
     let config: &[u8] = b"<?php define('ABSPATH', '/home/shop.example/public_html/');";
-    let home: [(&str, &[u8]); 3] = [
+    let home: [(&str, &[u8]); 5] = [
+        ("backup/old site.zip", b"the customer's own"),
+        ("logs/notes.txt", b"the customer's own"),
         ("public_html/index.php", b"<?php echo 1;"),
         ("public_html/wp-config.php", config),
         ("blog/index.html", b"blog"),
@@ -1205,6 +1323,7 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
     stream.push(Item::File("./shope_wp.sql.gz", &sql));
     stream.extend(home.iter().zip(&paths).map(|((_, b), p)| Item::File(p, b)));
     stream.push(Item::File("vmail/info/Maildir/cur/1", b"Subject: hi\n"));
+    let archive = "backup-shop.example-12.27.2026_10-20-30.tar.gz";
     let mut server = Server::new();
     for (rel, bytes) in home {
         server.file(&format!("/home/shop.example/{rel}"), bytes);
@@ -1215,6 +1334,8 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
             b"shope1234:x:5001:5001::/home/shop.example:/bin/bash\n",
         )
         .file("/home/shop.example/logs/shop.example.access_log", b"x")
+        .file("/home/shop.example/backup/status", b"Completed")
+        .file(&format!("/home/shop.example/backup/{archive}"), b"archive")
         .file(
             "/home/vmail/shop.example/info/Maildir/cur/1",
             b"Subject: hi\n",
@@ -1223,6 +1344,10 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
         gz(&tar_of(&records)),
         vec![
             ("databases", "shope_wp\n".into()),
+            (
+                "excluded",
+                format!("logs/shop.example.access_log\nbackup/status\nbackup/{archive}\n"),
+            ),
             (
                 "certificates",
                 "/etc/letsencrypt/live/blog.shop.example/fullchain.pem\n".into(),
@@ -1237,7 +1362,7 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
     let (_, file) = server.read(Panel::Cyberpanel, "shop.example");
     assert_eq!(snapshot(server.root()), before);
     let (plan, adopt) = (&file["plan"], &file["adopt"]);
-    let (from_stream, copy) = staged(&gz(&tar_of(&stream)));
+    let (from_stream, mut copy) = staged(&gz(&tar_of(&stream)));
     let expected = &from_stream.plan;
     for part in ["domains", "dbUsers", "mailboxes", "mail"] {
         assert_eq!(plan[part], expected[part], "{part}");
@@ -1259,8 +1384,135 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
         adopt["textRewrites"][0],
         "/home/shop.example/public_html/wp-config.php"
     );
-    assert!(actions(adopt, "skip").contains(&("/home/shop.example/logs".into(), "web-log".into())));
+    // The panel's own files leave the folders the customer has files in too.
+    let log = "/home/shop.example/logs/shop.example.access_log";
+    assert!(actions(adopt, "skip").contains(&(log.into(), "web-log".into())));
+    assert_eq!(adopt["logs"], json!([log]));
+    let status = (
+        "/home/shop.example/backup/status".into(),
+        "source-excluded".into(),
+    );
+    assert_eq!(actions(adopt, "trash"), [status]);
+    assert_eq!(
+        adopt["backups"],
+        json!([format!("/home/shop.example/backup/{archive}")])
+    );
+    // The adoption moves the archive to the account's backups by another step than the edits.
+    copy.insert(format!("backup/{archive}"), b"archive".to_vec());
     compare_home(&server, adopt, copy, expected);
+}
+
+#[test]
+fn an_aapanel_site_reads_live_and_its_folder_becomes_the_home() {
+    let mut described = crate::cpanel_import::aapanel::tests::site();
+    for list in [
+        "bindings",
+        "children",
+        "ftp",
+        "mailboxes",
+        "forwards",
+        "replies",
+    ] {
+        described[list] = json!([]);
+    }
+    let described = described.to_string();
+    let mut server = Server::new();
+    let site = "/data/web/bob";
+    // Bytes of an old character set beside the socket the code names.
+    let code = b"<?php mysql_connect('localhost:/tmp/mysql.sock'); // \xe3\xd1";
+    server
+        .file(&format!("{site}/public/db.php"), code)
+        .file(&format!("{site}/public/plain.php"), b"<?php // \xe3\xd1")
+        .file(
+            &format!("{site}/public/.user.ini"),
+            b"open_basedir=/data/web/bob/:/tmp/",
+        )
+        .file(&format!("{site}/backup_2012/old.sql"), b"rows")
+        .file(
+            &format!("{site}/public/staff/.htaccess"),
+            b"AuthType Basic\nAuthUserFile \"/home/bob/.htpasswds/staff/passwd\"\nrequire valid-user\n",
+        )
+        .file(
+            &format!("{site}/public/team/.htaccess"),
+            b"AuthType Basic\nAuthUserFile /www/server/pass/team.pass\nrequire valid-user\n",
+        )
+        .file("/www/server/pass/team.pass", b"")
+        .file("/www/wwwlogs/bob.example-access_log", b"GET /")
+        .file("/www/wwwlogs/bob.example.org.log", b"another site's")
+        .file("/www/backup/site/bob.example/old.tar.gz", b"archive")
+        .file(
+            "/www/server/panel/vhost/cert/bob.example/fullchain.pem",
+            b"x",
+        )
+        .file("/etc/passwd", passwd_of_runner().as_bytes());
+    server.stream = Some((
+        gz(&tar_of(&[
+            Item::Dir("./"),
+            Item::File("./aapanel.json", described.as_bytes()),
+        ])),
+        vec![
+            ("databases", "bob-site.db\n".into()),
+            ("folder", site[1..].to_owned()),
+        ],
+    ));
+    let mut facts = String::from("command\t/usr/bin/php\t8.2\n");
+    for value in ["memory_limit=300M", "default_charset="] {
+        facts.push_str(&format!(
+            "php\t/www/server/php/82/sbin/php-fpm\t8.2\t{value}\n"
+        ));
+    }
+    server.answers = vec![
+        ("facts", facts + "read\n"),
+        (
+            "SCHEMA_NAME = 'bob-site.db'",
+            "schema\tbob-site.db\tutf8mb4\tutf8mb4_general_ci\t\n".into(),
+        ),
+    ];
+    for name in [b"\xe3\xd1.gif".to_vec(), b"\xd1.gif".to_vec()] {
+        let folder = server.path(Path::new(&format!("{site}/public")));
+        std::fs::write(folder.join(std::ffi::OsString::from_vec(name)), b"GIF").unwrap();
+    }
+    let before = snapshot(server.root());
+    let (_, file) = server.read(Panel::Aapanel, "bob.example");
+    assert_eq!(snapshot(server.root()), before);
+    let (plan, adopt) = (&file["plan"], &file["adopt"]);
+    assert_eq!(plan["sourceUsername"], "bob", "who owns the folder");
+    assert_eq!(plan["domains"][0]["docRoot"], "public");
+    assert_eq!(adopt["home"], site);
+    let user = plan["account"]["username"].as_str().unwrap();
+    assert_eq!(adopt["homeTarget"], format!("/home/{user}"));
+    assert_eq!(
+        adopt["textRewrites"],
+        json!([
+            format!("{site}/public/.user.ini"),
+            format!("{site}/public/db.php")
+        ]),
+        "only the files that name the folder or the socket"
+    );
+    assert_eq!(
+        adopt["logs"],
+        json!(["/www/wwwlogs/bob.example-access_log"])
+    );
+    assert_eq!(
+        adopt["backups"],
+        json!(["/www/backup/site/bob.example"]),
+        "{adopt}"
+    );
+    let warned = |code: &str| -> Vec<&str> {
+        let all = plan["warnings"].as_array().unwrap().iter();
+        let all = all.filter(|w| w["code"] == code);
+        all.filter_map(|w| w["message"].as_str()).collect()
+    };
+    let lost = warned("password-file-missing");
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].starts_with("public/staff asks"), "{lost:?}");
+    // One notice for all names that are no text, however many a site has.
+    let names = warned("control-chars");
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(names[0].ends_with(" (entries: 2)"), "{names:?}");
+    let ini = &plan["domains"][0]["phpIni"];
+    assert_eq!(ini["memory_limit"], "300M", "{ini}");
+    assert_eq!(ini["default_charset"], "", "{ini}");
 }
 
 #[test]
@@ -1287,7 +1539,7 @@ fn a_cyberpanel_home_and_its_mail_are_read_on_the_disk_they_were_moved_to() {
         ])),
         vec![
             ("databases", String::new()),
-            ("excluded", "data/shop.example/logs\n".into()),
+            ("excluded", "logs\n".into()),
             (
                 "childmail",
                 "shop.example\t/data/mail/shop.example\n".into(),

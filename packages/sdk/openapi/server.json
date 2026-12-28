@@ -12676,7 +12676,7 @@
             ]
           }
         ],
-        "summary": "List the databases; give account= for one account",
+        "summary": "List the MariaDB databases; give account= for one account",
         "tags": [
           "databases"
         ],
@@ -15694,10 +15694,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -16272,10 +16270,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -17099,10 +17095,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -17489,10 +17483,8 @@
                           },
                           "handler": {
                             "examples": [
-                              "cgi",
                               "fpm",
-                              "lsphp",
-                              "suphp"
+                              "lsphp"
                             ],
                             "type": "string"
                           },
@@ -17706,10 +17698,8 @@
                               },
                               "handler": {
                                 "examples": [
-                                  "cgi",
                                   "fpm",
-                                  "lsphp",
-                                  "suphp"
+                                  "lsphp"
                                 ],
                                 "type": "string"
                               },
@@ -82229,7 +82219,17 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "properties": {
+                    "mailUses": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "mailUses"
+                  ],
+                  "type": "object"
+                }
               }
             },
             "description": "The result."
@@ -89145,10 +89145,17 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "mailClosed": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
-                    "imports"
+                    "imports",
+                    "mailClosed"
                   ],
                   "type": "object"
                 }

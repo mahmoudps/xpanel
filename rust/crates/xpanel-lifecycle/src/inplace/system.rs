@@ -3,6 +3,7 @@
 //! moves or removes, and the live [`Host`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -17,7 +18,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::model::{Host, Output};
+use super::model::{Host, Output, Retired};
 use crate::error::{LifecycleError, Result};
 use crate::safe_path;
 
@@ -59,6 +60,7 @@ const UPDATE_TIMERS: &[&str] = &[
     "dnf-automatic-download.timer",
     "dnf-automatic-install.timer",
 ];
+/// The service each of [`UPDATE_TIMERS`] starts, in the same order.
 const UPDATE_SERVICES: &[&str] = &[
     "apt-daily.service",
     "apt-daily-upgrade.service",
@@ -79,9 +81,14 @@ pub(super) const PACKAGE_POLL: Duration = Duration::from_millis(500);
 /// the next one starts again with the others that are enabled.
 pub fn without_updates<T>(host: &dyn Host, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let done = pause_updates(host).and_then(|()| f());
-    for timer in UPDATE_TIMERS {
+    for (timer, service) in UPDATE_TIMERS.iter().zip(UPDATE_SERVICES) {
         let started = unit_state(host, timer).and_then(|now| {
-            if now.loaded() && now.is_enabled() && !now.running() {
+            // systemd starts no timer whose service an administrator masked.
+            if now.loaded()
+                && now.is_enabled()
+                && !now.running()
+                && unit_state(host, service)?.load != "masked"
+            {
                 run_ok(host, &["systemctl", "start", timer])?;
             }
             Ok(())
@@ -120,13 +127,36 @@ fn pause_updates(host: &dyn Host) -> Result<()> {
 /// Runs a command that changes packages, again while another program holds Debian's package lock:
 /// `dpkg` has no option to wait for it. dnf waits by itself for another dnf.
 fn change_packages(host: &dyn Host, argv: &[&str]) -> Result<()> {
+    if argv.contains(&"apt-get") {
+        end_cut_change(host)?;
+    }
+    succeeded(argv, unlocked(host, argv)?).map(|_| ())
+}
+
+/// Has dpkg end a change that was cut off: apt refuses every other one until then. A package that
+/// has to be laid again fails here, and the change that follows lays or removes it.
+fn end_cut_change(host: &dyn Host) -> Result<()> {
+    let argv = [
+        "env",
+        "DEBIAN_FRONTEND=noninteractive",
+        "LC_ALL=C",
+        "dpkg",
+        "--force-confdef",
+        "--force-confold",
+        "--configure",
+        "-a",
+    ];
+    unlocked(host, &argv).map(|_| ())
+}
+
+fn unlocked(host: &dyn Host, argv: &[&str]) -> Result<Output> {
     let started = Instant::now();
     loop {
         let out = run(host, argv)?;
         let said = String::from_utf8_lossy(&out.stderr);
         let locked = said.contains("Could not get lock") || said.contains("lock was locked by");
         if out.ok() || !locked || started.elapsed() >= PACKAGE_WAIT {
-            return succeeded(argv, out).map(|_| ());
+            return Ok(out);
         }
         std::thread::sleep(PACKAGE_POLL);
     }
@@ -142,6 +172,37 @@ pub const MAIL_UNITS: &[&str] = &[
     "courier-imap.service",
     "courier-authdaemon.service",
 ];
+/// Postfix's queue: the folders of letters, then those of its notes about them.
+pub const MAIL_QUEUE: [&str; 8] = [
+    "/var/spool/postfix/maildrop",
+    "/var/spool/postfix/incoming",
+    "/var/spool/postfix/active",
+    "/var/spool/postfix/deferred",
+    "/var/spool/postfix/hold",
+    "/var/spool/postfix/defer",
+    "/var/spool/postfix/bounce",
+    "/var/spool/postfix/trace",
+];
+/// How many of [`MAIL_QUEUE`] hold letters.
+const LETTER_FOLDERS: usize = 5;
+
+/// The files in a folder of the mail queue, which may spread them over folders of one letter.
+pub fn queued_in(host: &dyn Host, folder: &Path) -> Result<usize> {
+    let mut files = 0;
+    if exists(host, folder) {
+        walk(&host.path(folder), |_, meta| {
+            files += usize::from(meta.is_file());
+            Ok(())
+        })?;
+    }
+    Ok(files)
+}
+
+/// The letters in Postfix's queue.
+pub fn queued_letters(host: &dyn Host) -> Result<usize> {
+    (MAIL_QUEUE[..LETTER_FOLDERS].iter()).try_fold(0, |n, f| Ok(n + queued_in(host, Path::new(f))?))
+}
+
 pub const WEB_UNITS: &[&str] = &[
     "nginx.service",
     "httpd.service",
@@ -149,7 +210,16 @@ pub const WEB_UNITS: &[&str] = &[
     "lsws.service",
     "lshttpd.service",
 ];
-pub const FTP_UNITS: &[&str] = &["pure-ftpd.service", "proftpd.service", "vsftpd.service"];
+/// Debian's builds of Pure-FTPd each have a unit of their own, and one that stays up keeps the port
+/// from xPanel's.
+pub const FTP_UNITS: &[&str] = &[
+    "pure-ftpd.service",
+    "pure-ftpd-mysql.service",
+    "pure-ftpd-ldap.service",
+    "pure-ftpd-postgresql.service",
+    "proftpd.service",
+    "vsftpd.service",
+];
 pub const DNS_UNITS: &[&str] = &["named.service", "bind9.service", "pdns.service"];
 
 /// The servers xPanel runs, started in this order after the install where installed and enabled
@@ -386,6 +456,86 @@ pub fn relink_alternatives(host: &dyn Host) -> Result<()> {
     Ok(())
 }
 
+/// The default site nginx's Debian package finds in the place of its own: it starts nginx as it
+/// installs, and its page answers 404 for every page of the sites until xPanel has written them.
+const LATER: &str = "server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    add_header Retry-After 120 always;
+    return 503;
+}
+";
+
+/// Lays [`LATER`] where the package would link its own default site. xPanel's settings read no
+/// file of that folder.
+pub fn nginx_answers_later(host: &dyn Host) -> Result<()> {
+    let site = host.path(Path::new("/etc/nginx/sites-enabled/default"));
+    if !host.path(Path::new("/var/lib/dpkg")).is_dir() || site.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    let failed = |e| LifecycleError::io(format!("write {}", site.display()), e);
+    fs::create_dir_all(site.parent().unwrap_or(&site)).map_err(failed)?;
+    fs::write(&site, LATER).map_err(failed)
+}
+
+/// The programs Debian's PHP packages offer as alternatives.
+const PHP_PROGRAMS: [&str; 4] = ["php", "phar", "phar.phar", "php-cgi"];
+
+/// The old panel's links in the place of [`PHP_PROGRAMS`], each with its target: an alternative
+/// overwrites a link it did not make, and leaves a file alone.
+pub fn php_links(host: &dyn Host, retired: &Retired) -> Vec<(PathBuf, PathBuf)> {
+    (retired.paths.iter())
+        .filter(|p| p.starts_with("/usr/bin"))
+        .filter(|p| {
+            PHP_PROGRAMS
+                .iter()
+                .any(|n| p.file_name() == Some(n.as_ref()))
+        })
+        .filter_map(|p| Some((p.clone(), fs::read_link(host.path(p)).ok()?)))
+        .filter(|(_, target)| target.is_absolute())
+        .collect()
+}
+
+/// Puts a file that runs the link's target in the place of each link.
+pub fn stand_in(host: &dyn Host, links: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (link, target) in links {
+        let target = server_path(target)?
+            .display()
+            .to_string()
+            .replace('\'', r"'\''");
+        replace_link(host, link, |new| {
+            fs::write(new, format!("#!/bin/sh\nexec '{target}' \"$@\"\n"))?;
+            fs::set_permissions(new, fs::Permissions::from_mode(0o755))
+        })?;
+    }
+    Ok(())
+}
+
+/// Makes the links again.
+pub fn put_links(host: &dyn Host, links: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (link, target) in links {
+        if !fs::read_link(host.path(link)).is_ok_and(|t| t == *target) {
+            replace_link(host, link, |new| std::os::unix::fs::symlink(target, new))?;
+        }
+    }
+    Ok(())
+}
+
+/// Puts what `make` makes in the place of `link` in one step.
+fn replace_link(
+    host: &dyn Host,
+    link: &Path,
+    make: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let real = host.path(link);
+    let new = real.with_extension("xpanel-new");
+    let _ = fs::remove_file(&new);
+    make(&new)
+        .and_then(|()| fs::rename(&new, &real))
+        .map_err(|e| LifecycleError::io(format!("replace {}", link.display()), e))
+}
+
 /// Whether `path` lies in the [`SETTINGS`], which the undo of `settings` puts back whole after
 /// every rename: one gone from there is not lost.
 pub fn is_setting(path: &Path) -> bool {
@@ -398,7 +548,12 @@ pub const GENERATED_SETTINGS: &[&str] = &["/etc/ld.so.cache"];
 /// Units the installer enables or whose settings the agent writes, that the cutover neither stops
 /// nor starts: their states are recorded, so the rollback sets them back and starts them again
 /// with the settings it put back.
-pub const SYSTEM_UNITS: &[&str] = &["nftables.service", "ssh.service", "sshd.service"];
+pub const SYSTEM_UNITS: &[&str] = &[
+    "nftables.service",
+    "ssh.service",
+    "sshd.service",
+    "ufw.service",
+];
 
 /// The folder whose mode the installer sets (0711).
 pub const HOMES: &str = "/home";
@@ -434,8 +589,10 @@ pub const PROBE_FOLDER: &str = ".xpanel-probe";
 pub const IDENTITY_FILES: &[&str] = &["/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"];
 pub const CRON_SPOOL: &str = "/var/spool/cron";
 /// Root's schedule on EL and on Debian.
-pub const ROOT_CRONTABS: &[&str] = &["/var/spool/cron/root", "/var/spool/cron/crontabs/root"];
+pub const ROOT_CRONTABS: [&str; 2] = ["/var/spool/cron/root", "/var/spool/cron/crontabs/root"];
 
+/// The data folder of the system's MariaDB.
+pub const MYSQL_DATA: &str = "/var/lib/mysql";
 /// The database servers' data: adopted where it lies, never moved or removed.
 pub const DATA_PATHS: &[&str] = &["/var/lib/mysql", "/var/lib/pgsql", "/var/lib/postgresql"];
 
@@ -507,7 +664,7 @@ pub fn valid_database(name: &str) -> bool {
         && name.len() <= 64
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-' | b'.'))
 }
 
 /// Keeps each path that is not inside another of the list, sorted.
@@ -528,6 +685,39 @@ pub fn ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
+/// The client's option that signs root in to a database server the panel built
+/// ([`xpanel_os::db::panel_sign_in`]); None where root needs none.
+pub fn database_sign_in(host: &dyn Host) -> Option<String> {
+    xpanel_os::db::panel_sign_in(host.root())
+}
+
+/// The processes whose program lies at or below one of `places`, as the kernel names its file now.
+/// A program in a container has the same name in a root folder of its own: it is none of them.
+pub fn programs_below(host: &dyn Host, places: &[PathBuf]) -> Result<Vec<u32>> {
+    let folder = |p: PathBuf| fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
+    let own = folder(host.path(Path::new("/")));
+    let mut out = Vec::new();
+    for entry in fs::read_dir(host.path(Path::new("/proc")))
+        .map_err(|e| LifecycleError::io("read /proc", e))?
+        .flatten()
+    {
+        let pid = entry.file_name().to_string_lossy().parse::<u32>();
+        // A process that ended meanwhile, and one of the kernel's own, names no file.
+        let (Ok(pid), Ok(program)) = (pid, fs::read_link(entry.path().join("exe"))) else {
+            continue;
+        };
+        // What the kernel adds to the name of a file a newer one took the place of.
+        let program = program.to_string_lossy();
+        let program = Path::new(program.strip_suffix(" (deleted)").unwrap_or(&program));
+        let root = folder(entry.path().join("root"));
+        if places.iter().any(|p| program.starts_with(p)) && (root.is_none() || root == own) {
+            out.push(pid);
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
 /// Runs SQL statements with the server's client as root, given on standard input so no statement
 /// shows in the process list. Returns the rows, one line each, columns split by tabs.
 pub fn sql(host: &dyn Host, statements: &str) -> Result<Vec<Vec<String>>> {
@@ -536,13 +726,16 @@ pub fn sql(host: &dyn Host, statements: &str) -> Result<Vec<Vec<String>>> {
     } else {
         "mysql"
     };
+    // The client takes the file of settings as its first option only.
+    let sign_in = database_sign_in(host);
+    let mut argv = vec![client];
+    argv.extend(sign_in.as_deref());
     // The texts a rollback makes again (views, routines) are UTF-8 as the server gave them.
-    let argv = [
-        client,
+    argv.extend([
         "--default-character-set=utf8mb4",
         "--batch",
         "--skip-column-names",
-    ];
+    ]);
     let out = host
         .run(&argv, Some(statements.as_bytes()))
         .map_err(|e| LifecycleError::io(format!("run {client}"), e))?;
@@ -630,6 +823,55 @@ pub fn quota_file(host: &dyn Host) -> Result<PathBuf> {
         .max_by_key(|m| m.as_os_str().len())
         .unwrap_or_else(|| PathBuf::from("/"))
         .join("aquota.user"))
+}
+
+/// This program, as a command to copy.
+pub fn own_program() -> String {
+    std::env::current_exe().map_or("xpanel-ctl".into(), |p| p.display().to_string())
+}
+
+/// What root reads at each sign-in while a run is open: nothing goes on by itself after a restart.
+const SIGN_IN_NOTE: &str = "/etc/profile.d/xpanel-conversion.sh";
+
+/// Writes the note for the sign-in, or removes it. The run does not depend on it.
+pub fn sign_in_note(host: &dyn Host, open: bool) {
+    let file = host.path(Path::new(SIGN_IN_NOTE));
+    let done = if open {
+        let command = format!("  {} inplace status", own_program()).replace('\'', "'\\''");
+        fs::write(
+            &file,
+            format!(
+                "# Written by the conversion of this server to xPanel, which removes it at its end.\n\
+                 if [ \"$(id -u)\" = 0 ] && [ -t 1 ]; then\n\
+                 \x20 printf '%s\\n' '' 'The conversion of this server to xPanel is not finished. This command shows where it stands and how to go on or back:' '{command}' ''\n\
+                 fi\n"
+            ),
+        )
+        .and_then(|()| fs::set_permissions(&file, fs::Permissions::from_mode(0o644)))
+    } else {
+        fs::remove_file(&file)
+    };
+    if let Err(e) = done
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        say(host, &format!("{SIGN_IN_NOTE}: {e}"));
+    }
+}
+
+/// A line of progress for the log of a real run. The answer of a command is on its output, so this
+/// goes to the error output; a terminal that is gone must not end the run.
+pub fn say(host: &dyn Host, line: &str) {
+    if host.root() == Path::new("/") {
+        let _ = writeln!(std::io::stderr(), "{}  {line}", &now()[..19]);
+    }
+}
+
+/// Has the kernel write out what a step changed before the journal calls the step done: after a
+/// power cut the journal must not know more than the disk holds.
+pub fn settle(host: &dyn Host) {
+    if host.root() == Path::new("/") {
+        nix::unistd::sync();
+    }
 }
 
 pub fn now() -> String {
@@ -741,7 +983,7 @@ pub fn expand(host: &dyn Host, pattern: &Path) -> Result<Vec<PathBuf>> {
         .iter()
         .rposition(|b| *b == b'/')
         .ok_or_else(invalid)?;
-    let folder = Path::new(std::ffi::OsStr::from_bytes(&prefix[..at.max(1)]));
+    let folder = Path::new(OsStr::from_bytes(&prefix[..at.max(1)]));
     let start = &prefix[at + 1..];
     if prefix.contains(&b'*') || (folder != Path::new("/") && server_path(folder).is_err()) {
         return Err(invalid());
@@ -1011,8 +1253,10 @@ impl Packager {
         let mut found = Vec::new();
         for line in text.lines() {
             let mut cols = line.split('\t');
-            if let (Some(name), Some(version), Some("installed")) =
+            // One a cut left half-way counts too: the same step takes it up again.
+            if let (Some(name), Some(version), Some(state)) =
                 (cols.next(), cols.next(), cols.next())
+                && !matches!(state, "not-installed" | "config-files")
                 && names.iter().any(|n| n == name)
                 && !version.is_empty()
             {
@@ -1236,25 +1480,82 @@ impl Packager {
         Packager::Apt.without_services(host, || change_packages(host, &argv))
     }
 
+    /// Lays the files of the installed packages that own `paths` again, each package once, and
+    /// those of a package that a cut left half-way in this same change.
+    pub fn lay_again(host: &dyn Host, paths: &[&Path]) -> Result<Vec<String>> {
+        Packager::Apt.without_services(host, || end_cut_change(host))?;
+        let list = ["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\n"];
+        let cut = String::from_utf8_lossy(&run_ok(host, &list)?.stdout)
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .filter(|(status, _)| matches!(status.chars().nth(1), Some('H' | 'U' | 'F')))
+            .map(|(_, name)| name.to_owned())
+            .collect::<Vec<_>>();
+        if paths.is_empty() && cut.is_empty() {
+            return Ok(cut);
+        }
+        let named: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+        let mut argv = vec!["env", "LC_ALL=C", "dpkg-query", "-S"];
+        argv.extend(named.iter().map(String::as_str));
+        // It ends with status 1 when one of the paths is no package's.
+        let out = match named.is_empty() {
+            true => Output::default(),
+            false => run(host, &argv)?,
+        };
+        // `mariadb-client-core: /usr/bin/mysql`, with an architecture or several names at times.
+        let mut owners: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.rsplit_once(": "))
+            .filter(|(_, path)| named.iter().any(|n| n == path))
+            .flat_map(|(names, _)| names.split(", "))
+            .map(|n| n.split(':').next().unwrap_or(n).to_owned())
+            .chain(cut)
+            .filter(|n| valid_package(n).is_ok())
+            .collect();
+        owners.sort();
+        owners.dedup();
+        let owners: Vec<String> = (Packager::Apt.installed(host, &owners)?.into_iter())
+            .map(|(name, _)| name)
+            .collect();
+        if owners.is_empty() {
+            return Ok(owners);
+        }
+        let mut argv = vec![
+            "env",
+            "DEBIAN_FRONTEND=noninteractive",
+            "LC_ALL=C",
+            "apt-get",
+            "-y",
+            "-q",
+            "-o",
+            "Dpkg::Options::=--force-confold",
+            "--reinstall",
+            "install",
+        ];
+        argv.extend(owners.iter().map(String::as_str));
+        Packager::Apt.without_services(host, || change_packages(host, &argv))?;
+        Ok(owners)
+    }
+
     /// Runs `f` while Debian's package scripts start and restart no service: a `policy-rc.d` of
     /// the engine's answers 101 to all but `stop`. The units are the engine's to set (stop-units,
     /// start-units, the rollback's), and a script that restarted a server would read settings the
     /// quarantine still holds. An administrator's own `policy-rc.d` stays as it is.
-    fn without_services<T>(self, host: &dyn Host, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub fn without_services<T>(self, host: &dyn Host, f: impl FnOnce() -> Result<T>) -> Result<T> {
         if self != Packager::Apt {
             return f();
         }
         let real = host.path(Path::new(POLICY_RC));
         let context = || format!("write {POLICY_RC}");
         match fs::read(&real) {
-            Ok(body) if body != POLICY_RC_BODY.as_bytes() => return f(),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::write(&real, POLICY_RC_BODY)
-                    .and_then(|_| fs::set_permissions(&real, fs::Permissions::from_mode(0o755)))
-                    .map_err(|e| LifecycleError::io(context(), e))?;
+            // One a power cut left empty is the engine's too.
+            Ok(body) if !body.is_empty() && body != POLICY_RC_BODY.as_bytes() => return f(),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(LifecycleError::io(format!("read {POLICY_RC}"), e));
             }
-            Err(e) => return Err(LifecycleError::io(format!("read {POLICY_RC}"), e)),
+            _ => fs::write(&real, POLICY_RC_BODY)
+                .and_then(|_| fs::set_permissions(&real, fs::Permissions::from_mode(0o755)))
+                .map_err(|e| LifecycleError::io(context(), e))?,
         }
         let done = f();
         let removed = fs::remove_file(&real)
@@ -1423,7 +1724,7 @@ pub fn move_path(host: &dyn Host, from: &Path, to: &Path) -> Result<()> {
 pub fn set_aside(host: &dyn Host, run: &str, path: &Path) -> Result<()> {
     let folder = format!("{run}.replaced");
     let aside = unique(host, &quarantine_target(host, &folder, path)?);
-    let list = Path::new(QUARANTINE_BASE).join(format!("{folder}.list"));
+    let list = set_aside_list(run);
     private_dir(host, Path::new(QUARANTINE_BASE))?;
     let mut line = path.as_os_str().as_bytes().to_vec();
     line.push(b'\n');
@@ -1439,8 +1740,7 @@ pub fn set_aside(host: &dyn Host, run: &str, path: &Path) -> Result<()> {
 
 /// The paths [`set_aside`] moved in the run `run`, in order.
 pub fn set_aside_paths(host: &dyn Host, run: &str) -> Vec<String> {
-    let list = Path::new(QUARANTINE_BASE).join(format!("{run}.replaced.list"));
-    fs::read(host.path(&list))
+    fs::read(host.path(&set_aside_list(run)))
         .map(|bytes| {
             String::from_utf8_lossy(&bytes)
                 .lines()
@@ -1448,6 +1748,149 @@ pub fn set_aside_paths(host: &dyn Host, run: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The folders `folder` (`<run>.replaced` or `<run>.mail`) that are still there: [`quarantine_target`]
+/// makes one below the journal's quarantine and one at each mount point it moved from.
+pub fn beside_quarantine(host: &dyn Host, folder: &str) -> Result<Vec<PathBuf>> {
+    let at_mounts = local_mounts(host)?.into_iter();
+    Ok(std::iter::once(PathBuf::from(QUARANTINE_BASE))
+        .chain(at_mounts.map(|m| m.join(MOUNT_QUARANTINE)))
+        .map(|base| base.join(folder))
+        .filter(|folder| exists(host, folder))
+        .collect())
+}
+
+/// Beside the [`SETTINGS`], where a rollback finds only what is xPanel's own or a package's:
+/// programs, settings, state and logs. What it found anywhere else may be a customer's: a site, a
+/// database, mail, a backup archive.
+const OWN: &[&str] = &[
+    "/opt/remi",
+    "/opt/xpanel",
+    "/root/xpanel-root-password",
+    "/usr/bin",
+    "/usr/include",
+    "/usr/lib",
+    "/usr/lib64",
+    "/usr/libexec",
+    "/usr/local/bin",
+    "/usr/local/lib",
+    "/usr/local/libexec",
+    "/usr/local/sbin",
+    "/usr/local/share",
+    "/usr/sbin",
+    "/usr/share",
+    "/var/cache",
+    "/var/lib/nginx",
+    "/var/lib/postfix",
+    "/var/lib/xpanel-agent",
+    "/var/lib/xpanel-kernel-inputs",
+    "/var/lib/xpanel-lifecycle",
+    "/var/lib/xpanel-log-archive",
+    "/var/lib/xpanel-management-tls",
+    "/var/lib/xpanel-phpmyadmin",
+    "/var/lib/xpanel-stats",
+    "/var/lib/xpanel/acme",
+    "/var/lib/xpanel/backup-known-hosts",
+    "/var/lib/xpanel/backup-runs.json",
+    "/var/lib/xpanel/bandwidth.json",
+    "/var/lib/xpanel/certbot-webroot",
+    "/var/lib/xpanel/certbot-work",
+    "/var/lib/xpanel/control.db",
+    "/var/lib/xpanel/control.db-shm",
+    "/var/lib/xpanel/control.db-wal",
+    "/var/lib/xpanel/database-renames",
+    "/var/lib/xpanel/disk-room",
+    "/var/lib/xpanel/frp.tar.gz",
+    "/var/lib/xpanel/generations",
+    "/var/lib/xpanel/install-journal.json",
+    "/var/lib/xpanel/install-journal.json.log",
+    "/var/lib/xpanel/log-rotation.json",
+    "/var/lib/xpanel/phppgadmin",
+    "/var/lib/xpanel/schedulers.json",
+    "/var/lib/xpanel/sieve-check",
+    "/var/lib/xpanel/source-builds",
+    xpanel_state::paths::STATE_ROOT,
+    "/var/lib/xpanel/svc",
+    "/var/lib/xpanel/transfer-known-hosts",
+    "/var/lib/xpanel/updater.json",
+    "/var/log",
+    "/var/opt/remi",
+    "/var/spool/postfix/bounce",
+    "/var/spool/postfix/defer",
+    "/var/spool/postfix/trace",
+];
+
+/// Where xPanel keeps the backups it makes on the server itself.
+const BACKUPS: &str = "/var/lib/xpanel/backups";
+
+/// The files in a folder beside the quarantine that are not known to be xPanel's own or a
+/// package's, where the first of them was, and where backups among them lie now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Others {
+    pub files: usize,
+    pub mib: u64,
+    pub first: String,
+    pub backups: Option<String>,
+}
+
+/// The [`Others`] in `folder`, one of [`beside_quarantine`]; None when all there is known.
+pub fn others_in(host: &dyn Host, folder: &Path) -> Result<Option<Others>> {
+    // One at a mount point holds each path without that of the mount.
+    let base = (folder.ancestors()).find(|a| a.file_name().is_some_and(|n| n == MOUNT_QUARANTINE));
+    let top = base.and_then(Path::parent).unwrap_or(Path::new("/"));
+    let was = |rel: &Path| top.join(rel.iter().map(unnumbered).collect::<PathBuf>());
+    let quota = quota_file(host)?;
+    let own = |path: &Path| {
+        // xPanel writes no crontab of an account: one there is its user's own.
+        let crontab = path.starts_with(CRON_SPOOL);
+        path == quota
+            || crontab && ROOT_CRONTABS.iter().any(|c| path == Path::new(c))
+            || !crontab && SETTINGS.iter().chain(OWN).any(|o| path.starts_with(o))
+    };
+    let (mut files, mut blocks, mut first, mut backups) = (0, 0, None, None);
+    walk(&host.path(folder), |rel, meta| {
+        if !meta.is_dir() && !own(&was(rel)) {
+            files += 1;
+            blocks += meta.blocks();
+            first.get_or_insert_with(|| top.join(rel).to_string_lossy().into_owned());
+            if backups.is_none() {
+                let at = rel.ancestors().find(|a| was(a) == Path::new(BACKUPS));
+                backups = at.map(|a| folder.join(a).to_string_lossy().into_owned());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(first.map(|first| Others {
+        files,
+        mib: blocks.div_ceil(2048),
+        first,
+        backups,
+    }))
+}
+
+/// `name` without the number [`unique`] gave it.
+fn unnumbered(name: &OsStr) -> &OsStr {
+    let path = Path::new(name);
+    match (path.extension(), path.file_stem()) {
+        (Some(n), Some(stem)) if n.as_bytes().iter().all(u8::is_ascii_digit) => stem,
+        _ => name,
+    }
+}
+
+/// Where [`set_aside`] names what it moved.
+pub fn set_aside_list(run: &str) -> PathBuf {
+    Path::new(QUARANTINE_BASE).join(format!("{run}.replaced.list"))
+}
+
+/// What a file or folder takes on the disk, in MiB rounded up.
+pub fn mib(host: &dyn Host, path: &Path) -> Result<u64> {
+    let mut blocks = 0;
+    walk(&host.path(path), |_, meta| {
+        blocks += meta.blocks();
+        Ok(())
+    })?;
+    Ok(blocks.div_ceil(2048))
 }
 
 /// Walks a tree below `real` without following links or crossing into another filesystem, in name
@@ -1572,6 +2015,60 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_known_as_xpanel_s_or_a_package_s_counts_as_its_own() {
+        let at_root = "/var/lib/xpanel-inplace/quarantine/r1.replaced";
+        let at_home = "/home/.xpanel-inplace-quarantine/r1.replaced";
+        let others = |folder: &str, inside: &str| {
+            let fx = Fixture::new();
+            fx.file(
+                "/proc/self/mounts",
+                "/dev/a / ext4 rw 0 0\n/dev/b /home ext4 rw 0 0\n",
+            );
+            fx.file(&format!("{folder}{inside}"), "x");
+            others_in(&fx, Path::new(folder)).unwrap()
+        };
+        for own in [
+            "/etc/passwd.1",
+            "/etc/xpanel.2/runtime.env",
+            "/opt/xpanel/releases/1/bin/xpanel-api",
+            "/usr/bin/mysql",
+            "/usr/local/bin/xwhmapi",
+            "/root/xpanel-root-password",
+            "/var/lib/xpanel/control.db-wal",
+            "/var/lib/xpanel.1/state/accounts/bob/account.json",
+            "/var/log/xpanel/accounts/bob/error.log",
+            "/var/spool/cron/crontabs/root",
+            "/var/spool/postfix/defer/A/A1",
+        ] {
+            assert_eq!(others(at_root, own), None, "{own}");
+        }
+        assert_eq!(others(at_home, "/aquota.user"), None);
+        for other in [
+            "/home/bob/public_html/new.html",
+            "/home/bob/mail/bob.example/info/new/1.mail",
+            "/root/notes.txt",
+            "/usr/local/data/mysql/bob/t.ibd",
+            "/var/lib/mysql/bob/t.ibd",
+            "/var/lib/pgsql/data/base/1",
+            "/var/lib/redis/dump.rdb",
+            "/var/lib/xpanel.1/backups/bob/a.tar.gz",
+            "/var/lib/xpanel/mail/bob/held/1",
+            "/var/lib/xpanel-account-restores/bob/a.tar.gz",
+            "/var/spool/cron/crontabs/bob",
+            "/var/spool/postfix/deferred/A/A1",
+            "/var/www/bob.example/index.html",
+        ] {
+            let found = others(at_root, other).expect(other);
+            assert_eq!((found.files, &*found.first), (1, other));
+            let backups = other.contains("xpanel.1/backups");
+            let place = format!("{at_root}/var/lib/xpanel.1/backups");
+            assert_eq!(found.backups, backups.then_some(place), "{other}");
+        }
+        let found = others(at_home, "/bob/etc/passwd").expect("a home's own file");
+        assert_eq!(found.first, "/home/bob/etc/passwd");
+    }
+
+    #[test]
     fn a_rollback_moves_and_walks_nothing_behind_a_link_out_of_a_home() {
         let host = Fixture::new();
         let home = host.path(Path::new("/home/bob"));
@@ -1680,6 +2177,60 @@ mod tests {
     }
 
     #[test]
+    fn nginx_asks_for_a_later_visit_until_its_sites_are_there() {
+        let host = Fixture::new();
+        let site = host.path(Path::new("/etc/nginx/sites-enabled/default"));
+        nginx_answers_later(&host).unwrap();
+        assert!(!site.exists(), "no package of this system links one");
+        host.dir("/var/lib/dpkg");
+        nginx_answers_later(&host).unwrap();
+        assert!(fs::read_to_string(&site).unwrap().contains("return 503;"));
+        host.file(
+            "/etc/nginx/sites-enabled/default",
+            "the administrator's own",
+        );
+        nginx_answers_later(&host).unwrap();
+        assert_eq!(
+            fs::read_to_string(&site).unwrap(),
+            "the administrator's own"
+        );
+    }
+
+    #[test]
+    fn the_old_panels_php_steps_aside_for_an_alternative_and_comes_back() {
+        let host = Fixture::new();
+        host.file("/www/php/bin/php", "").dir("/usr/bin");
+        let link = |at: &str, to: &str| {
+            std::os::unix::fs::symlink(to, host.path(Path::new(at))).expect("link");
+        };
+        link("/usr/bin/php", "/www/php/bin/php");
+        link("/usr/bin/mysql", "/www/mysql/bin/mysql");
+        let retired = Retired {
+            paths: ["/usr/bin/php", "/usr/bin/mysql", "/usr/bin/phar"]
+                .map(PathBuf::from)
+                .into(),
+            ..Retired::default()
+        };
+        let links = php_links(&host, &retired);
+        assert_eq!(links, [("/usr/bin/php".into(), "/www/php/bin/php".into())]);
+
+        stand_in(&host, &links).unwrap();
+        let real = host.path(Path::new("/usr/bin/php"));
+        let meta = fs::symlink_metadata(&real).unwrap();
+        assert!(meta.is_file() && meta.mode() & 0o777 == 0o755);
+        assert_eq!(
+            fs::read_to_string(&real).unwrap(),
+            "#!/bin/sh\nexec '/www/php/bin/php' \"$@\"\n"
+        );
+        put_links(&host, &links).unwrap();
+        assert_eq!(fs::read_link(&real).unwrap(), Path::new("/www/php/bin/php"));
+        // A package that leaves takes its alternative's link with it.
+        fs::remove_file(&real).unwrap();
+        put_links(&host, &links).unwrap();
+        assert_eq!(fs::read_link(&real).unwrap(), Path::new("/www/php/bin/php"));
+    }
+
+    #[test]
     fn a_missing_link_of_an_alternative_is_made_again_and_one_that_is_there_stays() {
         let host = Fixture::new();
         host.dir("/usr/lib/apache2")
@@ -1748,13 +2299,38 @@ mod tests {
         let calls: Vec<String> = calls.iter().map(|c| c.join(" ")).collect();
         let at = |c: &str| calls.iter().position(|x| x == c).unwrap();
         let waited = calls.iter().filter(|c| **c == service.join(" ")).count();
-        assert_eq!(waited, 2);
+        // Twice until it ended, and once more: a timer whose service is masked does not start.
+        assert_eq!(waited, 3);
         assert!(at("systemctl stop apt-daily.timer") < at(&service.join(" ")));
         assert_eq!(
             calls.last().unwrap(),
             &show("dnf-automatic-install.timer").join(" ")
         );
         assert!(at("systemctl start apt-daily.timer") > at(&service.join(" ")));
+    }
+
+    #[test]
+    fn a_timer_whose_service_is_masked_is_left_as_it_is() {
+        let mut host = Fixture::new();
+        host.answer_with(&["systemctl", "show"], |args, _| Output {
+            stdout: match args[3].as_str() {
+                "apt-daily.service" => "LoadState=masked\nActiveState=inactive\n",
+                s if s.ends_with(".timer") => {
+                    "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
+                }
+                _ => "LoadState=loaded\nActiveState=inactive\nUnitFileState=static\n",
+            }
+            .into(),
+            ..Output::default()
+        });
+        host.answer(&["systemctl"], "");
+        without_updates(&host, || Ok(())).unwrap();
+        let started = |timer: &str| {
+            let argv = ["systemctl", "start", timer].map(str::to_owned);
+            host.calls().contains(&argv.to_vec())
+        };
+        assert!(!started("apt-daily.timer"));
+        assert!(started("apt-daily-upgrade.timer"));
     }
 
     #[test]
@@ -1846,5 +2422,35 @@ mod tests {
         assert!(is_database_server_package("MariaDB-server"));
         assert!(is_database_server_package("mariadb-server-10.11"));
         assert!(!is_database_server_package("cpanel-perl-536"));
+    }
+
+    #[test]
+    fn a_cut_package_change_is_ended_and_its_packages_are_laid_again() {
+        let mut fx = Fixture::new();
+        fx.file(POLICY_RC, "");
+        fx.answer(&["env"], "")
+            .answer(
+                &["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\n"],
+                "ii \tnginx\niHR\tmariadb-client\nrc \told\n",
+            )
+            .answer(&["dpkg-query", "-W"], "mariadb-client\t1\thalf-installed\n");
+        assert_eq!(
+            Packager::lay_again(&fx, &[]).expect("laid"),
+            ["mariadb-client"]
+        );
+        let changes: Vec<String> = (fx.calls().iter())
+            .filter(|c| c[0] == "env")
+            .map(|c| c[3..].join(" "))
+            .collect();
+        let end = "dpkg --force-confdef --force-confold --configure -a";
+        assert_eq!(
+            changes,
+            [
+                end,
+                end,
+                "apt-get -y -q -o Dpkg::Options::=--force-confold --reinstall install mariadb-client"
+            ]
+        );
+        assert!(!exists(&fx, Path::new(POLICY_RC)));
     }
 }

@@ -140,7 +140,7 @@ fn end_cut(
                 job.status = "succeeded".to_owned();
             } else {
                 job.status = "failed".to_owned();
-                job.error = Some("interrupted by restart".to_owned());
+                job.error = Some(crate::host_jobs::INTERRUPTED.to_owned());
                 job.failure_class = Some("unknown_outcome".to_owned());
             }
             job.updated_at = iso(now);

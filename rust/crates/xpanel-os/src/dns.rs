@@ -147,18 +147,12 @@ pub fn decode_char_string(quoted: &str, what: &str) -> Result<String> {
         out.push(bytes[i + 1]);
         i += 2;
     }
-    let decoded = String::from_utf8(out)
-        .map_err(|_| invalid(what, quoted, "invalid UTF-8 sequence inside TXT string"))?;
-    if decoded.len() > TXT_CHUNK_MAX {
-        return Err(invalid(
-            what,
-            quoted,
-            &format!("TXT chunk exceeds {TXT_CHUNK_MAX} bytes"),
-        ));
-    }
-    Ok(decoded)
+    String::from_utf8(out)
+        .map_err(|_| invalid(what, quoted, "invalid UTF-8 sequence inside TXT string"))
 }
 
+/// The value of a TXT record as a zone file writes it. A server such as PowerDNS keeps a value longer
+/// than one DNS string as one string in its files: [`quote_txt`] publishes any in strings of 255 bytes.
 pub fn parse_txt_presentation(raw: &str, what: &str) -> Result<String> {
     let s = raw.trim();
     if s.is_empty() {
@@ -168,11 +162,11 @@ pub fn parse_txt_presentation(raw: &str, what: &str) -> Result<String> {
         if has_ascii_control(s) {
             return Err(invalid(what, raw, "contains control characters"));
         }
-        if s.len() > TXT_CHUNK_MAX {
+        if s.len() > MAX_TXT_WIRE_BYTES {
             return Err(invalid(
                 what,
                 raw,
-                "unquoted TXT string exceeds 255 bytes; wrap in quoted segments",
+                &format!("decoded TXT exceeds {MAX_TXT_WIRE_BYTES} bytes"),
             ));
         }
         return Ok(s.to_string());
@@ -975,6 +969,17 @@ pub struct BindZoneFile {
     pub skipped: Vec<String>,
 }
 
+/// The records of a zone file as it writes them, before any is checked.
+pub struct BindZoneRecords {
+    pub zone: String,
+    pub ttl: u32,
+    pub records: Vec<RecordInput>,
+    /// Lines of types that are not kept.
+    pub skipped: Vec<String>,
+    /// Lines that could not be read, with the reason.
+    pub unreadable: Vec<(String, xpanel_core::XpanelError)>,
+}
+
 pub fn parse_bind_ttl(raw: &str) -> Option<u32> {
     parse_bind_duration(raw).filter(|&n| n <= MAX_TTL)
 }
@@ -1138,10 +1143,13 @@ fn unfold_bind_lines(raw: &str) -> Result<Vec<String>> {
             }
             filtered.push(ch);
         }
-        if !buf.is_empty() {
+        // A record that begins with a space belongs to the name of the one before it.
+        if buf.is_empty() {
+            buf.push_str(filtered.trim_end());
+        } else {
             buf.push(' ');
+            buf.push_str(filtered.trim());
         }
-        buf.push_str(filtered.trim());
         if paren_depth == 0 {
             if !buf.trim().is_empty() {
                 logical.push(std::mem::take(&mut buf));
@@ -1174,17 +1182,136 @@ fn qualify_bind_name(tok: &str, origin: &str, zone: &str) -> String {
     format!("{tok}.{origin_bare}.")
 }
 
+/// The content of a CAA record in the form of RFC 3597 for a type without a name (`\# <bytes> <hex>`):
+/// cPanel writes a zone file so when it saves the zone again.
+fn generic_caa(rest: &[String]) -> Option<String> {
+    let [mark, length, hex @ ..] = rest else {
+        return None;
+    };
+    let hex = hex.concat();
+    if !is_ascii_hex_str(&hex) {
+        return None;
+    }
+    let data: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect::<Option<_>>()?;
+    if mark != "\\#" || length.parse() != Ok(data.len()) {
+        return None;
+    }
+    let (flags, tag_length) = (*data.first()?, usize::from(*data.get(1)?));
+    let tag = std::str::from_utf8(data.get(2..2 + tag_length)?).ok()?;
+    let value = std::str::from_utf8(data.get(2 + tag_length..)?).ok()?;
+    // The value goes between quotes: a quote, a backslash or a control character is no CAA value.
+    let plain = |b: u8| matches!(b, b' '..=b'~') && b != b'"' && b != b'\\';
+    if !tag.bytes().all(|b| b.is_ascii_alphanumeric()) || !value.bytes().all(plain) {
+        return None;
+    }
+    Some(format!("{flags} {tag} \"{value}\""))
+}
+
+/// What a record of a zone file holds after its type, with the priority of the types that have one.
+fn bind_content(
+    rtype: ZoneRecordType,
+    rest: &[String],
+    line: &str,
+    origin: &str,
+    zone: &str,
+) -> Result<(String, Option<u16>)> {
+    Ok(match rtype {
+        ZoneRecordType::Txt => {
+            let raw_txt = rest.join(" ");
+            (parse_txt_presentation(&raw_txt, "BIND TXT")?, None)
+        }
+        ZoneRecordType::Mx => {
+            if rest.len() < 2 {
+                return Err(invalid("BIND MX", line, "expected priority and host"));
+            }
+            let prio: u16 = rest[0]
+                .parse()
+                .map_err(|_| invalid("BIND MX priority", &rest[0], "invalid integer"))?;
+            let target = qualify_bind_name(&rest[1], origin, zone);
+            (target, Some(prio))
+        }
+        ZoneRecordType::Srv => {
+            if rest.len() < 4 {
+                return Err(invalid(
+                    "BIND SRV",
+                    line,
+                    "expected priority weight port target",
+                ));
+            }
+            let prio: u16 = rest[0]
+                .parse()
+                .map_err(|_| invalid("BIND SRV priority", &rest[0], "invalid integer"))?;
+            let target = qualify_bind_name(&rest[3], origin, zone);
+            (format!("{} {} {}", rest[1], rest[2], target), Some(prio))
+        }
+        ZoneRecordType::Cname | ZoneRecordType::Ns | ZoneRecordType::Ptr => {
+            if rest.is_empty() {
+                return Err(invalid("BIND record", line, "missing target"));
+            }
+            (qualify_bind_name(&rest[0], origin, zone), None)
+        }
+        ZoneRecordType::Soa => {
+            if rest.len() < 7 {
+                return Err(invalid("BIND SOA", line, "expected 7 SOA tokens"));
+            }
+            let mname = qualify_bind_name(&rest[0], origin, zone);
+            let rname = qualify_bind_name(&rest[1], origin, zone);
+            let serial = parse_bind_ttl(&rest[2])
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| rest[2].clone());
+            let refresh = parse_bind_duration(&rest[3])
+                .ok_or_else(|| invalid("BIND SOA refresh", &rest[3], "invalid TTL"))?;
+            let retry = parse_bind_duration(&rest[4])
+                .ok_or_else(|| invalid("BIND SOA retry", &rest[4], "invalid TTL"))?;
+            let expire = parse_bind_duration(&rest[5])
+                .ok_or_else(|| invalid("BIND SOA expire", &rest[5], "invalid TTL"))?;
+            let minimum = parse_bind_ttl(&rest[6])
+                .ok_or_else(|| invalid("BIND SOA minimum", &rest[6], "invalid TTL"))?;
+            (
+                format!("{mname} {rname} {serial} {refresh} {retry} {expire} {minimum}"),
+                None,
+            )
+        }
+        _ => (rest.join(" "), None),
+    })
+}
+
+/// A zone file every record of which is right: any other is refused with the reason.
 pub fn parse_bind_zone(raw: &str, zone_input: &str) -> Result<BindZoneFile> {
+    let read = read_bind_zone(raw, zone_input)?;
+    if let Some((_, e)) = read.unreadable.into_iter().next() {
+        return Err(e);
+    }
+    Ok(BindZoneFile {
+        records: validate_zone(&read.records)?,
+        zone: read.zone,
+        ttl: read.ttl,
+        skipped: read.skipped,
+    })
+}
+
+/// A zone file as another server wrote it: one record that cannot be read costs no other.
+pub fn read_bind_zone(raw: &str, zone_input: &str) -> Result<BindZoneRecords> {
     let zone = normalize_zone(zone_input)?;
     let mut origin = format!("{zone}.");
     let mut default_ttl = DEFAULT_TTL;
     let mut last_owner = "@".to_string();
     let mut skipped = Vec::new();
-    let mut inputs = Vec::new();
+    let mut unreadable = Vec::new();
+    let mut records = Vec::new();
 
     for line in unfold_bind_lines(raw)? {
         let starts_ws = line.starts_with(char::is_whitespace);
-        let tokens = tokenize_bind_line(&line)?;
+        let tokens = match tokenize_bind_line(&line) {
+            Ok(tokens) => tokens,
+            Err(e) => {
+                unreadable.push((line, e));
+                continue;
+            }
+        };
         if tokens.is_empty() {
             continue;
         }
@@ -1237,73 +1364,27 @@ pub fn parse_bind_zone(raw: &str, zone_input: &str) -> Result<BindZoneFile> {
         }
         let rtype_str = tokens[idx].to_ascii_uppercase();
         idx += 1;
-        let rest = &tokens[idx..];
-        let Some(rtype) = ZoneRecordType::parse(&rtype_str) else {
+        let caa = (rtype_str == "TYPE257")
+            .then(|| generic_caa(&tokens[idx..]))
+            .flatten();
+        let (rtype, rest) = match &caa {
+            Some(content) => (Some(ZoneRecordType::Caa), std::slice::from_ref(content)),
+            None => (ZoneRecordType::parse(&rtype_str), &tokens[idx..]),
+        };
+        let Some(rtype) = rtype else {
             skipped.push(line);
             continue;
         };
 
-        let (content, priority) = match rtype {
-            ZoneRecordType::Txt => {
-                let raw_txt = rest.join(" ");
-                (parse_txt_presentation(&raw_txt, "BIND TXT")?, None)
+        let (content, priority) = match bind_content(rtype, rest, &line, &origin, &zone) {
+            Ok(read) => read,
+            Err(e) => {
+                unreadable.push((line, e));
+                continue;
             }
-            ZoneRecordType::Mx => {
-                if rest.len() < 2 {
-                    return Err(invalid("BIND MX", &line, "expected priority and host"));
-                }
-                let prio: u16 = rest[0]
-                    .parse()
-                    .map_err(|_| invalid("BIND MX priority", &rest[0], "invalid integer"))?;
-                let target = qualify_bind_name(&rest[1], &origin, &zone);
-                (target, Some(prio))
-            }
-            ZoneRecordType::Srv => {
-                if rest.len() < 4 {
-                    return Err(invalid(
-                        "BIND SRV",
-                        &line,
-                        "expected priority weight port target",
-                    ));
-                }
-                let prio: u16 = rest[0]
-                    .parse()
-                    .map_err(|_| invalid("BIND SRV priority", &rest[0], "invalid integer"))?;
-                let target = qualify_bind_name(&rest[3], &origin, &zone);
-                (format!("{} {} {}", rest[1], rest[2], target), Some(prio))
-            }
-            ZoneRecordType::Cname | ZoneRecordType::Ns | ZoneRecordType::Ptr => {
-                if rest.is_empty() {
-                    return Err(invalid("BIND record", &line, "missing target"));
-                }
-                (qualify_bind_name(&rest[0], &origin, &zone), None)
-            }
-            ZoneRecordType::Soa => {
-                if rest.len() < 7 {
-                    return Err(invalid("BIND SOA", &line, "expected 7 SOA tokens"));
-                }
-                let mname = qualify_bind_name(&rest[0], &origin, &zone);
-                let rname = qualify_bind_name(&rest[1], &origin, &zone);
-                let serial = parse_bind_ttl(&rest[2])
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| rest[2].clone());
-                let refresh = parse_bind_duration(&rest[3])
-                    .ok_or_else(|| invalid("BIND SOA refresh", &rest[3], "invalid TTL"))?;
-                let retry = parse_bind_duration(&rest[4])
-                    .ok_or_else(|| invalid("BIND SOA retry", &rest[4], "invalid TTL"))?;
-                let expire = parse_bind_duration(&rest[5])
-                    .ok_or_else(|| invalid("BIND SOA expire", &rest[5], "invalid TTL"))?;
-                let minimum = parse_bind_ttl(&rest[6])
-                    .ok_or_else(|| invalid("BIND SOA minimum", &rest[6], "invalid TTL"))?;
-                (
-                    format!("{mname} {rname} {serial} {refresh} {retry} {expire} {minimum}"),
-                    None,
-                )
-            }
-            _ => (rest.join(" "), None),
         };
 
-        inputs.push(RecordInput {
+        records.push(RecordInput {
             zone: zone.clone(),
             name: owner_raw,
             record_type: rtype.as_str().to_string(),
@@ -1313,12 +1394,12 @@ pub fn parse_bind_zone(raw: &str, zone_input: &str) -> Result<BindZoneFile> {
         });
     }
 
-    let records = validate_zone(&inputs)?;
-    Ok(BindZoneFile {
+    Ok(BindZoneRecords {
         zone,
         ttl: default_ttl,
         records,
         skipped,
+        unreadable,
     })
 }
 
@@ -1495,6 +1576,55 @@ mod tests {
             content: content.into(),
             priority: None,
         })
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_costs_no_other() {
+        // PowerDNS writes a 2048-bit key as one string, longer than one of a DNS message.
+        let key = format!("v=DKIM1; k=rsa; p={}", "A".repeat(392));
+        let raw = format!(
+            "$TTL 600\n@ IN SOA ns1.example.com. admin.example.com. ( 1 3600 600 86400 600 )\n\
+             \x20IN NS ns1.example.com.\nmail IN MX ten mail.example.com.\n\
+             default._domainkey IN TXT \"{key}\"\n\x20IN TXT \"unclosed\n@ IN A 192.0.2.1\n"
+        );
+        let read = read_bind_zone(&raw, "example.com").unwrap();
+        assert_eq!(read.unreadable.len(), 2);
+        assert!(read.unreadable[0].0.starts_with("mail IN MX ten"));
+        let kinds: Vec<&str> = read
+            .records
+            .iter()
+            .map(|r| r.record_type.as_str())
+            .collect();
+        assert_eq!(kinds, ["SOA", "NS", "TXT", "A"]);
+        let txt = validate_record(&read.records[2]).unwrap();
+        assert_eq!(txt.content, key);
+        assert_eq!(quote_txt(&txt.content).unwrap().matches('"').count(), 4);
+        // The zone editor takes a file as a whole or not at all.
+        assert!(parse_bind_zone(&raw, "example.com").is_err());
+    }
+
+    #[test]
+    fn a_caa_record_without_its_type_name_is_read_and_a_broken_one_is_skipped() {
+        let raw = "@ 3600 IN TYPE257 \\# 22 000569737375656C657473656E63727970742E6F7267\n\
+                   @ 3600 IN TYPE257 \\# 21 000569737375656C657473656E63 727970742E6F7267\n\
+                   @ 3600 IN TYPE257 \\# 3 0009AA\n@ 3600 IN TYPE257 \\# 2 +0+1\n\
+                   @ 3600 IN TYPE999 \\# 1 00\n";
+        // Values with a quote, a backslash and a line end, and a tag with a space.
+        let raw = [
+            "0005697373756561 2262",
+            "0005697373756561 5C62",
+            "0005697373756561 0A62",
+        ]
+        .map(|hex| format!("@ 3600 IN TYPE257 \\# 10 {hex}\n"))
+        .concat()
+            + "@ 3600 IN TYPE257 \\# 8 0005697320756561\n"
+            + raw;
+        let zone = read_bind_zone(&raw, "example.com").unwrap();
+        assert_eq!((zone.records.len(), zone.unreadable.len()), (1, 0));
+        let caa = validate_record(&zone.records[0]).unwrap();
+        assert_eq!(caa.record_type, ZoneRecordType::Caa);
+        assert_eq!(caa.content, "0 issue \"letsencrypt.org\"");
+        assert_eq!(zone.skipped.len(), 8);
     }
 
     #[test]

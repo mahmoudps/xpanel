@@ -207,7 +207,7 @@ pub(super) fn identity(host: &dyn Host) -> ServerFacts {
                 .collect(),
         ),
         admin_email: get("CONTACTEMAIL"),
-        upload_mb: None,
+        ..ServerFacts::default()
     }
 }
 

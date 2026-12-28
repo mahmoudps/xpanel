@@ -348,6 +348,40 @@ pub(super) fn source_limits(acc: &Value) -> BTreeMap<&'static str, Limit> {
     out
 }
 
+/// The limits the account `plan` brings states. A source that shows how many pages the PHP of a site
+/// ran at once and sets no limit on them keeps the largest of these numbers past `here`, the one
+/// the account would get: its sites on one PHP version share a pool.
+pub(super) fn stated_limits(plan: &Value, here: Limit) -> BTreeMap<&'static str, Limit> {
+    let mut limits = source_limits(&plan["account"]);
+    let domains = plan["domains"].as_array().into_iter().flatten();
+    let pool = domains.filter_map(|d| d["phpWorkers"].as_u64()).max();
+    let pool = pool.map(|n| n.min(u64::from(xpanel_os::validate::FPM_MAX_CHILDREN)));
+    if let (Some(pool), Limit::Bounded(here)) = (pool, here)
+        && pool > here
+    {
+        limits.entry("phpWorkers").or_insert(Limit::Bounded(pool));
+    }
+    limits
+}
+
+/// The limits `source` says nothing of, each with the value it has here. Those that are off here
+/// need no word.
+pub(super) fn unstated(
+    resources: &ResourceLimits,
+    caps: &PlanCaps,
+    source: &BTreeMap<&'static str, Limit>,
+) -> String {
+    let (mut resources, mut caps) = (resources.clone(), caps.clone());
+    let mut out = Vec::new();
+    for key in RESOURCE_KEYS.into_iter().chain(CAP_KEYS) {
+        let here = resource_slot(&mut resources, key).or_else(|| cap_slot(&mut caps, key));
+        if let Some(Limit::Bounded(n)) = here.filter(|_| !source.contains_key(key)) {
+            out.push(format!("{key} {n}"));
+        }
+    }
+    out.join(", ")
+}
+
 fn resource_slot<'a>(r: &'a mut ResourceLimits, key: &str) -> Option<&'a mut Limit> {
     Some(match key {
         "diskMb" => &mut r.disk_mb,
@@ -557,9 +591,11 @@ pub(super) fn feature_rows(acc: &Value, disabled_here: &[String], report: &mut R
 
 // ---- remote database hosts ----------------------------------------------------------------------
 
-/// The hosts other than this one the source let the account's database users connect from, as
-/// remote access entries here. The source server's own address becomes the account's address
-/// here. Every host (`%`), a host name and a pattern are never granted here and are named.
+/// The hosts other than this one the source let every database user of the account connect from
+/// (`remoteDbHosts`), as remote access entries here: an entry opens to all of them, so a host that
+/// only some of them had is named with its user. The source server's own address becomes the
+/// account's address here. Every host (`%`), a host name and a pattern are never granted here and
+/// are named.
 pub(super) fn remote_hosts(
     plan: &Value,
     here: &str,
@@ -571,13 +607,15 @@ pub(super) fn remote_hosts(
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let mut asked: Vec<(String, String)> = plan["remoteDbHosts"]
+    let listed: Vec<&str> = plan["remoteDbHosts"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(|h| (h.to_owned(), h.to_owned()))
         .collect();
+    // The host as the source wrote it, and whether every user had it.
+    let mut asked: Vec<(String, &str, bool)> =
+        listed.iter().map(|h| ((*h).to_owned(), *h, true)).collect();
     for user in plan["dbUsers"].as_array().into_iter().flatten() {
         let name = user["name"].as_str().unwrap_or_default();
         let hosts = user["hosts"]
@@ -585,51 +623,61 @@ pub(super) fn remote_hosts(
             .into_iter()
             .flatten()
             .chain(std::iter::once(&user["host"]))
-            .filter_map(Value::as_str);
-        asked.extend(hosts.map(|h| (format!("{name}@{h}"), h.to_owned())));
+            .filter_map(Value::as_str)
+            .filter(|h| !listed.contains(h));
+        asked.extend(hosts.map(|h| (format!("{name}@{h}"), h, false)));
     }
     let now = crate::session::now_iso_utc();
     let mut out: Vec<DatabaseRemoteAccessEntry> = Vec::new();
     let mut seen = BTreeSet::new();
-    for (subject, raw) in asked {
+    for (subject, raw, everyone) in asked {
         let host = raw.trim().to_ascii_lowercase();
         if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
             || !seen.insert(subject.clone())
         {
             continue;
         }
-        let entry = if host == "%" {
+        if host == "%" {
             report.not_carried(
                 "remote-access",
                 &subject,
-                Some(&raw),
+                Some(raw),
                 "remote-mysql-any-host: this server never lets a database user connect from every host; add the hosts it needs in Remote Database Access",
             );
             continue;
-        } else if source_ips.contains(host.as_str()) {
-            report.converted(
-                "remote-access",
-                &subject,
-                Some(&raw),
-                here,
-                "remote-mysql-own-address: the old server's own address is the account's address here",
-            );
-            here.to_owned()
-        } else {
-            match xpanel_os::db::assert_db_host(&host) {
-                Ok(h) => {
-                    report.same("remote-access", &subject, Some(&raw), &h);
-                    h
-                }
-                Err(e) => {
-                    report.not_carried(
-                        "remote-access",
-                        &subject,
-                        Some(&raw),
-                        &format!("remote-mysql-host-unusable: {}", e.message),
-                    );
-                    continue;
-                }
+        }
+        let entry = match xpanel_os::db::assert_db_host(&host) {
+            Ok(_) if !everyone => {
+                report.not_carried(
+                    "remote-access",
+                    &subject,
+                    Some(raw),
+                    "remote-mysql-hosts: an address in Remote Database Access lets in every database user of the account, and the old server did not let all of them in from this one",
+                );
+                continue;
+            }
+            Ok(_) if source_ips.contains(host.as_str()) => {
+                report.converted(
+                    "remote-access",
+                    &subject,
+                    Some(raw),
+                    here,
+                    "remote-mysql-own-address: the old server's own address is the account's address here",
+                );
+                here.to_owned()
+            }
+            Ok(h) => {
+                report.same("remote-access", &subject, Some(raw), &h);
+                h
+            }
+            Err(e) => {
+                report.not_carried(
+                    "remote-access",
+                    &subject,
+                    Some(raw),
+                    &format!("remote-mysql-host-unusable: {}", e.message),
+                );
+                continue;
             }
         };
         if out.iter().any(|e| e.host == entry) {
@@ -639,7 +687,7 @@ pub(super) fn remote_hosts(
             report.not_carried(
                 "remote-access",
                 &subject,
-                Some(&raw),
+                Some(raw),
                 "remote-mysql-too-many: an account here lets at most 100 hosts connect",
             );
             continue;
@@ -704,6 +752,29 @@ pub(super) fn php_ini(php: &mut PhpSettings, domain: &Value, upload_mb: u64, rep
                 &format!("php-setting-not-carried: {}", e.message),
             ),
         }
+    }
+}
+
+/// The pages the source's PHP ran at once for a site (`domains[].phpWorkers`), as far as the
+/// account's limit `cap` and this server allow them. A site never runs fewer than any other here.
+pub(super) fn php_workers(php: &mut PhpSettings, domain: &Value, cap: Limit, report: &mut Report) {
+    let own = php.fpm.max_children;
+    let Some(there) = domain["phpWorkers"].as_u64().filter(|n| *n > own) else {
+        return;
+    };
+    let most = match cap {
+        Limit::Bounded(n) => n,
+        Limit::Unlimited => u64::MAX,
+    };
+    let here = (there.min(most)).min(u64::from(xpanel_os::validate::FPM_MAX_CHILDREN));
+    php.fpm.max_children = here.max(own);
+    let name = domain["name"].as_str().unwrap_or_default();
+    let (source, here) = (there.to_string(), php.fpm.max_children.to_string());
+    if source == here {
+        report.same("php-workers", name, Some(&source), &here);
+    } else {
+        let note = "php-workers-limited: the pages PHP runs at once for a site here";
+        report.converted("php-workers", name, Some(&source), &here, note);
     }
 }
 
@@ -1139,15 +1210,18 @@ async fn set_error_pages(
     let Some(entries) = with_pages(&view["model"]["entries"], codes) else {
         return Ok(());
     };
-    send(json!({
+    let saved = send(json!({
         "op": "directive",
         "feature": "error-pages",
         "model": { "entries": entries },
         "expectedRevision": view["document"]["revision"],
     }))
     .await
-    .map(|_| ())
-    .map_err(|e| e.message)
+    .map_err(|e| e.message)?;
+    if saved["application"]["status"] != "saved" {
+        return Err("the web server did not take the .htaccess with them".to_owned());
+    }
+    Ok(())
 }
 
 /// The source's webmail data (`webmail[]`: `mailbox`, `contacts` as vCard text, `identities`,
@@ -1341,13 +1415,13 @@ mod tests {
     }
 
     #[test]
-    fn remote_hosts_keep_addresses_and_name_every_host_and_names() {
+    fn remote_hosts_open_what_every_user_had_and_name_the_rest() {
         let plan = json!({
             "account": { "sourceIps": ["203.0.113.5"] },
-            "remoteDbHosts": ["198.51.100.7", "%"],
+            "remoteDbHosts": ["198.51.100.7", "203.0.113.5", "%"],
             "dbUsers": [
                 { "name": "bob_wp", "host": "localhost" },
-                { "name": "bob_app", "hosts": ["203.0.113.5", "10.0.0.0/255.0.0.0", "db.example.net", "10.1.%"] },
+                { "name": "bob_app", "hosts": ["198.51.100.7", "10.0.0.0/255.0.0.0", "db.example.net", "10.1.%"] },
             ],
         });
         let mut report = Report::new("bob");
@@ -1355,7 +1429,7 @@ mod tests {
             .into_iter()
             .map(|e| e.host)
             .collect();
-        assert_eq!(hosts, ["198.51.100.7", "192.0.2.10", "10.0.0.0/255.0.0.0"]);
+        assert_eq!(hosts, ["198.51.100.7", "192.0.2.10"]);
         let rows = serde_json::to_value(&report.rows).unwrap();
         let state_of = |subject: &str| {
             rows.as_array()
@@ -1366,7 +1440,9 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(state_of("%"), "not-carried");
-        assert_eq!(state_of("bob_app@203.0.113.5"), "converted");
+        assert_eq!(state_of("203.0.113.5"), "converted");
+        // The account's list would open it to `bob_wp` too.
+        assert_eq!(state_of("bob_app@10.0.0.0/255.0.0.0"), "not-carried");
         assert_eq!(state_of("bob_app@db.example.net"), "not-carried");
         assert_eq!(state_of("bob_app@10.1.%"), "not-carried");
     }
@@ -1410,7 +1486,7 @@ mod tests {
         let mut php = PhpSettings {
             version: "8.3".to_owned(),
             handler: xpanel_core::PhpHandler::Fpm,
-            fpm: crate::server_php::built_in_pool(),
+            fpm: crate::default_fpm_settings(),
             ini: BTreeMap::new(),
         };
         let site = json!({ "name": "a.test",
@@ -1430,6 +1506,27 @@ mod tests {
         assert!(row("upload_max_filesize").contains("php-setting-limited"));
         assert!(row("upload_max_filesize").contains("\"128M\""));
         assert!(!row("post_max_size").contains("php-setting-limited"));
+    }
+
+    #[test]
+    fn a_site_keeps_the_pages_its_source_ran_at_once_up_to_what_is_allowed_here() {
+        let here = |there: u64, cap: Limit| {
+            let mut php = PhpSettings {
+                version: "8.3".to_owned(),
+                handler: xpanel_core::PhpHandler::Fpm,
+                fpm: crate::default_fpm_settings(),
+                ini: BTreeMap::new(),
+            };
+            let mut report = Report::new("bob");
+            let site = json!({ "name": "a.test", "phpWorkers": there });
+            php_workers(&mut php, &site, cap, &mut report);
+            let rows = serde_json::to_value(&report.rows).unwrap();
+            (php.fpm.max_children, rows[0]["state"].clone())
+        };
+        assert_eq!(here(5, Limit::Unlimited), (8, Value::Null));
+        assert_eq!(here(100, Limit::Unlimited), (100, json!("same")));
+        assert_eq!(here(100, Limit::Bounded(8)), (8, json!("converted")));
+        assert_eq!(here(5000, Limit::Unlimited), (1024, json!("converted")));
     }
 
     #[test]

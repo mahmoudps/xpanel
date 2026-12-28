@@ -3,7 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 pub const SENDMAIL_PATH: &str = "/usr/sbin/sendmail";
@@ -57,27 +57,27 @@ impl SendmailRunner for SystemSendmail {
     }
 }
 
-fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> bool {
+fn wait_with_timeout(child: &mut Child, timeout: Duration) -> bool {
+    let Some(status) = wait_for(child, timeout) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    };
+    status.success()
+}
+
+/// How the program ended; none when it still runs after `timeout`.
+pub(crate) fn wait_for(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return false;
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                std::thread::sleep(remaining.min(Duration::from_millis(10)));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status);
         }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
     }
 }
 

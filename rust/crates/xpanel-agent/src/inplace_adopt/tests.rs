@@ -492,6 +492,27 @@ fn an_account_is_renamed_renumbered_and_edited_with_every_other_byte_kept() {
 }
 
 #[test]
+fn a_link_root_made_to_a_file_of_the_account_becomes_the_account_s() {
+    let fake = Fake::new();
+    home_world(&fake);
+    for (link, to) in [
+        ("by-root", "index.php"),
+        ("absolute", "/home/bob/public_html/index.php"),
+        ("to-theirs", "../theirs.txt"),
+    ] {
+        let rel = format!("home/bob/public_html/{link}");
+        symlink(to, fake.at(&rel)).unwrap();
+        fake.lchown(&fake.at(&rel), 0, 0).unwrap();
+    }
+    let job = job(&fake, "cpanel", "bob2", "/home/bob2", home_adopt());
+    run_all(&fake, &job);
+    let owner = |link: &str| fake.owner(&format!("home/bob2/public_html/{link}"));
+    assert_eq!(owner("by-root"), (20001, 20001));
+    assert_eq!(owner("absolute"), (20001, 20001));
+    assert_eq!(owner("to-theirs"), (0, 0));
+}
+
+#[test]
 fn a_login_of_a_shared_group_gets_a_group_of_its_own_on_every_file_it_owns() {
     let fake = Fake::new();
     home_world(&fake);
@@ -533,6 +554,35 @@ fn the_adoption_s_own_undo_puts_every_edit_back() {
         undo_change(&fake, &job, &identity.name).unwrap_err().code,
         ErrorCode::Validation
     );
+}
+
+#[test]
+fn a_page_leaves_its_folder_before_that_goes_to_the_trash_and_comes_back() {
+    let fake = Fake::new();
+    home_world(&fake);
+    let pages = "home/bob/pages";
+    fake.write(&format!("{pages}/404.html"), "see /home/bob/docs");
+    fake.write(&format!("{pages}/50x.html"), "the old panel's");
+    let before = tree(&fake.at("home/bob"));
+    let mut adopt = home_adopt();
+    let edits = adopt["edits"].as_array_mut().unwrap();
+    edits.insert(
+        0,
+        json!({ "action": "rename", "path": "/home/bob/pages/404.html", "to": "/home/bob/public_html/error/404.html" }),
+    );
+    edits.push(json!({ "action": "trash", "path": "/home/bob/pages" }));
+    let rewrites = adopt["textRewrites"].as_array_mut().unwrap();
+    rewrites.push(json!("/home/bob/pages/404.html"));
+    let job = job(&fake, "hestia", "bob2", "/home/bob2", adopt);
+    let changes = run_all(&fake, &job);
+    let page = "home/bob2/public_html/error/404.html";
+    assert_eq!(fake.read(page), "see /home/bob2/docs");
+    for made in [page, "home/bob2/public_html/error"] {
+        assert_eq!(fake.owner(made), (20001, 20001), "{made}");
+    }
+    assert!(!fake.at("home/bob2/pages").exists());
+    undo_all(&fake, &job, &changes);
+    assert_eq!(tree(&fake.at("home/bob")), before);
 }
 
 #[test]
@@ -1428,6 +1478,116 @@ fn the_web_logs_of_an_account_move_with_its_new_numbers_and_come_back_with_their
     undo_all(&fake, &job, &changes);
     assert_eq!(fake.read(log), "GET /\n");
     assert_eq!(fake.owner(log), (0, SOURCE.1));
+}
+
+#[test]
+fn a_locked_file_and_the_name_of_the_old_socket_change_and_come_back() {
+    let fake = Fake::new();
+    home_world(&fake);
+    let (ini, code) = (
+        "home/bob/public_html/.user.ini",
+        "home/bob/public_html/db.php",
+    );
+    fake.write(ini, "open_basedir=/home/bob/:/tmp/\n");
+    fake.lchown(&fake.at(ini), 0, 0).unwrap();
+    fake.write(
+        code,
+        "mysql_connect(':/tmp/mysql.sock'); // /tmp/mysql.sock.old",
+    );
+    fake.write("home/bob/locked.txt", "the account's own");
+    Ops::set_flags(&fake, &fake.at(ini), 0x10 | 0x80000).unwrap();
+    Ops::set_flags(&fake, &fake.at("home/bob/locked.txt"), 0x20).unwrap();
+    let before = tree(&fake.at("home/bob"));
+    let mut adopt = home_adopt();
+    adopt["textRewrites"] = json!([format!("/{ini}"), format!("/{code}")]);
+    let job = job(&fake, "aapanel", "bob2", "/home/bob2", adopt);
+    let changes = run_all(&fake, &job);
+    let new = |path: &str| path.replace("home/bob/", "home/bob2/");
+    assert_eq!(fake.read(&new(ini)), "open_basedir=/home/bob2/:/tmp/\n");
+    assert_eq!(fake.owner(&new(ini)), (20001, 20001));
+    assert_eq!(fake.flags_of(&new(ini)), 0x80000);
+    assert_eq!(fake.flags_of("home/bob2/locked.txt"), 0);
+    assert_eq!(
+        fake.read(&new(code)),
+        "mysql_connect(':/run/mysqld/mysqld.sock'); // /tmp/mysql.sock.old"
+    );
+    undo_all(&fake, &job, &changes);
+    assert_eq!(tree(&fake.at("home/bob")), before);
+    assert_eq!(fake.owner(ini), (0, 0));
+    assert_eq!(fake.flags_of(ini), 0x10 | 0x80000);
+    assert_eq!(fake.flags_of("home/bob/locked.txt"), 0x20);
+}
+
+/// Tasks and the file manager of aaPanel wrote these as root; here both work as the account.
+#[test]
+fn what_root_wrote_in_a_site_of_aapanel_becomes_the_accounts_and_comes_back() {
+    let fake = Fake::new();
+    home_world(&fake);
+    let (map, kept) = ("home/bob/public_html/map.xml", "home/bob/kept.txt");
+    for path in [map, kept] {
+        fake.write(path, "written by root");
+        fake.lchown(&fake.at(path), 0, 0).unwrap();
+    }
+    Ops::set_flags(&fake, &fake.at(kept), 0x10).unwrap();
+    let job = job(&fake, "aapanel", "bob2", "/home/bob2", home_adopt());
+    let changes = run_all(&fake, &job);
+    assert_eq!(fake.owner("home/bob2/public_html/map.xml"), (20001, 20001));
+    assert_eq!(
+        fake.owner("home/bob2/kept.txt"),
+        (0, 0),
+        "locked on purpose"
+    );
+    undo_all(&fake, &job, &changes);
+    assert_eq!(fake.owner(map), (0, 0));
+}
+
+/// A new path changes the length a serialized value begins with.
+#[test]
+fn a_file_whose_serialized_values_cannot_be_measured_keeps_the_old_home_and_is_named() {
+    let fake = Fake::new();
+    home_world(&fake);
+    fake.write("home/bob/cache.txt", "s:11:\"/home/bob/a\";");
+    fake.write("home/bob/dump.sql", "('s:11:\\\"/home/bob/a\\\";')");
+    fake.write(
+        &format!("{}/plan/wp-config.php", work()),
+        "define('A', 's:99:\"/home/bob\";');",
+    );
+    let mut adopt = home_adopt();
+    adopt["textRewrites"] = json!([
+        "/home/bob/cache.txt",
+        "/home/bob/dump.sql",
+        "/home/bob/public_html/wp-config.php"
+    ]);
+    let job = job(&fake, "hestia", "bob2", "/home/bob2", adopt);
+    let ctx = Ctx::load(&fake, &job).unwrap();
+    let mut notes = Notes::default();
+    let steps = edits(&ctx, &mut notes).unwrap();
+
+    let named: Vec<_> = (notes.0.iter())
+        .filter(|n| n.code == "text-rewrite-skipped")
+        .map(|n| n.subject.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "/home/bob2/dump.sql",
+            "/home/bob2/public_html/wp-config.php"
+        ]
+    );
+    let homes: Vec<_> = (steps.iter())
+        .filter_map(|a| match a {
+            Action::Rewrite {
+                path,
+                with: Content::HomePath,
+                ..
+            } => Some(path.as_path()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(homes, [Path::new("/home/bob2/cache.txt")]);
+    let cache = Path::new("/home/bob/cache.txt");
+    rewrite(&ctx, cache, Path::new("/var/lib/kept"), &Content::HomePath).unwrap();
+    assert_eq!(fake.read("home/bob/cache.txt"), "s:12:\"/home/bob2/a\";");
 }
 
 /// The account may be at work while the run changes its home: a folder of the list can be a link by

@@ -1053,7 +1053,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route(
             "/transfers/cpanel-imports/{id}/restore",
-            post(transfers_cpanel_restore_handler),
+            get(transfers_cpanel_done_handler).post(transfers_cpanel_restore_handler),
         )
         .route("/transfers/tasks", post(transfers_task_start_handler))
         .route(
@@ -2153,13 +2153,22 @@ async fn host_services_sub_get_handler(
                 .await
         }
         "certificates" => {
-            crate::service_detail::certificates(
+            let services = read_host_services(run).await.unwrap_or_default();
+            let mut view = crate::service_detail::certificates(
                 run,
                 settings.as_ref().map(|s| s.hostname.as_str()),
-                &read_host_services(run).await.unwrap_or_default(),
+                &services,
                 crate::compiler::pure_ftpd_tls_pem(state.os.family),
             )
-            .await
+            .await;
+            let installed =
+                |id: &str| (services.iter()).any(|s| s.id == id && s.state != "not-installed");
+            view["mailClosed"] = if installed("postfix") && installed("dovecot") {
+                serde_json::json!(crate::mail_certificate::closed(run, &state).await)
+            } else {
+                serde_json::Value::Null
+            };
+            view
         }
         "dns" => {
             let saved = state.store.list_dns_zones(None).ok().map(|zones| {
@@ -6675,7 +6684,7 @@ async fn host_mail_queue_drain_handler(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MailQueueHeldBody {
-    senders: Vec<String>,
+    held: crate::mail_holds::Held,
     action: String,
 }
 
@@ -6692,7 +6701,7 @@ async fn host_mail_queue_held_handler(
     }
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed: MailQueueHeldBody = parse_json_body(&body, &uri)?;
-    let out = crate::mail_holds::act_on_held(&state.executor, &parsed.senders, &parsed.action)
+    let out = crate::mail_holds::act_on_held(&state.executor, &parsed.held, &parsed.action)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &out))
@@ -8769,13 +8778,7 @@ async fn database_dump_handler(
     assert_account_caller(&caller, &owner_acc, state.db.as_ref(), "database.dump")
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    if db_rec.name.is_empty()
-        || db_rec.name.starts_with('-')
-        || !db_rec
-            .name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'$'))
-    {
+    if !crate::backup_restore::valid_db_name(&db_rec.name) {
         return Err(RouteError::from_err(
             xpanel_err(ErrorCode::Validation, "Invalid database name"),
             &uri,
@@ -11167,6 +11170,22 @@ async fn transfers_cpanel_read_handler(
     Ok(json_no_store(StatusCode::OK, &read))
 }
 
+/// What the last restore or sync of an import did, whole, for the API alone.
+async fn transfers_cpanel_done_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    uuid_path(&id, &uri)?;
+    let done = crate::cpanel_import::done(state.store.root_dir(), &id)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &done))
+}
+
 /// Reads an uploaded or fetched cPanel archive into its import plan as a
 /// `restore.cpanel-import.inspect` job (`202 {"job": …}`); nothing is written, and the plan waits
 /// at the same path for the API.
@@ -11196,8 +11215,16 @@ async fn transfers_cpanel_inspect_handler(
                 crate::cpanel_import::ServerNames::read(&state.store, &state.executor).await?;
             let root = state.store.root_dir().to_path_buf();
             let import = id.clone();
+            let executor = state.executor.clone();
             let archive = crate::job_progress::blocking(move || {
-                crate::cpanel_import::inspect_job(&root, &id, &parsed, &server)
+                let runtime = tokio::runtime::Handle::current();
+                let limit = crate::cpanel_import::mail_route::LIMIT;
+                let ask = |questions: &[(String, &'static str)]| {
+                    runtime.block_on(crate::network_tools::look_up_all(
+                        &executor, questions, limit,
+                    ))
+                };
+                crate::cpanel_import::inspect_job(&root, &id, &parsed, &server, &ask)
             })
             .await
             .map_err(|_| {
@@ -11420,7 +11447,7 @@ async fn transfers_cpanel_settings_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
-    let out = crate::cpanel_fetch::server_settings(&parsed)
+    let out = crate::cpanel_fetch::server_settings(&parsed, &state.executor)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_response(StatusCode::OK, &out))
@@ -11550,8 +11577,8 @@ impl ImportTarget {
 
 /// Restores a reviewed cPanel archive into the account the panel created from its plan: what
 /// can be refused is refused at once, then the restore runs as a `restore.cpanel-import` job
-/// (`202 {"job": …}`) whose result is the restore's reply. One job restores one account whole; a
-/// failure leaves the API to remove that account, so the job is not stopped halfway.
+/// (`202 {"job": …}`). What it did waits at the same path for the API. One job restores one account
+/// whole; a failure leaves the API to remove that account, so the job is not stopped halfway.
 async fn transfers_cpanel_restore_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -11590,7 +11617,7 @@ async fn transfers_cpanel_restore_handler(
         let state = state.clone();
         async move {
             // The home and the databases of the account are extracted, compared and loaded here.
-            crate::cpanel_import::restore(
+            let done = crate::cpanel_import::restore(
                 &executor,
                 &id,
                 &target.account,
@@ -11599,7 +11626,8 @@ async fn transfers_cpanel_restore_handler(
                 &state.store,
                 target.files(&state).as_ref(),
             )
-            .await
+            .await?;
+            crate::cpanel_import::finished(state.store.root_dir(), &id, &done)
         }
     };
     start_job(&state, permit, spec, &uri, work).await
@@ -11636,7 +11664,7 @@ async fn transfers_cpanel_sync_handler(
     let work = {
         let state = state.clone();
         async move {
-            crate::cpanel_import::sync(
+            let done = crate::cpanel_import::sync(
                 &LinuxHostExecutor::default().for_account_data(),
                 &id,
                 &target.account,
@@ -11646,7 +11674,8 @@ async fn transfers_cpanel_sync_handler(
                 &state.store,
                 target.files(&state).as_ref(),
             )
-            .await
+            .await?;
+            crate::cpanel_import::finished(state.store.root_dir(), &id, &done)
         }
     };
     start_job(&state, permit, spec, &uri, work).await
@@ -12117,9 +12146,15 @@ async fn host_mail_log_account_handler(
         .store
         .read_snapshot()
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    let out = crate::mail_policy::account_log(&state.executor, &snapshot, &acc.account, &query)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
+    let journal = crate::journal::Journal::new(&state.executor);
+    let domains: Vec<String> = snapshot
+        .domains
+        .iter()
+        .filter(|d| d.account_id == acc.account.id)
+        .map(|d| d.name.to_ascii_lowercase())
+        .collect();
+    let out =
+        crate::mail_policy::account_log(&journal, &acc.account.username, &domains, &query).await;
     Ok(json_no_store(StatusCode::OK, &out))
 }
 
@@ -12483,9 +12518,10 @@ pub(crate) mod tests {
     }
 
     use super::{
-        AccountUsageQuery, AgentAppState, MAX_AGENT_INFLIGHT_REQUESTS, database_dump_handler,
-        host_account_cleanup_handler, host_account_usage_handler, host_watchdog_put_handler,
-        host_workspace_account_folders_handler, require_account_or_mailbox_scope,
+        AccountUsageQuery, AgentAppState, DEFAULT_ROUTE_TIMEOUT_MS, MAX_AGENT_INFLIGHT_REQUESTS,
+        database_dump_handler, host_account_cleanup_handler, host_account_usage_handler,
+        host_watchdog_put_handler, host_workspace_account_folders_handler,
+        require_account_or_mailbox_scope,
     };
     use crate::account_cleanup::validate_cleanup_id;
     use crate::backups::BackupRunController;
@@ -12628,7 +12664,7 @@ pub(crate) mod tests {
             ),
             inflight_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
             long_work_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
-            route_timeout_ms: 5_000,
+            route_timeout_ms: DEFAULT_ROUTE_TIMEOUT_MS,
         });
         (state, raw_db)
     }
@@ -13091,8 +13127,9 @@ pub(crate) mod tests {
             },
         )
         .unwrap();
-        assert_eq!(plan.steps[0].ok_codes, &[0, 1]);
-        assert_eq!(plan.steps[0].argv.last().unwrap(), "/home/alice");
+        let step = plan.steps.last().unwrap();
+        assert_eq!(step.ok_codes, &[0, 1]);
+        assert_eq!(step.argv.last().unwrap(), "/home/alice");
         let job = state.jobs.submit(plan, "root").await.unwrap();
         crate::host_jobs::testing::settle(&state.db, &job.id).await;
         let read = call("GET", "antivirus", serde_json::json!({}))

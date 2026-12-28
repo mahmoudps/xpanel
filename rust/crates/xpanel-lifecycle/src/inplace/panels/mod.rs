@@ -3,6 +3,7 @@
 //! panel installs and owns and how it lists its accounts; an account's details come from the
 //! release's live reader, `xpanel-agent inplace-read`, so no panel record is parsed twice.
 
+pub mod aapanel;
 pub mod cpanel;
 pub mod cyberpanel;
 pub mod directadmin;
@@ -17,15 +18,20 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
+use xpanel_os::db::PANEL_SIGN_IN;
 
 use crate::error::{LifecycleError, Result};
-use crate::inplace::checks;
 use crate::inplace::model::{
-    Account, Certificate, Database, DatabaseServer, DatabaseUser, Deferred, Detection, Domain,
-    Feature, Forwarder, FreeSpace, FtpUser, Grant, HashScheme, Host, Inventory, Limit, Mailbox,
-    Notice, OsFacts, Output, Panel, PanelFacts, Plan, PlanItem, PortUse, Retired,
+    Account, AccountService, BuiltDatabase, Certificate, CronJob, Database, DatabaseServer,
+    DatabaseUser, Deferred, Detection, Domain, Feature, Forwarder, FreeSpace, FtpUser, Grant,
+    HashScheme, Host, Inventory, Limit, Mailbox, Notice, OsFacts, Output, Panel, PanelFacts, Plan,
+    PlanItem, PortUse, Retired,
 };
-use crate::inplace::system::{SETTINGS, SSHD_CONFIG, WORK_BYTES, is_trigger_unit, run_ok};
+use crate::inplace::system::{
+    JOURNAL_DIR, MYSQL_DATA, Packager, SETTINGS, SSHD_CONFIG, WORK_BYTES, database_sign_in,
+    is_trigger_unit, private_dir, queued_letters, run_ok, unit_state, valid_unit, write_private,
+};
+use crate::inplace::{built, checks};
 
 /// The ports xPanel takes, and what listens on them is named in the plan.
 pub const PORTS: [u16; 14] = [
@@ -40,12 +46,13 @@ const WEB_PORTS: [u16; 8] = [80, 443, 2083, 2087, 2096, 12083, 12087, 12096];
 const SPACE_PATHS: [&str; 3] = ["/", "/home", "/var"];
 
 /// The panels told by their marker files, in the order they are named when several are present.
-const MARKED: [Panel; 5] = [
+const MARKED: [Panel; 6] = [
     Panel::Cpanel,
     Panel::Directadmin,
     Panel::Plesk,
     Panel::Hestia,
     Panel::Cyberpanel,
+    Panel::Aapanel,
 ];
 
 /// Folders of the system itself: never moved, whatever a panel's lists say.
@@ -126,6 +133,7 @@ pub fn facts(panel: Panel) -> &'static PanelFacts {
         Panel::Plesk => &plesk::FACTS,
         Panel::Hestia => &hestia::FACTS,
         Panel::Cyberpanel => &cyberpanel::FACTS,
+        Panel::Aapanel => &aapanel::FACTS,
         Panel::Generic => &generic::FACTS,
     }
 }
@@ -144,6 +152,7 @@ pub fn detect(host: &dyn Host) -> Result<Detection> {
         Panel::Plesk => plesk::version(host),
         Panel::Hestia => hestia::version(host),
         Panel::Cyberpanel => cyberpanel::version(host),
+        Panel::Aapanel => aapanel::version(host),
         Panel::Generic => None,
     };
     let debian = debian_family(host);
@@ -161,6 +170,10 @@ pub fn detect(host: &dyn Host) -> Result<Detection> {
         package: p.name.clone(),
         source: database_source(host, debian, engine),
     });
+    let built_database = match (&database, panel) {
+        (None, Panel::Aapanel) => built_database(host, panel),
+        _ => None,
+    };
     Ok(Detection {
         panel,
         panel_version,
@@ -170,6 +183,37 @@ pub fn detect(host: &dyn Host) -> Result<Detection> {
         free_bytes: free_space(host)?,
         ports: ports(host)?,
         database,
+        built_database,
+    })
+}
+
+/// The running database server that no package installed, as it describes itself. None when it
+/// does not answer.
+fn built_database(host: &dyn Host, panel: Panel) -> Option<BuiltDatabase> {
+    let client = db_client(host, panel);
+    let rows = sql(
+        host,
+        &client,
+        "SELECT @@version, @@basedir, @@datadir, @@socket",
+    )?;
+    let [version, base, data, socket] = &rows.first()?[..] else {
+        return None;
+    };
+    let folder = |p: &str| Some(PathBuf::from(p.trim_end_matches('/'))).filter(|p| safe_path(p));
+    let rows = sql(host, &client, &built::settings_query())?;
+    let memory = read_text(host, "/proc/meminfo").and_then(|text| {
+        let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+        line.split_whitespace().next()?.parse::<u64>().ok()
+    });
+    let (settings, limited, left) = built::settings(&rows, memory.unwrap_or(0) * 1024);
+    Some(BuiltDatabase {
+        version: version.clone(),
+        base: folder(base)?,
+        data: folder(data)?,
+        socket: folder(socket)?,
+        settings,
+        limited,
+        left,
     })
 }
 
@@ -219,6 +263,7 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
         Panel::Plesk => plesk::accounts(host)?,
         Panel::Hestia => hestia::accounts(host)?,
         Panel::Cyberpanel => cyberpanel::accounts(host)?,
+        Panel::Aapanel => aapanel::accounts(host)?,
         Panel::Generic => generic::accounts(host)?,
     };
     if panel == Panel::Generic {
@@ -261,7 +306,8 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
         Panel::Plesk => plesk::packages(host)?,
         Panel::Hestia => hestia::packages(host)?,
         Panel::Cyberpanel => cyberpanel::packages(host)?,
-        Panel::Generic => Vec::new(),
+        // Neither has packages of limits.
+        Panel::Aapanel | Panel::Generic => Vec::new(),
     };
 
     // A log on another filesystem than xPanel's logs stays where it lies.
@@ -297,6 +343,9 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
     };
     let mut retired = retired(host, f, debian, &installed, &database, &keep, &mut refusals)?;
     retired.system_users.extend(extra_logins(host, &accounts));
+    if panel == Panel::Aapanel {
+        aapanel::retire(host, &mut retired)?;
+    }
     let adopted = adopted(
         host,
         &mounts,
@@ -331,10 +380,30 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
     let server = settings::read(host, panel, installer, &zones, &mut notices);
     pair_refusals(&mounts, f, &accounts, &retired, &mut refusals);
     account_notices_of_plan(host, panel, &accounts, &mut notices);
+    let services = account_services(host, panel, &accounts, &retired, &mut notices)?;
+    mail_notices(host, installer, &mut notices)?;
+    notices.extend(submission_notice(
+        installer,
+        server.hostname.as_deref(),
+        &accounts,
+    ));
     if panel == Panel::Hestia {
         hestia::ending_notices(host, &retired, &mut notices);
     }
-    database_notices(detection, &database, &accounts, &mut notices, &mut refusals);
+    if panel == Panel::Aapanel {
+        let unsupported = aapanel::unsupported(host, detection, installer, &accounts, &notices)?;
+        refusals.extend(unsupported);
+        notices.extend(aapanel::left(host, detection, &accounts, &retired));
+        notices.extend(aapanel::firewall_notices(host, detection));
+    }
+    database_notices(
+        host,
+        detection,
+        &database,
+        &accounts,
+        &mut notices,
+        &mut refusals,
+    )?;
     if f.measured.is_none() && panel != Panel::Generic {
         notices.push(notice(
             "panel-layout-documented",
@@ -397,8 +466,68 @@ pub fn plan(host: &dyn Host, detection: &Detection, installer: &[String]) -> Res
         needed_bytes,
         mail_roots,
         backups,
+        services,
         server,
     })
+}
+
+/// The services the administrator wrote for the accounts' own programs.
+fn account_services(
+    host: &dyn Host,
+    panel: Panel,
+    accounts: &[Account],
+    retired: &Retired,
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<AccountService>> {
+    let mut out = Vec::new();
+    for (unit, _) in list_dir(host, UNIT_DIRS[0])? {
+        let Some(name) = unit.strip_suffix(".service") else {
+            continue;
+        };
+        let shared = stack::XPANEL_UNITS.iter().any(|g| glob_match(g, name));
+        if shared
+            || name.contains('@')
+            || retired.units.contains(&unit)
+            || valid_unit(&unit).is_err()
+        {
+            continue;
+        }
+        let file = format!("{}/{unit}", UNIT_DIRS[0]);
+        let text = read_text(host, &file).unwrap_or_default();
+        let runs_as = |a: &Account| {
+            text.lines()
+                .filter_map(|l| l.trim().strip_prefix("User="))
+                .any(|u| u.trim() == a.user)
+        };
+        let names_home = |a: &Account| {
+            text.split(|c: char| c.is_whitespace() || "=\"':".contains(c))
+                .any(|w| Path::new(w.trim_start_matches(['-', '@', '+', '!'])).starts_with(&a.home))
+        };
+        let named = accounts.iter().find(|a| names_home(a));
+        let Some(a) = named.or_else(|| accounts.iter().find(|a| runs_as(a))) else {
+            continue;
+        };
+        let (login, home) = (a.xpanel_user.as_deref().unwrap_or(&a.user), xpanel_home(a));
+        let outdated = (runs_as(a) && login != a.user) || (names_home(a) && home != a.home);
+        if outdated {
+            // aaPanel's sites share one login, which says nothing about whose program this is.
+            let message = if panel == Panel::Aapanel && named.is_none() {
+                format!(
+                    "the service {unit} runs as {}, the one login of aaPanel's sites, which becomes {login} here, and it names no site's folder; the conversion stops it and switches it off: give it a login of its own in {file}, then enable it",
+                    a.user
+                )
+            } else {
+                format!(
+                    "the service {unit} of {} runs from its old login or folder, so the conversion stops it and switches it off: name {login} and {} in {file}, then enable it",
+                    a.user,
+                    home.display()
+                )
+            };
+            notices.push(notice("account-service-stopped", message, Some(&a.user)));
+        }
+        out.push(AccountService { unit, outdated });
+    }
+    Ok(out)
 }
 
 /// The folder a home stays below: `/home` (None) when the home is on its filesystem, otherwise
@@ -527,6 +656,59 @@ fn backups_of(host: &dyn Host, f: &PanelFacts, a: &Account) -> Vec<PathBuf> {
 
 /// Where xPanel keeps the accounts' web logs.
 const XPANEL_LOGS: &str = xpanel_os::account_logs::ACCOUNTS_ROOT;
+
+/// What the server's mail does after the conversion that it did not do before.
+fn mail_notices(host: &dyn Host, installer: &[String], notices: &mut Vec<Notice>) -> Result<()> {
+    let letters = queued_letters(host)?;
+    if letters > 0 && !unit_state(host, "postfix.service")?.running() {
+        notices.push(notice(
+            "old-mail-waits",
+            format!(
+                "{letters} letters wait in the queue of this server's mail service, Postfix, which is off; the conversion keeps them aside and sends none, and its report names the folder with the commands that send or delete them"
+            ),
+            None,
+        ));
+    }
+    if installer.iter().any(|o| o == "--with-mail") && !exists(host, "/usr/sbin/sendmail") {
+        let name = read_text(host, "/etc/hostname").unwrap_or_default();
+        let name = name.trim();
+        notices.push(notice(
+            "sites-begin-to-send",
+            format!(
+                "this server has no mail service, so what its sites send with mail() is lost today; the conversion installs one, and from then on those letters go out. They arrive only when the domain of each site has an SPF record with this server's address and the DKIM record that Email Deliverability shows, the server's host name ({name} now) is a full name with an address record of this server that the reverse DNS of its address gives too, and the provider leaves port 25 open. Check these four, the conversion does not ask them"
+            ),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+/// Said when mail programs outside cannot send after the conversion: no certificate it brings
+/// covers the server's host name.
+fn submission_notice(
+    installer: &[String],
+    hostname: Option<&str>,
+    accounts: &[Account],
+) -> Option<Notice> {
+    let hostname = hostname?;
+    let name = option(installer, "--management-hostname=")?;
+    // The name alone asks for no certificate.
+    let covered = crate::tls::management_options(installer).len() > 1
+        && [name, &format!("whm.{name}"), &format!("mail.{name}")].contains(&hostname);
+    let carried = (accounts.iter().flat_map(|a| &a.certificates))
+        .any(|c| super::checks::covers(&c.domain, hostname));
+    if !installer.iter().any(|o| o == "--with-mail")
+        || accounts.iter().all(|a| a.mailboxes.is_empty())
+        || covered
+        || carried
+    {
+        return None;
+    }
+    let message = format!(
+        "after the conversion mail programs outside this server can read mail but not send: ports 587 and 465 open to them only with a trusted certificate for the server's host name, {hostname}, which this conversion does not ask for. Point {hostname}, whm.{hostname} and mail.{hostname} to this server and give the conversion these options: --management-hostname={hostname} --management-address=<public address> --acme-email=<email> --accept-acme-terms"
+    );
+    Some(notice("mail-programs-cannot-send", message, Some(hostname)))
+}
 
 /// The web server xPanel's installer is given (`--engine=`, `apache` when none).
 fn engine(installer: &[String]) -> &str {
@@ -837,7 +1019,7 @@ fn account_notices_of_plan(
         let unhashed = a
             .mailboxes
             .iter()
-            .filter(|m| !m.password.is_some_and(HashScheme::kept))
+            .filter(|m| !m.password.is_some_and(HashScheme::kept_for_mail))
             .count();
         if unhashed > 0 {
             out.push(notice(
@@ -868,12 +1050,13 @@ fn account_notices_of_plan(
 /// The database server's notices: an engine MariaDB cannot open, the server kept as it is, and
 /// PostgreSQL databases.
 fn database_notices(
+    host: &dyn Host,
     d: &Detection,
     database: &LiveDatabase,
     accounts: &[Account],
     notices: &mut Vec<Notice>,
     refusals: &mut Vec<Notice>,
-) {
+) -> Result<()> {
     let major = |v: &str| v.split('.').next()?.parse::<u32>().ok();
     let mysql8 = database
         .version
@@ -904,6 +1087,16 @@ fn database_notices(
             Some(&s.package),
         ));
     }
+    if let Some(built) = &d.built_database {
+        built_database_plan(host, built, notices, refusals)?;
+    }
+    if database.users_shut {
+        refusals.push(notice(
+            "database-users-unreadable",
+            "the database server cannot read its own list of users, mysql.user, most likely because its owner mariadb.sys was deleted: run mariadb-upgrade --force as root, then plan again",
+            database.version.as_deref(),
+        ));
+    }
     let postgres = d
         .stack
         .databases
@@ -929,6 +1122,71 @@ fn database_notices(
             None,
         ));
     }
+    Ok(())
+}
+
+/// The system's MariaDB takes the data of a server the panel built, and gives them back on a
+/// return, so both must be of one series: a newer one changes its tables for good.
+fn built_database_plan(
+    host: &dyn Host,
+    built: &BuiltDatabase,
+    notices: &mut Vec<Notice>,
+    refusals: &mut Vec<Notice>,
+) -> Result<()> {
+    let series = |v: &str| {
+        v.splitn(3, '.')
+            .take(2)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let Some(offered) = Packager::offered(host, "mariadb-server")? else {
+        refusals.push(notice(
+            "package-lists-missing",
+            "the package lists of this server name no MariaDB: run `apt-get update`, then ask for the plan again",
+            None,
+        ));
+        return Ok(());
+    };
+    let offered = stack::upstream_version(&offered);
+    if series(&offered) == series(&built.version) {
+        notices.push(notice(
+            "database-server-replaced",
+            format!(
+                "the system's MariaDB {offered} takes the place of {} below {}: the data folder {} is renamed to {MYSQL_DATA}, never copied, and no database answers meanwhile",
+                built.version,
+                built.base.display(),
+                built.data.display()
+            ),
+            Some(&built.version),
+        ));
+        notices.push(notice(
+            "database-settings",
+            built::settings_kept(built),
+            Some(&built.version),
+        ));
+        let listens = run_quiet(host, &["ss", "-ltnp"]).unwrap_or_default();
+        let outside = String::from_utf8_lossy(&listens.stdout)
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(3))
+            .any(|at| at.ends_with(":3306") && !at.starts_with("127.") && !at.starts_with("[::1]"));
+        if outside {
+            notices.push(notice(
+                "database-shut-outside",
+                "the old database server listens on every address of this server and the new one on 127.0.0.1 only: a program on another machine that uses a database here no longer reaches it",
+                Some(&built.version),
+            ));
+        }
+    } else {
+        refusals.push(notice(
+            "database-series-differs",
+            format!(
+                "the system offers MariaDB {offered} and this server runs {}: only a MariaDB of the same series can take its data and give them back",
+                built.version
+            ),
+            Some(&built.version),
+        ));
+    }
+    Ok(())
 }
 
 /// What is written again for xPanel: each site's web and PHP settings, each zone and each
@@ -1396,6 +1654,7 @@ pub fn panel_name(panel: Panel) -> &'static str {
         Panel::Plesk => "plesk",
         Panel::Hestia => "hestia",
         Panel::Cyberpanel => "cyberpanel",
+        Panel::Aapanel => "aapanel",
         Panel::Generic => "generic",
     }
 }
@@ -1412,7 +1671,7 @@ fn account_of(
     let plan = &read["plan"];
     let acc = &plan["account"];
     let adopt = &read["adopt"];
-    let named_by_domain = matches!(panel, Panel::Plesk | Panel::Cyberpanel);
+    let named_by_domain = matches!(panel, Panel::Plesk | Panel::Cyberpanel | Panel::Aapanel);
     let user = text(&plan["sourceUsername"])
         .or_else(|| (!named_by_domain).then(|| id.to_owned()))
         .filter(|u| valid_user(u))
@@ -1531,6 +1790,12 @@ fn account_of(
             .find(|d| d.xpanel_name.as_deref() == Some(name))
             .map_or_else(|| name.to_owned(), |d| d.name.clone())
     };
+    let listed: Vec<String> = list(&plan["remoteDbHosts"]).filter_map(text).collect();
+    // xPanel lets the users of an account in from this server and from the addresses on its
+    // Remote Database Access list, never one user from an address of its own.
+    let kept = |host: &str| {
+        matches!(host, "localhost" | "127.0.0.1" | "::1") || listed.iter().any(|l| l == host)
+    };
     let database_users = list(&plan["dbUsers"])
         .flat_map(|u| {
             let here = text(&u["name"]).filter(|n| valid_database(n));
@@ -1567,6 +1832,7 @@ fn account_of(
                             })
                             .unwrap_or_default(),
                         xpanel_name: here.clone().filter(|h| *h != name),
+                        xpanel_host: (!kept(&host)).then(|| "localhost".to_owned()),
                         name,
                         host,
                         grants: grants.clone(),
@@ -1607,14 +1873,19 @@ fn account_of(
         .collect();
     let ftp_users = list(&plan["ftpAccounts"])
         .filter_map(|f| {
-            let name = text(&f["login"]).filter(|n| {
-                !n.is_empty() && !n.chars().any(|c| c.is_control() || c.is_whitespace())
-            })?;
+            let login = |key: &str| {
+                text(&f[key]).filter(|n| {
+                    !n.is_empty() && !n.chars().any(|c| c.is_control() || c.is_whitespace())
+                })
+            };
+            let here = login("login")?;
+            let name = login("sourceLogin").unwrap_or_else(|| here.clone());
             let dir = text(&f["ftpDir"]).unwrap_or_default();
             let dir = Path::new(dir.trim_start_matches('/'));
             (dir.as_os_str().is_empty() || safe_path(&Path::new("/").join(dir))).then(|| FtpUser {
                 password: scheme(f),
                 home: home.join(dir),
+                xpanel_name: (here != name).then_some(here),
                 name,
             })
         })
@@ -1642,13 +1913,14 @@ fn account_of(
         certificates,
         cron_jobs: list(&plan["cronJobs"])
             .filter_map(|j| {
-                Some(format!(
-                    "{} {}",
-                    text(&j["schedule"])?,
-                    text(&j["command"])?
-                ))
+                let (at, command) = (text(&j["schedule"])?, text(&j["command"])?);
+                Some(CronJob {
+                    line: format!("{at} {command}"),
+                    held: text(&j["held"]),
+                })
             })
             .collect(),
+        php_extensions: serde_json::from_value(plan["phpExtensions"].clone()).unwrap_or_default(),
         ftp_users,
         password: scheme(acc),
         disk_bytes: 0,
@@ -1730,6 +2002,7 @@ fn domain_of(d: &Value, home: &Path, zones: &[Value], dkim_kept: &[String]) -> O
         wildcard: d["wildcard"] == Value::Bool(true),
         wildcard_doc_root: folder("wildcardDocRoot"),
         suspended: d["suspended"] == Value::Bool(true),
+        without_site: d["withoutSite"] == Value::Bool(true),
         php: text(&d["phpVersion"]),
         dkim_selector,
         kind,
@@ -1768,17 +2041,62 @@ fn scheme(item: &Value) -> Option<HashScheme> {
     }
 }
 
+/// Which of the account's scheduled tasks run again once the conversion was verified.
+fn task_notices(a: &Account) -> Vec<Notice> {
+    let (held, back): (Vec<&CronJob>, Vec<&CronJob>) =
+        a.cron_jobs.iter().partition(|j| j.held.is_some());
+    let mut out = Vec::new();
+    if a.suspended && !a.cron_jobs.is_empty() {
+        out.push(notice(
+            "tasks-stay-paused",
+            format!(
+                "the account is suspended, so its {} scheduled tasks stay paused",
+                a.cron_jobs.len()
+            ),
+            Some(&a.user),
+        ));
+    } else if !back.is_empty() {
+        out.push(notice(
+            "tasks-run-again",
+            format!(
+                "{} scheduled tasks run again once the conversion was verified; {} stay paused",
+                back.len(),
+                held.len()
+            ),
+            Some(&a.user),
+        ));
+    }
+    let own: Vec<&str> = held
+        .iter()
+        .filter(|j| j.held.as_deref() == Some("cron-in-crontab"))
+        .map(|j| j.line.as_str())
+        .collect();
+    if !own.is_empty() {
+        out.push(notice(
+            "cron-in-crontab",
+            format!(
+                "a crontab of the server itself holds these tasks and goes on running them, so they stay paused in xPanel: {}",
+                own.join("; ")
+            ),
+            Some(&a.user),
+        ));
+    }
+    out
+}
+
 /// The reader's review of the account and each password set again.
 fn account_notices(a: &Account, read: &Value) -> Vec<Notice> {
     let mut out: Vec<Notice> = list(&read["unmapped"])
         .filter_map(|u| {
             Some(Notice {
-                code: text(&u["code"]).filter(|c| !c.is_empty())?,
+                // An import leaves the tasks paused; `task_notices` says what a conversion does.
+                code: text(&u["code"]).filter(|c| !c.is_empty() && c != "cron-paused")?,
                 message: text(&u["message"]).unwrap_or_default(),
                 subject: Some(a.user.clone()),
             })
         })
         .collect();
+    out.extend(task_notices(a));
     // One without its key does not move.
     let named: Vec<String> = list(&read["plan"]["certificates"])
         .filter(|c| c["hasKey"] != Value::Bool(false))
@@ -1804,7 +2122,7 @@ fn account_notices(a: &Account, read: &Value) -> Vec<Notice> {
     let unnamed: Vec<&str> = a
         .domains
         .iter()
-        .filter(|d| d.php.is_none() && d.doc_root.is_some())
+        .filter(|d| d.php.is_none() && d.doc_root.is_some() && !d.without_site)
         .filter(|d| !matches!(d.kind.as_str(), "alias" | "redirect"))
         .map(|d| d.name.as_str())
         .collect();
@@ -1826,7 +2144,7 @@ fn account_notices(a: &Account, read: &Value) -> Vec<Notice> {
     reset.extend(
         a.mailboxes
             .iter()
-            .filter(|m| lost(m.password))
+            .filter(|m| m.password.is_some_and(|s| !s.kept_for_mail()))
             .map(|m| m.address.as_str()),
     );
     reset.extend(
@@ -1854,6 +2172,8 @@ pub(crate) struct LiveDatabase {
     pub version: Option<String>,
     pub datadir: Option<PathBuf>,
     pub plugins: BTreeMap<(String, String), String>,
+    /// The accounts are there, but their view `mysql.user` cannot be read.
+    pub users_shut: bool,
 }
 
 impl LiveDatabase {
@@ -1871,21 +2191,44 @@ impl LiveDatabase {
             .get(1)
             .map(|d| PathBuf::from(d.trim_end_matches('/')))
             .filter(|d| safe_path(d));
-        let plugins = sql(
+        let users = sql(
             host,
             &client,
             "SELECT HEX(User), HEX(Host), plugin FROM mysql.user",
-        )
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|r| Some(((unhex(r.first()?)?, unhex(r.get(1)?)?), r.get(2)?.clone())))
-        .collect();
+        );
+        let users_shut = users.is_none()
+            && sql(host, &client, "SELECT 1 FROM mysql.global_priv LIMIT 1").is_some();
+        let plugins = users
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| Some(((unhex(r.first()?)?, unhex(r.get(1)?)?), r.get(2)?.clone())))
+            .collect();
         Self {
             version: first.first().cloned(),
             datadir,
             plugins,
+            users_shut,
         }
     }
+}
+
+/// Writes the root sign-in to a database server the panel built ([`database_sign_in`]), while the
+/// panel is there to give it.
+pub(crate) fn write_database_sign_in(host: &dyn Host) -> Result<()> {
+    let there = facts(Panel::Aapanel)
+        .markers
+        .iter()
+        .any(|m| exists(host, m));
+    if there
+        && let Some(text) = aapanel::sign_in(host)?
+        // A command that works meanwhile never finds it half written.
+        && read_text(host, PANEL_SIGN_IN).as_ref() != Some(&text)
+    {
+        let file = Path::new(PANEL_SIGN_IN);
+        private_dir(host, Path::new(JOURNAL_DIR))?;
+        write_private(&host.path(file), text.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// The database client of the server as the panel signs in to it, before the cutover.
@@ -1894,6 +2237,10 @@ pub(crate) fn db_client(host: &dyn Host, panel: Panel) -> Vec<String> {
         return vec!["/usr/sbin/plesk".to_owned(), "db".to_owned()];
     }
     let mut argv = vec![mysql_program(host)];
+    if let Some(sign_in) = database_sign_in(host) {
+        argv.push(sign_in);
+        return argv;
+    }
     let defaults = if panel == Panel::Directadmin {
         "/usr/local/directadmin/conf/my.cnf"
     } else {
@@ -2254,7 +2601,7 @@ fn shell_of(shell: &str) -> &'static str {
 
 // --- Small tools --------------------------------------------------------------------------------
 
-fn notice(code: &str, message: impl Into<String>, subject: Option<&str>) -> Notice {
+pub(super) fn notice(code: &str, message: impl Into<String>, subject: Option<&str>) -> Notice {
     Notice {
         code: code.to_owned(),
         message: message.into(),

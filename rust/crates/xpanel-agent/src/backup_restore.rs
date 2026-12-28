@@ -127,10 +127,11 @@ pub(crate) fn dump_engine(record_engine: &str) -> Option<&'static str> {
 pub(crate) fn valid_db_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
-        && !name.starts_with('-')
+        && !name.starts_with(['-', '.'])
+        && !name.contains("..")
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
 async fn exec(executor: &LinuxHostExecutor, argv: Vec<String>, user: Option<&str>) -> Result<()> {
@@ -1981,6 +1982,8 @@ fn extract_argv(
         format!("--directory={target}"),
         "--no-same-owner".to_owned(),
         "--preserve-permissions".to_owned(),
+        // A folder closed to its owner may have more to come after a member that moved out of it.
+        "--delay-directory-restore".to_owned(),
     ];
     if keep_existing {
         argv.push("--skip-old-files".to_owned());
@@ -2246,12 +2249,6 @@ async fn extract_chain(
         opened,
     } = prepare_folders(account, chain, file, dest, members.iter()).await?;
     let links = chain.links();
-    if let Some(full) = &chain.full {
-        let files = from_full
-            .iter()
-            .filter_map(|m| full.members.get_key_value(m));
-        extract_from_full(executor, account, full, file, dest, files, &links).await?;
-    }
     let keep = dest != Destination::Replace;
     let mut runs = tar_runs(own.iter().map(|m| (m, m)), &links, !keep);
     let last = match runs.as_mut_slice() {
@@ -2264,13 +2261,27 @@ async fn extract_chain(
             Some((Vec::new(), folders))
         }
     };
-    for run in &runs {
-        extract_as_account(executor, account, &chain.path, file, dest, keep, run).await?;
+    let put: Result<()> = async {
+        if let Some(full) = &chain.full {
+            let files = from_full
+                .iter()
+                .filter_map(|m| full.members.get_key_value(m));
+            extract_from_full(executor, account, full, file, dest, files, &links).await?;
+        }
+        for run in &runs {
+            extract_as_account(executor, account, &chain.path, file, dest, keep, run).await?;
+        }
+        Ok(())
     }
-    if let Some(run) = last {
-        extract_as_account(executor, account, &chain.path, file, dest, false, &run).await?;
-    }
-    Ok(())
+    .await;
+    // Also after a failure: no folder stays open that was closed before.
+    let closed = match last {
+        Some(run) => {
+            extract_as_account(executor, account, &chain.path, file, dest, false, &run).await
+        }
+        None => Ok(()),
+    };
+    put.and(closed)
 }
 
 /// Extracts `files` (path now, path in the full) of a differential from its full.
@@ -2784,17 +2795,26 @@ pub async fn restore_home(
         let entries = entries.filter(|path| of_home(path));
         let folders = prepare_folders(account, &chain, file, dest, entries).await?;
         let mut again = folders.opened;
-        // A differential's unchanged files come from its full.
-        if let Some(full) = &chain.full {
-            let unchanged = full.members.iter().filter(|(now, _)| of_home(now));
-            let links = chain.links();
-            extract_from_full(executor, account, full, file, dest, unchanged, &links).await?;
+        if chain.full.is_some() {
             again.extend(folders.missing);
         }
-        crate::backups::restore_account_backup(executor, root, account, file).await?;
-        // The archive's own run leaves a folder that is there as it is.
+        let put: Result<()> = async {
+            // A differential's unchanged files come from its full.
+            if let Some(full) = &chain.full {
+                let unchanged = full.members.iter().filter(|(now, _)| of_home(now));
+                let links = chain.links();
+                extract_from_full(executor, account, full, file, dest, unchanged, &links).await?;
+            }
+            crate::backups::restore_account_backup(executor, root, account, file).await?;
+            Ok(())
+        }
+        .await;
+        // The archive's own run leaves a folder that is there as it is. Also after a failure: no
+        // folder stays open that was closed before.
         let run = (Vec::new(), again);
-        extract_as_account(executor, account, &chain.path, file, dest, false, &run).await?;
+        let closed =
+            extract_as_account(executor, account, &chain.path, file, dest, false, &run).await;
+        put.and(closed)?;
         Ok(read_home(executor, account).await.ok())
     })
     .await;
@@ -2980,6 +3000,7 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 "--directory=/home/alice/xpanel-restored/x",
                 "--no-same-owner",
                 "--preserve-permissions",
+                "--delay-directory-restore",
                 "--skip-old-files",
                 "--no-recursion",
                 "--null",

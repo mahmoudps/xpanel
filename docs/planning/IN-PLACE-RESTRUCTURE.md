@@ -167,7 +167,7 @@ MariaDB 12.3.4, bind9, vsftpd, Roundcube, AWStats.
 
 | # | Object | Source | Linked by | xPanel | Method | Import today | Check | Read |
 |---|---|---|---|---|---|---|---|---|
-| HC-59 | Database | `db.conf` (DB, DBUSER, HOST, TYPE, CHARSET); data in `/var/lib/mysql/` | account | `databases/mariadb/<db>.json` | keep; rename-table when the name has `-` | carried; named `database-renamed` | `database` same or converted | hestiacp |
+| HC-59 | Database | `db.conf` (DB, DBUSER, HOST, TYPE, CHARSET); data in `/var/lib/mysql/` | account | `databases/mariadb/<db>.json` | keep; rename-table when the name cannot stay (SERVER-MIGRATION 17.1) | carried; named `database-renamed` | `database` same or converted | hestiacp |
 | HC-60 | Schema objects | view, procedure, function, trigger, event and one MyISAM table in `hdb1_main` | database | same | keep; on a rename recreate from `SHOW CREATE` | carried (the stream dumps routines and events) | check `database` counts | hestiacp |
 | HC-61 | Database user | `db.conf DBUSER`, `MD5`; rows `@'%'` and `@localhost`, `mysql_native_password` | database | `databases/mariadb/users/<user>.json` | hash | carried | `database-user` same | hestiacp |
 | HC-62 | Users made beside the panel | `hdb1_ro@localhost` with SELECT only | database | users json | hash | carried (stream `hestia/grants.sql`) | `grant` | hestiacp |
@@ -175,7 +175,7 @@ MariaDB 12.3.4, bind9, vsftpd, Roundcube, AWStats.
 | HC-64 | Collations | server default `utf8mb4_unicode_520_ci`; schemas `utf8mb4_uca1400_ai_ci` (MariaDB 11 and newer only) | database | same server | keep (F7) | named `database-collations` | - | hestiacp |
 | HC-65 | PostgreSQL | service inactive | - | - | - | named `postgresql-unsupported` | - | hestiacp |
 | HC-66 | FTP users | extra `/etc/passwd` rows sharing the account's uid (`<u>_uploader`, `<u>_docs`; home = the folder; yescrypt); `web.conf FTP_USER`, `FTP_MD5`, `FTP_PATH`; vsftpd | domain | `users/<id>.json` (`services.ftp`, `ftp_dir`); `pureftpd.passwd` | hash; the rows go at cleanup, never with `userdel -r` | named `ftp-account-renamed` | `ftp` same | hestiacp |
-| HC-67 | Cron | `cron.conf` (JOB, MIN, HOUR, DAY, MONTH, WDAY, CMD, SUSPENDED); `/var/spool/cron/crontabs/<u>`; `CRON_REPORTS` | account | `cron.json`, systemd units | generate; the spool goes to the quarantine | named `cron-paused` | `cron` converted | hestiacp |
+| HC-67 | Cron | `cron.conf` (JOB, MIN, HOUR, DAY, MONTH, WDAY, CMD, SUSPENDED); `/var/spool/cron/crontabs/<u>`; `CRON_REPORTS` | account | `cron.json`, systemd units | generate; the spool goes to the quarantine | runs again once verified (18.3 phase 4); the others named | `cron` converted | hestiacp |
 | HC-68 | Backups | `/backup/<u>.<date>.tar` (outside the home); `backup.conf` | account | no record | rename into the home (G2) | gap | *`backup`* | hestiacp |
 | HC-69 | Firewall | `/usr/local/hestia/data/firewall/rules.conf`, unit `hestia-iptables` | server | xPanel's firewall settings | rewrite the server rules | gap (server) | - | hestiacp |
 | HC-70 | History | `history.log`, `stats.log` | account | none | drop: to the quarantine | - | - | hestiacp |
@@ -258,7 +258,7 @@ MariaDB 10.11.20, OpenDKIM, firewalld, user and group quotas.
 | CY-35 | Database user | `databases_databasesusers`; `mysql.user` | database | users json | hash | carried (stream `SHOW GRANTS`); a backup alone: `grants-not-in-backup` | `database-user`, `grant` | cyberpanel |
 | CY-36 | Routines, events | in the schema | database | same | keep | carried (stream); a backup alone: `routines-not-dumped` | check `database` counts | cyberpanel |
 | CY-37 | FTP | table `users` (User, Password sha512crypt, Uid, Gid, Dir, QuotaSize, Status, domain_id) | website | `users/<id>.json`; `pureftpd.passwd` | hash | named `ftp-account-renamed` (`<owner>_<name>`), `ftp-account-skipped` | `ftp` | cyberpanel |
-| CY-38 | Cron | `/var/spool/cron/crontabs/<site user>` (with MAILTO and `@daily`) | website | `cron.json` | generate | named `cron-paused`, `cron-variable-skipped` | `cron` | cyberpanel |
+| CY-38 | Cron | `/var/spool/cron/crontabs/<site user>` (with MAILTO and `@daily`) | website | `cron.json` | generate | runs again once verified (18.3 phase 4); the others named, `cron-variable-skipped` | `cron` | cyberpanel |
 | CY-39 | WordPress, Git | `websiteFunctions_wpsites`, `websiteFunctions_gitlogs` | website | `web/apps.json`, `git.json` | rewrite | gap | *`app`* | cyberpanel |
 | CY-40 | Backups | `/home/<d>/backup/` (inside the home); backup tables in `cyberpanel` | website | stay in the home | keep | - | - | cyberpanel |
 | CY-41 | Bandwidth | root cron `findBWUsage`; counters in `cyberpanel` | website | `bandwidth.json` | rewrite | gap | *`bandwidth`* | cyberpanel |
@@ -305,7 +305,7 @@ Plesk PHP-FPM 8.3 and 8.4, Postfix, Dovecot 2.4, MariaDB 10.11.14 (distribution)
 | PL-15 | Forwarding | `domains.htype std_fwd` and `forwarding` (lab: 301 to a path) | domain | `redirect` | rewrite | carried; named `redirect-not-imported`, `redirect-path-not-kept` | `domain` | plesk |
 | PL-16 | Wildcard | wildcard subdomain, folder `wildcard.<d>` | domain | `wildcard`, `wildcardDocRoot` | keep | carried; `wildcard-docroot` for a folder outside the home, `wildcard-php-version` | `domain` | plesk |
 | PL-17 | PHP | `hosting.php_handler_id` (`plesk-php84-fpm`); `.php-version`; pool `/opt/plesk/php/<v>/etc/php-fpm.d/<d>.conf` (user `<u>`, group `psacln`) | domain | `php`; xPanel's pool | rewrite | carried | `domain` | plesk |
-| PL-18 | PHP settings | `PhpSettingsParameters` (disable_functions, error_reporting, open_basedir, `pm.*`); `/var/www/vhosts/system/<d>/etc/php.ini`; `.php-ini` | domain | `userdata user_ini` | rewrite | not verified | *`php-setting`* | plesk |
+| PL-18 | PHP settings | `PhpSettingsParameters` (disable_functions, error_reporting, open_basedir, `pm.*`); `/var/www/vhosts/system/<d>/etc/php.ini`; `.php-ini` | domain | `domains/<d>.json php`; a value not every site of that PHP version has goes to the `.user.ini` of the site's folder | rewrite | carried; `pm.*` named `php-settings-not-carried` | *`php-setting`* | plesk |
 | PL-19 | Web server settings | `WebServerSettingsParameters` (nginxProxyMode, restrictFollowSymLinks); `system/<d>/conf/vhost.conf`, `vhost_ssl.conf`, `vhost_nginx.conf` (none in the lab); generated `httpd.conf`, `nginx.conf` | domain | `userdata` includes; generated `site.conf` | rewrite the custom files; generate the rest | named `web-config-not-imported`, `apache-files` | *`web-config`* | plesk |
 | PL-20 | Protected folders | `protected_dirs` (path, realm, dom_id), `pd_users`; `/var/www/vhosts/system/<d>/pd/d..httpdocs@<name>` (MD5-crypt) | folder | `~/.htpasswds/<path>/passwd` and the `.htaccess` block | rewrite; hash only for a kept scheme (G12) | named `protected-directory-users`, `protected-directory-open` | *`protected-directory`* | plesk |
 | PL-21 | Hotlink protection | `hotlink_prot`, `hotlink_friends` (empty) | domain | `edge/leech.json` | rewrite | gap | - | plesk |
@@ -317,7 +317,7 @@ Plesk PHP-FPM 8.3 and 8.4, Postfix, Dovecot 2.4, MariaDB 10.11.14 (distribution)
 
 | # | Object | Source | Linked by | xPanel | Method | Import today | Check | Read |
 |---|---|---|---|---|---|---|---|---|
-| PL-25 | Zone | `dns_zone`, `dns_recs` (NS, A, CNAME, MX, TXT, SRV; no other type in the lab) | domain | `zones/<d>.json` | generate | carried; named `dns-record-skipped`, `dns-wildcard-not-imported` | `zone` | plesk |
+| PL-25 | Zone | `dns_zone`, `dns_recs` (NS, A, CNAME, MX, TXT, SRV; no other type in the lab) | domain | `zones/<d>.json` | generate | carried; named `dns-record-skipped` | `zone` | plesk |
 | PL-26 | DNSSEC | the DNSSEC extension (not installed in the lab) | zone | PowerDNS key store | export and import the keys (G8) | gap | `zone` | docs |
 | PL-27 | Certificate | `certificates` (key held in `psa`, cert_file names); `/usr/local/psa/var/certificates/scf*`; `hosting.certificate_id` | domain | `certificates/<id>.json` | rewrite | carried (`certificate-data`, `private-key`, `ca-certificate`) | `certificate` | plesk |
 | PL-28 | Renewal | `/usr/local/psa/var/modules/letsencrypt/letsencrypt.sqlite3` | certificate | `auto_renew` | rewrite | gap (G17) | `certificate` | plesk |
@@ -341,7 +341,7 @@ Plesk PHP-FPM 8.3 and 8.4, Postfix, Dovecot 2.4, MariaDB 10.11.14 (distribution)
 | PL-41 | Database users | `db_users` (`sym`); `mysql.user` hosts `%`, `203.0.113.7`, `localhost` | database | users json; `database_remote_access` | hash (from `mysql.user`, never from `psa`); hosts per G9 | carried | `database-user`, `grant` | plesk |
 | PL-42 | Remote database server | a `DatabaseServers` row other than localhost | database | not supported | drop | named `database-skipped` | `database` not-carried | docs |
 | PL-43 | Extra FTP users | `/etc/passwd` rows sharing uid 10000 (`psrc1_uploader`, `psrc1_media`; home = the folder; `/bin/false`; yescrypt) | subscription | `users/<id>.json`; `pureftpd.passwd` | hash; the rows go at cleanup, never with `userdel -r` | named `ftp-account-renamed` (`_` refused), `ftp-account-skipped` | `ftp` | plesk |
-| PL-44 | Cron | `/var/spool/cron/crontabs/<u>`; `ScheduledTasks` | subscription | `cron.json` | generate | named `cron-paused`, `scheduled-task-not-imported`, `cron-notify-not-imported`, `cron-off-at-source` | `cron` | plesk |
+| PL-44 | Cron | `/var/spool/cron/crontabs/<u>`; `ScheduledTasks` | subscription | `cron.json` | generate | runs again once verified (18.3 phase 4); the others named, `scheduled-task-not-imported`, `cron-notify-not-imported`, `cron-off-at-source` | `cron` | plesk |
 | PL-45 | WP Toolkit | `/usr/local/psa/var/modules/wp-toolkit/wp-toolkit.sqlite3` | domain | `web/apps.json` | rewrite | gap | *`app`* | plesk |
 | PL-46 | Git | `/usr/local/psa/var/modules/git/git_db.db` | domain | `git.json` | rewrite | gap | *`app`* | plesk |
 | PL-47 | Node.js | the nodejs extension's settings | domain | `web/apps/<id>.json` | rewrite | gap | *`app`* | plesk |
@@ -398,7 +398,7 @@ cPanel's Exim and Dovecot, PowerDNS reading `/var/named`, ProFTPD, MariaDB 10.11
 | CP-27 | Statistics | `~/tmp/{awstats,webalizer,analog,webalizerftp}` | domain | `~/tmp/awstats`, `~/tmp/webalizer` | keep | carried | - | cpanel |
 | CP-28 | Bandwidth | `/var/cpanel/bandwidth/<u>.sqlite` (bandwidth_5min, bandwidth_hourly, bandwidth_daily, domains) | account | `bandwidth.json` | rewrite | gap (`pkgacct --skipbwdata`; `bandwidth` skipped) | *`bandwidth`* | cpanel |
 | CP-29 | Zone | `/var/named/<zone>.db` (A, CNAME, MX, NS, SOA, SRV, TXT in the lab); `.bak` copies | domain | `zones/<d>.json` | generate | carried | `zone` | cpanel |
-| CP-30 | Wildcard record | `*.<sub>` names in the zone | zone | not a supported owner | drop (G10) | named `dns-wildcard-not-imported` | `zone` converted | cpanel |
+| CP-30 | Wildcard record | `*.<sub>` names in the zone | zone | `zones/<d>.json` | keep | carried | `zone` | cpanel |
 | CP-31 | DNSSEC | `/var/cpanel/pdns/dnssec.db` (PowerDNS `bind-dnssec` schema; 0 keys) | zone | `/var/lib/powerdns/dnssec/bind-dnssec-db.sqlite3` | rename after a schema check (G8) | gap | `zone` | cpanel |
 | CP-32 | Certificates | `~/ssl/{keys,certs,csrs,ssl.db}`; installed `/var/cpanel/ssl/apache_tls/<d>/{certificates,combined}` (3 domains); service certificates `/var/cpanel/ssl/{cpanel,dovecot,exim,ftp}` | domain | `certificates/<id>.json`; SSL store | rewrite | carried | `certificate` | cpanel |
 | CP-33 | AutoSSL | `/var/cpanel/autossl.json` (provider Let's Encrypt), `/var/cpanel/autossl_problems.sqlite` | certificate | `auto_renew`, AutoSSL | rewrite | gap (G17) | `certificate` | cpanel |
@@ -431,7 +431,7 @@ cPanel's Exim and Dovecot, PowerDNS reading `/var/named`, ProFTPD, MariaDB 10.11
 | CP-50 | Database users | `mysql.user`: the login and `<u>_*`, `mysql_native_password`; hosts `localhost`, the server's IP, the server's hostname, `203.0.113.7` | database | users json; `database_remote_access` | hash; hosts per G9 | carried; named `remote-mysql-hosts` | `database-user`, `grant` | cpanel |
 | CP-51 | Grants | `mysql.db` rows (escaped names such as `<u>\_shop`), per host | database user | grants | keep | carried | `grant` | cpanel |
 | CP-52 | FTP | `/etc/proftpd/<u>` (`login@domain`, sha512crypt, uid 1001, home = the folder, `/bin/ftpsh`; `<u>_logs` pointing at the domain logs; anonymous `ftp` in `public_ftp`); `passwd.vhosts` | account | `users/<id>.json`; `pureftpd.passwd` | hash; drop `<u>_logs` and the anonymous login | carried; named `ftp-account-renamed` | `ftp` | cpanel |
-| CP-53 | Cron | `/var/spool/cron/<u>` (MAILTO lines, `@daily`) | account | `cron.json` | generate | named `cron-paused`, `cron-variable-skipped`, `cron-source-program` | `cron` | cpanel |
+| CP-53 | Cron | `/var/spool/cron/<u>` (MAILTO lines, `@daily`) | account | `cron.json` | generate | runs again once verified (18.3 phase 4); the others named, `cron-variable-skipped`, `cron-source-program` | `cron` | cpanel |
 | CP-54 | Backups | `~/backup-<date>_<u>.tar.gz` in the home; `/var/cpanel/backups/config` absent | account | stays in the home | keep | - | - | cpanel |
 | CP-55 | Applications | Passenger apps (`MAXPASSENGERAPPS`), `userdata/<u>/applications.json` (absent), Git Version Control, WP Toolkit (`wp-toolkit-cpanel.repo` present) | account | `web/apps.json`, `git.json` | rewrite | gap | *`app`* | docs |
 | CP-56 | Team users | `MAX_TEAM_USERS`; `/var/cpanel/team/<u>` | account | `team.json` | rewrite | gap (`team` skipped) | - | docs |
@@ -510,8 +510,8 @@ Retired at cleanup: `/usr/local/directadmin`, `/etc/virtual` (after DA-14 to DA-
 
 | # | Gap | Where (rows) | How to restructure it |
 |---|---|---|---|
-| G9 | Database hosts. xPanel keeps users at `localhost` plus the account's `database_remote_access` hosts, and the reconciler revokes the rest (`mariadb_grants.rs:33`). Source hosts: `%` (every HestiaCP user, Plesk), the server's own IP and hostname (cPanel), remote `203.0.113.7`. Apps that connect over TCP to the server's address lose access. | HC-63, PL-41, CP-50 | Each distinct host other than localhost becomes an account `database_remote_access` entry before the reconciler first runs. The account-wide model widens that host to all the account's users: name it. `%` is named and kept only when the plan says so. The server's own addresses become `127.0.0.1` and that address. Check: `grant` converted with the hosts listed. |
-| G10 | DNS types outside xPanel's set (PTR, DS, TLSA, NAPTR, SSHFP, CERT, LOC, the SPF type) and wildcard owners are dropped. | CP-30, PL-25 | Add the wildcard owner and the common types to `DnsRecordType` (the PowerDNS BIND backend serves them already). Until then each record is `not-carried` with `dns-record-skipped`. |
+| G9 | Database hosts. xPanel keeps users at `localhost` plus the account's `database_remote_access` hosts, and the reconciler revokes the rest (`mariadb_grants.rs:33`). Source hosts: `%` (every HestiaCP user, Plesk), the server's own IP and hostname (cPanel), remote `203.0.113.7`. Apps that connect over TCP to the server's address lose access. | HC-63, PL-41, CP-50 | Each host other than localhost that every database user of the account had becomes an account `database_remote_access` entry before the reconciler first runs. The account-wide model would widen any other host to all the account's users: name it with its users and leave it out. `%` is named and kept only when the plan says so. The server's own addresses become `127.0.0.1` and that address. Check: `grant` converted with the hosts listed. |
+| G10 | DNS types outside xPanel's set (CERT, LOC, the SPF type) are dropped. | PL-25 | Each record is `not-carried` with `dns-record-skipped`. |
 | G11 | Plesk mailbox passwords exist only encrypted with the server's own key (`sym`). No hash is on disk, so every Plesk mailbox needs a new password. | PL-29 | Today: set again and named. a decision is needed for the alternative: the engine decrypts in its own process with Plesk's key and writes only a yescrypt hash, never logging or returning the value. |
 | G12 | Protected-folder users with MD5-crypt hashes are dropped. nginx and Apache would accept the hashes. | PL-20 | Rewrite into `~/.htpasswds/<path>/passwd` keeping only kept schemes, as now. Or accept MD5-crypt for this file only, which is weaker security: a decision. |
 | G13 | Login renames and uid changes leave old paths in customer files: cron commands and `.htaccess` are rewritten (`rehome`), application configs are not (absolute paths in `wp-config.php`, cache plugins, `.user.ini` `open_basedir`). | HC-02, PL-01, CY-05, PL-05 | Search each renamed home for the old home path in text files below 1 MB and rewrite in place, each file with a `Restore` undo from a per-file copy in the snapshot. Name the files changed. |
@@ -554,6 +554,7 @@ Each line must finish before the next one that depends on it. Lines marked "whil
 | O13 | DNSSEC keys into PowerDNS's key store (G8). Webmail rows to xMail state and Radicale (G3). Bandwidth seed (G21). | O14 | PowerDNS must not serve a signed zone without its keys. |
 | O14 | Start in order: database (already running), PowerDNS, OpenDKIM, Postfix and Dovecot, xPanel's own units. Compile and apply through xPanel's API (a forced reconcile): web, PHP-FPM pools, Dovecot passwd files, Pure-FTPd database, OpenDKIM tables, zone files, cron units, slices; the agent starts each server it configured. Then start what is still stopped: PHP-FPM, the web server, Pure-FTPd, cron. The web server never starts before the agent wrote its base files: without them Apache has no address to listen on. | O15 | Certificates are installed before the web server starts, so no site answers with the default certificate. |
 | O15 | Verify: the `after` probes and the mapping report (section 18.3 phase 4) with the kinds of 9.3. | O16 | |
+| O15a | Switch on the tasks that ran before (section 18.3 phase 4). | O16 | The old schedule is gone since O5; a task that cannot run here stays paused and is named. |
 | O16 | Cleanup, only after O15 passed: the quarantine, the panel's packages and sources (never MariaDB's), its cron lines and units, its databases (only after G3 is carried and each database is checked against the accounts' databases, G5), the FTP system rows that shared an account's uid (`userdel` without `-r`), old-uid quota records. | | Cleanup is the point after which rollback is gone (18.5). |
 
 ## 11. Corrections to SERVER-MIGRATION.md section 18
@@ -577,6 +578,6 @@ Each line must finish before the next one that depends on it. Lines marked "whil
 - No signed zone, IPv6 account address, mailing list, PostgreSQL database or spam daemon setting with values exists
   in the lab, so G4, G8 and the IPv6 rows are from documentation.
 - Not verified in code: whether the HestiaCP reader takes the admin user's own sites (HC-08), `SSL_FORCE` handling
-  (HC-35), CyberPanel DKIM (CY-31), Plesk PHP settings (PL-18).
+  (HC-35), CyberPanel DKIM (CY-31).
 - The modified UTF-7 rename and the index rule (F4, F5) are taken from the copy import and Dovecot's behaviour. They
   are not yet measured in place on a guest with an IMAP client that keeps a cache.

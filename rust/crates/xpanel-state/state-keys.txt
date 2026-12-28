@@ -217,6 +217,7 @@ dnf
 dns-01
 dnsServer
 docRoot
+docRootSlash +
 domain
 domainCustomConfigs
 domainDaily
@@ -556,6 +557,7 @@ proxyCacheMaxMb
 ptrHostname
 pubkeyAuth
 publicAddress
+queued +
 quiet
 quotaInitialized
 ranges
@@ -666,6 +668,8 @@ source
 spamPolicies
 spfExtra
 spfPolicy
+sql.defaultCollation +
+sql.defaultMode +
 squashRoot
 ssh
 sshPort
@@ -763,6 +767,9 @@ username
 users
 vacations
 value
+value:database-name-with-hyphen-or-dot +
+value:default-charset-empty +
+value:punycode-with-hyphen +
 vendor
 vendorFiles
 verb

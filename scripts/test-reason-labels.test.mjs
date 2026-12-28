@@ -48,6 +48,13 @@ test('every reason code a reply carries has words in both languages', () => {
   }
 })
 
+test('every PHP function an administrator can free says what it allows in both languages', () => {
+  const names = (file, list) => [...readFileSync(file, 'utf8').split(list)[1].split(']')[0].matchAll(/["']([a-z_]+)["']/g)].map(m => m[1])
+  const server = names(crate('xpanel-os', 'validate.rs'), 'PHP_EXCEPTION_FUNCTIONS: &[&str] = &[')
+  assert.deepEqual(names(join(ROOT, 'apps/ui/src/lib/php-functions.ts'), 'FREEABLE_PHP_FUNCTIONS = ['), server)
+  for (const locale of ['en', 'ar']) assert.deepEqual(Object.keys(catalog('phpFunctions', locale)), server)
+})
+
 test('every state and outcome a reply carries has words in both languages', () => {
   const written = /"(?:outcome|state)"(?:\]\s*=\s*(?:serde_json::)?json!\(|:\s*)"([a-z0-9_-]+)"/g
   const codes = ['xpanel-agent', 'xpanel-api', 'xpanel-os', 'xpanel-state']

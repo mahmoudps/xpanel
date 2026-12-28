@@ -52,6 +52,14 @@ impl Drop for RunLock {
     }
 }
 
+/// Whether a command that changes the server runs now.
+pub fn is_held(host: &dyn Host) -> bool {
+    fs::File::open(host.path(Path::new(LOCK_FILE))).is_ok_and(|file| {
+        let taken = Flock::lock(file, FlockArg::LockSharedNonblock);
+        matches!(taken, Err((_, Errno::EWOULDBLOCK)))
+    })
+}
+
 pub fn acquire(host: &dyn Host) -> Result<RunLock> {
     let path = host.path(Path::new(LOCK_FILE));
     if let Some(dir) = path.parent() {

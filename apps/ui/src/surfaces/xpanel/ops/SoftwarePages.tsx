@@ -147,7 +147,6 @@ interface AccountPhpIniView {
   readonly previewText: string
 }
 
-const PHP_HANDLERS = ['fpm', 'cgi', 'suphp', 'lsphp'] as const
 const PHP_INI_KEYS = [
   'memory_limit',
   'upload_max_filesize',
@@ -180,13 +179,12 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
   const selectedDomain = useMemo(() => phpDomains.find(d => d.id === domainId) ?? null, [phpDomains, domainId])
 
   const savedRuntime = useMemo(
-    () => (selectedDomain?.php ? { phpVersion: selectedDomain.php.version, phpHandler: selectedDomain.php.handler, revision } : null),
+    () => (selectedDomain?.php ? { phpVersion: selectedDomain.php.version, revision } : null),
     [selectedDomain, revision],
   )
-  const runtimeForm = useLiveForm(savedRuntime, { phpVersion: '8.3', phpHandler: 'fpm', revision: null as string | null })
-  const { phpVersion, phpHandler } = runtimeForm.values
+  const runtimeForm = useLiveForm(savedRuntime, { phpVersion: '8.3', revision: null as string | null })
+  const { phpVersion } = runtimeForm.values
   const setPhpVersion = (value: string) => runtimeForm.set('phpVersion', value)
-  const setPhpHandler = (value: string) => runtimeForm.set('phpHandler', value)
 
   const { data: iniData, loading: iniLoading, error: iniError, reload: loadIni } = useLiveResource(
     async (signal) => {
@@ -249,7 +247,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
         <div className="space-y-6">
           <Card>
             <CardHeader
-              title={translate(locale, 'xpanelOps.software.phpVersionHandler')}
+              title={translate(locale, 'xpanelOps.software.phpVersion')}
               subtitle={selectedDomain ? selectedDomain.name : undefined}
               actions={
                 <div className="min-w-[220px]">
@@ -276,7 +274,6 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                       php: {
                         ...(selectedDomain.php ?? {}),
                         version: phpVersion,
-                        handler: phpHandler,
                       },
                     })
                     runtimeForm.markSaved()
@@ -297,16 +294,6 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                       value={phpVersion}
                       onValueChange={setPhpVersion}
                       options={phpVersionChoices(locale, phpVersions, phpVersion)}
-                    />
-                  )}
-                </Field>
-                <Field label={translate(locale, 'xpanelOps.common.handler')}>
-                  {({ id }) => (
-                    <Select
-                      id={id}
-                      value={phpHandler}
-                      onValueChange={setPhpHandler}
-                      options={PHP_HANDLERS.map(h => ({ value: h, label: h.toUpperCase() }))}
                     />
                   )}
                 </Field>

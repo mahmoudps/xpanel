@@ -17,7 +17,10 @@ and root never walks the document root.
 Account tools (2026-12-16). Virus scans by the owner are the root ClamAV scan job (`clamscan`, no symlinks followed,
 3600 s) over the verified home, under the kind `security.antivirus.scan:<accountId>`: one queued or running scan per
 account, a 15-minute cooldown after every start, the last 10 scans with findings relative to the home. Root's antivirus
-page lists them and its quarantine acts on their findings. Encryption keys are one keyring in `~/.gnupg` (created 0700
+page lists them and its quarantine acts on their findings. The panel's signature update fetches ClamAV's own signatures
+and, from `cdn.rfxn.com`, those of Linux Malware Detect for harmful website files; without the second source the update
+ends as failed and ClamAV's own are still new. A scan names known files only: a file manager or a database tool that
+somebody left in a website is not one. Encryption keys are one keyring in `~/.gnupg` (created 0700
 through the file helper); gpg runs as the account (`runuser -u`, `--homedir ~/.gnupg --batch`), passphrases and key
 blocks on stdin, and only `KEY_CREATED` and `IMPORT_OK` status lines are read. Every change names the keyring revision
 and is verified by listing the keyring again. FTP Connections read `pure-ftpwho -s -H`, match the account's exact

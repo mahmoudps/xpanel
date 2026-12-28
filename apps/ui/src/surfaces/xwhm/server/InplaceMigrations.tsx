@@ -131,6 +131,7 @@ const PANELS: Record<string, string> = {
   plesk: 'Plesk',
   hestia: 'HestiaCP',
   cyberpanel: 'CyberPanel',
+  aapanel: 'aaPanel',
 }
 
 const PHASES: Record<InplacePhase, string> = {
@@ -167,6 +168,7 @@ const KINDS: Record<string, string> = {
   tls: 'xwhmServer.inplaceMigrations.kinds.tls',
   dns: 'xwhmServer.inplaceMigrations.kinds.dns',
   smtp: 'xwhmServer.inplaceMigrations.kinds.smtp',
+  submission: 'xwhmServer.inplaceMigrations.kinds.submission',
   imap: 'xwhmServer.inplaceMigrations.kinds.imap',
   cleanup: 'xwhmServer.inplaceMigrations.kinds.cleanup',
   login: 'xwhmServer.inplaceMigrations.kinds.login',

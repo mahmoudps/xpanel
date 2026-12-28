@@ -76,7 +76,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/server/info", get(server_info_get))
         .route("/api/server/drift", get(server_drift_get))
         .route("/api/server/services", get(server_services_get))
-        .route("/api/services", get(server_services_get))
         .route(
             "/api/server/services/{*rest}",
             get(server_services_sub_get).post(server_services_sub_post),
@@ -562,26 +561,11 @@ pub fn router() -> Router<AppState> {
             post(server_upgrade_preflight),
         )
         .route("/api/server/upgrade/start", post(server_upgrade_start))
-        .route("/api/upgrade", get(server_upgrade_get))
-        .route("/api/upgrade/status", get(server_upgrade_status))
-        .route("/api/upgrade/preflight", post(server_upgrade_preflight))
-        .route("/api/upgrade/start", post(server_upgrade_start))
         .route(
             "/api/server/updates/{action}",
             get(server_updates_action_get).post(server_updates_action),
         )
         // Branding, Panel Settings, Languages, API Tokens, WHMCS, Developer, Tools & Remaining /api/server/*
-        .route(
-            "/api/branding",
-            get(panel_branding_get).put(panel_branding_put),
-        )
-        .route(
-            "/api/panel/{*rest}",
-            get(panel_compat_get)
-                .post(panel_compat_post)
-                .put(panel_compat_put)
-                .delete(panel_compat_delete),
-        )
         .route(
             "/api/server/panel/settings",
             get(panel_settings_get).put(panel_settings_put),
@@ -2229,7 +2213,7 @@ async fn server_services_sub_get(
     )
     .await?;
     let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
@@ -2237,6 +2221,7 @@ async fn server_services_sub_get(
             None,
         )
         .await?;
+    translate_texts(&mut res, &["mailClosed"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -2662,7 +2647,8 @@ async fn delete_trashed_accounts(
             assert_no_account_job(state, &target.id, &target.username).await?;
             let left = left_on_host(state, &Account::from(&target))?;
             let (res, not_applied) =
-                delete_saved_account(state, caller, "accounts.trash.delete", &target.id).await?;
+                delete_saved_account(state, caller, "accounts.trash.delete", &target.id, None)
+                    .await?;
             removed.push(left);
             not_applied.map_or(Ok(res), Err)
         }
@@ -3674,6 +3660,7 @@ async fn delete_saved_account(
     caller: &CallerContext,
     op: &str,
     id: &str,
+    made: Option<Value>,
 ) -> Result<(Value, Option<ApiError>), ApiError> {
     // Only the agent removes what the account leaves, so nothing is deleted while it is away.
     state
@@ -3684,7 +3671,10 @@ async fn delete_saved_account(
                 .insert("stateChanged".to_owned(), Value::Bool(false));
             err
         })?;
-    let params = json!({ "caller": caller, "accountId": id });
+    let mut params = json!({ "caller": caller, "accountId": id });
+    if let Some(made) = made {
+        params["takeBack"] = made;
+    }
     match state.store_mutate(caller, op, params).await {
         Ok(res) => Ok((res, None)),
         Err(err) if state.store.get_account_by_id(id)?.is_none() => Ok((Value::Null, Some(err))),
@@ -3698,9 +3688,30 @@ pub(crate) async fn terminate_account(
     caller: &CallerContext,
     target: &Account,
 ) -> Result<Value, ApiError> {
+    remove_account(state, caller, target, None).await
+}
+
+/// Takes back an account a failed move left half made, with what the move made for it (`made`, as
+/// its record holds it), so the same move can run again. Reseller access is no obstacle here: the
+/// move gave it, or it was there before the account and stays.
+pub(crate) async fn take_back_account(
+    state: &AppState,
+    caller: &CallerContext,
+    target: &Account,
+    made: Value,
+) -> Result<Value, ApiError> {
+    remove_account(state, caller, target, Some(made)).await
+}
+
+async fn remove_account(
+    state: &AppState,
+    caller: &CallerContext,
+    target: &Account,
+    made: Option<Value>,
+) -> Result<Value, ApiError> {
     let left = left_on_host(state, target)?;
     let (res, not_applied) =
-        delete_saved_account(state, caller, "accounts.delete", &target.id).await?;
+        delete_saved_account(state, caller, "accounts.delete", &target.id, made).await?;
     state
         .forward_agent_json(
             None,
@@ -6052,7 +6063,7 @@ async fn server_ssl_cert_install(
         .store_mutate(
             &caller,
             "server.ssl.service_certificate",
-            json!({ "certificate": prepared.get("certificate") }),
+            json!({ "certificate": prepared["certificate"], "mailUses": prepared["mailUses"] }),
         )
         .await?;
     Ok(json_response(res))
@@ -7468,8 +7479,8 @@ async fn server_mail_outbound_hold(
     let lifted = state
         .store_mutate(&caller, "server.mail_outbound.lift", json!({ "key": key }))
         .await?;
-    let senders = lifted["senders"].as_array().cloned().unwrap_or_default();
-    let result = if senders.is_empty() {
+    let held = &lifted["held"];
+    let result = if held["senders"] == json!([]) && held["uids"] == json!([]) {
         Ok(json!({ "matched": 0, "remaining": 0 }))
     } else {
         state
@@ -7477,7 +7488,7 @@ async fn server_mail_outbound_hold(
                 Some(&caller),
                 Method::POST,
                 "/host/mail/queue/held",
-                Some(json!({ "senders": senders, "action": action })),
+                Some(json!({ "held": held, "action": action })),
             )
             .await
     };
@@ -9444,14 +9455,15 @@ async fn transfers_cpanel_imports_account(
 }
 
 /// What each import counted on both servers and what it left for a person: one import with `id`,
-/// else every one that ran.
+/// else every one that ran. `mailClosed` says why mail programs outside cannot send to this server,
+/// when they cannot.
 async fn transfers_cpanel_imports_report(
     State(state): State<AppState>,
     RawQuery(q): RawQuery,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
@@ -9466,9 +9478,14 @@ async fn transfers_cpanel_imports_report(
     let mut res = state
         .store_read("transfers.cpanel_imports.report", json!({ "id": id }))
         .await?;
+    let services = "/host/services/certificates";
+    let served = state.forward_agent_json(Some(&caller), Method::GET, services, None);
+    res["mailClosed"] = served
+        .await
+        .map_or(Value::Null, |v| v["mailClosed"].clone());
     translate_texts(
         &mut res,
-        &["message", "error", "detail"],
+        &["message", "error", "detail", "mailClosed"],
         reader_locale(&headers),
     );
     Ok(json_response(res))
@@ -10294,110 +10311,6 @@ async fn server_updates_action(
         )
         .await?;
     agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
-}
-
-async fn panel_compat_get(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    RawQuery(q): RawQuery,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &format!("/api/panel/{rest}"),
-        "panel.read",
-    )
-    .await?;
-    let res = state
-        .store_read(
-            "server.panel.dispatch",
-            json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn panel_compat_post(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        &format!("/api/panel/{rest}"),
-        "panel.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.panel.dispatch",
-            json!({ "caller": caller, "method": "POST", "path": rest, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn panel_compat_put(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::PUT,
-        &format!("/api/panel/{rest}"),
-        "panel.write",
-    )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.panel.dispatch",
-            json!({ "caller": caller, "method": "PUT", "path": rest, "body": parsed }),
-        )
-        .await?;
-    Ok(json_response(res))
-}
-
-async fn panel_compat_delete(
-    State(state): State<AppState>,
-    Path(rest): Path<String>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::DELETE,
-        &format!("/api/panel/{rest}"),
-        "panel.write",
-    )
-    .await?;
-    let res = state
-        .store_mutate(
-            &caller,
-            "server.panel.dispatch",
-            json!({ "caller": caller, "method": "DELETE", "path": rest }),
-        )
-        .await?;
-    Ok(json_response(res))
 }
 
 async fn panel_settings_get(

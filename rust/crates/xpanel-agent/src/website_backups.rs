@@ -1662,6 +1662,106 @@ mod tests {
         );
     }
 
+    /// Folders the owner closed even to itself, one above the site and one in it: the files come back
+    /// and each folder is as closed as before, also after a merge that failed.
+    #[tokio::test]
+    async fn a_merge_writes_into_folders_closed_to_their_owner() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = crate::test_dir::TestDir::new("xpanel-wb-closed");
+        let (home, backup) = (root.join("home"), root.join("backup"));
+        let write = |file: &str, text: &str| {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let held = |file: &str| std::fs::read_to_string(home.join(file)).ok();
+        let set = |folder: &str, mode: u32| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(home.join(folder), mode).unwrap();
+        };
+        let mode = |folder: &str| {
+            let there = std::fs::metadata(home.join(folder)).unwrap();
+            there.permissions().mode() & 0o777
+        };
+        let (above, site, shut) = ("web/one", "web/one/site", "web/one/site/shut");
+        let files = ["old", "gone", "linked/a", "taken"].map(|name| format!("{shut}/{name}"));
+        for file in &files {
+            write(file, "archived");
+        }
+        std::fs::create_dir_all(&backup).unwrap();
+        let packed = std::process::Command::new(TAR)
+            .args(&create_argv(home.to_str().unwrap(), &[site.to_owned()])[1..])
+            .stdout(std::fs::File::create(backup.join(ARCHIVE)).unwrap())
+            .status()
+            .unwrap();
+        assert!(packed.success());
+
+        let m = Manifest {
+            id: "20261216T000000Z-00000006".to_owned(),
+            created_at: "2026-12-16T00:00:00Z".to_owned(),
+            path: site.to_owned(),
+            wildcard_path: None,
+            bytes: 1,
+            site_bytes: Some(1),
+            databases: Vec::new(),
+        };
+        let mut acc = crate::staging::tests::account();
+        acc.account.home = home.to_str().unwrap().to_owned();
+        let (folders, executor) = (m.folders(), LinuxHostExecutor::default());
+        let merge = || {
+            restore(
+                &executor,
+                &root,
+                &acc,
+                Limit::Unlimited,
+                &[],
+                SiteFiles {
+                    home: home.to_str().unwrap(),
+                    user: None,
+                    uid: acc.account.uid,
+                    folders: &folders,
+                    spared: &[],
+                },
+                (backup.clone(), &m),
+                (false, true),
+            )
+        };
+
+        let old = std::fs::File::create(home.join(&files[0])).unwrap();
+        old.set_modified(std::time::UNIX_EPOCH).unwrap();
+        std::fs::remove_file(home.join(&files[1])).unwrap();
+        std::fs::remove_dir_all(home.join(shut).join("linked")).unwrap();
+        symlink("/nonexistent", home.join(shut).join("linked")).unwrap();
+        set(shut, 0o555);
+        set(above, 0o551);
+        let done = merge().await.unwrap();
+        assert!(all_came_back(&done), "{done}");
+        for file in &files {
+            assert_eq!(held(file).as_deref(), Some("archived"), "{file}: {done}");
+        }
+        assert_eq!((mode(above), mode(shut)), (0o551, 0o555));
+
+        // The site is gone, and with it what lies in the closed folder above it.
+        for folder in [above, shut] {
+            set(folder, 0o755);
+        }
+        std::fs::remove_dir_all(home.join(site)).unwrap();
+        set(above, 0o551);
+        merge().await.unwrap();
+        assert_eq!(held(&files[1]).as_deref(), Some("archived"));
+
+        // A folder with something in it stands where the backup has a file.
+        std::fs::remove_file(home.join(&files[3])).unwrap();
+        write(&format!("{}/inside", files[3]), "now");
+        set(shut, 0o555);
+        merge().await.unwrap_err();
+        assert_eq!((mode(above), mode(shut)), (0o551, 0o555));
+
+        for folder in [above, shut] {
+            set(folder, 0o755);
+        }
+    }
+
     #[tokio::test]
     async fn a_merge_is_refused_only_for_what_it_adds() {
         let root = crate::test_dir::TestDir::new("xpanel-wb-room");

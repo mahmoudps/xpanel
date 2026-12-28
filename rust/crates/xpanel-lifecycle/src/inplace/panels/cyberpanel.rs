@@ -65,7 +65,8 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/etc/postfix/master.cf",
         "/etc/firewalld",
     ],
-    cron_marks: &["/usr/local/CyberCP/", "acme.sh"],
+    // The last one restarts the web server after a change of an `.htaccess`.
+    cron_marks: &["/usr/local/CyberCP/", "acme.sh", "/usr/local/lsws/cgid"],
     measured: Some("CyberPanel 3.0 build 22 on Ubuntu 22.04"),
 };
 

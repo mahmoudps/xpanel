@@ -945,10 +945,11 @@
     "noteOptional": "Note (optional)",
     "allowFnsAccount": "Allow {fns} for {account}?",
     "sitesAccountRunCommandsServer": "Sites of this account can run commands on the server, which weakens its protection. You can revoke this at any time.",
+    "sitesAccountCreateLinks": "Sites of this account can create links to files and folders, which this server otherwise prevents. You can revoke this at any time.",
     "functionExceptionGranted": "Function exception granted.",
     "grantException": "Grant exception",
     "noExceptions": "No exceptions",
-    "allSixRestrictedFunctionsRemain": "All six restricted functions remain disabled for every account."
+    "allRestrictedFunctionsRemain": "Every restricted function stays disabled for all accounts."
   },
   "phpAssign": {
     "domain": "Domain",

@@ -2,7 +2,7 @@
 
 xPanel itself is licensed under AGPL-3.0-only (see [LICENSE](LICENSE)). It also includes, or is built with, third-party software and fonts that remain under their own licenses. This file lists those components, their licenses and their copyright and license notices, so they can be kept with every copy of xPanel, including release archives and commercial deliveries.
 
-Generated from `Cargo.lock` and `pnpm-lock.yaml` at commit `80a53f9`. Regenerate it whenever dependencies change.
+Generated from `Cargo.lock` and `pnpm-lock.yaml` of release 0.1.278. Regenerate it whenever dependencies change.
 
 ## Contents
 
@@ -28,7 +28,7 @@ The MPL-2.0 npm packages in the lockfile (`lightningcss` and its platform binari
 
 ## 2. Rust crates
 
-`Cargo.lock` lists 295 external crates besides the 17 xPanel workspace crates. On Linux, 249 are runtime dependencies (compiled into the binaries or used by them), 16 are used only when building, and 30 are only for other operating systems or WebAssembly and are not built for Linux. All are listed below.
+`Cargo.lock` lists 296 external crates besides the 17 xPanel workspace crates. On Linux, 250 are runtime dependencies (compiled into the binaries or used by them), 16 are used only when building, and 30 are only for other operating systems or WebAssembly and are not built for Linux. All are listed below.
 
 "Role" is for Linux (`x86_64-unknown-linux-gnu`). "Notices" refers to the numbered license texts in section 6.
 
@@ -161,6 +161,7 @@ The MPL-2.0 npm packages in the lockfile (`lightningcss` and its platform binari
 | `matchers` | 0.2.0 | MIT | runtime | [109](#text-109) |
 | `matchit` | 0.8.4 | MIT AND BSD-3-Clause | runtime | [110](#text-110), [111](#text-111) |
 | `mcf` | 0.6.0 | Apache-2.0 OR MIT | runtime | [4](#text-4), [48](#text-48) |
+| `md-5` | 0.11.0 | MIT OR Apache-2.0 | runtime | [4](#text-4), [155](#text-155) |
 | `memchr` | 2.8.4 | Unlicense OR MIT | runtime | [8](#text-8), [9](#text-9), [10](#text-10) |
 | `memoffset` | 0.9.1 | MIT | runtime | [112](#text-112) |
 | `mime` | 0.3.18 | MIT OR Apache-2.0 | runtime | [14](#text-14), [113](#text-113) |
@@ -665,7 +666,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 4
 
-Used by: `aead 0.6.1`, `aes 0.9.4`, `aes-gcm 0.11.1`, `argon2 0.6.0`, `base64ct 1.8.3`, `blake2 0.11.0`, `block-buffer 0.10.4`, `block-buffer 0.12.2`, `blowfish 0.10.0`, `chacha20 0.10.2`, `cipher 0.5.2`, `const-oid 0.10.3`, `cpubits 0.1.1`, `cpufeatures 0.2.17`, `cpufeatures 0.3.2`, `crypto-common 0.1.7`, `crypto-common 0.2.2`, `ctr 0.10.1`, `der 0.8.3`, `digest 0.10.7`, `digest 0.11.3`, `ghash 0.6.0`, `hmac 0.13.0`, `hybrid-array 0.4.16`, `inout 0.2.6`, `mcf 0.6.0`, `password-hash 0.6.1`, `pbkdf2 0.13.0`, `pem-rfc7468 1.0.0`, `phc 0.6.1`, `pkcs8 0.11.0`, `polyval 0.7.3`, `salsa20 0.11.0`, `sha1 0.10.7`, `sha1 0.11.0`, `sha2 0.11.3`, `signature 3.0.0`, `spki 0.8.1`, `universal-hash 0.6.1`, `yescrypt 0.1.0`
+Used by: `aead 0.6.1`, `aes 0.9.4`, `aes-gcm 0.11.1`, `argon2 0.6.0`, `base64ct 1.8.3`, `blake2 0.11.0`, `block-buffer 0.10.4`, `block-buffer 0.12.2`, `blowfish 0.10.0`, `chacha20 0.10.2`, `cipher 0.5.2`, `const-oid 0.10.3`, `cpubits 0.1.1`, `cpufeatures 0.2.17`, `cpufeatures 0.3.2`, `crypto-common 0.1.7`, `crypto-common 0.2.2`, `ctr 0.10.1`, `der 0.8.3`, `digest 0.10.7`, `digest 0.11.3`, `ghash 0.6.0`, `hmac 0.13.0`, `hybrid-array 0.4.16`, `inout 0.2.6`, `mcf 0.6.0`, `md-5 0.11.0`, `password-hash 0.6.1`, `pbkdf2 0.13.0`, `pem-rfc7468 1.0.0`, `phc 0.6.1`, `pkcs8 0.11.0`, `polyval 0.7.3`, `salsa20 0.11.0`, `sha1 0.10.7`, `sha1 0.11.0`, `sha2 0.11.3`, `signature 3.0.0`, `spki 0.8.1`, `universal-hash 0.6.1`, `yescrypt 0.1.0`
 
 <pre>
 Apache License
@@ -10085,7 +10086,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 155
 
-Used by: `sha1 0.11.0`, `sha2 0.11.3`
+Used by: `md-5 0.11.0`, `sha1 0.11.0`, `sha2 0.11.3`
 
 <pre>
 Copyright (c) 2016-2026 The RustCrypto Project Developers

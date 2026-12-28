@@ -120,7 +120,6 @@
     "startSite": "تشغيل الموقع",
     "stoppedByAdminNote": "تم إيقافه من قبل مدير الخادم؛ تواصل مع الدعم لإعادة التفعيل.",
     "phpVersionLabel": "إصدار PHP",
-    "phpHandlerLabel": "معالج PHP",
     "fpmModeLabel": "وضع تجمع PHP-FPM",
     "fpmMaxChildrenLabel": "الحد الأقصى للعمليات",
     "fpmMaxRequestsLabel": "أقصى طلبات لكل عملية",

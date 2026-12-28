@@ -148,6 +148,8 @@ fn cpanel_server_reading(answer: String) -> Fixture {
         let statement = arg_after(args, "-e").unwrap_or("");
         if statement.starts_with("SELECT VERSION()") {
             ok("10.11.8-MariaDB-log\t/var/lib/mysql/\n")
+        } else if statement.starts_with("SELECT @@GLOBAL.collation_server") {
+            ok("latin1_swedish_ci\t\t10.11.8-MariaDB-log\n")
         } else if statement.contains("FROM mysql.user") {
             let row = |u: &str, h: &str, p: &str| {
                 format!("{}\t{}\t{p}\n", hex::encode_upper(u), hex::encode_upper(h))
@@ -337,6 +339,8 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
             nameservers: Some(vec!["ns1.example.test".into(), "ns2.example.test".into()]),
             admin_email: Some("root@example.test".into()),
             upload_mb: Some(2048),
+            database_collation: Some("latin1_swedish_ci".into()),
+            database_mode: Some(String::new()),
         }
     );
     let [a] = plan.inventory.accounts.as_slice() else {
@@ -497,18 +501,22 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
             ("bob-shop", Some("bob_shop"), "mariadb")
         ]
     );
-    let users: Vec<(&str, &str, &str)> = a
+    let users: Vec<(&str, &str, &str, Option<&str>)> = a
         .database_users
         .iter()
-        .map(|u| (u.name.as_str(), u.host.as_str(), u.plugin.as_str()))
+        .map(|u| {
+            let here = u.xpanel_host.as_deref();
+            (u.name.as_str(), u.host.as_str(), u.plugin.as_str(), here)
+        })
         .collect();
     assert_eq!(
         users,
         [
-            ("bob_wp", "localhost", "mysql_native_password"),
-            ("bob_wp", "10.0.0.%", "ed25519")
+            ("bob_wp", "localhost", "mysql_native_password", None),
+            ("bob_wp", "10.0.0.%", "ed25519", None),
+            ("bob_wp", "192.0.2.9", "", Some("localhost"))
         ],
-        "one user per host, each with the plugin the server names"
+        "one user per host, each with the plugin the server names; an address the plan does not open is not one it signs in from here"
     );
     let grants: Vec<(&str, Vec<&str>)> = a.database_users[0]
         .grants
@@ -539,21 +547,33 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
         ))
     );
     assert_eq!(
-        a.cron_jobs,
-        ["*/5 * * * * php /home/bob/public_html/cron.php"]
+        a.cron_jobs[0].line,
+        "*/5 * * * * php /home/bob/public_html/cron.php"
     );
-    let ftp: Vec<(&str, &Path, Option<HashScheme>)> = a
+    let ftp: Vec<(&str, Option<&str>, &Path, Option<HashScheme>)> = a
         .ftp_users
         .iter()
-        .map(|f| (f.name.as_str(), f.home.as_path(), f.password))
+        .map(|f| {
+            let here = f.xpanel_name.as_deref();
+            (f.name.as_str(), here, f.home.as_path(), f.password)
+        })
         .collect();
     assert_eq!(
         ftp,
-        [(
-            "bob_ftp",
-            Path::new("/home/bob/public_html/shop"),
-            Some(HashScheme::Sha512Crypt)
-        )],
+        [
+            (
+                "bob_ftp",
+                None,
+                Path::new("/home/bob/public_html/shop"),
+                Some(HashScheme::Sha512Crypt)
+            ),
+            (
+                "bob_docs",
+                Some("docs@example.test"),
+                Path::new("/home/bob/docs"),
+                Some(HashScheme::Sha512Crypt)
+            )
+        ],
         "a folder out of the home is left out"
     );
 
@@ -564,8 +584,8 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
         .collect();
     assert!(codes.contains(&("mailing-list-skipped", Some("bob"))));
     assert!(
-        codes.contains(&("password-set-again", Some("info@example.test"))),
-        "md5-crypt is not kept"
+        !codes.contains(&("password-set-again", Some("info@example.test"))),
+        "a mailbox keeps its md5-crypt password"
     );
     assert!(
         codes.contains(&("password-set-again", Some("sales@example.test"))),
@@ -773,6 +793,12 @@ fn every_refusal_is_named_before_anything_changes() {
     .answer_with(&["mysql"], |args, _| {
         if arg_after(args, "-e").is_some_and(|s| s.starts_with("SELECT VERSION()")) {
             ok("8.0.36-0ubuntu0.20.04.1\t/var/lib/mysql\n")
+        } else if arg_after(args, "-e").is_some_and(|s| s.contains("FROM mysql.user")) {
+            Output {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: b"ERROR 1449 (HY000)\n".to_vec(),
+            }
         } else {
             ok("")
         }
@@ -812,6 +838,7 @@ fn every_refusal_is_named_before_anything_changes() {
         ("mount-point-moves", Some("/srv/homes/bob")),
         ("mount-point-moves", Some("/usr/local/cpanel/3rdparty")),
         ("database-mysql8", Some("8.0.36-0ubuntu0.20.04.1")),
+        ("database-users-unreadable", Some("8.0.36-0ubuntu0.20.04.1")),
         ("space-short", Some("/var")),
         ("management-options", None),
     ] {
@@ -1246,6 +1273,7 @@ fn the_server_settings_come_from_the_old_panel_and_a_value_it_did_not_give_gets_
             nameservers: Some(vec!["ns1.example.test".into(), "ns2.example.test".into()]),
             admin_email: Some("admin@example.test".into()),
             upload_mb: Some(1024),
+            ..ServerFacts::default()
         }
     );
 
@@ -1522,6 +1550,7 @@ fn what_is_retired_never_holds_mail_backups_or_the_database_server() {
         version: None,
         datadir: None,
         plugins: BTreeMap::new(),
+        users_shut: false,
     };
     let keep = Keep {
         paths: kept_paths(&ALL, &[], &database),
@@ -1657,6 +1686,7 @@ fn hestia_s_own_web_server_files_are_retired_and_the_web_servers_folders_stay() 
         version: None,
         datadir: None,
         plugins: BTreeMap::new(),
+        users_shut: false,
     };
     let keep = Keep {
         paths: Vec::new(),
@@ -1751,6 +1781,7 @@ fn a_folder_that_holds_web_logs_or_webmail_is_retired_after_them() {
             wildcard: false,
             wildcard_doc_root: None,
             suspended: false,
+            without_site: false,
             php: None,
             dkim_selector: None,
         });
@@ -1765,6 +1796,7 @@ fn a_folder_that_holds_web_logs_or_webmail_is_retired_after_them() {
         version: None,
         datadir: None,
         plugins: BTreeMap::new(),
+        users_shut: false,
     };
     let webmail = existing(&fx, f.webmail.iter());
     let keep = Keep {
@@ -1876,6 +1908,7 @@ fn openlitespeed_stays_when_xpanel_is_installed_to_run_it() {
         version: None,
         datadir: Some(PathBuf::from("/var/lib/mysql")),
         plugins: BTreeMap::new(),
+        users_shut: false,
     };
     let run = |openlitespeed| {
         let keep = Keep {
@@ -1966,6 +1999,8 @@ fn a_line_of_roots_schedule_is_the_panels_when_it_calls_the_panel() {
     assert!(cyberpanel.panel_cron(
         "0 * * * * /usr/local/CyberCP/bin/python /usr/local/CyberCP/plogical/upgrade.py"
     ));
+    assert!(cyberpanel.panel_cron("*/3 * * * * if ! find /home/*/public_html/ -maxdepth 2 -type f -newer /usr/local/lsws/cgid -name '.htaccess' -exec false {} +; then systemctl restart lsws; fi"));
+    assert!(!cyberpanel.panel_cron("0 4 * * * /usr/local/lsws/lsphp83/bin/php /root/report.php"));
     assert!(marks(Panel::Plesk).panel_cron("10 * * * * /usr/bin/imunify360-agent update"));
     assert!(!marks(Panel::Generic).panel_cron("* * * * * /usr/local/cpanel/x"));
 }
@@ -2008,5 +2043,167 @@ fn plesk_php_versions_are_read_from_its_own_folders() {
         d.stack.php,
         ["8.3", "8.4"],
         "a folder with its php program, never a removed version, a file or another name"
+    );
+}
+
+/// aaPanel's sites share one login, so it does not make a service the program of a site.
+#[test]
+fn a_service_with_the_login_of_every_aapanel_site_is_no_sites_program() {
+    let fx = Fixture::new();
+    for (name, line) in [
+        ("feed", "ExecStart=/opt/feed/run"),
+        ("app", "WorkingDirectory=/www/wwwroot/bob.example/app"),
+    ] {
+        fx.file(
+            &format!("/etc/systemd/system/{name}.service"),
+            &format!("[Service]\nUser=www\n{line}\n"),
+        );
+    }
+    let mut bob = account("www");
+    bob.xpanel_user = Some("bobexample".into());
+    bob.home = "/www/wwwroot/bob.example".into();
+    let mut notices = Vec::new();
+    let retired = Retired::default();
+
+    let found = account_services(&fx, Panel::Aapanel, &[bob], &retired, &mut notices).unwrap();
+
+    // The login has another name after the conversion, so neither can start again as it is.
+    assert!(found.len() == 2 && found.iter().all(|s| s.outdated));
+    let said = |unit: &str| {
+        let mut all = notices.iter().map(|n| n.message.as_str());
+        all.find(|m| m.contains(unit))
+            .expect("the service is named")
+    };
+    assert!(said("app.service").contains("name bobexample and /home/bobexample in"));
+    let other = said("feed.service");
+    assert!(other.contains("names no site's folder") && !other.contains("name bobexample"));
+}
+
+/// A site's own program runs in a service the administrator wrote: one that names the old login or
+/// home cannot start again, one that names neither can.
+#[test]
+fn the_accounts_own_services_are_read_from_the_administrators_unit_files() {
+    let fx = Fixture::new();
+    let unit = |name: &str, text: &str| {
+        fx.file(&format!("/etc/systemd/system/{name}"), text);
+    };
+    unit(
+        "app.service",
+        "[Service]\nUser=shop\nExecStart=/usr/bin/node /home/shop.test/app.js\n",
+    );
+    unit(
+        "queue.service",
+        "[Service]\nUser=bob\nWorkingDirectory=-/home/bob/app\n",
+    );
+    unit(
+        "root-job.service",
+        "[Service]\nExecStart=/bin/sh -c \"cd '/home/shop.test' && ./job\"\n",
+    );
+    unit(
+        "other.service",
+        "[Service]\nUser=postgres\nExecStart=/opt/x /home/shop.test.bak\n",
+    );
+    unit("nginx.service", "[Service]\nUser=bob\n");
+    unit("panel.service", "[Service]\nUser=bob\n");
+    unit("queue@.service", "[Service]\nUser=bob\n");
+    unit("queue.timer", "[Timer]\n");
+    let mut shop = account("shop");
+    shop.home = "/home/shop.test".into();
+    let retired = Retired {
+        units: vec!["panel.service".into()],
+        ..Retired::default()
+    };
+    let mut notices = Vec::new();
+
+    let found = account_services(
+        &fx,
+        Panel::Hestia,
+        &[account("bob"), shop],
+        &retired,
+        &mut notices,
+    )
+    .unwrap();
+
+    let mut found: Vec<(&str, bool)> = found
+        .iter()
+        .map(|s| (s.unit.as_str(), s.outdated))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            ("app.service", true),
+            ("queue.service", false),
+            ("root-job.service", true)
+        ]
+    );
+    assert_eq!(notices.len(), 2);
+    let app = notices.iter().find(|n| n.message.contains("app.service"));
+    assert_eq!(
+        app.expect("the service is named").message,
+        "the service app.service of shop runs from its old login or folder, so the conversion stops it and switches it off: name shop and /home/shop in /etc/systemd/system/app.service, then enable it"
+    );
+}
+
+#[test]
+fn a_server_without_mail_is_told_that_its_sites_begin_to_send() {
+    let codes = |fx: &Fixture, options: &[&str]| {
+        let options: Vec<String> = options.iter().map(|o| (*o).to_owned()).collect();
+        let mut said = Vec::new();
+        mail_notices(fx, &options, &mut said).expect("notices");
+        said
+    };
+    let fx = Fixture::new();
+    fx.file("/etc/hostname", "server\n");
+    assert!(codes(&fx, &["--with-dns"]).is_empty());
+    let said = codes(&fx, &["--with-dns", "--with-mail"]);
+    assert_eq!(said.len(), 1);
+    assert_eq!(said[0].code, "sites-begin-to-send");
+    assert!(said[0].message.contains("(server now)"));
+    fx.file("/usr/sbin/sendmail", "");
+    assert!(codes(&fx, &["--with-mail"]).is_empty());
+}
+
+#[test]
+fn a_plan_says_when_mail_programs_outside_will_not_be_able_to_send() {
+    let fx = cpanel_server();
+    let d = detect(&fx).expect("detect");
+    // The old panel names this server whm.example.test.
+    let said = |name: &str, more: &[&str]| -> Vec<String> {
+        let mut args = vec![format!("--management-hostname={name}")];
+        args.extend(more.iter().map(|a| (*a).to_owned()));
+        let plan = plan(&fx, &d, &args).expect("plan");
+        let said = plan.notices.into_iter();
+        said.filter(|n| n.code == "mail-programs-cannot-send")
+            .map(|n| n.message)
+            .collect()
+    };
+    let ordered = [
+        "--with-mail",
+        "--management-address=203.0.113.7",
+        "--acme-email=root@example.test",
+        "--accept-acme-terms",
+    ];
+    for (name, options) in [
+        ("whm.example.test", &ordered[..1]),
+        ("panel.example.test", &ordered[..]),
+    ] {
+        let said = said(name, options);
+        assert!(
+            said.len() == 1
+                && said[0].contains(
+                    "--management-hostname=whm.example.test --management-address=<public address>"
+                ),
+            "{said:?}"
+        );
+    }
+    // The ordered certificate names the panel and its two other addresses.
+    for covered in ["whm.example.test", "example.test"] {
+        assert_eq!(said(covered, &ordered), [""; 0], "{covered}");
+    }
+    assert_eq!(
+        said("panel.example.test", &[]),
+        [""; 0],
+        "no mail is asked for"
     );
 }

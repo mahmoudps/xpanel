@@ -18,6 +18,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -26,15 +27,17 @@ use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat, readlinkat};
 use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat};
 use serde_json::{Value, json};
+use xpanel_core::validation::MAX_UPLOAD_MB;
 use xpanel_core::{ErrorCode, Result};
 use xpanel_lifecycle::inplace::model::{Host, Output, Panel};
 use xpanel_lifecycle::safe_path;
 
 use super::formats::{self, Entry, Origin, Source, Walk};
 use super::{
-    HomeEntry, Kind, Limits, ReadResult, ReadState, SqlRef, clip, invalid, is_domain,
-    maildir_on_disk, unreadable,
+    HomeEntry, Kind, Limits, ReadResult, ReadState, SqlRef, clip, invalid, is_domain, mail_route,
+    maildir_on_disk, server_facts, source_php, unreadable,
 };
+use crate::cpanel_fetch::facts;
 use crate::error::xpanel_err;
 
 /// The most entries one live account may hold; a backup's limit guards against a crafted
@@ -48,7 +51,7 @@ const MAX_DEPTH: usize = 256;
 const COMPARE_CAP: u64 = 16 * 1024 * 1024;
 
 /// Text files below this size are searched for the old home's path when the home moves.
-const TEXT_CAP: u64 = 1024 * 1024;
+pub(super) const TEXT_CAP: u64 = 1024 * 1024;
 
 /// The most text files named for a home path rewrite.
 const MAX_TEXT_REWRITES: usize = 20_000;
@@ -59,7 +62,8 @@ const RECORD_CAP: u64 = super::META_CAP;
 // --- The live tree --------------------------------------------------------------------------------
 
 /// What becomes of an entry the panel's own backup leaves out: it moves to the trash, or stays
-/// where it lies and is named. `Elsewhere` is walked under another folder of the tree.
+/// where it lies and is named. `Elsewhere` is walked under another folder of the tree, or one of the
+/// archives that move to the account's backups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Left {
     Trash(&'static str),
@@ -560,7 +564,11 @@ pub(super) fn client(host: &dyn Host, panel: Panel) -> Vec<String> {
         .into_iter()
         .find(|p| host.path(Path::new(p)).exists())
         .unwrap_or("/usr/bin/mysql");
-    vec![program.to_owned(), "-N".into(), "-B".into(), "-e".into()]
+    let mut argv = vec![program.to_owned()];
+    // The client takes the file of settings as its first option only.
+    argv.extend(xpanel_os::db::panel_sign_in(host.root()));
+    argv.extend(["-N", "-B", "-e"].map(str::to_owned));
+    argv
 }
 
 pub(super) fn sql(host: &dyn Host, client: &[String], statement: &str) -> Result<Vec<Vec<String>>> {
@@ -974,10 +982,17 @@ fn names_of_lists(host: &dyn Host, domains: &[String]) -> Vec<String> {
 fn cpanel_server(host: &dyn Host, user: &str, domains: &[String]) -> Result<Value> {
     use crate::cpanel_fetch::{NGINX_USER_DIR, WEB_USERDATA_DIR, own_web_files};
     let text = |path: &str| record_text(host, path).map(Option::unwrap_or_default);
+    let selector = host.path(Path::new(super::source_php::SELECTOR)).exists();
     let php = format!(
-        "{}\n{}",
+        "{}\n{}\n{}\n{}",
         text("/etc/cpanel/ea4/php.conf")?,
-        text("/etc/cl.selector/defaults.cfg")?
+        text("/etc/cl.selector/selector.conf")?,
+        text("/etc/cl.selector/defaults.cfg")?,
+        if selector {
+            super::source_php::SELECTOR
+        } else {
+            ""
+        }
     );
     let of = |list: &str| -> Result<Vec<String>> {
         Ok(text(list)?
@@ -1412,12 +1427,13 @@ impl Drop for Scratch {
     }
 }
 
-/// HestiaCP, Plesk and CyberPanel: the records by the stream script's settings part, run on this
+/// HestiaCP, Plesk, CyberPanel and aaPanel: the records by the stream script's settings part, run on this
 /// server with its scratch folder below `folder`; the content where the stream would take it.
 fn streamed(host: &dyn Host, panel: Panel, account: &str, folder: &Path) -> Result<Layout> {
     let name = match panel {
         Panel::Hestia => "hestia",
         Panel::Plesk => "plesk",
+        Panel::Aapanel => "aapanel",
         _ => "cyberpanel",
     };
     let scratch = Scratch(folder.join(format!("stream-{}", uuid::Uuid::new_v4().simple())));
@@ -1597,11 +1613,57 @@ fn streamed(host: &dyn Host, panel: Panel, account: &str, folder: &Path) -> Resu
                 server: Value::Null,
             }
         }
+        Panel::Aapanel => {
+            // Named as the archive of a stream names it, without the first slash.
+            let home = (listed("folder", b'\n').pop())
+                .map(|f| Path::new("/").join(f))
+                .ok_or_else(|| invalid("the panel's records name no folder of the site"))?;
+            let folder = format!("/www/server/panel/vhost/cert/{account}");
+            certificates.extend(
+                (names(host, &folder).iter())
+                    .filter(|n| n.as_str() == "fullchain.pem")
+                    .map(|n| Path::new(&folder).join(n)),
+            );
+            let site = account.to_owned();
+            let log = account.to_owned();
+            Layout {
+                reader: Some(Origin::AaPanel),
+                roots: vec![Root::new("home", &home)],
+                home,
+                databases,
+                client: client(host, panel),
+                certificates,
+                backups: vec![(
+                    "/www/backup/site".to_owned(),
+                    Box::new(move |n: &str| n == site) as NameTest,
+                )],
+                logs: vec![(
+                    "/www/wwwlogs".to_owned(),
+                    Box::new(move |n: &str| {
+                        n.strip_prefix(log.as_str()).is_some_and(|end| {
+                            matches!(end, "-access_log" | "-error_log" | ".log" | ".error.log")
+                        })
+                    }) as NameTest,
+                )],
+                settings,
+                notices: Vec::new(),
+                server: Value::Null,
+            }
+        }
         _ => {
-            let excluded: BTreeSet<String> = listed("excluded", b'\n')
-                .iter()
-                .filter_map(|l| l.rsplit_once('/').map(|(_, name)| name.to_owned()))
-                .collect();
+            // What the panel wrote into the home for itself: `<folder>`, or `<folder>/<name>` beside
+            // the customer's own files.
+            let excluded: Rc<BTreeSet<String>> =
+                Rc::new(listed("excluded", b'\n').into_iter().collect());
+            let written = |folder: &'static str, end: &'static str| {
+                let excluded = Rc::clone(&excluded);
+                Box::new(move |n: &str| {
+                    let own =
+                        excluded.contains(folder) || excluded.contains(&format!("{folder}/{n}"));
+                    own && n.ends_with(end)
+                }) as NameTest
+            };
+            let (archives, web_logs) = (written("backup", ".tar.gz"), written("logs", ""));
             let boxes = listed("childmail", b'\n');
             let boxes: Vec<(&str, &str)> =
                 boxes.iter().filter_map(|l| l.split_once('\t')).collect();
@@ -1619,14 +1681,12 @@ fn streamed(host: &dyn Host, panel: Panel, account: &str, folder: &Path) -> Resu
             certificates.extend(listed("certificates", b'\n').iter().map(PathBuf::from));
             let mut roots = vec![
                 Root::new("public_html", &home).leaving(move |rel| {
-                    let first = rel.split('/').next().unwrap_or(rel);
-                    if first == "logs" {
-                        Some(Left::Skip("web-log"))
-                    } else if excluded.contains(first) {
-                        Some(Left::Trash("source-excluded"))
-                    } else {
-                        None
-                    }
+                    excluded.contains(rel).then(|| match rel.split_once('/') {
+                        Some(("logs", _)) => Left::Skip("web-log"),
+                        None if rel == "logs" => Left::Skip("web-log"),
+                        Some(("backup", name)) if name.ends_with(".tar.gz") => Left::Elsewhere,
+                        _ => Left::Trash("source-excluded"),
+                    })
                 }),
                 Root::new("vmail", main),
             ];
@@ -1642,19 +1702,13 @@ fn streamed(host: &dyn Host, panel: Panel, account: &str, folder: &Path) -> Resu
                 client: client(host, panel),
                 certificates,
                 backups: vec![
-                    (
-                        home.join("backup").to_string_lossy().into_owned(),
-                        Box::new(|_: &str| true) as NameTest,
-                    ),
+                    (home.join("backup").to_string_lossy().into_owned(), archives),
                     (
                         "/home/backup".into(),
                         Box::new(move |n: &str| n == site) as NameTest,
                     ),
                 ],
-                logs: vec![(
-                    home.join("logs").to_string_lossy().into_owned(),
-                    Box::new(|_: &str| true) as NameTest,
-                )],
+                logs: vec![(home.join("logs").to_string_lossy().into_owned(), web_logs)],
                 settings,
                 notices: Vec::new(),
                 server: Value::Null,
@@ -1752,6 +1806,7 @@ pub(super) struct Recorder {
     root: PathBuf,
     /// The account's home where it lies now.
     home: PathBuf,
+    panel: Panel,
     /// The archive path of each folder of the tree and the folder, longest first.
     places: Vec<(String, PathBuf)>,
     sidecars: PathBuf,
@@ -1782,13 +1837,38 @@ pub(super) fn refuse(s: &mut ReadState, e: &LiveEntry) {
         State::Refused(code, reason) => {
             s.skipped += 1;
             s.recorded(|r| r.edit_server(&e.server, "skip", code));
-            s.warn(code, reason, Some(&e.entry.path));
+            let first = || (reason, e.entry.path.clone(), 0);
+            s.refused.entry(code).or_insert_with(first).2 += 1;
         }
         State::Left(Left::Trash(reason)) => {
             s.recorded(|r| r.edit_server(&e.server, "trash", reason))
         }
         State::Left(Left::Skip(reason)) => s.recorded(|r| r.edit_server(&e.server, "skip", reason)),
         State::Left(Left::Elsewhere) | State::Read => {}
+    }
+}
+
+/// Names the entries that [`refuse`] passed by, once for each reason: a site can have thousands.
+pub(super) fn name_refused(s: &mut ReadState) {
+    for (code, (reason, first, count)) in std::mem::take(&mut s.refused) {
+        s.warn(code, format!("{reason} (entries: {count})"), Some(&first));
+    }
+}
+
+/// Names the password file `file` that the `.htaccess` of `folder` asks by and this server does not
+/// have. Nobody gets in there, and an import makes no such file.
+pub(super) fn name_lost_passwords(s: &mut ReadState, folder: &str, file: &str) {
+    let mut lost = false;
+    s.recorded(|r| {
+        let path = file.strip_prefix('/').map(|rel| r.root.join(rel));
+        lost = path.is_some_and(|p| !p.exists());
+    });
+    if lost {
+        s.warn(
+            "password-file-missing",
+            format!("{folder} asks for a password by the file {file}, which is not on this server: nobody gets in there today, and that stays so"),
+            None,
+        );
     }
 }
 
@@ -1826,6 +1906,7 @@ fn mail_store(rel: &str) -> Option<(String, String)> {
 impl Recorder {
     fn new(
         root: &Path,
+        panel: Panel,
         home: &Path,
         places: Vec<(String, PathBuf)>,
         sidecars: PathBuf,
@@ -1837,6 +1918,7 @@ impl Recorder {
         Self {
             root: root.to_owned(),
             home: home.to_owned(),
+            panel,
             places,
             sidecars,
             login,
@@ -2053,9 +2135,8 @@ impl Recorder {
                 self.renamed.push((server.clone(), target));
             }
         }
-        let old = self.home.to_string_lossy().into_owned();
-        let new = s.new_home();
-        if old != new
+        let new = PathBuf::from(s.new_home());
+        if self.home != new
             && e.kind == Kind::File
             && seen.size < TEXT_CAP
             && self.texts.len() < MAX_TEXT_REWRITES
@@ -2068,12 +2149,9 @@ impl Recorder {
             } else if let Some(o) = self.original(&seen) {
                 bytes = o;
             }
-            let names_home = !bytes.contains(&0)
-                && std::str::from_utf8(&bytes)
-                    .ok()
-                    .and_then(|t| formats::rehome(t, &[old], &new))
-                    .is_some();
-            if names_home {
+            if crate::inplace_adopt::moved_paths(self.panel, &bytes, &self.home, &new)
+                != super::Rehomed::Same
+            {
                 self.texts.push(server);
             }
         }
@@ -2151,7 +2229,14 @@ impl Recorder {
             gone.push((path, edit));
         }
         let gone_paths: Vec<PathBuf> = gone.iter().map(|(g, _)| g.clone()).collect();
-        let below_gone = |p: &str| gone_paths.iter().any(|g| Path::new(p).starts_with(g));
+        let below = |p: &str, tops: &[PathBuf]| tops.iter().any(|t| Path::new(p).starts_with(t));
+        let named = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        // What the reader gave a place outside such a folder leaves it before the folder goes.
+        let moved_out: Vec<PathBuf> = (self.edits.iter())
+            .filter(|e| e["action"] == "rename" && !below(&named(&e["to"]), &gone_paths))
+            .map(|e| PathBuf::from(named(&e["path"])))
+            .collect();
+        let below_gone = |p: &str| below(p, &gone_paths) && !below(p, &moved_out);
         let mut edits: Vec<Value> = self
             .edits
             .drain(..)
@@ -2287,9 +2372,53 @@ fn found(host: &dyn Host, dir: &str, test: &NameTest) -> Vec<Value> {
         .collect()
 }
 
+/// What aaPanel's records do not say of its site: the login it runs as, which is no login of the
+/// panel's, and the PHP settings its server gives every site.
+fn shared_login(host: &dyn Host, req: &Request, home: &Path, read: &mut ReadResult) -> Result<()> {
+    let owner = std::fs::symlink_metadata(host.path(home))
+        .map_err(unreadable)?
+        .uid();
+    let text = record_text(host, "/etc/passwd")?.unwrap_or_default();
+    let login = text.lines().find_map(|line| {
+        let mut f = line.split(':');
+        let name = f.next()?;
+        (f.nth(1)?.parse() == Ok(owner)).then(|| name.to_owned())
+    });
+    read.plan["sourceUsername"] = json!(login.ok_or_else(|| {
+        invalid(format!(
+            "the folder of {} belongs to no login",
+            clip(&req.account, 80)
+        ))
+    })?);
+    let argv = ["/bin/bash", "-s", "--", "aapanel", &req.account];
+    let said = host
+        .run(&argv, Some(facts::script(None).as_bytes()))
+        .map_err(|e| invalid(format!("the server's PHP was not read: {e}")))?;
+    let facts = facts::parse(&String::from_utf8_lossy(&said.stdout));
+    if facts.is_null() {
+        return Err(invalid("the PHP settings of the server were not read"));
+    }
+    // The largest upload of the old server becomes this server's own limit.
+    source_php::inherit(read, &facts["php"], MAX_UPLOAD_MB);
+    if let Ok(os) = xpanel_os::profiles::detect_os() {
+        source_php::task_settings(read, &facts["php"], &os);
+    }
+    source_php::encoded(read, &facts);
+    source_php::extensions(read, &facts);
+    // The database server that takes over keeps the character set of this one.
+    source_php::connections(read, &facts, None);
+    server_facts::unstarted(read, &facts);
+    Ok(())
+}
+
 /// Reads one account and writes its plan, with `adopt`, to `req.out` (mode 0600). Returns what
 /// may be shown: counts, never a hash.
-pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
+pub fn read(
+    host: &dyn Host,
+    req: &Request,
+    now_iso: &str,
+    ask: &mail_route::Ask<'_>,
+) -> Result<Value> {
     check_account(&req.account)?;
     let folder = req
         .out
@@ -2304,7 +2433,7 @@ pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
     let layout = match req.panel {
         Panel::Cpanel => cpanel(host, &req.account)?,
         Panel::Directadmin => directadmin(host, &req.account)?,
-        Panel::Hestia | Panel::Plesk | Panel::Cyberpanel => {
+        Panel::Hestia | Panel::Plesk | Panel::Cyberpanel | Panel::Aapanel => {
             streamed(host, req.panel, &req.account, folder)?
         }
         Panel::Generic => super::generic::layout(host, &req.account)?,
@@ -2346,6 +2475,7 @@ pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
     };
     let recording: Recording = Arc::new(Mutex::new(Recorder::new(
         host.root(),
+        req.panel,
         &layout.home,
         places,
         sidecars,
@@ -2366,7 +2496,7 @@ pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
         max_entries: MAX_LIVE_ENTRIES,
         ..Limits::default()
     };
-    let read: ReadResult = match layout.reader {
+    let mut read: ReadResult = match layout.reader {
         None => super::read_live(s, &tree, &layout.server, limits, now_iso)?,
         Some(origin) => {
             let (_, docs) = formats::survey_tar(Cursor::new(&tree.settings), limits)?;
@@ -2375,6 +2505,19 @@ pub fn read(host: &dyn Host, req: &Request, now_iso: &str) -> Result<Value> {
             formats::read_walk(origin, Source::Live(&tree), w, &docs, None, now_iso)?
         }
     };
+    let argv = ["/bin/bash", "-s", "--", "phtml"];
+    let said = host
+        .run(&argv, Some(facts::PHTML.as_bytes()))
+        .map_err(|e| invalid(format!("the server's PHP was not read: {e}")))?;
+    let ran = facts::runs_phtml(&String::from_utf8_lossy(&said.stdout));
+    source_php::phtml(&mut read, ran);
+    let own = host.run(&["hostname", "-I"], None).unwrap_or_default();
+    let own = String::from_utf8_lossy(&own.stdout);
+    let own = own.split_whitespace().map(str::to_owned).collect();
+    mail_route::look_up(&mut read, &own, ask);
+    if req.panel == Panel::Aapanel {
+        shared_login(host, req, &layout.home, &mut read)?;
+    }
     let username = read.plan["account"]["username"]
         .as_str()
         .unwrap_or_default()
@@ -2504,7 +2647,7 @@ impl Host for LocalHost {
     }
 }
 
-const USAGE: &str = "usage: xpanel-agent inplace-read --panel <cpanel|directadmin|plesk|hestia|cyberpanel|generic> --account <name> [--root DIR] --out FILE";
+const USAGE: &str = "usage: xpanel-agent inplace-read --panel <cpanel|directadmin|plesk|hestia|cyberpanel|aapanel|generic> --account <name> [--root DIR] --out FILE";
 
 /// `xpanel-agent inplace-read ...`: prints the read's counts, or its error on standard error.
 /// Exit status 0 when the plan was written, 1 when the read failed, 2 for a usage error.
@@ -2533,6 +2676,24 @@ pub fn main(args: &[String]) -> u8 {
     };
     let host = LocalHost { root };
     let now = super::now_iso();
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("the reader cannot start: {e}");
+            return 1;
+        }
+    };
+    let executor = crate::executor::LinuxHostExecutor::default();
+    let ask = |questions: &[(String, &'static str)]| {
+        runtime.block_on(crate::network_tools::look_up_all(
+            &executor,
+            questions,
+            mail_route::LIMIT,
+        ))
+    };
     match read(
         &host,
         &Request {
@@ -2541,6 +2702,7 @@ pub fn main(args: &[String]) -> u8 {
             out,
         },
         &now,
+        &ask,
     ) {
         Ok(summary) => {
             println!("{summary}");

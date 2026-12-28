@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use xpanel_core::Result;
 use xpanel_lifecycle::error::LifecycleError;
 use xpanel_lifecycle::tls::ensure_ingress_include;
@@ -118,8 +118,14 @@ async fn own_units() -> std::result::Result<bool, String> {
     .map_err(|e: LifecycleError| e.to_string())
 }
 
-/// Ends once the configuration of the installed release is applied.
-pub async fn run(state: Arc<AgentAppState>, mut shutdown: watch::Receiver<bool>) {
+/// Ends once the configuration of the installed release is applied. `units_in_place` is told when the
+/// panel no longer starts again for units of this release, and dropped when it does.
+pub async fn run(
+    state: Arc<AgentAppState>,
+    mut shutdown: watch::Receiver<bool>,
+    units_in_place: oneshot::Sender<()>,
+) {
+    let mut units_in_place = Some(units_in_place);
     let Some(release) = xpanel_os::panel_release::installed() else {
         return;
     };
@@ -136,6 +142,9 @@ pub async fn run(state: Arc<AgentAppState>, mut shutdown: watch::Receiver<bool>)
                     Err(e) => {
                         tracing::warn!(release, error = %e, "the units of this release were not put in place");
                     }
+                }
+                if let Some(told) = units_in_place.take() {
+                    let _ = told.send(());
                 }
                 let reconciler = state.reconciler.clone();
                 let apply = async move {

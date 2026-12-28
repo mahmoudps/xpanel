@@ -272,7 +272,6 @@ pub(crate) fn php_runtime(
 ) -> Option<(String, Result<(), ErrorKind>)> {
     let binary = match php.handler {
         PhpHandler::Fpm => profile.php_fpm_binary(&php.version),
-        PhpHandler::Cgi | PhpHandler::Suphp => profile.php_cgi_binary(&php.version),
         PhpHandler::Lsphp => profile.lsphp_binary(&php.version),
     }
     .ok()?;

@@ -25,6 +25,8 @@ const MEMORY_LEAST: u64 = 900 * MIB;
 /// The packages and one release take under 4 GB, measured on fresh servers.
 const DISK_LEAST: u64 = 5 * GIB;
 const DISK_COMFORTABLE: u64 = 15 * GIB;
+/// The same as in scripts/install.sh.
+const PHP_DEFAULT: &str = "8.3";
 const CONTROLLERS: [&str; 4] = ["cpu", "memory", "io", "pids"];
 /// Programs the installer sets up itself, so one that already runs is taken over with its settings.
 const TAKEN_OVER: [&str; 13] = [
@@ -102,7 +104,6 @@ pub struct Facts {
     pub system: String,
     pub supported: bool,
     pub php_versions: Vec<String>,
-    pub php_default: String,
     pub modsecurity: bool,
     pub panel: Option<(String, bool)>,
     pub processors: usize,
@@ -235,7 +236,7 @@ pub fn judge(facts: Facts) -> Survey {
             email,
             // Only the person can accept them.
             accept_terms: false,
-            php: facts.php_default,
+            php: PHP_DEFAULT.to_owned(),
             mail: roomy,
             dns: false,
             dns_address: first,
@@ -302,13 +303,6 @@ pub fn measure(release: &str, reached: Option<IpAddr>) -> Survey {
         .as_ref()
         .map(|p| p.php_versions().iter().map(|v| (*v).to_owned()).collect())
         .unwrap_or_default();
-    // As `PHP_DEFAULT` of scripts/install.sh: 8.3 where the package source builds it, else the system's own.
-    let php_default = php_versions
-        .iter()
-        .find(|v| *v == "8.3")
-        .or(php_versions.last())
-        .cloned()
-        .unwrap_or_default();
     let assigned = assigned_addresses();
     let hostname = suggest_name(&assigned, reached);
     judge(Facts {
@@ -316,7 +310,6 @@ pub fn measure(release: &str, reached: Option<IpAddr>) -> Survey {
         system: os.map_or_else(|| "Linux".to_owned(), |os| os.pretty_name),
         supported: profile.is_some() && std::env::consts::ARCH == "x86_64",
         php_versions,
-        php_default,
         modsecurity: profile
             .as_ref()
             .is_some_and(|p| assert_modsecurity_packaged(p).is_ok()),
@@ -548,8 +541,7 @@ pub mod tests {
             release: "0.1.260".to_owned(),
             system: "Ubuntu 26.04 LTS".to_owned(),
             supported: true,
-            php_versions: vec!["8.5".to_owned()],
-            php_default: "8.5".to_owned(),
+            php_versions: vec!["8.3".to_owned(), "8.5".to_owned()],
             modsecurity: true,
             panel: None,
             processors: 4,

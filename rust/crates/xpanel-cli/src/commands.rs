@@ -57,6 +57,8 @@ pub enum Take {
     /// The SSH host key of the source at `host` and `port` is sent as `hostKeyFingerprint` unless
     /// given: the one confirmed for an earlier import from there, or the one the reader confirms now.
     HostKey,
+    /// The new password, from standard input: the API changes nothing without one, and says so nowhere.
+    Password,
     /// The digest of the review the command's own call answers without one is sent as `reviewDigest`
     /// unless given. A review that blocks has a digest too: the API refuses it, changes nothing and
     /// says what each check found, which the review itself names by a code only.
@@ -100,7 +102,7 @@ const PARENT: Take = Take::Entry {
     by: &["/name"],
     also: &[],
 };
-/// Root lists the databases of one account; an account sees its own.
+/// The databases of the account the command names.
 const ACCOUNT_DATABASES: &str = "/api/databases?accountId={accountId}";
 const DATABASE: Take = Take::Entry {
     given: "database",
@@ -122,6 +124,14 @@ const SNAPSHOT_DATABASE: Take = Take::Entry {
 };
 const MAILBOX: Take = Take::Entry {
     given: "address",
+    sent: "id",
+    from: "/api/service-users",
+    list: "/serviceUsers",
+    by: &["/login"],
+    also: &[],
+};
+const FTP_LOGIN: Take = Take::Entry {
+    given: "login",
     sent: "id",
     from: "/api/service-users",
     list: "/serviceUsers",
@@ -462,6 +472,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     ).takes(&[PLAN]),
     c(
         "account",
+        "set-limits",
+        Patch,
+        "/api/accounts/{account}/limits",
+        Some("account"),
+        &[],
+        "Set limits of an account's own, over its plan's; give resources:=<json> or caps:=<json>, a null takes the plan's again",
+    ),
+    c(
+        "account",
         "set-password",
         Post,
         "/api/accounts/{account}/password",
@@ -686,7 +705,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/databases",
         None,
         &[],
-        "List the databases; give account= for one account",
+        "List the MariaDB databases; give account= for one account",
     ).takes(&[ACCOUNT]),
     c(
         "database",
@@ -779,6 +798,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     }, ACCOUNT]),
     c(
         "mailbox",
+        "set-password",
+        Patch,
+        "/api/service-users/{id}",
+        Some("address"),
+        &[],
+        "Set a mailbox's password; give password=@-",
+    ).takes(&[Take::Password, MAILBOX]),
+    c(
+        "mailbox",
         "delete",
         Delete,
         "/api/service-users/{id}",
@@ -786,6 +814,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         &[],
         "Delete a mailbox and its mail; this cannot be undone",
     ).takes(&[MAILBOX]),
+    c(
+        "ftp-login",
+        "set-password",
+        Patch,
+        "/api/service-users/{id}",
+        Some("login"),
+        &[],
+        "Set an FTP login's password; give password=@-",
+    ).takes(&[Take::Password, FTP_LOGIN]),
     c(
         "backup",
         "list",
@@ -1669,6 +1706,16 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
     }]),
     c(
         "mailbox",
+        "set-password",
+        Patch,
+        "/api/service-users/{id}",
+        Some("address"),
+        &[],
+        "Set a mailbox's password; give password=@-",
+    )
+    .takes(&[Take::Password, MAILBOX]),
+    c(
+        "mailbox",
         "delete",
         Delete,
         "/api/service-users/{id}",
@@ -1677,6 +1724,16 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "Delete a mailbox and its mail; this cannot be undone",
     )
     .takes(&[MAILBOX]),
+    c(
+        "ftp-login",
+        "set-password",
+        Patch,
+        "/api/service-users/{id}",
+        Some("login"),
+        &[],
+        "Set an FTP login's password; give password=@-",
+    )
+    .takes(&[Take::Password, FTP_LOGIN]),
     c(
         "cron-job",
         "list",

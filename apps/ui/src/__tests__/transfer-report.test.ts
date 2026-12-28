@@ -18,8 +18,8 @@ const account = (over: Partial<AccountReport> = {}): AccountReport => ({
   notices: [],
   ...over,
 })
-const page = (locale: 'en' | 'ar', reports: readonly AccountReport[]) =>
-  new DOMParser().parseFromString(transferReport(locale, reports, 'panel.example.com', new Date('2026-01-02T03:04:05Z')), 'text/html')
+const page = (locale: 'en' | 'ar', reports: readonly AccountReport[], mailClosed: string | null = null) =>
+  new DOMParser().parseFromString(transferReport(locale, reports, mailClosed, 'panel.example.com', new Date('2026-01-02T03:04:05Z')), 'text/html')
 
 describe('the report of a transfer', () => {
   beforeAll(async () => {
@@ -39,6 +39,14 @@ describe('the report of a transfer', () => {
     expect(doc.querySelector('section ul')?.textContent).toContain('2/9')
     expect(doc.querySelector('tbody')?.textContent).toContain('Check now')
     expect(doc.body.textContent).not.toContain('arrived complete')
+  })
+
+  it('says before the accounts that mail programs outside cannot send, and only then', () => {
+    const lines = (mailClosed: string | null) => [...page('ar', [account()], mailClosed).querySelectorAll('body > p.bad')]
+    expect(lines(null)).toEqual([])
+    const [line, ...others] = lines('لا تستطيع برامج البريد الإرسال؛ شغّل: xpanel-ctl tls apply --acme-email=<email>')
+    expect(others).toEqual([])
+    expect(line?.querySelector('bdi[dir=ltr]')?.textContent).toBe('xpanel-ctl tls apply --acme-email=<email>')
   })
 
   it('lists for the log what did not arrive, and nothing that only differs', () => {
@@ -133,6 +141,9 @@ describe('the report of a transfer', () => {
     // Notices past the limit can be of any service.
     expect(left('warnings-truncated')).toHaveLength(services.length)
     expect(manualWork(account({ notices: [{ code: 'mailbox-password-not-kept', message: 'x' }] }))[0]?.id).toBe('passwords')
+    // A mailbox that keeps a weak password still signs in: that is advice of its own.
+    expect(left('mailbox-password-weak')).toEqual(['mail'])
+    expect(manualWork(account({ notices: [{ code: 'mailbox-password-weak', message: 'x' }] }))[0]?.id).toBe('weakPasswords')
   })
 
   it('leaves no notice out: an unknown code is listed under its own words', () => {

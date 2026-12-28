@@ -30,9 +30,12 @@ export const SUPPLIED = [
 export const LEFT_OUT = {
   '--resume-prepared': 'resumes a stopped run with the same release inputs',
   '--in-place-run': 'is given by the in-place engine when it installs xPanel',
+  '--packages-ahead=': 'is given by the in-place engine before it stops the old panel',
+  '--packages-fetched': 'is given by the in-place engine when it installs xPanel',
   '--kernel-snapshot=': 'takes Ubuntu kernel modules from a dated archive snapshot',
   '--os-release=': 'reads another os-release file, for tests',
   '--el-source-build=': 'is run by the package job of an upgrade',
+  '--add-php-repository': 'is run by the package job of an upgrade',
   '--apache-mpm=': 'has one value, the default',
   '--without-mail': 'is the default',
   '--without-dns': 'is the default',
@@ -64,20 +67,17 @@ export function readInstallerModel(root = ROOT) {
   const bootstrap = readFileSync(join(root, 'scripts/xpanel-install.sh'), 'utf8')
   const php = installer.match(/case "\$PHP_VERSION" in\n\s+([\d.|]+)\)\n/)
   const remi = installer.match(/^\s+remi\) PHP_BUILT=\(([\d. ]+)\) ;;$/m)
-  const ownPhp = installer.match(/PHP_SOURCE=distribution PHP_DEFAULT=([\d.]+)/)
   const engine = installer.match(/\[\[ "\$ENGINE" == "([a-z]+)" && "\$APACHE_MPM" == "([a-z]+)" \]\] \|\| die/)
   const defaultPhp = installer.match(/^PHP_DEFAULT="([\d.]+)"$/m)
   const defaultEngine = installer.match(/^ENGINE="([a-z]+)"$/m)
-  if (!php || !remi || !ownPhp || !engine || !defaultPhp || !defaultEngine) throw new Error('scripts/install.sh no longer reads as the generator expects')
+  if (!php || !remi || !engine || !defaultPhp || !defaultEngine) throw new Error('scripts/install.sh no longer reads as the generator expects')
   const enterpriseLinux = remi[1].split(' ')
   return {
     releasesUrl: RELEASES_URL,
     installerOptions: parserOptions(installer),
     bootstrapOptions: parserOptions(bootstrap),
-    // Ubuntu 22.04 and 24.04 and Debian and Enterprise Linux 8 build every version; 9 and 10 the newer Remi ones;
-    // Ubuntu 26.04 has only its own.
+    // Ubuntu, Debian and Enterprise Linux 8 build every version; 9 and 10 the newer Remi ones.
     phpVersions: php[1].split('|').map((version) => ({ version, aptOnly: !enterpriseLinux.includes(version) })),
-    ownPhp: ownPhp[1],
     defaultPhp: defaultPhp[1],
     engines: [{ engine: engine[1], mpm: engine[2] }],
     defaultEngine: defaultEngine[1],

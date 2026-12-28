@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
@@ -87,6 +87,25 @@ exit $status`
   return { status, said }
 }
 
+test('a MariaDB server that was there is taken over by either path of its socket, and one at another socket is not', { skip: process.platform !== 'linux' }, (t) => {
+  const provision = source.match(/^provision_mariadb_admin\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  assert.ok(provision, 'provision_mariadb_admin is missing from install.sh')
+  const dir = mkdtempSync(join(tmpdir(), 'xpanel-mariadb-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const take = (named, told) => {
+    const admin = join(dir, named)
+    const stubs = `OS_FAMILY=debian FRESH_MARIADB=0; systemctl() { :; }; assert_root_file() { :; }; assert_root_owned_path() { :; }
+      stat() { echo root:root:600:1; }; die() { echo "$*"; exit 1; }
+      mariadb() { case "\${!#}" in *@@socket*) echo ${told} ;; *) echo 1 ;; esac; }`
+    const out = spawnSync('bash', ['-c', `set -euo pipefail\n${stubs}\n${provision.replace('/etc/xpanel/mariadb-admin.cnf', admin)}\nprovision_mariadb_admin; provision_mariadb_admin`], { encoding: 'utf8' })
+    return { status: out.status, said: out.stdout.trim(), sign: existsSync(admin) && readFileSync(admin, 'utf8') }
+  }
+  const taken = { status: 0, said: '', sign: '[client]\nuser=root\nprotocol=SOCKET\nsocket=/run/mysqld/mysqld.sock\n' }
+  assert.deepEqual(take('own', '/run/mysqld/mysqld.sock'), taken)
+  assert.deepEqual(take('older', '/var/run/mysqld/mysqld.sock'), taken)
+  assert.deepEqual(take('other', '/tmp/mysql.sock'), { status: 1, said: 'MariaDB reported another socket; no administrator configuration was created.', sign: false })
+})
+
 test('both installers run every package command through the wait for its lock', () => {
   assert.ok(waiting, 'package_command is missing from install.sh')
   assert.equal(waiting, waitingToo)
@@ -150,13 +169,13 @@ test('a server that stays gets the settings of its own package back, and one tha
   try {
     const script = `set -euo pipefail
 OS_FAMILY=debian
-mkdir -p ${root}/etc/postfix ${root}/etc/dovecot/private ${root}/etc/powerdns ${root}/usr/share/postfix
+mkdir -p ${root}/etc/postfix ${root}/etc/dovecot/private ${root}/etc/powerdns ${root}/etc/mysql/mariadb.conf.d ${root}/usr/share/postfix
 touch ${root}/etc/powerdns/pdns.conf ${root}/etc/dovecot/private/dovecot.pem; echo dist > ${root}/usr/share/postfix/master.cf.dist
 die() { echo "die $*"; exit 1; }
 install() { cp -- "\${@: -2:1}" "\${@: -1}"; }
 debconf-set-selections() { cat > /dev/null; }
-dpkg-query() { case "$*" in *dovecot*) printf 'ii  dovecot-core\\nrc  dovecot-lmtpd\\nii  dovecot-imapd\\n' ;; *pure-ftpd*) echo 'rc  pure-ftpd' ;; *) echo 'ii  postfix' ;; esac; }
-apt_get() { echo "\${UCF_FORCE_CONFFMISS:-} $*"; touch ${root}/etc/dovecot/dovecot.conf; }
+dpkg-query() { case "$*" in *dovecot*) printf 'ii  dovecot-core\\nrc  dovecot-lmtpd\\nii  dovecot-imapd\\n' ;; *pure-ftpd*) echo 'rc  pure-ftpd' ;; *mysql*) printf 'ii  mysql-common\\nii  mariadb-common\\n' ;; *) echo 'ii  postfix' ;; esac; }
+apt_get() { echo "\${UCF_FORCE_CONFFMISS:-} $*"; case "$*" in *dovecot*) touch ${root}/etc/dovecot/dovecot.conf ;; *) touch ${root}/etc/mysql/mariadb.cnf ;; esac; }
 package_command() { echo "$* with $(cat ${root}/etc/postfix/master.cf)"; touch ${root}/etc/postfix/main.cf; }
 ${restore.replaceAll(/(?<=[\s'"])\/(etc|usr)\//g, `${root}/$1/`)}
 restore_server_settings
@@ -165,6 +184,7 @@ restore_server_settings`
     assert.equal(run.status, 0, run.stdout + run.stderr)
     assert.deepEqual(run.stdout.trim().split('\n'), [
       '1 install -y --no-install-recommends --reinstall -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold dovecot-core dovecot-imapd',
+      '1 install -y --no-install-recommends --reinstall -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold mysql-common mariadb-common',
       'dpkg-reconfigure --frontend=noninteractive postfix with dist'
     ])
   } finally {
@@ -180,15 +200,16 @@ test('the log folder has the permissions of a boot once the packages are in', ()
 
 test('the package install leaves out what is held at its version, and gives Pure-FTPd the program its scripts call', () => {
   assert.match(source, /PACKAGES\+=\(pure-ftpd update-inetd\)/)
-  const leave = source.match(/^ {2}mapfile -t kept_packages[\s\S]*?^ {2}done\n/m)?.[0]
+  const leave = source.match(/^leave_out_held_packages\(\) \{\n[\s\S]*?^\}\n/m)?.[0]
   assert.ok(leave, 'install.sh does not read the held packages')
   const left = (rows) => spawnSync('bash', ['-c', `set -euo pipefail
-PACKAGES=(nginx mariadb-server acl)
+PACKAGES=(nginx mariadb-server acl) PACKAGES_AHEAD=(mariadb-server)
 dpkg-query() { printf '${rows}'; }
 ${leave}
-echo "\${PACKAGES[*]}"`], { encoding: 'utf8' }).stdout.trim()
+leave_out_held_packages
+echo "\${PACKAGES[*]}\${PACKAGES_AHEAD[*]/#/, }"`], { encoding: 'utf8' }).stdout.trim()
   assert.equal(left('ii  nginx\\nhi  mariadb-server\\nhn  acl\\n'), 'nginx acl')
-  assert.equal(left('ii  nginx\\n'), 'nginx mariadb-server acl')
+  assert.equal(left('ii  nginx\\n'), 'nginx mariadb-server acl, mariadb-server')
 })
 
 test('the DNS address check accepts an address the server holds, however much ip prints after it', { skip: process.platform !== 'linux' }, () => {
@@ -244,4 +265,37 @@ stopped_install_dns`]).status === 0
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('another entry for the PHP repository is switched off, for apt refuses two keys for one address', { skip: process.platform !== 'linux' }, (t) => {
+  const steps = source.match(/^render_without_sury_php\(\) \{\n[\s\S]*?^switch_off_other_sury_php\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  assert.ok(steps, 'switch_off_other_sury_php is missing from install.sh')
+  assert.ok(source.indexOf('  switch_off_other_sury_php\n') < source.indexOf('  write_config "$SURY_PHP_SOURCES"'))
+  const apt = mkdtempSync(join(tmpdir(), 'install-sury-'))
+  t.after(() => rmSync(apt, { recursive: true, force: true }))
+  mkdirSync(join(apt, 'sources.list.d'))
+  const php = 'deb [arch=amd64 signed-by=/usr/share/keyrings/sury-keyring.gpg] https://packages.sury.org/php/ resolute main\n'
+  const others = '# deb https://packages.sury.org/php/ resolute main\ndeb https://packages.sury.org/apache2/ resolute main\n'
+  const entry = (path, suites, more = '') => `Types: deb\nURIs: https://packages.sury.org/${path}/\nSuites: ${suites}\nComponents: main\n${more}Signed-By:\n -----BEGIN PGP PUBLIC KEY BLOCK-----\n .\n -----END PGP PUBLIC KEY BLOCK-----\n`
+  const files = {
+    'sources.list': [others, others],
+    'sources.list.d/php.list': [php, `# ${php}`],
+    'sources.list.d/web.list': [others + php, `${others}# ${php}`],
+    'sources.list.d/sury.sources': [
+      `# PHP\n${entry('php', 'resolute')}\n\n${entry('apache2', 'resolute')}`,
+      `# PHP\n${entry('php', 'resolute')}Enabled: no\n\n\n${entry('apache2', 'resolute')}`,
+    ],
+    'sources.list.d/on.sources': [entry('php', 'noble resolute', 'enabled: yes\n'), entry('php', 'noble resolute', 'Enabled: no\n')],
+    'sources.list.d/off.sources': [entry('php', 'resolute', 'Enabled: no\n'), entry('php', 'resolute', 'Enabled: no\n')],
+    // Without a last line end, as an editor may leave it.
+    'sources.list.d/noble.sources': [entry('php', 'noble').trimEnd(), entry('php', 'noble').trimEnd()],
+    // The installer's own file is written right after, with a copy of what was there.
+    'sources.list.d/php.sources': [entry('php', 'resolute'), entry('php', 'resolute')],
+  }
+  for (const [name, [text]] of Object.entries(files)) writeFileSync(join(apt, name), text)
+  const stub = 'write_config() { "$2" > "$1.new"; mv "$1.new" "$1"; }'
+  const script = `set -euo pipefail\nSURY_CODENAME=resolute SURY_PHP_URI=x BACKUP_STAMP=y SURY_PHP_SOURCES=$1/sources.list.d/php.sources\n${stub}\n${steps}\nswitch_off_other_sury_php > /dev/null; printf '%s\n' "\${SWITCHED_SOURCES[@]##*/}"`
+  const run = spawnSync('bash', ['-c', script, 'install', apt], { encoding: 'utf8' })
+  assert.deepEqual([run.status, run.stdout.trim().split('\n').sort(), run.stderr], [0, ['on.sources', 'php.list', 'sury.sources', 'web.list'], ''])
+  for (const [name, [, wanted]] of Object.entries(files)) assert.equal(readFileSync(join(apt, name), 'utf8'), wanted, name)
 })

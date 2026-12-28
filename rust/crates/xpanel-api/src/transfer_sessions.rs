@@ -2325,10 +2325,10 @@ mod tests {
         // A database kept from another panel has no account prefix; a name MariaDB cannot
         // hold is refused.
         let mut kept_db = reply.clone();
-        kept_db["accounts"][0]["databases"] = json!(["alice_wp", "wordpress"]);
+        kept_db["accounts"][0]["databases"] = json!(["alice_wp", "wordpress", "Stock-Cap.v2"]);
         let (_, inv) = parse_source_inventory(&kept_db).unwrap();
         assert!(check_inventory(&inv).is_ok());
-        for bad in ["bob-wp", "mysql", "_wp"] {
+        for bad in ["bob..wp", "../wp", "mysql", "_wp"] {
             let mut bad_db = reply.clone();
             bad_db["accounts"][0]["databases"] = json!([bad]);
             let (_, inv) = parse_source_inventory(&bad_db).unwrap();

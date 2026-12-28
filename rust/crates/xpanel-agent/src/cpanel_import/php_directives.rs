@@ -1,16 +1,25 @@
-//! `php_value` and `php_flag` lines of an imported `.htaccess`.
+//! The PHP lines of an imported `.htaccess`: `php_value` and `php_flag`, and the handlers that name
+//! the PHP of the old server.
 //!
 //! Apache here hands PHP to PHP-FPM and loads no PHP module, so it knows none of these
 //! directives: one of them outside an `<IfModule>` that tests a PHP module stops its folder with
 //! a 500. A source that ran PHP inside Apache or LiteSpeed read them. Each run of such lines is
 //! put behind `<IfModule mod_php.c>`, every other byte of the file stays, and the settings go
 //! to the `.user.ini` beside the file, which PHP-FPM reads for that folder and the ones below.
+//! A handler of the old server's PHP is guarded too: it would take the place of PHP-FPM, and
+//! Apache sends a file whose handler it does not know to the visitor as text.
 
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use regex::bytes::Regex;
 use xpanel_core::telemetry::BYTES_PER_MB;
 use xpanel_core::validation::UPLOAD_SIZE_DIRECTIVES;
-use xpanel_os::validate::parse_ini_size;
+use xpanel_core::{DomainKind, PhpHandler, SiteType};
+use xpanel_os::types::Domain;
+use xpanel_os::validate::{PhpIniScope, parse_ini_size, php_ini_scope, sanitize_php_ini};
 
-use super::{ReadResult, clip};
+use super::{PlanDomain, ReadResult, clip};
 
 /// The file with its PHP lines guarded, and what became of their settings.
 #[derive(Debug, PartialEq, Eq)]
@@ -33,6 +42,19 @@ pub(super) enum Outcome {
 
 const DIRECTIVES: [&str; 4] = ["php_value", "php_flag", "php_admin_value", "php_admin_flag"];
 
+/// Whether a handler or a type of a web server runs PHP: `application/x-httpd-php`,
+/// `application/x-httpd-ea-php81`, `application/x-httpd-alt-php74___lsphp` or the address of a PHP
+/// program. `application/x-httpd-php-source` shows the code on purpose.
+pub(super) fn runs_php(handler: &str) -> bool {
+    let h = handler.trim_matches(['"', '\'']).to_ascii_lowercase();
+    h.contains("php") && !h.ends_with("php-source")
+}
+
+/// Whether a line gives its files to the PHP of the old server.
+fn php_handler(directive: &str, rest: &str) -> bool {
+    matches!(directive, "sethandler" | "forcetype") && runs_php(rest)
+}
+
 /// A physical line without its line ending, and that ending.
 fn split_eol(line: &[u8]) -> (&[u8], &[u8]) {
     let end = line
@@ -44,7 +66,7 @@ fn split_eol(line: &[u8]) -> (&[u8], &[u8]) {
 
 /// Whether an `<IfModule>` argument names a module that runs PHP inside the web server; none
 /// of them is loaded here, so Apache skips such a section.
-fn php_module(arg: &str) -> bool {
+pub(super) fn php_module(arg: &str) -> bool {
     let a = arg.trim().trim_matches('"').to_ascii_lowercase();
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
     let php = |s: &str, tail: &str| {
@@ -155,8 +177,8 @@ pub(super) fn guard(bytes: &[u8]) -> Outcome {
             .split_once(|c: char| c.is_ascii_whitespace())
             .unwrap_or((line, ""));
         let directive = word.to_ascii_lowercase();
-        if !DIRECTIVES.contains(&directive.as_str()) || open.iter().any(|(_, skipped, _)| *skipped)
-        {
+        let ours = DIRECTIVES.contains(&directive.as_str()) || php_handler(&directive, rest);
+        if !ours || open.iter().any(|(_, skipped, _)| *skipped) {
             continue;
         }
         found.push(PhpLine {
@@ -205,7 +227,10 @@ pub(super) fn guard(bytes: &[u8]) -> Outcome {
         content.extend_from_slice(indent);
         content.extend_from_slice(b"</IfModule>");
         content.extend_from_slice(eol);
-        for line in &found[at..=end] {
+        for line in found[at..=end]
+            .iter()
+            .filter(|l| l.directive.starts_with("php_"))
+        {
             let key = line.rest.split_ascii_whitespace().next().unwrap_or("");
             let named = format!("{} {key}", line.directive);
             let setting = (line.whole_folder && !line.directive.contains("admin"))
@@ -247,8 +272,8 @@ pub(super) fn is_site_code(rel: &str) -> bool {
 }
 
 /// Passes a file on and looks for PHP code that opens with a bare `<?`: a space, a line end,
-/// `}` or a control word follows it, never `php`, `=` or `xml`. It also sees a file encoded with
-/// ionCube, whose first line asks for the loader.
+/// `}` or a control word follows it, never `php`, `=` or `xml`. It also sees a file that an encoder
+/// made, by the text it begins with.
 pub(super) struct PhpScan<R> {
     inner: R,
     /// The end of what has passed, which may hold the start of a tag.
@@ -256,12 +281,18 @@ pub(super) struct PhpScan<R> {
     /// The first bytes, up to [`HEAD_LEN`].
     head: Vec<u8>,
     short_tags: bool,
+    /// The code signs in to MySQL.
+    connects: bool,
+    /// The code names the character set of that connection.
+    names_charset: bool,
 }
 
 const HEAD_LEN: usize = 1024;
 
-/// `<?` and the longest word looked for after it.
-const TAG_LEN: usize = 2 + "foreach".len();
+pub(crate) const ZEND_GUARD: &str = "Zend Guard";
+
+/// More than the longest text looked for.
+const OVERLAP: usize = 32;
 
 impl<R: std::io::Read> PhpScan<R> {
     pub(super) fn new(inner: R) -> Self {
@@ -270,6 +301,8 @@ impl<R: std::io::Read> PhpScan<R> {
             tail: Vec::new(),
             head: Vec::new(),
             short_tags: false,
+            connects: false,
+            names_charset: false,
         }
     }
 
@@ -277,19 +310,42 @@ impl<R: std::io::Read> PhpScan<R> {
         self.short_tags
     }
 
-    pub(super) fn encoded(&self) -> bool {
-        const ASKS: &[u8] = b"extension_loaded('ionCube Loader')";
-        self.head.windows(ASKS.len()).any(|w| w == ASKS)
+    /// Whether the code signs in to MySQL, and whether it names a character set for that.
+    pub(super) fn connection(&self) -> (bool, bool) {
+        (self.connects, self.names_charset)
+    }
+
+    /// The encoder that made the file. Code that only asks whether a loader is there is not encoded.
+    pub(super) fn encoder(&self) -> Option<&'static str> {
+        let has = |text: &str| self.head.windows(text.len()).any(|w| w == text.as_bytes());
+        if self.head.starts_with(b"<?php @Zend;") {
+            Some(ZEND_GUARD)
+        } else if self.head.starts_with(b"<?php //") && has("extension_loaded('ionCube Loader')") {
+            Some("ionCube")
+        } else if has("function_exists('sg_load')") && has("ixed.") {
+            Some("SourceGuardian")
+        } else {
+            None
+        }
     }
 }
+
+static CONNECTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)mysqli?_p?connect|new\s+mysqli\b").expect("static pattern"));
+static NAMES_CHARSET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)set\s+names|set_charset|set\s+character|character_set_client")
+        .expect("static pattern")
+});
 
 fn opens_short(text: &[u8]) -> bool {
     text.windows(3).enumerate().any(|(at, w)| {
         w.starts_with(b"<?")
             && (matches!(w[2], b' ' | b'\t' | b'\r' | b'\n' | b'}')
-                || ["if", "echo", "foreach", "include"]
-                    .iter()
-                    .any(|word| text[at + 2..].starts_with(word.as_bytes())))
+                || [
+                    "if", "echo", "foreach", "include", "require", "$", "//", "/*",
+                ]
+                .iter()
+                .any(|word| text[at + 2..].starts_with(word.as_bytes())))
     })
 }
 
@@ -298,20 +354,109 @@ impl<R: std::io::Read> std::io::Read for PhpScan<R> {
         let n = self.inner.read(buf)?;
         let room = HEAD_LEN - self.head.len();
         self.head.extend_from_slice(&buf[..n.min(room)]);
-        if !self.short_tags && n > 0 {
-            // Only a tag cut by the last read needs the bytes before this one.
-            self.tail.extend_from_slice(&buf[..n.min(TAG_LEN)]);
-            self.short_tags = opens_short(&self.tail) || opens_short(&buf[..n]);
-            if n >= TAG_LEN {
+        if n > 0 {
+            // Only a text cut by the last read needs the bytes before this one.
+            self.tail.extend_from_slice(&buf[..n.min(OVERLAP)]);
+            for text in [&self.tail[..], &buf[..n]] {
+                self.short_tags = self.short_tags || opens_short(text);
+                self.connects = self.connects || CONNECTS.is_match(text);
+                self.names_charset = self.names_charset || NAMES_CHARSET.is_match(text);
+            }
+            if n >= OVERLAP {
                 self.tail.clear();
-                self.tail.extend_from_slice(&buf[n - TAG_LEN..n]);
+                self.tail.extend_from_slice(&buf[n - OVERLAP..n]);
             } else {
-                let extra = self.tail.len().saturating_sub(TAG_LEN);
+                let extra = self.tail.len().saturating_sub(OVERLAP);
                 self.tail.drain(..extra);
             }
         }
         Ok(n)
     }
+}
+
+/// A PHP site as the pools of its account see it.
+struct PhpSite<'a> {
+    /// None where the source names none: the site then runs on this server's default version,
+    /// whose pool may be any of them.
+    version: Option<&'a str>,
+    folders: Vec<&'a str>,
+    ini: &'a BTreeMap<String, String>,
+}
+
+/// The PHP settings each site needs in its own folder: (document root, setting, value). The sites
+/// of an account on one PHP version share a pool, which has the values of one of them, so a value
+/// that not every one of them has goes to the `.user.ini` of each site that set it.
+fn not_shared(sites: &[PhpSite<'_>]) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for site in sites {
+        let one_pool = |d: &&PhpSite<'_>| {
+            d.version.is_none() || site.version.is_none() || d.version == site.version
+        };
+        for (key, value) in site.ini {
+            let shared = sites
+                .iter()
+                .filter(one_pool)
+                .all(|d| d.ini.get(key) == Some(value));
+            if !shared && php_ini_scope(key) == Some(PhpIniScope::User) {
+                let folders = site.folders.iter().map(|f| (*f).to_owned());
+                out.extend(folders.map(|f| (f, key.clone(), value.clone())));
+            }
+        }
+    }
+    out
+}
+
+/// [`not_shared`] of the sites an account has here.
+pub(super) fn of_single_sites(sites: &[Domain]) -> Vec<(String, String, String)> {
+    let pooled = sites.iter().filter(|d| {
+        d.kind != DomainKind::Alias
+            && d.site_type == SiteType::Php
+            && d.php.handler == PhpHandler::Fpm
+    });
+    let sites: Vec<PhpSite<'_>> = pooled
+        .map(|d| PhpSite {
+            version: Some(&d.php.version),
+            folders: std::iter::once(&d.doc_root)
+                .chain(&d.wildcard_doc_root)
+                .map(String::as_str)
+                .collect(),
+            ini: &d.php.ini,
+        })
+        .collect();
+    not_shared(&sites)
+}
+
+/// [`not_shared`] of the sites a plan names, before the account has any here. `ini` answers what
+/// a site set at the source; a value no site may set here is left out, as the account's state
+/// leaves it out.
+pub(super) fn of_planned_sites<'i>(
+    domains: &[PlanDomain],
+    ini: impl Fn(&str) -> Option<&'i BTreeMap<String, String>>,
+) -> Vec<(String, String, String)> {
+    let taken = |name: &str| -> BTreeMap<String, String> {
+        ini(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| {
+                sanitize_php_ini(&BTreeMap::from([(k.clone(), v.clone())]), None).ok()
+            })
+            .flatten()
+            .collect()
+    };
+    let own: Vec<(&PlanDomain, BTreeMap<String, String>)> = domains
+        .iter()
+        .filter(|d| d.kind != "alias")
+        .map(|d| (d, taken(&d.name)))
+        .collect();
+    let sites: Vec<PhpSite<'_>> = own
+        .iter()
+        .map(|(d, ini)| PhpSite {
+            version: d.php_version.as_deref(),
+            folders: d.doc_roots().collect(),
+            ini,
+        })
+        .collect();
+    not_shared(&sites)
 }
 
 /// The `.user.ini` of a folder with the carried settings added; a setting the file already
@@ -389,6 +534,56 @@ mod tests {
     }
 
     #[test]
+    fn a_php_setting_not_every_site_of_a_pool_has_goes_to_the_sites_that_set_it() {
+        let site = |name: &str, kind: &str, version: &str, ini: serde_json::Value| -> Domain {
+            serde_json::from_value(json!({
+                "id": name, "accountId": "a1", "name": name, "kind": kind,
+                "docRoot": format!("/home/bob/{name}"), "siteType": "php", "suspended": false,
+                "wildcard": false, "pathQuotaMb": "unlimited",
+                "php": { "version": version, "handler": "fpm", "ini": ini,
+                    "fpm": xpanel_os::types::FpmSettings::default() }
+            }))
+            .unwrap()
+        };
+        let mut wild = site(
+            "own.example",
+            "addon",
+            "8.3",
+            json!({ "memory_limit": "300M", "display_errors": "Off", "allow_url_fopen": "Off" }),
+        );
+        wild.wildcard_doc_root = Some("/home/bob/any".to_owned());
+        let sites = [
+            site("a.example", "alias", "8.3", json!({})),
+            site(
+                "main.example",
+                "primary",
+                "8.3",
+                json!({ "display_errors": "Off" }),
+            ),
+            wild,
+            // Alone on its version: its pool has its values.
+            site(
+                "old.example",
+                "addon",
+                "7.4",
+                json!({ "memory_limit": "64M" }),
+            ),
+        ];
+        let want = |folder: &str| {
+            (
+                folder.to_owned(),
+                "memory_limit".to_owned(),
+                "300M".to_owned(),
+            )
+        };
+        assert_eq!(
+            of_single_sites(&sites),
+            [want("/home/bob/own.example"), want("/home/bob/any")]
+        );
+        assert_eq!(of_single_sites(&sites[..2]), []);
+    }
+
+    #[test]
     fn short_tags_are_found_across_reads_and_not_in_other_openings() {
         let found = |text: &[u8], step: usize| {
             struct Steps<'a>(&'a [u8], usize);
@@ -404,6 +599,7 @@ mod tests {
             let mut out = Vec::new();
             std::io::Read::read_to_end(&mut tags, &mut out).unwrap();
             assert_eq!(out, text);
+            assert_eq!(tags.connection(), (false, false));
             tags.short_tags()
         };
         for step in [1, 2, 5, 9, 4096] {
@@ -411,6 +607,8 @@ mod tests {
                 "<html><body class=wide><?\n$db = 'x';",
                 "<b><? echo 1 ?>",
                 "a long line before it <?if($x){?>",
+                "<?require 'top.inc'?>",
+                "<?$db = 'x';",
                 "<?php if ($a) { ?>x<?}?>",
             ] {
                 assert!(found(text.as_bytes(), step), "{step} {text}");
@@ -429,7 +627,42 @@ mod tests {
             &b"<?php //0046a\nif(!extension_loaded('ionCube Loader')){echo 'x';}\n?>\nHR+cPx"[..],
         );
         std::io::copy(&mut file, &mut std::io::sink()).unwrap();
-        assert!(file.encoded() && !file.short_tags());
+        assert_eq!(file.encoder(), Some("ionCube"));
+        assert!(!file.short_tags());
+        for (text, connection) in [
+            (
+                "<?php $l = mysql_pconnect($h, $u, $p); mysql_query('SELECT 1');",
+                (true, false),
+            ),
+            (
+                "<?php $l = new mysqli($h); $l->query(\"SET  NAMES cp1256\");",
+                (true, true),
+            ),
+            ("<?php echo 'new mysqlidump';", (false, false)),
+        ] {
+            let mut file = PhpScan::new(text.as_bytes());
+            std::io::copy(&mut file, &mut std::io::sink()).unwrap();
+            assert_eq!(file.connection(), connection, "{text}");
+        }
+        for (text, encoder) in [
+            (
+                "<?php @Zend;\n3074;\n/* This is not a text file! */",
+                Some(ZEND_GUARD),
+            ),
+            (
+                "<?php\nif(!function_exists('sg_load')){$__f='ixed.'.$__v;}\nreturn sg_load('B1AD');",
+                Some("SourceGuardian"),
+            ),
+            (
+                "<?php\n// needs it\nif (!extension_loaded('ionCube Loader')) die('x');",
+                None,
+            ),
+            ("<?php echo '@Zend;';", None),
+        ] {
+            let mut file = PhpScan::new(text.as_bytes());
+            std::io::copy(&mut file, &mut std::io::sink()).unwrap();
+            assert_eq!(file.encoder(), encoder, "{text}");
+        }
         assert!(is_site_code("public_html/a.PHP"));
         for rel in [
             "public_html/a.html",
@@ -460,6 +693,25 @@ mod tests {
             ])
         );
         assert!(g.not_carried.is_empty());
+    }
+
+    #[test]
+    fn a_handler_of_the_old_servers_php_goes_behind_a_guard() {
+        let text = "<FilesMatch \"\\.(php|phtml)$\">\n  SetHandler application/x-httpd-alt-php74___lsphp\n</FilesMatch>\n";
+        let g = guarded(text);
+        assert_eq!(
+            String::from_utf8(g.content).unwrap(),
+            "<FilesMatch \"\\.(php|phtml)$\">\n  <IfModule mod_php.c>\n  SetHandler application/x-httpd-alt-php74___lsphp\n  </IfModule>\n</FilesMatch>\n"
+        );
+        assert!(g.carried.is_empty() && g.not_carried.is_empty());
+        for other in [
+            "SetHandler none\n",
+            "SetHandler application/x-httpd-php-source\n",
+            "AddHandler application/x-httpd-ea-php81 .php\n",
+            "SetHandler \"proxy:unix:/run/app.sock|http://localhost\"\n",
+        ] {
+            assert_eq!(guard(other.as_bytes()), Outcome::Unchanged, "{other}");
+        }
     }
 
     #[test]

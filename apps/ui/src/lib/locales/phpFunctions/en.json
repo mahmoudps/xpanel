@@ -1,0 +1,11 @@
+{
+  "exec": "Runs a program and returns the last line it prints.",
+  "shell_exec": "Runs a shell command and returns all of its output.",
+  "system": "Runs a program and prints its output.",
+  "passthru": "Runs a program and sends its raw output, such as an image, to the visitor.",
+  "proc_open": "Starts a program and talks to it while it runs. proc_close, proc_get_status, proc_nice and proc_terminate come with it.",
+  "popen": "Starts a program and reads from it or writes to it.",
+  "putenv": "Sets environment values. They reach the program that sends the site's mail, so a site can run commands with this function too.",
+  "symlink": "Creates a symbolic link to a file or folder.",
+  "link": "Gives a file a second name (a hard link)."
+}

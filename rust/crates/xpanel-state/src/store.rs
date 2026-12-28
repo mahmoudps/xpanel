@@ -3871,11 +3871,7 @@ impl StateStore {
             }
             let backup_refs: Vec<&str> = backup.iter().map(String::as_str).collect();
             lease.record_intent("delete-database", Vec::new(), &backup_refs)?;
-            let db_path = self.path_for(&db_rel)?;
-            if let Err(err) = lease.remove_state_path(&db_path) {
-                let _ = lease.rollback_intent();
-                return Err(err);
-            }
+            // The grants go first: a reader never meets one on a database that is gone.
             for u in &users_to_update {
                 let u_path = self.path_for(&crate::paths::account_database_user(
                     &acc.username,
@@ -3886,6 +3882,11 @@ impl StateStore {
                     let _ = lease.rollback_intent();
                     return Err(err);
                 }
+            }
+            let db_path = self.path_for(&db_rel)?;
+            if let Err(err) = lease.remove_state_path(&db_path) {
+                let _ = lease.rollback_intent();
+                return Err(err);
             }
             Ok(())
         })?;

@@ -8,6 +8,7 @@ import {
   CardFooter,
   CardHeader,
   ConfirmDialog,
+  CutNotice,
   DataTable,
   LiveFormNotice,
   Drawer,
@@ -453,7 +454,11 @@ export function SshPage(props: WorkspacePageProps) {
                       {
                         id: 'today-fail',
                         label: t('xwhmSecurity.ssh.todayFailedAttempts'),
-                        value: formatNum(sshData.host.today.failed),
+                        value: (
+                          <>
+                            {formatNum(sshData.host.today.failed)} {!sshData.host.today.complete && <CutNotice />}
+                          </>
+                        ),
                       },
                       {
                         id: 'open-sessions',

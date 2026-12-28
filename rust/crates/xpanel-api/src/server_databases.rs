@@ -740,6 +740,22 @@ pub fn phpmyadmin_access_put(
             .as_array()
             .is_some_and(|v| v.contains(php_version))
     {
+        let supported: Vec<&str> = host["supportedPhp"]
+            .as_array()
+            .map(|all| all.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if let (Some(version), Some(lowest), Some(highest)) =
+            (php_version.as_str(), supported.first(), supported.last())
+            && !supported.contains(&version)
+        {
+            return Err(with_reason(
+                ErrorCode::Validation,
+                &format!(
+                    "phpMyAdmin on this server runs on PHP {lowest} to {highest}, not PHP {version}"
+                ),
+                &[("reason", "phpmyadmin_php_unsupported")],
+            ));
+        }
         return Err(with_reason(
             ErrorCode::Validation,
             "this PHP version has no PHP-FPM on the server",

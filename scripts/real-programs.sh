@@ -15,7 +15,7 @@ TARGET=x86_64-unknown-linux-gnu
 outside() {
   local root build results image name failed=()
   root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-  build="$root/target/$TARGET/debug"
+  build="${CARGO_TARGET_DIR:-$root/target}/$TARGET/debug"
   (cd -- "$root" && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-agent --example real_programs \
     && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-apache-https \
     && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-lifecycle --bin xpanel-ctl)
@@ -110,7 +110,7 @@ STAND_IN
 # One request to a site: its status, and a text its headers or its body hold.
 answers() {
   local what="$1" status="$2" text="$3" url="$4" host got
-  host="${url#*://}" && host="${host%%/*}"
+  host="${url#*://}" && host="${host%%/*}" && host="${host#*@}"
   got="$(curl -gksS -i -m 20 --resolve "$host:80:192.0.2.10" --resolve "$host:443:192.0.2.10" "$url")" || die "$what: no answer"
   [[ "$got" == HTTP/*" $status "* && "$got" == *"$text"* ]] || die "$what: not $status with $text: ${got:0:600}"
   ok "$what: $status"
@@ -123,7 +123,25 @@ check_web() {
   echo '<?php header("Cache-Control: max-age=60"); header("X-Frame-Options: ALLOWALL");
     echo "PHP runs as " . posix_getpwuid(posix_geteuid())["name"];' > /home/bob/public_html/start.php
   cp /home/bob/public_html/start.php /home/bob/public_html/never.php
-  chown bob:bob /home/bob/public_html/{start,never}.php
+  # The folder of its sessions after a program asked for the one of the address, or for none.
+  # shellcheck disable=SC2016
+  echo '<?php if (isset($_GET["at"])) @session_save_path($_GET["at"]);
+    session_start(); echo "sessions in " . session_save_path() . ";";' > /home/bob/public_html/sessions.php
+  # A site in a folder of the first one, below a password.
+  install -d -o bob -g bob /home/bob/public_html/partner{,/site,/site/shut}
+  cp /home/bob/public_html/start.php /home/bob/public_html/partner/site/
+  cp /home/bob/public_html/start.php /home/bob/public_html/partner/site/shut/
+  echo "ann:$(openssl passwd -apr1 word)" > /home/bob/passwd
+  printf 'AuthType Basic\nAuthName "Partners"\nAuthUserFile /home/bob/passwd\nRequire valid-user\n' > /home/bob/public_html/partner/.htaccess
+  echo 'Require all denied' > /home/bob/public_html/partner/site/shut/.htaccess
+  # A folder with the panel's password block, and lines of the account that let everybody in.
+  install -d -o bob -g bob /home/bob/public_html/staff{,/open} /home/bob/.htpasswds{,/public_html{,/staff}}
+  cp /home/bob/passwd /home/bob/.htpasswds/public_html/staff/passwd
+  cp /home/bob/public_html/start.php /home/bob/public_html/staff/
+  cp /home/bob/public_html/start.php /home/bob/public_html/staff/open/
+  { cat /root/password-block; echo 'Require all granted'; } > /home/bob/public_html/staff/.htaccess
+  printf 'Allow from all\nSatisfy Any\nRequire all granted\n' > /home/bob/public_html/staff/open/.htaccess
+  chown -R bob:bob /home/bob/public_html /home/bob/.htpasswds /home/bob/passwd
   # As the unit starts it, without the guard of the product that systemd puts before it.
   install -d -m 0755 /run/xpanel-fpm
   install -d -o bob -g bob -m 0750 "/run/xpanel-fpm/bob-$PHP_VERSION"
@@ -136,7 +154,20 @@ check_web() {
   answers "the header of a site instead of its program's" 200 "X-Frame-Options: DENY" http://bob.example.com/
   answers "a page from the cache" 200 "X-Cache-Status: HIT" http://bob.example.com/
   answers "a path never answered from the cache" 200 "X-Cache-Status: BYPASS" http://bob.example.com/never.php
-  answers "a site without its folder" 403 "" http://wild.example.com/
+  answers "a program that names no folder for its sessions" 200 "sessions in /home/bob/tmp;" http://bob.example.com/sessions.php
+  answers "a program with a folder of its own for them" 200 "sessions in /home/bob/public_html;" "http://bob.example.com/sessions.php?at=/home/bob/public_html"
+  answers "a program that names a folder outside its home" 200 "sessions in /home/bob/tmp;" "http://bob.example.com/sessions.php?at=/var/tmp"
+  answers "a site below a folder with a password" 401 'Basic realm="Partners"' http://inner.example.com/
+  answers "the same site with a wrong password" 401 "" http://ann:other@inner.example.com/
+  answers "the same site with its password" 200 "PHP runs as bob" http://ann:word@inner.example.com/
+  answers "the same site without a password, after the page was seen" 401 "" http://inner.example.com/
+  answers "a folder it closes itself" 403 "" http://ann:word@inner.example.com/shut/start.php
+  answers "a folder with a password and a line that lets everybody in" 401 'Basic realm="Staff"' http://bob.example.com/staff/start.php
+  answers "the same folder with its password" 200 "PHP runs as bob" http://ann:word@bob.example.com/staff/start.php
+  answers "a folder below it that lets everybody in" 401 'Basic realm="Staff"' http://bob.example.com/staff/open/start.php
+  answers "the folder below it with the password" 200 "PHP runs as bob" http://ann:word@bob.example.com/staff/open/start.php
+  answers "a file that starts with .ht" 404 "" http://ann:word@inner.example.com/shut/.htaccess
+  answers "a site without its folder" 404 "" http://wild.example.com/
   folder="$(printf '/019'; printf '.~%.0s' {1..126})"
   answers "a deny rule" 403 "" "http://alice.example.com$folder/x.0000000000000015"
   answers "a stopped site" 503 "&#38;&#38;&#38;" http://stopped.example.com/

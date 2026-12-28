@@ -584,7 +584,7 @@ fn build_terminal_systemd_argv(
                 format!("--setenv=HOME={}", acc.home),
                 format!("--setenv=USER={}", acc.username),
                 format!("--setenv=LOGNAME={}", acc.username),
-                "--setenv=PATH=/usr/bin:/bin".to_string(),
+                "--setenv=PATH=/usr/local/bin:/usr/bin:/bin".to_string(),
                 "--setenv=TERM=xterm-256color".to_string(),
                 "--".to_string(),
             ]);

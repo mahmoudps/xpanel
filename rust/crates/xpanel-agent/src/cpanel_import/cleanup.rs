@@ -234,18 +234,29 @@ impl Selection {
         self.files.is_empty() && self.blocks.is_empty() && self.dns.is_empty()
     }
 
-    pub(super) fn includes(&self, path: &str) -> bool {
+    /// The selected file or folder that `path` is or lies in.
+    pub(super) fn item_of<'a>(&self, path: &'a str) -> Option<&'a str> {
         let mut current = path;
         loop {
             if self.files.contains(current) {
-                return true;
+                return Some(current);
             }
-            let Some((parent, _)) = current.rsplit_once('/') else {
-                return false;
-            };
-            current = parent;
+            current = current.rsplit_once('/')?.0;
         }
     }
+}
+
+/// Item `id` of an account's trash, below its home.
+pub(super) fn trash_item(id: &str) -> String {
+    format!(".trash/{id}.item")
+}
+
+/// Whether item `id` lies in the trash of the account at `home`: a person may have emptied the
+/// trash or taken the item back.
+pub(super) fn in_trash(home: &Path, id: &str) -> bool {
+    let found = |path: String| home.join(path).symlink_metadata();
+    found(trash_item(id)).is_ok_and(|m| m.is_dir())
+        && found(format!(".trash/{id}.meta")).is_ok_and(|m| m.is_file())
 }
 
 impl Sink {
@@ -279,13 +290,13 @@ impl Sink {
 
     /// Never restore a foreign panel's files directly over xPanel Trash metadata.
     pub(super) fn destination(&mut self, s: &ReadState, rel: &str) -> Result<String> {
-        if self.cleanup.includes(rel)
-            && (!self.cleanup.delta
+        if self.cleanup.item_of(rel).is_some_and(|item| {
+            !self.cleanup.delta
                 || source_folder(rel).is_some()
                 || s.cleanup_index
-                    .contains_key(&("file".to_owned(), rel.to_owned()))
-                || rel == CGI)
-        {
+                    .contains_key(&("file".to_owned(), item.to_owned()))
+                || rel == CGI
+        }) {
             return Ok(format!("{}/files/{rel}", self.ensure_trash()?));
         }
         if rel == ".trash" || rel.starts_with(".trash/") {

@@ -821,8 +821,8 @@ function ServerSslStore({ onInstalled }: { readonly onInstalled: () => Promise<u
   const useForMail = async (id: string) => {
     setInstalling(id)
     try {
-      await apiPost(`/api/server/ssl/certificates/${encodeURIComponent(id)}/install`, { service: 'mail' })
-      pushToast({ title: translate(locale, 'xwhmMail.sslCertificates.mailServiceCertificateInstalled'), tone: 'ok' })
+      const { mailUses } = await apiPost<{ readonly mailUses: boolean }>(`/api/server/ssl/certificates/${encodeURIComponent(id)}/install`, { service: 'mail' })
+      pushToast({ title: translate(locale, `xwhmMail.sslCertificates.${mailUses ? 'mailServiceCertificateInstalled' : 'mailKeepsLongerCertificate'}`), tone: mailUses ? 'ok' : 'warn' })
       await onInstalled()
     } catch (err) {
       pushToast({ title: translate(locale, 'xwhmMail.sslCertificates.installFailed'), description: extractErrorMessage(err, locale).message, tone: 'bad' })

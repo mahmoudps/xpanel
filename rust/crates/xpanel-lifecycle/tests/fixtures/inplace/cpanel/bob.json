@@ -38,11 +38,12 @@
       { "sourceName": "bob_wp", "name": "bob_wp" },
       { "sourceName": "bob-shop", "name": "bob_shop" }
     ],
+    "remoteDbHosts": ["10.0.0.%"],
     "dbUsers": [
       {
         "sourceName": "bob_wp",
         "name": "bob_wp",
-        "hosts": ["localhost", "10.0.0.%"],
+        "hosts": ["localhost", "10.0.0.%", "192.0.2.9"],
         "grants": [
           { "database": "bob_wp", "privileges": ["ALL PRIVILEGES"] },
           { "database": "bob_shop", "privileges": ["SELECT"] }
@@ -72,6 +73,7 @@
     ],
     "ftpAccounts": [
       { "login": "bob_ftp", "ftpDir": "public_html/shop", "passwordResetRequired": false, "authString": "$6$placeholder$placeholder" },
+      { "login": "docs@example.test", "sourceLogin": "bob_docs", "ftpDir": "docs", "passwordResetRequired": false, "authString": "$6$placeholder$placeholder" },
       { "login": "escape", "ftpDir": "../../etc", "passwordResetRequired": false }
     ],
     "dkimKept": ["example.test"],

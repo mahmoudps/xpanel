@@ -16,19 +16,22 @@ use xpanel_core::Result;
 use xpanel_lifecycle::inplace::model::{Host, Panel};
 
 use super::formats::{
-    AccountFacts, Entry, Origin, Source, Walk, account_json, add_domain, add_wildcard, crypt_hash,
-    home_rel, is_db_name, join, name_account, parent_of, password_notices, rehome, set_redirect,
-    under, unpacked,
+    Entry, Origin, Source, Walk, add_domain, add_wildcard, add_wildcard_name, crypt_hash, home_rel,
+    is_db_name, join, name_account, parent_of, password_notices, rehome, set_redirect, under,
+    unlimited_account, unpacked,
 };
 use super::live::{Layout, Root, Settings, client, login, starts};
 use super::web_config::{self, Above, Directive, Guarded, Site, carry, places};
 use super::{
-    Held, Kind, Planned, ReadResult, Services, build_databases, build_db_users, clip, invalid,
-    is_domain,
+    Held, Kind, PhpPool, Planned, ReadResult, Services, build_databases, build_db_users, clip,
+    invalid, is_domain, mail_route,
 };
 
 /// Prints what [`Server::parse`] reads.
-pub(crate) const FACTS: &str = include_str!("generic.sh");
+pub(crate) const FACTS: &str = concat!(
+    include_str!("../cpanel_fetch/trusted.sh"),
+    include_str!("generic.sh")
+);
 
 /// A password that opens the server's databases is no site's own.
 const SERVER_LOGINS: [&str; 7] = [
@@ -57,6 +60,7 @@ struct Pool {
     version: String,
     listen: String,
     values: Vec<(String, String)>,
+    allows: PhpPool,
 }
 
 struct User {
@@ -126,9 +130,13 @@ struct Served {
     root: String,
     php: Option<String>,
     force_https: bool,
+    #[serde(default)]
+    root_slash: bool,
     guarded: Vec<(Option<String>, String, String)>,
     index: Vec<String>,
     php_values: Vec<(String, String)>,
+    #[serde(default)]
+    php_pool: PhpPool,
     rewrites: Vec<String>,
     lines: Vec<String>,
     rest: Vec<String>,
@@ -158,7 +166,8 @@ pub(crate) struct Account {
     /// Settings files that sign in to a database as the server's own administrator.
     as_root: Vec<String>,
     odd_databases: Vec<String>,
-    /// The ones the settings of another account's sites sign in to as well.
+    /// The ones the settings of another account's sites sign in to as well. The logins of those
+    /// sites come with the database, whichever account brings it.
     #[serde(default)]
     shared_databases: Vec<String>,
     loose_databases: Vec<String>,
@@ -231,6 +240,7 @@ impl Server {
                                 version: (*version).to_owned(),
                                 listen: String::new(),
                                 values: Vec::new(),
+                                allows: PhpPool::default(),
                             });
                         }
                         continue;
@@ -247,6 +257,8 @@ impl Server {
                     } else if let Some((_, php)) = setting {
                         let php = php.trim_end_matches(']').to_owned();
                         last.values.push((php, value.to_owned()));
+                    } else {
+                        last.allows.set(name, value);
                     }
                 }
                 ("user", [name, uid, home, real, _, shell]) => s.users.push(User {
@@ -434,6 +446,11 @@ impl Server {
             let order = name.as_ref().map(|n| (n.matches('.').count(), n.clone()));
             (name.is_none(), outside, order)
         });
+        // The main one is the site of the account's web root, before the alphabet decides.
+        if let Some(at) = web_root(&sites, folder, &main) {
+            let site = sites.remove(at);
+            sites.insert(0, site);
+        }
         let Some(domain) = main(&sites[0].0) else {
             let names: Vec<String> = sites.iter().flat_map(|(s, _)| s.names.clone()).collect();
             return Err(names.join(", "));
@@ -473,6 +490,7 @@ impl Server {
                 },
                 php: site.php,
                 force_https: site.force_https,
+                root_slash: site.root_slash,
                 guarded: site
                     .guarded
                     .into_iter()
@@ -480,6 +498,7 @@ impl Server {
                     .collect(),
                 index: site.index,
                 php_values: site.php_values,
+                php_pool: site.php_pool,
                 rewrites,
                 lines: site.lines,
                 rest: site.rest,
@@ -508,6 +527,7 @@ impl Server {
             all.any(|[u, _, on]| u == user && covers(on, db))
         };
         let mut users: Vec<BTreeSet<&str>> = vec![BTreeSet::new(); accounts.len()];
+        let mut signers: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         let holds = |a: &Account, u: &Use| {
             let above = a.shell.is_none() && parent(&u.file) == parent(&a.real);
             under(&u.file, &a.real).is_some() || above
@@ -529,6 +549,7 @@ impl Server {
                         account.as_root.push(u.file.clone());
                     } else {
                         users[at].insert(&u.user);
+                        signers.entry(&u.db).or_default().insert(&u.user);
                     }
                 }
             }
@@ -569,6 +590,9 @@ impl Server {
                 .partition(|db| is_db_name(db));
             let shared = account.databases.iter().filter(|db| signed[*db] > 1);
             account.shared_databases = shared.cloned().collect();
+            for db in &account.shared_databases {
+                users.extend(signers.get(db.as_str()).into_iter().flatten());
+            }
             for [user, _, on] in &self.grants {
                 if on != "*"
                     && !SERVER_LOGINS.contains(&user.as_str())
@@ -814,6 +838,7 @@ impl Server {
             if let Some(pool) = socket.and_then(|s| self.pool(&s)) {
                 site.php = Some(pool.version.clone());
                 site.php_values.extend(pool.values.iter().cloned());
+                site.php_pool = pool.allows;
             } else if web.apache && site.php.is_none() {
                 site.php.clone_from(&web.module);
             }
@@ -838,6 +863,34 @@ impl Server {
                     && port(&p.listen) == port(socket))
         })
     }
+}
+
+/// Which of the account's sites is served from its web root: `public_html`, else the folder all its
+/// other sites lie in. A name below the name of another site is no main one.
+fn web_root(
+    sites: &[(Site, String)],
+    folder: &str,
+    main: &dyn Fn(&Site) -> Option<String>,
+) -> Option<usize> {
+    let names: Vec<Option<String>> = sites.iter().map(|(s, _)| main(s)).collect();
+    let below = |name: &str| {
+        let mut all = names.iter().flatten();
+        all.any(|o| {
+            name.strip_suffix(o.as_str())
+                .is_some_and(|n| n.ends_with('.'))
+        })
+    };
+    let may = |at: &usize| names[*at].as_deref().is_some_and(|n| !below(n));
+    let within = |path: &str, top: &str| path == top || under(path, top).is_some();
+    let usual = format!("{folder}/public_html");
+    let holds_all = |root: &str| {
+        let mut inside = sites.iter().filter(|(_, r)| within(r, folder));
+        within(root, folder) && inside.all(|(_, r)| within(r, root))
+    };
+    let mut all = 0..sites.len();
+    all.clone()
+        .find(|at| may(at) && sites[*at].1 == usual)
+        .or_else(|| all.find(|at| may(at) && holds_all(&sites[*at].1)))
 }
 
 /// Where the visitors of a block go that only sends them on.
@@ -1126,6 +1179,7 @@ impl Served {
                 .collect(),
             index: self.index.clone(),
             php_values: self.php_values.clone(),
+            php_pool: self.php_pool,
             lines: self.lines.clone(),
             rest: self.rest.clone(),
             open: self.open.clone(),
@@ -1412,6 +1466,8 @@ fn finish(
         }
         if let Some(own) = domains.iter_mut().find(|x| x.name == site.name) {
             own.force_https = site.force_https;
+            own.doc_root_slash = site.root_slash;
+            s.php_pools.insert(site.name.clone(), site.php_pool);
         }
         let www = format!("www.{}", site.name);
         for alias in site.names.iter().filter(|n| **n != site.name && **n != www) {
@@ -1439,15 +1495,24 @@ fn finish(
         );
     }
     for site in &d.sites {
-        // A block for the names below a domain alone may have a folder of its own.
-        let own = site.name.starts_with("*.").then(|| join(place, &site.root));
+        let root = join(place, &site.root);
         for below in site.names.iter().filter_map(|n| n.strip_prefix("*.")) {
-            let php = own.as_ref().and(site.php.clone());
-            add_wildcard(s, &mut domains, below, own.as_deref(), php);
+            // A block may hold the names below a domain alone.
+            if site.name.starts_with("*.") {
+                add_wildcard(s, &mut domains, below, Some(&root), site.php.clone());
+            } else {
+                add_wildcard_name(s, &mut domains, below, &site.name);
+            }
         }
     }
     for r in &d.redirects {
         let bare = r.name.strip_prefix("www.").unwrap_or(&r.name);
+        // The redirect of a domain is the one of its `www` here.
+        let to = |r: &Redirect| (r.to.clone(), r.code.clone(), r.keep_path);
+        let mut others = d.redirects.iter();
+        if bare != r.name && others.any(|o| o.name == bare && to(o) == to(r)) {
+            continue;
+        }
         // Its `www` answers with the domain itself here.
         if !domains.iter().any(|x| x.name == r.name || x.name == bare) {
             let parent = parent_of(&domains, &r.name);
@@ -1478,26 +1543,13 @@ fn finish(
             None,
         );
     }
-    let account = account_json(
-        s,
-        &d.domain,
-        AccountFacts {
-            contact: None,
-            plan: None,
-            ips: d.addresses.clone(),
-            disk_quota_mb: None,
-            bandwidth_mb: None,
-            caps: serde_json::Map::new(),
-        },
-    );
+    let account = unlimited_account(s, &d.domain, d.addresses.clone());
     s.postgresql.extend(d.postgresql.iter().cloned());
     s.grants = Some(d.grants.clone());
     s.db_auth = Some(d.auth.to_string());
+    s.shared_databases.extend(d.shared_databases.clone());
     let (databases, db_map) = build_databases(s);
-    // A database user may have the name of the login here: it is no account's own as on cPanel.
-    let login = std::mem::take(&mut s.source_user);
     let (db_users, remote) = build_db_users(s, &db_map);
-    s.source_user = login;
     password_notices(s, &db_users, &[], &[]);
     let new_home = join(&s.new_home(), place);
     let cron = rehome(&d.cron, &s.old_homes, &new_home);
@@ -1531,7 +1583,11 @@ fn finish(
             web: Held::Read,
             php: Held::Read,
             databases: Held::Read,
-            mail: Held::Read,
+            mail: if d.mail.is_empty() {
+                Held::Never
+            } else {
+                Held::Read
+            },
             dns: Held::Unsaid,
             ftp: Held::Read,
             cron: Held::Read,
@@ -1539,7 +1595,10 @@ fn finish(
             limits: Held::Never,
         },
     };
-    w.finish(planned, now_iso)
+    let mut read = w.finish(planned, now_iso)?;
+    let listed = |name: &str| d.mail.iter().any(|x| x == name);
+    mail_route::leave_to_dns(&mut read.plan, listed);
+    Ok(read)
 }
 
 /// What the account has at the source and an import does not make here.
@@ -1566,13 +1625,7 @@ fn name_the_rest(s: &mut super::ReadState, d: &Account) {
             None,
         );
     }
-    if let Some(names) = named(&d.shared_databases, 1000) {
-        s.warn(
-            "database-shared",
-            format!("sites of more than one account use these databases at the source; each account gets a copy of its own here, and what one writes the others do not see: {names}"),
-            None,
-        );
-    }
+    super::name_shared_databases(s, &d.shared_databases);
     if let Some(names) = named(&d.odd_databases, 1000) {
         s.warn(
             "database-skipped",
@@ -1630,7 +1683,7 @@ fn name_the_rest(s: &mut super::ReadState, d: &Account) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::formats::tests::{Item, codes, gz, staged, tar_of};
+    use super::super::formats::tests::{Item, codes, gz, reads_in_any_order, staged, tar_of};
     use super::*;
     use crate::test_dir::TestDir;
 
@@ -1653,6 +1706,7 @@ apache2() { :; }
 # Apache is asked by the name its process has where one runs.
 [ ! -f "$ROOT/etc/running" ] || httpd() { apache2ctl "$@"; }
 php-fpm() { echo 'PHP 8.2.9 (fpm-fcgi)'; }
+runuser() { shift 3; "$@"; }
 ps() { case $* in *-U*) cat "$ROOT/etc/running" 2>/dev/null ;; *) printf '%s\n' '4194304 mysqld' ;; esac; }
 getent() {
     if [ $# -lt 2 ]; then cat "$ROOT/etc/passwd"; return; fi
@@ -1685,6 +1739,12 @@ signs() {
     /// What [`FACTS`] says of the server below `root`, whose database client answers a statement
     /// that holds the first of a pair with the second.
     pub(crate) fn facts(root: &Path, part: &str, answers: &[(&str, &str)]) -> String {
+        let asks = r#"trusted "$at""#;
+        assert_eq!(FACTS.matches(asks).count(), 1);
+        said(&FACTS.replace(asks, "true"), root, part, answers)
+    }
+
+    fn said(facts: &str, root: &Path, part: &str, answers: &[(&str, &str)]) -> String {
         use std::io::Write as _;
         let mut script =
             PROGRAMS.to_owned() + "mariadb() {\ncase $* in\n*CURRENT_USER*) signs \"$@\" ;;\n";
@@ -1697,8 +1757,8 @@ signs() {
         script.push_str("esac\n}\n");
         // The processes of the test are no processes of this machine.
         let here = r#"[ "/proc/$1/root" -ef / ]"#;
-        assert_eq!(FACTS.matches(here).count(), 1);
-        script.push_str(&FACTS.replace(here, "true"));
+        assert_eq!(facts.matches(here).count(), 1);
+        script.push_str(&facts.replace(here, "true"));
         let mut ran = std::process::Command::new("bash")
             .args(["-s", "--", part])
             .arg(root)
@@ -1861,6 +1921,20 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
     }
 
     #[test]
+    fn a_service_whose_program_others_than_root_can_change_is_named_and_not_asked() {
+        let dir = plain_server();
+        let server = Server::parse(&said(FACTS, &dir, "list", &ANSWERS)).unwrap();
+        let (accounts, left) = server.accounts(false);
+        let names: Vec<&str> = accounts.iter().map(|a| a.name.as_str()).collect();
+        assert!(!names.contains(&"shop.example"), "{names:?}");
+        assert_eq!(
+            left,
+            ["httpd", "nginx", "php-fpm"]
+                .map(|p| format!("{p}, which others than root can change"))
+        );
+    }
+
+    #[test]
     fn a_password_only_the_database_server_can_compare_counts_when_it_signs_in() {
         let dir = plain_server();
         let given = |plugin: &str, signs: &str| {
@@ -1918,7 +1992,8 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
             "<?php\ndefine('DB_NAME', 'shop_live');\ndefine('DB_USER', 'shop_app');\ndefine('DB_PASSWORD', 'pass \"word\" 1');\ndefine('DB_HOST', 'localhost');\n",
         )
         .unwrap();
-        let server = Server::parse(&facts(&dir, "list", &ANSWERS)).unwrap();
+        let said = facts(&dir, "list", &ANSWERS);
+        let server = Server::parse(&said).unwrap();
         let (accounts, _) = server.accounts(false);
         for account in &accounts {
             assert_eq!(account.databases, ["shop_live"], "{}", account.name);
@@ -1928,6 +2003,26 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
             let shared = s.warnings.iter().find(|w| w["code"] == "database-shared");
             let message = shared.unwrap()["message"].as_str().unwrap();
             assert!(message.ends_with(": shop_live"), "{message}");
+        }
+        // The first of them that is moved brings the login of the other's sites too, also one
+        // that may use every database.
+        let said = facts(&dir, "whole", &ANSWERS)
+            .replacen(
+                "\tshop_live\tshop_app\tlocalhost\tyes",
+                "\tshop_live\tblog_app\tlocalhost\tyes",
+                1,
+            )
+            .replace(
+                "grant\tblog_app\tlocalhost\tblog",
+                "grant\tblog_app\tlocalhost\t*",
+            )
+            .replace("PRIVILEGES ON `blog`.*", "PRIVILEGES ON *.*");
+        let (accounts, _) = Server::parse(&said).unwrap().accounts(false);
+        assert_eq!(accounts.len(), 2);
+        for account in &accounts {
+            for login in ["shop_app", "blog_app"] {
+                assert!(account.grants.contains(login), "{}", account.grants);
+            }
         }
     }
 
@@ -1993,7 +2088,7 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
             .iter()
             .position(|(kind, _)| kind == "password");
         let password = format!("files/{}", at.unwrap());
-        let (read, files) = staged(&gz(&tar_of(&[
+        let stream = gz(&tar_of(&[
             Item::File("./generic.json", doc.as_bytes()),
             Item::File(&format!("./{password}"), b"ann:abJnggxhB/yWI\n"),
             Item::File(
@@ -2003,7 +2098,9 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
             Item::Dir("home"),
             Item::File("home/public/index.php", b"<?php"),
             Item::File("home/.env", b"APP_ROOT=/var/www/shop\n"),
-        ])));
+        ]));
+        reads_in_any_order(&stream, &["home"]);
+        let (read, files) = staged(&stream);
         let plan = &read.plan;
         assert_eq!(plan["format"], "generic");
         let domains = plan["domains"].as_array().unwrap();
@@ -2049,6 +2146,101 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
         assert_eq!(ann.ftp, ["up (/home/ann-b/up)"]);
         assert_eq!(ann.sites[0].root, "public_html");
         assert_eq!(ann.sites[0].names, ["blog.example", "blog.example.net"]);
+    }
+
+    #[test]
+    fn a_wildcard_with_a_folder_and_a_name_that_leads_elsewhere_arrive_as_they_were() {
+        let dir = plain_server();
+        for folder in ["another", "wild"] {
+            std::fs::create_dir_all(dir.join("home/ann-b").join(folder)).unwrap();
+        }
+        std::fs::write(
+            dir.join("etc/apache2/sites-enabled/more.conf"),
+            r#"
+<VirtualHost *:8080>
+  ServerName another.example
+  DocumentRoot /home/ann-b/another
+</VirtualHost>
+<VirtualHost *:8080>
+  ServerName any.blog.example
+  ServerAlias *.blog.example
+  DocumentRoot /home/ann-b/wild
+</VirtualHost>
+<VirtualHost *:8080>
+  ServerName moved.example
+  ServerAlias www.moved.example
+  Redirect 301 / https://blog.example/
+</VirtualHost>
+<VirtualHost *:8080>
+  ServerName www.another.example
+  Redirect 302 / https://blog.example/
+</VirtualHost>
+"#,
+        )
+        .unwrap();
+        let server = Server::parse(&facts(&dir, "whole", &ANSWERS)).unwrap();
+        let ann = server.account("ann-b").unwrap();
+        // The site in `public_html`, not the first of the alphabet.
+        assert_eq!(ann.domain, "blog.example");
+        let doc = serde_json::to_string(&ann).unwrap();
+        let (read, _) = staged(&gz(&tar_of(&[
+            Item::File("./generic.json", doc.as_bytes()),
+            Item::Dir("home"),
+        ])));
+        let site = |name: &str| {
+            let all = read.plan["domains"].as_array().unwrap();
+            all.iter().find(|d| d["name"] == name).unwrap()
+        };
+        assert_eq!(site("blog.example")["kind"], "primary");
+        assert_eq!(site("blog.example")["wildcard"], true);
+        assert_eq!(site("blog.example")["wildcardDocRoot"], "wild");
+        assert_eq!(site("any.blog.example")["docRoot"], "wild");
+        assert_eq!(site("any.blog.example")["wildcard"], false);
+        assert_eq!(
+            site("moved.example")["redirect"]["to"],
+            "https://blog.example/"
+        );
+        // Only the `www` name that does something else than its domain here is named.
+        let warnings = read.plan["warnings"].as_array().unwrap();
+        let left: Vec<&str> = warnings
+            .iter()
+            .filter(|w| w["code"] == "redirect-not-imported")
+            .map(|w| w["message"].as_str().unwrap())
+            .collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].contains("www.another.example"), "{left:?}");
+    }
+
+    #[test]
+    fn the_main_site_is_the_one_of_the_web_root() {
+        let chosen = |sites: &[(&str, &str)]| {
+            let sites: Vec<(Site, String)> = sites
+                .iter()
+                .map(|(name, root)| {
+                    let names = vec![(*name).to_owned()];
+                    let site = Site {
+                        names,
+                        ..Site::default()
+                    };
+                    (site, (*root).to_owned())
+                })
+                .collect();
+            web_root(&sites, "/home/a", &|s| s.names.first().cloned())
+        };
+        let (web, html) = ("/home/a/web", "/home/a/public_html");
+        assert_eq!(chosen(&[("a.test", web), ("b.test", html)]), Some(1));
+        let inner = "/home/a/web/a";
+        assert_eq!(chosen(&[("a.test", inner), ("b.test", web)]), Some(1));
+        // One outside the home does not count; two apart from each other leave it to the alphabet.
+        let outside = ("c.test", "/srv/c");
+        assert_eq!(
+            chosen(&[("a.test", inner), ("b.test", web), outside]),
+            Some(1)
+        );
+        assert_eq!(chosen(&[("a.test", inner), ("b.test", html)]), Some(1));
+        assert_eq!(chosen(&[("a.test", inner), ("b.test", "/home/a/b")]), None);
+        // The main domain is never a name below another one of the account.
+        assert_eq!(chosen(&[("b.test", web), ("a.b.test", html)]), None);
     }
 
     #[test]

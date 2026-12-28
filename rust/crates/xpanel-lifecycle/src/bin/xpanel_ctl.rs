@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use nix::sys::stat::{Mode, umask};
 use nix::unistd::geteuid;
 use xpanel_core::ApacheMpm;
 use xpanel_lifecycle::error::{EXIT_OK, LifecycleError, Result};
@@ -589,6 +590,8 @@ pub fn dispatch(
 
 /// `xpanel-ctl inplace ...`: every command but `help` needs root on Linux.
 fn inplace_command(args: &[String]) -> Result<(LifecycleOutcome, String)> {
+    // What a run makes for others to read must not depend on its caller: a hardened root shell has 077.
+    umask(Mode::from_bits_truncate(0o022));
     if inplace::cli::needs_root(args) && (!cfg!(target_os = "linux") || !geteuid().is_root()) {
         return Err(LifecycleError::prerequisite(
             "ROOT_LINUX_REQUIRED",
@@ -596,9 +599,9 @@ fn inplace_command(args: &[String]) -> Result<(LifecycleOutcome, String)> {
         ));
     }
     let trial = std::env::var(inplace::cli::TRIAL_ENV).ok();
-    inplace::cli::trial_only(args, trial.as_deref())?;
-    let parts = inplace::parts::live_parts()?;
-    inplace::cli::run(args, &inplace::system::SystemHost, parts.as_ref())
+    let (host, parts) = (inplace::system::SystemHost, inplace::parts::live_parts()?);
+    inplace::cli::trial_only(args, trial.as_deref(), &host, parts.as_ref())?;
+    inplace::cli::run(args, &host, parts.as_ref())
 }
 
 /// Prints an in-place command's answer and ends with its exit code.
@@ -698,6 +701,8 @@ mod tests {
         assert!(text.contains("inplace <command>"));
         let err = inplace_command(&["remove".to_string()]).unwrap_err();
         assert_eq!(err.exit_code(), 2);
+        let own = std::fs::read_to_string("/proc/self/status").unwrap();
+        assert!(own.contains("\nUmask:\t0022\n"));
     }
 
     #[test]

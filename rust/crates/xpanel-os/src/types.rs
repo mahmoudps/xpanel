@@ -451,6 +451,10 @@ pub struct SiteOptions {
     pub expiry_reminder: Option<SiteExpiryReminder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// PHP reads its document root with `/` at the end, as on the server the site came from. Only
+    /// a conversion or a move sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_root_slash: Option<bool>,
 }
 
 /// What a site adds to its answers, and the pages it never answers from the cache.

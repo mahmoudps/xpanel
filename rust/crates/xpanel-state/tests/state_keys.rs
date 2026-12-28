@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use xpanel_state::state_keys::{STATE_KEYS, UnknownSetting, settings_unknown_to};
+use xpanel_state::state_keys::{
+    STATE_KEYS, UnknownSetting, names_beside_fields, settings_unknown_to, values_refused_by,
+};
 
 fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -31,7 +33,7 @@ fn camel(field: &str) -> String {
 }
 
 #[test]
-fn the_list_holds_every_saved_field() {
+fn the_list_holds_every_saved_field_and_rule() {
     let krate = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_sources(&krate.join("src"), &mut files);
@@ -45,6 +47,13 @@ fn the_list_holds_every_saved_field() {
         .map(|line| (line.trim_end_matches(" +"), line))
         .collect();
     let mut lines: BTreeMap<String, String> = BTreeMap::new();
+    let mut add = |name: String| {
+        let line = marks
+            .get(name.as_str())
+            .map_or_else(|| format!("{name} +"), |line| (*line).to_owned());
+        lines.insert(name, line);
+    };
+    names_beside_fields().map(str::to_owned).for_each(&mut add);
     for file in files {
         let text = fs::read_to_string(file).unwrap();
         let source: String = saved
@@ -53,12 +62,7 @@ fn the_list_holds_every_saved_field() {
             .collect();
         let fields = field.captures_iter(&source).map(|c| camel(&c[1]));
         let renamed = rename.captures_iter(&source).map(|c| c[1].to_owned());
-        for name in fields.chain(renamed) {
-            let line = marks
-                .get(name.as_str())
-                .map_or_else(|| format!("{name} +"), |line| (*line).to_owned());
-            lines.insert(name, line);
-        }
+        fields.chain(renamed).for_each(&mut add);
     }
     let list: String = lines.values().map(|line| format!("{line}\n")).collect();
     if std::env::var_os("XPANEL_WRITE_STATE_KEYS").is_some() {
@@ -94,5 +98,80 @@ fn a_setting_the_older_release_does_not_know_is_named_with_its_files() {
         .collect();
     assert_eq!(settings_unknown_to(&root, Some(&without)).unwrap(), dropped);
     assert_eq!(settings_unknown_to(&root, Some(STATE_KEYS)).unwrap(), []);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_value_the_older_release_refuses_is_named_with_its_file() {
+    let root = std::env::temp_dir().join(format!("xpanel-state-values-{}", std::process::id()));
+    let save = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let shop = "xn--bcher-laden-thb.test";
+    // What the older release reads too, and what it does not check.
+    save(
+        "accounts/alice/domains/xn--bcher-kva.test.json",
+        r#"{"name":"xn--bcher-kva.test","docRoot":"/home/alice/my-shop.test","php":{"ini":{"default_charset":"UTF-8"}}}"#,
+    );
+    save(
+        "accounts/alice/databases/mariadb/alice_shop.json",
+        r#"{"id":"1-2","name":"alice_shop"}"#,
+    );
+    save(
+        "accounts/alice/databases/postgresql/my-shop.json",
+        r#"{"name":"my-shop"}"#,
+    );
+    save(
+        "accounts/alice/zones/alice.test.json",
+        &format!(r#"{{"name":"alice.test","records":[{{"name":"a","content":"{shop}"}}]}}"#),
+    );
+    save(
+        "server/transfers/cpanel-imports.json",
+        &format!(r#"{{"imports":[{{"primaryDomain":"{shop}"}}]}}"#),
+    );
+    assert!(values_refused_by(&root, None).unwrap().is_empty());
+
+    save(
+        "accounts/bob/account.json",
+        &format!(r#"{{"primaryDomain":"bob.test","contactEmail":"bob@{shop}"}}"#),
+    );
+    save(
+        "accounts/bob/databases/mariadb/users/shop.old.json",
+        r#"{"name":"shop.old"}"#,
+    );
+    save(
+        "accounts/bob/domains/bob.test.json",
+        r#"{"name":"bob.test","php":{"ini":{"default_charset":""}}}"#,
+    );
+    save(
+        "server/certificates/1.json",
+        &format!(r#"{{"names":["bob.test","*.{shop}"]}}"#),
+    );
+    save(
+        "server/ops-domain-forwards.json",
+        &format!(r#"{{"forwards":[{{"domain":"{shop}"}}]}}"#),
+    );
+    let refused = [
+        format!("accounts/bob/account.json: contactEmail \"bob@{shop}\""),
+        "accounts/bob/databases/mariadb/users/shop.old.json: name \"shop.old\"".to_owned(),
+        "accounts/bob/domains/bob.test.json: default_charset \"\"".to_owned(),
+        format!("server/certificates/1.json: names \"*.{shop}\""),
+        format!("server/ops-domain-forwards.json: domain \"{shop}\""),
+    ];
+    let sorted = |known| {
+        let mut found = values_refused_by(&root, known).unwrap();
+        found.sort();
+        found
+    };
+    assert_eq!(sorted(None), refused);
+    let without: String = STATE_KEYS
+        .lines()
+        .filter(|line| !line.starts_with("value:database-name"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(sorted(Some(&without)), refused[1..2]);
+    assert!(sorted(Some(STATE_KEYS)).is_empty());
     fs::remove_dir_all(&root).unwrap();
 }

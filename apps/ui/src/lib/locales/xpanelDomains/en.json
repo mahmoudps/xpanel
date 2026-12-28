@@ -120,7 +120,6 @@
     "startSite": "Start site",
     "stoppedByAdminNote": "Stopped by server administrator; contact support to re-enable.",
     "phpVersionLabel": "PHP version",
-    "phpHandlerLabel": "PHP handler",
     "fpmModeLabel": "PHP-FPM pool mode",
     "fpmMaxChildrenLabel": "Max children",
     "fpmMaxRequestsLabel": "Max requests per worker",

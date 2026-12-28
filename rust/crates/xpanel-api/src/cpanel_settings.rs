@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 use xpanel_core::catalog::ACCOUNT_FEATURES;
 use xpanel_core::{ErrorCode, Result, XpanelError, msgid};
+use xpanel_os::db::{TWEAK_DEFAULT_COLLATION, TWEAK_DEFAULT_MODE};
 use xpanel_state::{FeatureListPatch, MutationOptions, NewFeatureList, ServerSettings, StateStore};
 
 /// The basic setup keys that name the source server itself; this server keeps its own.
@@ -45,6 +46,12 @@ const NEAR_TWEAKS: &[(&str, &str)] = &[
             "here the hourly limit only flags domains in the sent-mail report; it does not hold mail back",
         ),
     ),
+];
+
+/// The defaults of the source's database server that are Tweak Settings here.
+const DATABASE_TWEAKS: &[(&str, &str)] = &[
+    (TWEAK_DEFAULT_COLLATION, "collation_server"),
+    (TWEAK_DEFAULT_MODE, "sql_mode"),
 ];
 
 const NO_EQUIVALENT: &str = msgid("this server has no equivalent");
@@ -357,6 +364,44 @@ fn tweak_items(store: &StateStore, tweak: &Value) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
+/// The default collation and SQL mode of the source's database server, for its sites that name
+/// none. They are the whole server's, so they are taken only while no site here has a database.
+fn database_items(store: &StateStore, defaults: &Value) -> Result<Vec<Value>> {
+    let saved = crate::tweak_settings::view(store)?;
+    // An empty mode is a mode, which the setting writes as 0; its own empty text is "not set".
+    let mode = |v: &str| if v.is_empty() { "0" } else { v }.to_owned();
+    let mut rows = Vec::new();
+    for (key, name) in DATABASE_TWEAKS {
+        let read = &defaults[name];
+        let (Some(there), Some(ours)) = (read["there"].as_str(), read["here"].as_str()) else {
+            continue;
+        };
+        let here = text(&saved["values"], key).unwrap_or(ours);
+        let value = json!(mode(there));
+        let row = item(
+            key,
+            "tweak",
+            &[name],
+            json!(there),
+            json!(mode(here)),
+            value.clone(),
+        );
+        rows.push(if row["state"] != "change" {
+            row
+        } else if read["known"] != true || !crate::tweak_settings::is_valid_file(&json!({ (*key): value })) {
+            blocked(row, msgid("the database server here does not know it and keeps its own"))
+        } else if !store.list_databases(None)?.is_empty() {
+            blocked(
+                row,
+                msgid("this server has databases already, whose sites rely on its own default; change it under System tweak settings"),
+            )
+        } else {
+            row
+        });
+    }
+    Ok(rows)
+}
+
 /// The tools a cPanel list turns off: each tool every one of whose features the list turns off.
 fn tools_off(disabled: &BTreeSet<&str>) -> BTreeSet<&'static str> {
     ACCOUNT_FEATURES
@@ -449,6 +494,7 @@ pub(crate) fn review(store: &StateStore, source: &Value, observed: &Value) -> Re
     );
     items.extend(feature_list_items(store, &source["featureLists"])?);
     items.extend(tweak_items(store, &source["tweakSettings"])?);
+    items.extend(database_items(store, &source["databaseDefaults"])?);
     items.extend(unmapped_basic(&source["basicSetup"]));
     let digest = crate::session::sha256_hex(&serde_json::to_string(&items).unwrap_or_default());
     Ok(json!({ "digest": digest, "items": items }))
@@ -591,6 +637,40 @@ mod tests {
         assert!(!off.contains("spam-filters"), "spambox is still on");
         let off = tools_off(&BTreeSet::from(["spamassassin", "spambox"]));
         assert!(off.contains("spam-filters"));
+    }
+
+    #[test]
+    fn the_defaults_of_the_source_database_server_are_offered_where_they_can_be_kept() {
+        let dir = crate::test_dir::TestDir::new("xpanel-source-defaults");
+        let store = StateStore::new(xpanel_state::StateStoreConfig {
+            root: dir.to_path_buf(),
+            state_gid: None,
+        });
+        let read = |there: [&str; 2], known: bool| {
+            let one =
+                |there: &str, here: &str| json!({ "there": there, "here": here, "known": known });
+            let defaults = json!({
+                "collation_server": one(there[0], "utf8mb4_general_ci"),
+                "sql_mode": one(there[1], "STRICT_TRANS_TABLES"),
+            });
+            database_items(&store, &defaults).unwrap()
+        };
+        let rows = read(["latin1_swedish_ci", ""], true);
+        for (row, id, value) in [
+            (&rows[0], "sql.defaultCollation", "latin1_swedish_ci"),
+            // No mode at all is a setting of its own.
+            (&rows[1], "sql.defaultMode", "0"),
+        ] {
+            assert_eq!((&row["id"], &row["value"]), (&json!(id), &json!(value)));
+            assert_eq!(row["state"], json!("change"), "{row}");
+        }
+        for row in read(["utf8mb4_general_ci", "STRICT_TRANS_TABLES"], true) {
+            assert_eq!(row["state"], json!("same"), "{row}");
+        }
+        for row in read(["utf8mb4_0900_ai_ci", "OTHER_MODE"], false) {
+            assert_eq!(row["state"], json!("blocked"), "{row}");
+        }
+        assert!(database_items(&store, &Value::Null).unwrap().is_empty());
     }
 
     #[test]

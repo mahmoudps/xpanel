@@ -416,6 +416,7 @@ fn owner_site_options(dom: &Domain, sent: &Value) -> xpanel_core::Result<Option<
     let saved = dom.site.clone().unwrap_or_default();
     site.stopped_by_owner = saved.stopped_by_owner;
     site.category = saved.category;
+    site.doc_root_slash = saved.doc_root_slash;
     Ok(compact(site))
 }
 
@@ -433,15 +434,22 @@ pub(crate) fn owner_domain_patch(dom: &Domain, body: &Value) -> xpanel_core::Res
             "\"{key}\" of a domain is not changed by this request"
         )));
     }
-    let mut patch = domain_patch(body)?;
+    let mut patch = domain_patch(dom, body)?;
     if let Some(v) = body.get("site") {
         patch.site = Some(owner_site_options(dom, v)?);
     }
     Ok(patch)
 }
 
-pub(crate) fn domain_patch(body: &Value) -> xpanel_core::Result<DomainPatch> {
-    serde_json::from_value(body.clone()).map_err(|e| refused(&format!("invalid domain patch: {e}")))
+pub(crate) fn domain_patch(dom: &Domain, body: &Value) -> xpanel_core::Result<DomainPatch> {
+    let mut patch: DomainPatch = serde_json::from_value(body.clone())
+        .map_err(|e| refused(&format!("invalid domain patch: {e}")))?;
+    if let Some(sent) = &mut patch.site {
+        let mut site = sent.take().unwrap_or_default();
+        site.doc_root_slash = dom.site.as_ref().and_then(|s| s.doc_root_slash);
+        *sent = compact(site);
+    }
+    Ok(patch)
 }
 
 /// The patch one action makes to one site; `None` when the site already has it.

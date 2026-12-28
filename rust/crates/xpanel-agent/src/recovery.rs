@@ -17,6 +17,7 @@ use crate::backups::file_sha256;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::ports::{AccountRecord, DatabaseRecord, now_iso_utc};
+use crate::transfer_tasks::with_open_folders;
 use crate::website_backups::{
     DumpRecord, STORE_MARGIN_BYTES, TAR, cat_argv, create_argv, dd_argv, extract_argv, free_bytes,
     is_stamp, stamp,
@@ -188,10 +189,15 @@ impl SiteFiles<'_> {
             r#"cd "$0" || exit 255; for f do [ ! -L "$f" ] || { rm -- "$f" && printf '%s\0' "$f"; } || exit 255; done"#,
             self.home,
         ]
-        .map(str::to_owned);
+        .map(str::to_owned)
+        .to_vec();
         let removed = executor
             .for_file_listing()
-            .run_command_input(&remove, self.user, Some(&names))
+            .run_command_input(
+                &with_open_folders(self.home, remove),
+                self.user,
+                Some(&names),
+            )
             .await?;
         if !removed.ok {
             return Err(xpanel_err(
@@ -214,10 +220,12 @@ impl SiteFiles<'_> {
         archive: &Path,
         clean: bool,
     ) -> Result<String> {
+        let mut extract = self.without_spared(extract_argv(self.home, !clean));
         if clean {
             self.empty(executor).await?;
+        } else {
+            extract = with_open_folders(self.home, extract);
         }
-        let extract = self.without_spared(extract_argv(self.home, !clean));
         executor
             .pipeline(
                 &cat_argv(archive),
@@ -346,7 +354,7 @@ pub async fn load(
     if engine == "postgresql" {
         crate::postgres::load_into_database(executor, acc, databases, name, reader).await
     } else {
-        crate::mariadb_ops::load_into_database(executor, acc, databases, name, reader, None)
+        crate::mariadb_ops::load_into_database(executor, acc, databases, name, name, reader, None)
             .await
             .map(|_| ())
     }

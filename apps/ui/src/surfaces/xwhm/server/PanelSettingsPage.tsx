@@ -71,6 +71,8 @@ interface TweakSettingsResponse {
 const TWEAK_MESSAGES: Record<string, string> = {
   'security.apiShell': 'xwhmServer.panelSettings.tweaks.apiShell',
   'sql.autotuneLimits': 'xwhmServer.panelSettings.tweaks.autotuneLimits',
+  'sql.defaultCollation': 'xwhmServer.panelSettings.tweaks.defaultCollation',
+  'sql.defaultMode': 'xwhmServer.panelSettings.tweaks.defaultMode',
   'sql.innodbBufferPoolByRam': 'xwhmServer.panelSettings.tweaks.innodbBufferPoolByRam',
   'sql.longQueryTime': 'xwhmServer.panelSettings.tweaks.longQueryTime',
   'sql.slowQueryLog': 'xwhmServer.panelSettings.tweaks.slowQueryLog',

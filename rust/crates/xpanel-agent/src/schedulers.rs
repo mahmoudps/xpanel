@@ -27,6 +27,7 @@ pub const SCHEDULERS: &[(&str, u64)] = &[
     ("bandwidth", crate::bandwidth::BANDWIDTH_INTERVAL_SECS),
     ("web-stats", crate::web_stats::TICK_SECS),
     ("site-expiry", crate::site_expiry::SITE_EXPIRY_INTERVAL_SECS),
+    ("mail-certificate", crate::mail_certificate::INTERVAL_SECS),
     ("db-quota", crate::db_quota::DB_QUOTA_INTERVAL_SECS),
     (
         "database-snapshots",
@@ -46,6 +47,7 @@ pub const SCHEDULERS: &[(&str, u64)] = &[
     ("process-log", crate::process_log::INTERVAL_SECS),
     ("nightly", crate::nightly::INTERVAL_SECS),
     ("release-packages", crate::release_packages::INTERVAL_SECS),
+    ("php-refresh", crate::php_refresh::INTERVAL_SECS),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

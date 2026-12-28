@@ -20,8 +20,13 @@ masters() {
 }
 # Whether process $1 lies in no container.
 here() { [ "/proc/$1/root" -ef / ]; }
-# The program of process $1, or the installed one of that name.
-program() { local at; at=$(readlink "/proc/$1/exe"); if [ -x "$at" ]; then printf '%s\n' "$at"; else command -v "$2"; fi; }
+# Keeps in `at` the program of process $1, or the installed one named $2. One that others than root
+# can change is named and not started.
+program() {
+    at=$(readlink "/proc/$1/exe") at=${at%" (deleted)"}
+    [ -x "$at" ] || at=$(command -v "$2") || return
+    trusted "$at" || { row other "$at, which others than root can change"; return 1; }
+}
 # Keeps in `options` the options $1 names, each with its value, of a command line. Before version
 # 4.4 bash calls an empty list unset, so each use of one asks first.
 kept() {
@@ -53,20 +58,20 @@ apache_sites() {
         lines line "$under$file"
     done < <(printf '%s\n' "$said" | sed -n 's/^ *([^)]*) \//\//p')
     if "$at" -M ${options[@]+"${options[@]}"} 2>/dev/null | grep '^ *php[0-9]*_module' >/dev/null; then
-        row module "$(php -nr 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;' 2>/dev/null)"
+        row module "$(runuser -u nobody -- php -nr 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION;' 2>/dev/null)"
     fi
 }
 web() {
-    local found= pid line
+    local found= pid line at
     while read -r pid line; do
         found=yes
         kept '-c -p' $line
-        nginx_sites "$(program "$pid" nginx)"
+        ! program "$pid" nginx || nginx_sites "$at"
     done < <(masters nginx)
     while read -r pid line; do
         found=yes
         kept '-f -d -D' $line
-        apache_sites "$(program "$pid" httpd)"
+        ! program "$pid" httpd || apache_sites "$at"
     done < <(masters '@(httpd|apache2)')
     [ -z "$found" ] || return 0
     # None runs: the settings each would start with.
@@ -105,8 +110,9 @@ pools() {
     done < <(sed -E 's/^[[:space:]]+//; /^([;#]|$)/d; s/[[:space:]]+;.*//; s/[[:space:]]+$//; s/[[:space:]]*=[[:space:]]*/ = /; s/ = "(.*)"$/ = \1/' "$under$1")
 }
 while read -r pid line; do
-    conf=${line#*\(} at=$(program "$pid" php-fpm) pool=
-    version=$("$at" -v 2>/dev/null | sed -n '1s/^PHP \([0-9]*\.[0-9]*\).*/\1/p')
+    conf=${line#*\(} pool=
+    program "$pid" php-fpm || continue
+    version=$(cd / && runuser -u nobody -- "$at" -v 2>/dev/null | sed -n '1s/^PHP \([0-9]*\.[0-9]*\).*/\1/p')
     pools "${conf%%\)*}" "$at" | lines "pool	$version"
 done < <(masters 'php-fpm*')
 

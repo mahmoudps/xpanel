@@ -362,6 +362,13 @@ pub async fn verify_service_password(password: &str, stored_hash: &str) -> Resul
         let actual = service_password::sha512_crypt(password, salt, rounds);
         return Ok(constant_time_eq(actual.as_bytes(), rest.as_bytes()));
     }
+    if let Some(rest) = stored_hash.strip_prefix("{MD5-CRYPT}") {
+        let Some(salt) = service_password::md5_crypt_salt(rest) else {
+            return Ok(false);
+        };
+        let actual = service_password::md5_crypt(password, salt);
+        return Ok(constant_time_eq(actual.as_bytes(), rest.as_bytes()));
+    }
     Ok(false)
 }
 
@@ -2972,7 +2979,20 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert!(!service_password::movable("{MD5-CRYPT}$1$salt$hash"));
+        // `openssl passwd -1 -salt saltsalt Mail-pass-1`, which only a mailbox keeps.
+        let old = "{MD5-CRYPT}$1$saltsalt$tfK06Zc/ujf/DX6pI1d.9.";
+        assert!(service_password::movable_for_mail(old) && !service_password::movable(old));
+        for (password, good) in [("Mail-pass-1", true), ("Mail-pass-2", false)] {
+            assert_eq!(
+                super::verify_service_password(password, old).await.unwrap(),
+                good
+            );
+        }
+        assert!(
+            !super::verify_service_password("Mail-pass-1", "{MD5-CRYPT}$1$salt$hash")
+                .await
+                .unwrap()
+        );
         assert!(service_password::movable(&service_password::hash("x")));
     }
 }

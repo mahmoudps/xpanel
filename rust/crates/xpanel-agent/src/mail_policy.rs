@@ -1,6 +1,7 @@
 //! Server mail policy on the host: the saved sections the compiler renders, the spam filter the
 //! host runs, and the observed state of each saved section.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -9,6 +10,7 @@ use xpanel_os::XpanelOsProfile;
 use xpanel_os::mail_policy::{self, MailPolicy, SpamEngine};
 
 use crate::executor::LinuxHostExecutor;
+use crate::journal::{Journal, journal_time, postfix_matches};
 use crate::ports::StateSnapshot;
 
 /// Every saved section and the archive policy of each of `snapshot`'s accounts, validated again;
@@ -176,7 +178,8 @@ pub fn spam_engine() -> Option<SpamEngine> {
     })
 }
 
-const ENGINE_UNITS: [&str; 3] = ["rspamd.service", "spamassassin.service", "spamd.service"];
+pub(crate) const ENGINE_UNITS: [&str; 3] =
+    ["rspamd.service", "spamassassin.service", "spamd.service"];
 
 async fn unit_state(executor: &LinuxHostExecutor, unit: &str) -> &'static str {
     let argv: Vec<String> = [
@@ -488,19 +491,6 @@ pub async fn learn(
 const LOG_STATUSES: [&str; 4] = ["sent", "deferred", "bounced", "expired"];
 const LOG_MAX_MESSAGES: usize = 500;
 
-fn journal_time(t: time::OffsetDateTime) -> String {
-    let t = t.to_offset(time::UtcOffset::UTC);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
-        t.year(),
-        u8::from(t.month()),
-        t.day(),
-        t.hour(),
-        t.minute(),
-        t.second()
-    )
-}
-
 /// The value between `key=<` and `>` (an address) or up to the next `, ` (a field).
 fn log_field<'a>(rest: &'a str, key: &str) -> Option<&'a str> {
     let at = rest.find(&format!("{key}="))? + key.len() + 1;
@@ -513,7 +503,12 @@ fn log_field<'a>(rest: &'a str, key: &str) -> Option<&'a str> {
 
 /// Postfix delivery events of mail from or to the account's own domains, from the mail log.
 /// Lines of other accounts never leave the host.
-pub fn account_deliveries(lines: &str, domains: &[String], query: &LogQuery) -> Vec<Value> {
+/// The count is of the older ones left out.
+pub fn account_deliveries(
+    lines: &str,
+    domains: &[String],
+    query: &LogQuery,
+) -> (Vec<Value>, usize) {
     let own = |addr: &str| {
         addr.rsplit_once('@')
             .is_some_and(|(_, d)| domains.iter().any(|o| o.eq_ignore_ascii_case(d)))
@@ -560,8 +555,8 @@ pub fn account_deliveries(lines: &str, domains: &[String], query: &LogQuery) -> 
             "relay": log_field(rest, "relay"),
         }));
     }
-    let skip = out.len().saturating_sub(LOG_MAX_MESSAGES);
-    out.split_off(skip)
+    let omitted = out.len().saturating_sub(LOG_MAX_MESSAGES);
+    (out.split_off(omitted), omitted)
 }
 
 /// One delivery result of campaign mail, by its Message-ID.
@@ -572,87 +567,181 @@ pub struct CampaignOutcome {
     pub status: String,
 }
 
+/// The most waiting messages whose system user is kept: about 500 kB in the saved record.
+pub const MAX_QUEUED: usize = 20_000;
+/// The most messages whose names are kept twice over, a few megabytes. A removed message goes at
+/// once; one whose removal is not in the log goes with the older half.
+const MAX_NAMED: usize = 10_000;
+
+/// What the log said about one message before its delivery; empty: not known.
+#[derive(Default)]
+struct Named {
+    sender: String,
+    login: String,
+    /// The Message-ID when it has the form of campaign mail.
+    campaign: String,
+}
+
 /// What the mail log shows since `from`: each sender's remote deliveries (by authenticated user,
-/// else envelope sender) and the results of campaign mail. Earlier lines of the window only name a
-/// message's sender, client login and Message-ID; campaign mail is not counted as a sender's.
-pub fn log_outcomes(
-    lines: &str,
+/// else envelope sender, with the system user of a local program) and the results of campaign mail.
+/// Earlier lines only name a message's sender, client login, system user and Message-ID; campaign
+/// mail, which root sends, is not counted as a sender's. It takes the log line by line and lives
+/// from one run to the next: a message can wait for hours.
+pub struct LogOutcomes {
     from: time::OffsetDateTime,
-) -> (Vec<xpanel_state::mail_outbound::Sent>, Vec<CampaignOutcome>) {
-    use std::collections::{BTreeMap, HashMap};
-    let mut senders: HashMap<&str, &str> = HashMap::new();
-    let mut logins: HashMap<&str, &str> = HashMap::new();
-    let mut ids: HashMap<&str, &str> = HashMap::new();
-    let mut usage: BTreeMap<String, (String, u64)> = BTreeMap::new();
-    let mut campaign = Vec::new();
-    for line in lines.lines() {
+    /// The system user of each message in the queue.
+    uids: HashMap<String, u32>,
+    /// `uids` had no room for a message that may still wait.
+    full: bool,
+    /// Messages that left the queue, as long as the log gives their ID to no other one.
+    gone: HashSet<String>,
+    named: [HashMap<String, Named>; 2],
+    usage: BTreeMap<(String, Option<u32>), (String, u64)>,
+    campaign: Vec<CampaignOutcome>,
+}
+
+impl LogOutcomes {
+    pub fn new(from: time::OffsetDateTime, queued: BTreeMap<String, u32>) -> Self {
+        Self {
+            from,
+            full: queued.len() >= MAX_QUEUED,
+            uids: queued.into_iter().take(MAX_QUEUED).collect(),
+            gone: HashSet::new(),
+            named: Default::default(),
+            usage: BTreeMap::new(),
+            campaign: Vec::new(),
+        }
+    }
+
+    fn sent_by(&mut self, queue: &str, uid: u32) {
+        // A new message is counted when it leaves, so one that waits makes room for it.
+        if self.uids.len() >= MAX_QUEUED
+            && let Some(other) = self.uids.keys().next().cloned()
+        {
+            self.uids.remove(&other);
+            self.full = true;
+        }
+        self.uids.insert(queue.to_owned(), uid);
+    }
+
+    fn named(&mut self, queue: &str) -> &mut Named {
+        if !self.named[0].contains_key(queue) {
+            let known = self.named[1].remove(queue).unwrap_or_default();
+            if self.named[0].len() >= MAX_NAMED {
+                self.named[1] = std::mem::take(&mut self.named[0]);
+            }
+            self.named[0].insert(queue.to_owned(), known);
+        }
+        self.named[0].entry(queue.to_owned()).or_default()
+    }
+
+    /// Postfix gives the queue ID of a removed message to a later one.
+    fn forget(&mut self, queue: &str) -> Option<u32> {
+        self.named.iter_mut().for_each(|n| drop(n.remove(queue)));
+        self.gone.remove(queue);
+        let uid = self.uids.remove(queue);
+        self.full &= self.uids.len() > MAX_QUEUED / 2;
+        uid
+    }
+
+    /// The messages that were in the queue no more when it was listed, before the log is read on.
+    pub fn left(&mut self, gone: HashSet<String>) {
+        self.gone = gone;
+    }
+
+    /// Forgets the messages of `left`, after the log was read past that listing.
+    pub fn forget_left(&mut self) {
+        for queue in std::mem::take(&mut self.gone) {
+            self.forget(&queue);
+        }
+    }
+
+    /// One line of the log, written at `at`.
+    pub fn line(&mut self, at: time::OffsetDateTime, line: &str) {
         let Some((head, rest)) = line.split_once("]: ") else {
-            continue;
+            return;
         };
         if !head.contains(" postfix/") {
-            continue;
+            return;
         }
         let Some((queue, rest)) = rest.split_once(": ") else {
-            continue;
+            return;
         };
         if queue.is_empty() || !queue.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            continue;
+            return;
         }
-        if let Some(id) = rest
+        if let Some((id, _)) = rest
             .strip_prefix("message-id=<")
             .and_then(|r| r.split_once('>'))
         {
-            ids.insert(queue, id.0);
-            continue;
+            if id.starts_with(xpanel_state::mail_marketing::MESSAGE_PREFIX) {
+                self.named(queue).campaign = id.to_owned();
+            }
+            return;
         }
-        if let Some(sender) = rest.strip_prefix("from=<").and_then(|r| r.split_once('>')) {
-            senders.insert(queue, sender.0);
-            continue;
+        if let Some((sender, _)) = rest.strip_prefix("from=<").and_then(|r| r.split_once('>')) {
+            self.named(queue).sender = sender.to_owned();
+            return;
+        }
+        if rest == "removed" {
+            self.forget(queue);
+            return;
         }
         if rest.starts_with("client=") {
+            self.forget(queue);
             if let Some(login) = log_field(rest, "sasl_username") {
-                logins.insert(queue, login);
+                self.named(queue).login = login.to_owned();
             }
-            continue;
+            return;
+        }
+        if head.contains(" postfix/pickup[")
+            && let Some((uid, _)) = rest.strip_prefix("uid=").and_then(|r| r.split_once(' '))
+        {
+            let known = self.forget(queue);
+            // A message put into the queue again comes from Postfix's own user, with its old ID.
+            let old = rest
+                .rsplit_once("> orig_id=")
+                .filter(|(_, old)| old.bytes().all(|b| b.is_ascii_alphanumeric()));
+            let uid = match old {
+                // The first run after a start reads this line again, when the old ID is gone.
+                Some((_, old)) => self.forget(old).or(known),
+                None => uid.parse().ok(),
+            };
+            if let Some(uid) = uid {
+                self.sent_by(queue, uid);
+            }
+            return;
         }
         let (Some(to), Some(status)) = (log_field(rest, "to"), log_field(rest, "status")) else {
-            continue;
+            return;
         };
-        let at = head.split(' ').next().unwrap_or("");
-        let at = time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
-            .or_else(|_| {
-                time::OffsetDateTime::parse(
-                    at,
-                    time::macros::format_description!(
-                        "[year]-[month]-[day]T[hour]:[minute]:[second][offset_hour sign:mandatory][offset_minute]"
-                    ),
-                )
-            });
-        if !at.is_ok_and(|at| at >= from) {
-            continue;
+        if at < self.from {
+            return;
         }
-        let id = ids.get(queue).copied().unwrap_or("");
-        if id.starts_with(xpanel_state::mail_marketing::MESSAGE_PREFIX) {
-            if campaign.len() < 20_000 {
-                campaign.push(CampaignOutcome {
-                    message_id: id.to_owned(),
+        let uid = self.uids.get(queue).copied();
+        let unknown = Named::default();
+        let named = self.named.iter().find_map(|n| n.get(queue));
+        let named = named.unwrap_or(&unknown);
+        // A program gives its mail any Message-ID and any sender, an empty one too.
+        if uid == Some(0) && !named.campaign.is_empty() {
+            if self.campaign.len() < 20_000 {
+                self.campaign.push(CampaignOutcome {
+                    message_id: named.campaign.clone(),
                     recipient: to.to_ascii_lowercase(),
                     status: status.to_owned(),
                 });
             }
-            continue;
+            return;
         }
         if !head.contains(" postfix/smtp[") || status == "deferred" {
-            continue;
+            return;
         }
-        let sender = senders.get(queue).copied().unwrap_or("");
-        let user = logins
-            .get(queue)
-            .copied()
-            .unwrap_or(sender)
-            .to_ascii_lowercase();
-        if user.is_empty() {
-            continue;
+        let login = !named.login.is_empty();
+        let user = if login { &named.login } else { &named.sender };
+        let user = user.to_ascii_lowercase();
+        // The full record can miss this message: the sender alone would name the wrong account.
+        if uid.is_none() && (user.is_empty() || (self.full && !login)) {
+            return;
         }
         let of = |a: &str| {
             a.rsplit_once('@')
@@ -662,21 +751,31 @@ pub fn log_outcomes(
         let domain = if user.contains('@') {
             of(&user)
         } else {
-            of(sender)
+            of(&named.sender)
         };
-        usage.entry(user).or_insert((domain, 0)).1 += 1;
+        self.usage.entry((user, uid)).or_insert((domain, 0)).1 += 1;
     }
-    let sent = usage
-        .into_iter()
-        .map(
-            |(user, (domain, recipients))| xpanel_state::mail_outbound::Sent {
-                user,
-                domain,
-                recipients,
-            },
-        )
-        .collect();
-    (sent, campaign)
+
+    /// Takes what was counted since the last call: each sender's remote deliveries and the results
+    /// of campaign mail.
+    pub fn take(&mut self) -> (Vec<xpanel_state::mail_outbound::Sent>, Vec<CampaignOutcome>) {
+        let sent = std::mem::take(&mut self.usage).into_iter();
+        let sent =
+            sent.map(
+                |((user, uid), (domain, recipients))| xpanel_state::mail_outbound::Sent {
+                    user,
+                    domain,
+                    uid,
+                    recipients,
+                },
+            );
+        (sent.collect(), std::mem::take(&mut self.campaign))
+    }
+
+    /// The system user of each message that still waits, for the saved record.
+    pub fn queued(&self) -> BTreeMap<String, u32> {
+        self.uids.iter().map(|(q, uid)| (q.clone(), *uid)).collect()
+    }
 }
 
 /// A delivery search: a window of at most 7 days, an optional recipient and the statuses.
@@ -740,55 +839,50 @@ impl LogQuery {
         })
     }
 
-    /// The mail log of the window, oldest line first; `None` when the journal cannot be read.
-    pub async fn read(&self, executor: &LinuxHostExecutor) -> Option<String> {
-        let res = executor.run_command(&self.argv()).await.ok()?;
-        res.ok.then(|| crate::journal::oldest_first(&res.stdout))
+    /// The newest lines of the window's mail log, oldest first, and whether older ones were left
+    /// out; `None` when the journal cannot be read.
+    async fn read(&self, journal: &Journal<'_>) -> Option<(String, bool)> {
+        journal.newest(self.args(), LOG_LINES).await
     }
 
-    /// journalctl(1) over the mail facility in the window, UTC timestamps, newest first.
-    fn argv(&self) -> Vec<String> {
-        [
-            "/usr/bin/journalctl".to_owned(),
-            "SYSLOG_FACILITY=2".to_owned(),
+    /// journalctl(1) over Postfix's lines in the window, UTC timestamps.
+    fn args(&self) -> Vec<String> {
+        let mut args = vec![
             format!("--since={}", journal_time(self.since)),
             format!("--until={}", journal_time(self.until)),
             "--output=short-iso".to_owned(),
             "--utc".to_owned(),
             "--no-pager".to_owned(),
-            "--reverse".to_owned(),
-            format!("--lines={LOG_LINES}"),
-        ]
-        .into()
+        ];
+        args.extend(postfix_matches());
+        args
     }
 }
 
 /// Track Delivery for a whole hosting account: delivery events of its own domains only.
 pub async fn account_log(
-    executor: &LinuxHostExecutor,
-    snapshot: &StateSnapshot,
-    account: &xpanel_core::Account,
+    journal: &Journal<'_>,
+    username: &str,
+    domains: &[String],
     query: &LogQuery,
-) -> Result<Value> {
-    let domains: Vec<String> = snapshot
-        .domains
-        .iter()
-        .filter(|d| d.account_id == account.id)
-        .map(|d| d.name.to_ascii_lowercase())
-        .collect();
-    let (state, messages) = match query.read(executor).await {
-        Some(log) => ("read", account_deliveries(&log, &domains, query)),
-        None => ("unavailable", Vec::new()),
+) -> Value {
+    let (state, messages, complete) = match query.read(journal).await {
+        Some((log, cut)) => {
+            let (messages, omitted) = account_deliveries(&log, domains, query);
+            ("read", messages, !cut && omitted == 0)
+        }
+        None => ("unavailable", Vec::new(), false),
     };
     let iso = |t: time::OffsetDateTime| xpanel_state::format_iso_utc(t);
-    Ok(json!({
+    json!({
         "scope": "account",
-        "account": account.username,
+        "account": username,
         "state": state,
         "observedAt": xpanel_state::now_iso_utc(),
         "window": { "since": iso(query.since), "until": iso(query.until) },
+        "complete": complete,
         "messages": messages,
-    }))
+    })
 }
 
 const MAILBOX_MAX_MESSAGES: usize = 200;
@@ -919,11 +1013,7 @@ pub fn mailbox_deliveries(lines: &str, mailbox: &str) -> (Vec<Value>, usize) {
 }
 
 /// Track Delivery for one mailbox: its own messages in the window, read from the mail log.
-pub async fn mailbox_log(
-    executor: &LinuxHostExecutor,
-    mailbox: &str,
-    query: &Value,
-) -> Result<Value> {
+pub async fn mailbox_log(journal: &Journal<'_>, mailbox: &str, query: &Value) -> Result<Value> {
     let raw = {
         let mut raw = url::form_urlencoded::Serializer::new(String::new());
         for (k, v) in query.as_object().into_iter().flatten() {
@@ -945,11 +1035,11 @@ pub async fn mailbox_log(
         "observedAt": xpanel_state::now_iso_utc(),
         "window": { "since": iso(query.since), "until": iso(query.until) },
     });
-    match query.read(executor).await {
-        Some(log) => {
+    match query.read(journal).await {
+        Some((log, cut)) => {
             let (messages, omitted) = mailbox_deliveries(&log, &mailbox.to_ascii_lowercase());
             view["state"] = json!("read");
-            view["complete"] = json!(log.lines().count() < LOG_LINES && omitted == 0);
+            view["complete"] = json!(!cut && omitted == 0);
             view["messages"] = json!(messages);
             view["omittedMessages"] = json!(omitted);
         }
@@ -1054,20 +1144,24 @@ mod tests {
 2026-12-16T10:00:04+00:00 mx postfix/lmtp[3]: CCC333: to=<sales@alice.example>, relay=lmtp, delay=0, dsn=2.0.0, status=sent (saved)
 ";
         let q = LogQuery::parse("", now).unwrap();
-        let rows = account_deliveries(log, &["alice.example".into()], &q);
-        assert_eq!(rows.len(), 2);
+        let (rows, omitted) = account_deliveries(log, &["alice.example".into()], &q);
+        assert_eq!((rows.len(), omitted), (2, 0));
         assert_eq!(rows[0]["sender"], "info@alice.example");
         assert_eq!(rows[0]["relay"], "r.example[192.0.2.1]:25");
         assert_eq!(rows[1]["recipient"], "sales@alice.example");
         let q = LogQuery::parse("statuses=deferred", now).unwrap();
-        assert!(account_deliveries(log, &["alice.example".into()], &q).is_empty());
+        let (rows, _) = account_deliveries(log, &["alice.example".into()], &q);
+        assert!(rows.is_empty());
         assert_eq!(
-            q.argv()[2..4],
+            q.args()[..2],
             [
                 "--since=2026-12-15 12:00:00 UTC",
                 "--until=2026-12-16 12:00:00 UTC"
             ]
         );
+        for unit in ["postfix.service", "postfix@-.service"] {
+            assert!(q.args().contains(&format!("_SYSTEMD_UNIT={unit}")));
+        }
         for bad in [
             "account=bob",
             "since=yesterday",
@@ -1079,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn log_outcomes_count_remote_deliveries_per_sender_and_read_back_campaign_mail() {
+    fn the_log_counts_remote_deliveries_per_sender_and_reads_back_campaign_mail() {
         let from = time::OffsetDateTime::parse(
             "2026-12-16T10:00:00Z",
             &time::format_description::well_known::Rfc3339,
@@ -1094,23 +1188,43 @@ mod tests {
 2026-12-16T10:00:02+00:00 mx postfix/lmtp[3]: AAA111: to=<z@alice.example>, relay=lmtp, delay=0, dsn=2.0.0, status=sent (saved)
 2026-12-16T10:00:03+0000 mx postfix/qmgr[1]: BBB222: from=<bob@bob.example>, size=10, nrcpt=1 (queue active)
 2026-12-16T10:00:04+0000 mx postfix/smtp[2]: BBB222: to=<w@remote.example>, relay=r[192.0.2.1]:25, delay=1, dsn=5.1.1, status=bounced (unknown)
+2026-12-16T10:00:05+00:00 mx postfix/pickup[5]: CCC333: uid=0 from=<news@alice.example>
 2026-12-16T10:00:05+00:00 mx postfix/cleanup[4]: CCC333: message-id=<xpm-c0123abcd-7@alice.example>
 2026-12-16T10:00:05+00:00 mx postfix/qmgr[1]: CCC333: from=<news@alice.example>, size=10, nrcpt=1 (queue active)
 2026-12-16T10:00:06+00:00 mx postfix/smtp[2]: CCC333: to=<Sub@Remote.example>, relay=r[192.0.2.1]:25, delay=1, dsn=5.1.1, status=bounced (unknown)
+2026-12-16T10:00:07+0000 mx postfix/pickup[5]: DDD444: uid=20002 from=<shop>
+2026-12-16T10:00:07+0000 mx postfix/qmgr[1]: DDD444: from=<shop@mx.example>, size=10, nrcpt=1 (queue active)
+2026-12-16T10:00:08+0000 mx postfix/smtp[2]: DDD444: to=<w@remote.example>, relay=r[192.0.2.1]:25, delay=1, dsn=2.0.0, status=sent (250 ok)
+2026-12-16T10:00:08+0000 mx postfix/smtp[2]: DDD444: to=<v@remote.example>, relay=r[192.0.2.1]:25, delay=1, dsn=2.0.0, status=sent (250 ok)
+2026-12-16T10:00:09+0000 mx postfix/submission/smtpd[1]: DDD444: client=c[192.0.2.9], sasl_method=PLAIN, sasl_username=bob@bob.example
+2026-12-16T10:00:09+0000 mx postfix/qmgr[1]: DDD444: from=<bob@bob.example>, size=10, nrcpt=1 (queue active)
+2026-12-16T10:00:09+0000 mx postfix/smtp[2]: DDD444: to=<w@remote.example>, relay=r[192.0.2.1]:25, delay=1, dsn=2.0.0, status=sent (250 ok)
 ";
-        let (sent, campaign) = log_outcomes(log, from);
+        let mut read = LogOutcomes::new(from, BTreeMap::new());
+        for line in log.lines() {
+            read.line(crate::journal::logged_at(line).unwrap(), line);
+        }
+        let (sent, campaign) = read.take();
         assert_eq!(
             sent,
             [
                 xpanel_state::mail_outbound::Sent {
                     user: "bob@bob.example".into(),
                     domain: "bob.example".into(),
-                    recipients: 1
+                    uid: None,
+                    recipients: 2
                 },
                 xpanel_state::mail_outbound::Sent {
                     user: "news@alice.example".into(),
                     domain: "alice.example".into(),
+                    uid: None,
                     recipients: 1
+                },
+                xpanel_state::mail_outbound::Sent {
+                    user: "shop@mx.example".into(),
+                    domain: "mx.example".into(),
+                    uid: Some(20002),
+                    recipients: 2
                 },
             ]
         );
@@ -1150,6 +1264,41 @@ mod tests {
         store.remove("mailx/marketing.json").unwrap();
         let policy = read_saved(&dir, &StateSnapshot::default()).unwrap();
         assert_eq!(policy.sections.keys().collect::<Vec<_>>(), ["relay"]);
+    }
+
+    #[tokio::test]
+    async fn a_long_log_shows_its_newest_deliveries_and_says_that_older_ones_are_left_out() {
+        let dir = crate::test_dir::TestDir::new("xpanel-delivery-log");
+        let executor = LinuxHostExecutor::default();
+        let file = dir.join("journal");
+        // Newest first, as the journal is asked for it.
+        let log: String = (0..15_000)
+            .rev()
+            .map(|n| {
+                let at = format!("2026-12-16T{:02}:{:02}:{:02}+0000", n / 3600, n / 60 % 60, n % 60);
+                format!(
+                    "{at} mx postfix/smtp[2]: Q{n}: to=<x@remote.example>, relay=r.example[192.0.2.1]:25, delay=1, delays=0.1/0/0.5/0.4, dsn=2.0.0, status=sent (250 2.0.0 Ok)\n\
+                     {at} mx postfix/qmgr[1]: Q{n}: from=<info@alice.example>, size=10, nrcpt=1 (queue active)\n"
+                )
+            })
+            .collect();
+        let newest: Vec<&str> = log.lines().take(LOG_LINES).collect();
+        assert!(newest.join("\n").len() > crate::executor::DEFAULT_MAX_OUTPUT_BYTES);
+        std::fs::write(&file, newest.join("\n")).unwrap();
+        let journal = Journal::of_file(&executor, &file);
+
+        let query = LogQuery::parse("", time::OffsetDateTime::now_utc()).unwrap();
+        let view = account_log(&journal, "alice", &["alice.example".into()], &query).await;
+        let mailbox = mailbox_log(&journal, "info@alice.example", &json!({}))
+            .await
+            .unwrap();
+        for (view, last) in [(view, 499), (mailbox, 199)] {
+            assert_eq!(
+                (&view["state"], &view["complete"]),
+                (&json!("read"), &json!(false))
+            );
+            assert_eq!(view["messages"][last]["queueId"], "Q14999");
+        }
     }
 
     #[test]

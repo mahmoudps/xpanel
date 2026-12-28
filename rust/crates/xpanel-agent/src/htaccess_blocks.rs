@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 /// Every marked block name the panel owns inside a `.htaccess`.
-pub const MANAGED_BLOCKS: [&str; 8] = [
+pub const MANAGED_BLOCKS: [&str; 9] = [
     "error-pages",
     "indexes",
     "mime-types",
@@ -14,7 +14,11 @@ pub const MANAGED_BLOCKS: [&str; 8] = [
     "redirects",
     "directory-privacy",
     "leech-protection",
+    SITE_RULES,
 ];
+
+/// The block in which a site below another site's folder starts its rules anew.
+pub const SITE_RULES: &str = "site-rules";
 
 struct Record {
     text: String,
@@ -30,10 +34,38 @@ pub struct Htaccess {
     pub conflict: Option<(&'static str, usize)>,
     /// The first line of a top-level access rule (Require, Allow, Auth...) outside the blocks.
     pub access_rules: usize,
+    /// The first line of an access rule in an `<If>` section outside the blocks: Apache reads
+    /// those sections last.
+    pub conditional_access: usize,
+    /// The first line of a `Satisfy` outside the blocks, in whatever section.
+    pub satisfy: usize,
+    /// Whether the account's own lines ask for a password.
+    pub asks_password: bool,
     /// The first line of a `RewriteEngine off` outside the blocks, which voids a block's rewrites.
     pub rewrite_disabled: usize,
     /// Non-empty lines outside every block: the account's own text.
     pub unmanaged_lines: usize,
+}
+
+/// The lines of that block: `rewrite` ends the rewrites of the outer folder, and `access` lets
+/// everyone in where that folder does not. Beside the `protection` of the site's own folder the
+/// second waits as a comment: Apache lets in whom any `Require` of one file lets in.
+pub fn site_rules(rewrite: bool, access: bool, protection: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    if rewrite {
+        lines.extend([
+            "<IfModule mod_rewrite.c>",
+            "RewriteEngine On",
+            "</IfModule>",
+        ]);
+    }
+    if access {
+        lines.push(match protection {
+            true => "# Require all granted",
+            false => "Require all granted",
+        });
+    }
+    lines.into_iter().map(str::to_owned).collect()
 }
 
 fn split_records(content: &str) -> Vec<Record> {
@@ -77,6 +109,7 @@ impl Htaccess {
         let mut open: Option<(&'static str, usize)> = None;
         let mut stack: Vec<String> = Vec::new();
         let (mut conflict, mut access_rules, mut rewrite_disabled) = (None, 0, 0);
+        let (mut conditional_access, mut satisfy, mut asks_password) = (0, 0, false);
         let mut unmanaged_lines = 0;
         for (index, rec) in records.iter().enumerate() {
             let line = index + 1;
@@ -137,7 +170,21 @@ impl Htaccess {
                 {
                     access_rules = line;
                 }
+                if conditional_access == 0
+                    && is_access_rule(trimmed)
+                    && (stack.iter()).any(|k| ["if", "elseif", "else"].contains(&k.as_str()))
+                {
+                    conditional_access = line;
+                }
                 let lower = trimmed.to_ascii_lowercase();
+                let mut words = lower.split_whitespace();
+                match (words.next(), words.next()) {
+                    (Some("satisfy"), _) if satisfy == 0 => satisfy = line,
+                    (Some("authtype"), Some(kind)) => {
+                        asks_password |= kind.trim_matches('"') != "none";
+                    }
+                    _ => {}
+                }
                 if rewrite_disabled == 0
                     && lower
                         .strip_prefix("rewriteengine")
@@ -171,6 +218,9 @@ impl Htaccess {
             blocks,
             conflict,
             access_rules,
+            conditional_access,
+            satisfy,
+            asks_password,
             rewrite_disabled,
             unmanaged_lines,
         }
@@ -184,6 +234,27 @@ impl Htaccess {
                 .map(|r| r.text.as_str())
                 .collect()
         })
+    }
+
+    /// The site's own rules as they read with the folder's protection on or off, none where the file
+    /// has no such block, or None when someone edited the block.
+    pub fn site_rules(&self, protection: bool) -> Option<Vec<String>> {
+        let lines = self.block_lines(SITE_RULES).unwrap_or_default();
+        let has = |end: &str| lines.iter().any(|l| l.ends_with(end));
+        let (rewrite, access) = (has("RewriteEngine On"), has("Require all granted"));
+        [true, false]
+            .iter()
+            .any(|on| site_rules(rewrite, access, *on) == lines)
+            .then(|| site_rules(rewrite, access, protection))
+    }
+
+    /// The account's own text: what lies outside every block.
+    pub fn own_text(&self) -> String {
+        let outside = |i: &usize| !self.blocks.values().any(|(s, e)| (s..=e).contains(&i));
+        (0..self.records.len())
+            .filter(outside)
+            .map(|i| format!("{}{}", self.records[i].text, self.records[i].eol))
+            .collect()
     }
 
     /// The names of the blocks the file holds, sorted.
@@ -247,6 +318,10 @@ mod tests {
             !removed.contains("hotlink") && removed.ends_with("Options -Indexes\r\nHeader set X 1")
         );
         assert_eq!(doc.with_block("redirects", &[]), original);
+        assert_eq!(
+            Htaccess::parse(&added).own_text(),
+            "Options -Indexes\r\nHeader set X 1"
+        );
     }
 
     #[test]
@@ -270,6 +345,16 @@ mod tests {
             );
         }
         assert_eq!(Htaccess::parse("Require all denied\n").access_rules, 1);
+        let doc = Htaccess::parse(
+            "<Files x>\n satisfy any\n</Files>\n<If \"true\">\nRequire all granted\n</If>\nAuthType None\n",
+        );
+        assert_eq!((doc.satisfy, doc.conditional_access), (2, 5));
+        assert!(!doc.asks_password);
+        let doc = Htaccess::parse(
+            "# BEGIN xPanel hotlink\nSatisfy All\n# END xPanel hotlink\nAuthType \"Basic\"\n",
+        );
+        assert_eq!((doc.satisfy, doc.conditional_access), (0, 0));
+        assert!(doc.asks_password);
         assert_eq!(
             Htaccess::parse("#\nRewriteEngine  Off\n").rewrite_disabled,
             2

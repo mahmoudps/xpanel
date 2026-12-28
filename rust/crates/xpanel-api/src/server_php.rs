@@ -14,8 +14,8 @@ use xpanel_os::validate::{
 };
 use xpanel_state::validate::{panel_config_revision, refuse_server_upload_sizes};
 use xpanel_state::{
-    DomainPatch, FpmSettings, MutationOptions, PhpFunctionException, PhpSettings, ServerSettings,
-    StateStore, now_iso_utc,
+    Domain, DomainPatch, FpmSettings, MutationOptions, PhpFunctionException, PhpSettings,
+    ServerSettings, StateStore, now_iso_utc,
 };
 
 use crate::server_settings::largest_upload_mb;
@@ -105,8 +105,8 @@ fn fpm_versions(observed: &Value) -> impl Iterator<Item = &str> {
 }
 
 /// The default for settings that name none: the release default where this host runs it, else
-/// the installed version nearest to it, as the installer's `--php` set up (Ubuntu 26.04 has only
-/// its own PHP 8.5). `None` while the host is unread.
+/// the installed version nearest to it, as the installer's `--php` set up. `None` while the host
+/// is unread.
 pub(crate) fn host_default_version(installed: &[String]) -> Option<String> {
     xpanel_os::validate::nearest_php_version(
         RELEASE_DEFAULT_VERSION,
@@ -120,6 +120,14 @@ pub(crate) fn host_default_version(installed: &[String]) -> Option<String> {
 /// no PHP-FPM at all.
 pub(crate) fn runs_on<'a>(observed: &'a Value, wanted: &str) -> Option<&'a str> {
     xpanel_os::validate::nearest_php_version(wanted, fpm_versions(observed))
+}
+
+/// The version nearest to `wanted`, by the rule of [`runs_on`], of those this host runs or can install.
+pub(crate) fn could_run_on<'a>(observed: &'a Value, wanted: &str) -> Option<&'a str> {
+    let here = fpm_versions(observed);
+    let built = observed["installable"].as_array().into_iter().flatten();
+    let built = built.filter_map(Value::as_str);
+    xpanel_os::validate::nearest_php_version(wanted, here.chain(built))
 }
 
 /// This system's package source builds the version and the host does not have it yet.
@@ -138,6 +146,20 @@ pub(crate) async fn installed_versions(state: &crate::AppState) -> Option<Vec<St
         .await
         .ok()?;
     serde_json::from_value(read["versions"].clone()).ok()
+}
+
+/// The versions [`installed_versions`] reads, in the form of `/host/php/manage`, for a site that
+/// takes its version now. That view follows the package manager, which does not call a version
+/// installed while it works on one of its packages.
+pub(crate) async fn versions_now(
+    state: &crate::AppState,
+) -> std::result::Result<Value, crate::routes::ApiError> {
+    let read = state
+        .forward_agent_json(None, axum::http::Method::GET, "/host/php-installed", None)
+        .await?;
+    let versions = read["versions"].as_array().into_iter().flatten();
+    let rows = versions.map(|v| json!({ "version": v, "fpmInstalled": true }));
+    Ok(json!({ "state": "read", "versions": rows.collect::<Vec<_>>() }))
 }
 
 /// Puts `phpVersions` on a domain workspace: the installed versions, each with its upstream
@@ -168,6 +190,18 @@ pub(crate) fn assert_installed(installed: &Value, version: &str) -> Result<()> {
         ErrorCode::Validation,
         "this PHP version has no PHP-FPM on the server",
     ))
+}
+
+/// A record that still names one of the two is read as PHP-FPM ([`PhpHandler`]); a request that asks
+/// for one is told that it does not exist.
+pub(crate) fn refuse_gone_handler(body: &Value) -> Result<()> {
+    match body["php"]["handler"].as_str() {
+        Some("cgi" | "suphp") => Err(err(
+            ErrorCode::Validation,
+            "CGI and suPHP are not PHP handlers here: a site runs PHP through PHP-FPM, or through LiteSpeed PHP when the web server is OpenLiteSpeed",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The PHP settings a create request names, its version checked against the host's list;
@@ -607,10 +641,7 @@ pub fn default_version_put(
 
 /// The PHP domains an assignment names: `domains` (names) or every PHP domain of `account`,
 /// exactly one of the two.
-fn assignment_targets(
-    store: &StateStore,
-    obj: &Map<String, Value>,
-) -> Result<Vec<xpanel_state::Domain>> {
+fn assignment_targets(store: &StateStore, obj: &Map<String, Value>) -> Result<Vec<Domain>> {
     match (obj.get("domains"), obj.get("account")) {
         (Some(names), None) => {
             let names = names
@@ -631,7 +662,7 @@ fn assignment_targets(
                         .ok_or_else(|| err(ErrorCode::Validation, "domains must be domain names"))
                 })
                 .collect::<Result<BTreeSet<String>>>()?;
-            let mut by_name: BTreeMap<String, xpanel_state::Domain> = store
+            let mut by_name: BTreeMap<String, Domain> = store
                 .list_domains(None)?
                 .into_iter()
                 .map(|d| (d.name.clone(), d))
@@ -712,6 +743,75 @@ pub fn assign(
     })))
 }
 
+/// The sites a request gives another PHP version, as they were, so a version that does not start
+/// on the host leaves them saved with the one they run on.
+pub struct VersionUndo(Vec<(Domain, PhpSettings)>);
+
+impl VersionUndo {
+    /// The sites `op` names, before it runs; what is wrong with the request is for `op` to say.
+    pub fn before(store: &StateStore, op: &str, params: &Value) -> Result<Option<Self>> {
+        let sites: Vec<Domain> = match (op, params["path"].as_str()) {
+            ("domains.update", _) => match params["domainId"].as_str() {
+                Some(id) => store.get_domain_by_id(id)?.into_iter().collect(),
+                None => return Ok(None),
+            },
+            ("server.php.dispatch", Some("assign")) => params["body"]
+                .as_object()
+                .and_then(|body| assignment_targets(store, body).ok())
+                .unwrap_or_default(),
+            _ => return Ok(None),
+        };
+        Ok(Some(Self(
+            sites
+                .into_iter()
+                .map(|site| (site.clone(), site.php))
+                .collect(),
+        )))
+    }
+
+    /// Keeps the sites whose version changed; none when the request changed more of a site.
+    pub fn saved(self, store: &StateStore) -> Result<Self> {
+        let mut changed = Vec::new();
+        for (before, _) in self.0 {
+            let Some(after) = store.get_domain_by_id(&before.id)? else {
+                continue;
+            };
+            if after.php.version == before.php.version {
+                continue;
+            }
+            let php = after.php.clone();
+            let back = Domain {
+                php: before.php.clone(),
+                ..after
+            };
+            if back != before {
+                return Ok(Self(Vec::new()));
+            }
+            changed.push((before, php));
+        }
+        Ok(Self(changed))
+    }
+
+    /// Gives the sites their version back unless another change saved over this one since; true
+    /// when they have it again.
+    pub fn restore(&self, store: &StateStore) -> Result<bool> {
+        for (before, saved) in &self.0 {
+            let now = store.get_domain_by_id(&before.id)?;
+            if now.is_none_or(|site| site.php != *saved) {
+                return Ok(false);
+            }
+        }
+        for (before, _) in &self.0 {
+            let patch = DomainPatch {
+                php: Some(before.php.clone()),
+                ..Default::default()
+            };
+            store.update_domain(&before.id, &patch, &MutationOptions::default())?;
+        }
+        Ok(!self.0.is_empty())
+    }
+}
+
 // --- Account php.ini ----------------------------------------------------------------------------
 
 /// The account's PHP domain the editor works on: `domainId`, or its first PHP domain.
@@ -719,7 +819,7 @@ fn account_php_domain(
     store: &StateStore,
     account_id: &str,
     domain_id: Option<&str>,
-) -> Result<xpanel_state::Domain> {
+) -> Result<Domain> {
     store
         .list_domains(Some(account_id))?
         .into_iter()
@@ -728,11 +828,7 @@ fn account_php_domain(
         .ok_or_else(|| err(ErrorCode::NotFound, "PHP domain not found for this account"))
 }
 
-fn account_ini_view(
-    store: &StateStore,
-    domain: &xpanel_state::Domain,
-    shared: &[String],
-) -> Result<Value> {
+fn account_ini_view(store: &StateStore, domain: &Domain, shared: &[String]) -> Result<Value> {
     let upload_mb = largest_upload_mb(store)?;
     Ok(json!({
         "domainId": domain.id,
@@ -751,10 +847,7 @@ pub(crate) fn check_upload_sizes(store: &StateStore, ini: &BTreeMap<String, Stri
 }
 
 /// Domains of the account on the same PHP version share one pool, so they share its values.
-fn pool_siblings(
-    store: &StateStore,
-    domain: &xpanel_state::Domain,
-) -> Result<Vec<xpanel_state::Domain>> {
+fn pool_siblings(store: &StateStore, domain: &Domain) -> Result<Vec<Domain>> {
     Ok(store
         .list_domains(Some(&domain.account_id))?
         .into_iter()

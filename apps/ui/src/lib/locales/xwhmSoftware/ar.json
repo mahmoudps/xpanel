@@ -945,10 +945,11 @@
     "noteOptional": "ملاحظة (اختيارية)",
     "allowFnsAccount": "السماح بـ {fns} للحساب {account}؟",
     "sitesAccountRunCommandsServer": "تستطيع مواقع هذا الحساب تشغيل أوامر على الخادم، وهذا يضعف حمايته. يمكنك إلغاء ذلك في أي وقت.",
+    "sitesAccountCreateLinks": "تستطيع مواقع هذا الحساب إنشاء روابط إلى ملفات ومجلدات، وهو ما يمنعه الخادم في غير ذلك. يمكنك إلغاء ذلك في أي وقت.",
     "functionExceptionGranted": "تم منح استثناء الدوال.",
     "grantException": "منح استثناء",
     "noExceptions": "لا توجد استثناءات",
-    "allSixRestrictedFunctionsRemain": "جميع الدوال الست المقيدة معطلة لكل الحسابات."
+    "allRestrictedFunctionsRemain": "تبقى كل الدوال المقيّدة معطّلة لجميع الحسابات."
   },
   "phpAssign": {
     "domain": "النطاق",

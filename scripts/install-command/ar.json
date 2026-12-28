@@ -21,7 +21,7 @@
       "apache": "Apache مع mpm-itk خلف nginx"
     },
     "php": "إصدار PHP للمجموعة الافتراضية",
-    "phpHint": "لا يتوفر على Ubuntu 26.04 إلا إصدار PHP الخاص به {own}. أضف إصدارات أخرى لاحقًا في xWHM من البرمجيات ثم PHP.",
+    "phpHint": "أضف إصدارات أخرى لاحقًا في xWHM من البرمجيات ثم PHP.",
     "aptOnly": "{version} (على Ubuntu وDebian وEnterprise Linux 8 فقط)"
   },
   "services": {

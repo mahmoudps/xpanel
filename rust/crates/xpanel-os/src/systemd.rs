@@ -1200,7 +1200,7 @@ fn build_task_steps(
                 || !task
                     .target
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-'))
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'-' | b'.'))
             {
                 return Err(validation_err("a database name is required"));
             }

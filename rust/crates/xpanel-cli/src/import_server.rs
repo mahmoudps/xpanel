@@ -225,8 +225,16 @@ fn by_reason(settings: Vec<[String; 4]>) -> Vec<[String; 4]> {
         let why = format!("{reason}; --json names them");
         [format!("({count} more)"), "-".into(), "-".into(), why]
     });
+    // A long value would push the reason out of the terminal.
+    let short = |value: &str| match value.char_indices().nth(40) {
+        Some((end, _)) => format!("{}...", &value[..end]),
+        None => value.to_owned(),
+    };
     let alone = settings.iter().filter(|s| !left.contains_key(&s[3]));
-    alone.cloned().chain(shared).collect()
+    alone
+        .map(|[id, before, now, reason]| [id.clone(), short(before), short(now), reason.clone()])
+        .chain(shared)
+        .collect()
 }
 
 /// The line above the accounts: how many were chosen, and why fewer are counted below it.
@@ -986,6 +994,10 @@ mod tests {
         let shared = row("(11 more)".into(), "ten; --json names them");
         let shown = [settings[0].clone(), settings[1].clone(), shared];
         assert_eq!(by_reason(settings), shown);
+        let mut long = row("features".into(), "kept");
+        long[2] = "x".repeat(41);
+        let told = by_reason(vec![long]);
+        assert_eq!(told[0][2], format!("{}...", "x".repeat(40)));
     }
 
     #[tokio::test(start_paused = true)]

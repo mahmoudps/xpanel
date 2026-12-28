@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 use xpanel_core::Result;
 
 use crate::RenderedFile;
-use crate::types::{Certificate, ConfigTest, DovecotSyntax, XpanelOsProfile};
+use crate::time_util::parse_iso_millis;
+use crate::types::{Certificate, CertificateSource, ConfigTest, DovecotSyntax, XpanelOsProfile};
 use crate::validate::{
     assert_abs_path, assert_line, canonical_ipv4, canonical_ipv6, normalize_hosted_email,
     normalize_hostname,
 };
-use crate::web::cert_paths;
+use crate::web::{cert_covers, cert_paths, names_cover};
 
 // =================================================================================================
 // Dovecot conf.d
@@ -101,11 +102,18 @@ pub fn waiting_domain_transport(domain: &str) -> String {
     format!("{domain}\tretry:4.2.1 the account is being moved")
 }
 
-pub fn render_dovecot_auth_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
+/// `old_hashes`: a mailbox of this server still holds an MD5-crypt hash. Dovecot 2.4 checks one
+/// only with `auth_allow_weak_schemes`, which concerns stored hashes and no way of signing in.
+pub fn render_dovecot_auth_conf(os: &XpanelOsProfile, old_hashes: bool) -> Result<RenderedFile> {
     let syntax = os.dovecot_syntax();
     let cleartext = match syntax {
         DovecotSyntax::Unnamed => "disable_plaintext_auth = yes",
         DovecotSyntax::Named => "auth_allow_cleartext = no",
+    };
+    let weak = if old_hashes && syntax == DovecotSyntax::Named {
+        "auth_allow_weak_schemes = yes\n"
+    } else {
+        ""
     };
     let [user, _, _] = login_variables(syntax);
     Ok(root_conf(
@@ -114,7 +122,7 @@ pub fn render_dovecot_auth_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
             "# managed by xPanel: disable the distribution PAM passdb
 # Mailbox passdb and userdb are owned by conf.d/11-xpanel-mailboxes.conf.
 {cleartext}
-auth_mechanisms = plain login
+{weak}auth_mechanisms = plain login
 auth_username_format = {user}
 auth_username_chars = abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890.-_@\n"
         ),
@@ -520,14 +528,73 @@ pub struct MailTls {
     pub key_file: String,
 }
 
-/// The file pair of the certificate mail clients get for the server hostname.
-pub fn mail_hostname_tls(hostname: &str, certs: &[Certificate], now_ms: i64) -> Option<MailTls> {
-    let cert = crate::web::mail_hostname_certificate(hostname, certs, now_ms)?;
-    let (cert_file, key_file) = cert_paths(&cert.id).ok()?;
-    Some(MailTls {
-        cert_file,
-        key_file,
-    })
+/// The certificate the panel serves on its own names, one that mail programs trust.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelCertificate {
+    pub names: Vec<String>,
+    pub not_after: String,
+    pub files: MailTls,
+}
+
+/// The file pair of the certificate mail programs get for the server hostname: the one that covers
+/// it and lasts longest among the panel's own and the issued or uploaded ones. An expired one is
+/// skipped, and a self-signed one too, since mail programs refuse it.
+pub fn mail_hostname_tls(
+    hostname: &str,
+    certs: &[Certificate],
+    panel: Option<&PanelCertificate>,
+    now_ms: i64,
+) -> Option<MailTls> {
+    if !hostname.contains('.') {
+        return None;
+    }
+    let stored = certs
+        .iter()
+        .filter(|c| c.source != CertificateSource::SelfSigned && cert_covers(c, hostname))
+        .filter_map(|c| {
+            let (cert_file, key_file) = cert_paths(&c.id).ok()?;
+            let files = MailTls {
+                cert_file,
+                key_file,
+            };
+            Some((parse_iso_millis(&c.not_after)?, files))
+        });
+    let panel = panel
+        .filter(|p| names_cover(&p.names, hostname))
+        .and_then(|p| Some((parse_iso_millis(&p.not_after)?, p.files.clone())));
+    // Of two that end together the last one is taken: the panel's, which renews by itself.
+    stored
+        .chain(panel)
+        .filter(|(expires, _)| *expires > now_ms)
+        .max_by_key(|(expires, _)| *expires)
+        .map(|(_, files)| files)
+}
+
+/// Says that mail programs outside cannot send, and the step that ends it. `panel` is the panel's
+/// own name, and `certified` says that its trusted certificate exists.
+pub fn submission_closed(hostname: &str, panel: Option<&str>, certified: bool) -> String {
+    let closed = format!(
+        "Mail programs outside this server cannot send yet: ports 587 and 465 stay closed to them until a trusted certificate covers the server's host name, which is {hostname}"
+    );
+    let name = panel.unwrap_or(hostname);
+    let covers = [name, &format!("whm.{name}"), &format!("mail.{name}")].contains(&hostname);
+    if !name.contains('.') {
+        format!(
+            "{closed}. That is not a full name: set one like server.example.com on the page \"Set up this server\" of xWHM"
+        )
+    } else if certified {
+        format!(
+            "{closed}. Make {name}, the panel's own name, the host name on the page \"Set up this server\" of xWHM, and the reverse DNS name of the server's address too"
+        )
+    } else if covers {
+        format!(
+            "{closed}. Point {name}, whm.{name} and mail.{name} to this server, then run this command, which gets the panel a certificate that mail uses too: xpanel-ctl tls apply --management-hostname={name} --management-address=<public address> --acme-email=<email> --accept-acme-terms"
+        )
+    } else {
+        format!(
+            "{closed}. Make {name}, the panel's own name, the host name on the page \"Set up this server\" of xWHM, and the reverse DNS name of the server's address too. Then point {name}, whm.{name} and mail.{name} to this server and run this command, which gets the panel a certificate that mail uses too: xpanel-ctl tls apply --management-hostname={name} --management-address=<public address> --acme-email=<email> --accept-acme-terms"
+        )
+    }
 }
 
 /// Outbound SMTP source of one sending domain.
@@ -611,6 +678,8 @@ pub struct PostfixMailOptions {
     pub limit_exceptions: Vec<String>,
     /// Saved server mail policy parameters; each replaces the block's own value of its key.
     pub policy: Vec<(String, String)>,
+    /// The server mail policy's own master.cf lines.
+    pub policy_master: Vec<String>,
     /// The spam filter's milter, listed after OpenDKIM.
     pub spam_milter: Option<String>,
     /// The certificate every smtpd service presents in place of the hostname certificate.
@@ -788,6 +857,7 @@ pub fn local_submission_master_block(
     if let Some(outbound) = &o.outbound {
         lines.extend(outbound.master_lines.iter().cloned());
     }
+    lines.extend(o.policy_master.iter().cloned());
     Ok(lines.join("\n"))
 }
 
@@ -885,21 +955,26 @@ pub fn system_mail_forwards(
     Ok(serde_json::Value::Object(out))
 }
 
+/// aliases(5) without the managed block, or `None` when it has none.
+pub fn strip_system_aliases(existing: &str) -> Option<RenderedFile> {
+    let begin = existing.find(ALIASES_BEGIN)?;
+    let mut end = begin + existing[begin..].find(ALIASES_END)? + ALIASES_END.len();
+    if existing[end..].starts_with('\n') {
+        end += 1;
+    }
+    Some(root_conf(
+        SYSTEM_ALIASES_PATH.to_string(),
+        format!("{}{}", &existing[..begin], &existing[end..]),
+    ))
+}
+
 /// aliases(5) with one managed block for root, nobody and the panel user: their distribution
 /// lines are replaced, every other line stays byte for byte, and a user without a forward keeps
 /// no line at all.
 pub fn render_system_aliases(forwards: &serde_json::Value, previous: Option<&str>) -> RenderedFile {
     let previous = previous.unwrap_or("");
-    let outside = match (previous.find(ALIASES_BEGIN), previous.find(ALIASES_END)) {
-        (Some(b), Some(e)) if e > b => {
-            let mut end = e + ALIASES_END.len();
-            if previous[end..].starts_with('\n') {
-                end += 1;
-            }
-            format!("{}{}", &previous[..b], &previous[end..])
-        }
-        _ => previous.to_string(),
-    };
+    let outside =
+        strip_system_aliases(previous).map_or_else(|| previous.to_string(), |file| file.content);
     let kept: Vec<&str> = outside
         .lines()
         .filter(|l| {
@@ -972,7 +1047,11 @@ mod tests {
     #[test]
     fn dovecot_conf_files_take_over_the_distribution_paths() {
         let os = sample_os();
-        let auth = render_dovecot_auth_conf(&os).unwrap();
+        let auth = render_dovecot_auth_conf(&os, true).unwrap();
+        assert!(
+            !auth.content.contains("weak"),
+            "Dovecot 2.3 has no such setting"
+        );
         assert_eq!(auth.path, "/etc/dovecot/conf.d/10-auth.conf");
         assert!(auth.content.contains("auth_username_format = %Lu\n"));
         assert!(!auth.content.contains("auth-system.conf.ext"));
@@ -1043,7 +1122,10 @@ mod tests {
             cert_file: "/etc/xpanel/ssl/c/fullchain.pem".to_string(),
             key_file: "/etc/xpanel/ssl/c/privkey.pem".to_string(),
         };
-        let auth = render_dovecot_auth_conf(&os).unwrap();
+        let old = render_dovecot_auth_conf(&os, true).unwrap();
+        assert!(old.content.contains("auth_allow_weak_schemes = yes\n"));
+        let auth = render_dovecot_auth_conf(&os, false).unwrap();
+        assert!(!auth.content.contains("weak"));
         assert!(auth.content.contains("auth_allow_cleartext = no\n"));
         assert!(
             auth.content
@@ -1237,14 +1319,92 @@ mod tests {
             ),
         ];
         assert_eq!(
-            mail_hostname_tls("srv.example.test", &certs, now),
+            mail_hostname_tls("srv.example.test", &certs, None, now),
             Some(MailTls {
                 cert_file: "/etc/xpanel/ssl/wild/fullchain.pem".to_string(),
                 key_file: "/etc/xpanel/ssl/wild/privkey.pem".to_string(),
             })
         );
-        assert_eq!(mail_hostname_tls("other.test", &certs, now), None);
-        assert_eq!(mail_hostname_tls("localhost", &certs, now), None);
+        assert_eq!(mail_hostname_tls("other.test", &certs, None, now), None);
+        assert_eq!(mail_hostname_tls("localhost", &certs, None, now), None);
+
+        // The panel's own certificate counts like the stored ones.
+        let own = |names: &[&str], not_after: &str| PanelCertificate {
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+            not_after: not_after.to_owned(),
+            files: MailTls {
+                cert_file: "/panel/fullchain.pem".to_owned(),
+                key_file: "/panel/privkey.pem".to_owned(),
+            },
+        };
+        let served = |certs: &[Certificate], panel: &PanelCertificate| {
+            mail_hostname_tls("srv.example.test", certs, Some(panel), now).map(|t| t.cert_file)
+        };
+        let names = [
+            "srv.example.test",
+            "whm.srv.example.test",
+            "mail.srv.example.test",
+        ];
+        let (panel, stored) = ("/panel/fullchain.pem", "/etc/xpanel/ssl/wild/fullchain.pem");
+        for (panel_names, until, certs, want) in [
+            (&names[..], "2027-07-01T00:00:00Z", &certs[..], Some(panel)),
+            (&names[..], "2027-06-01T00:00:00Z", &certs[..], Some(panel)),
+            (&names[..], "2027-02-01T00:00:00Z", &certs[..], Some(stored)),
+            (&names[..], "2026-11-30T00:00:00Z", &certs[..], Some(stored)),
+            (&names[..], "2027-02-01T00:00:00Z", &[], Some(panel)),
+            (&names[..], "2026-11-30T00:00:00Z", &[], None),
+            (&names[1..], "2027-07-01T00:00:00Z", &[], None),
+        ] {
+            assert_eq!(
+                served(certs, &own(panel_names, until)).as_deref(),
+                want,
+                "{panel_names:?} until {until}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_closed_submission_names_the_one_step_that_opens_it() {
+        let order = "xpanel-ctl tls apply --management-hostname=";
+        for (hostname, panel, certified, rename, name) in [
+            (
+                "srv.example.test",
+                Some("panel.example.test"),
+                true,
+                true,
+                None,
+            ),
+            (
+                "srv.example.test",
+                Some("panel.example.test"),
+                false,
+                true,
+                Some("panel.example.test"),
+            ),
+            (
+                "whm.example.test",
+                Some("example.test"),
+                false,
+                false,
+                Some("example.test"),
+            ),
+            (
+                "srv.example.test",
+                None,
+                false,
+                false,
+                Some("srv.example.test"),
+            ),
+        ] {
+            let said = submission_closed(hostname, panel, certified);
+            assert!(said.contains(&format!("which is {hostname}. ")), "{said}");
+            assert_eq!(said.contains("Make panel.example.test,"), rename, "{said}");
+            let ordered = name.map(|n| format!("{order}{n} --management-address="));
+            assert_eq!(said.contains(order), ordered.is_some(), "{said}");
+            assert!(ordered.is_none_or(|o| said.contains(&o)), "{said}");
+        }
+        let said = submission_closed("localhost", None, false);
+        assert!(said.contains("set one like server.example.com"), "{said}");
     }
 
     #[test]
@@ -1306,6 +1466,7 @@ mod tests {
             outbound: None,
             limit_exceptions: Vec::new(),
             policy: vec![],
+            policy_master: vec![],
             spam_milter: None,
             smtp_tls: None,
             submission_tls: None,
@@ -1331,6 +1492,7 @@ mod tests {
                 ("myhostname".to_string(), "mx.example.test".to_string()),
                 ("relayhost".to_string(), String::new()),
             ],
+            policy_master: vec!["held unix n - n - 0 cleanup".to_string()],
             spam_milter: Some("inet:localhost:11332".to_string()),
             smtp_tls: None,
             submission_tls: Some(MailTls {
@@ -1360,6 +1522,7 @@ mod tests {
             "  -o smtpd_tls_wrappermode=yes\n  -o smtpd_tls_cert_file=/etc/xpanel/ssl/c2/fullchain.pem\n  -o smtpd_tls_key_file=/etc/xpanel/ssl/c2/privkey.pem\nxpanel-smtp-192-0-2-20 unix"
         ));
         assert!(!master.contains("127.0.0.1:587"));
+        assert!(master.ends_with("\nheld unix n - n - 0 cleanup"));
 
         let remote = PostfixMailOptions {
             limit_exceptions: vec!["192.0.2.0/24".to_string(), "2001:db8::/32".to_string()],
@@ -1388,6 +1551,9 @@ mod tests {
         );
         let again = render_system_aliases(&forwards, Some(&file.content));
         assert_eq!(again.content, file.content);
+        let stripped = strip_system_aliases(&format!("{}ops: bob\n", file.content)).unwrap();
+        assert_eq!(stripped.content, "postmaster: root\nops: bob\n");
+        assert_eq!(strip_system_aliases(&stripped.content), None);
         assert_eq!(
             system_mail_forwards(
                 &serde_json::json!({ "root": "root", "nobody": null, "xpanel": null })

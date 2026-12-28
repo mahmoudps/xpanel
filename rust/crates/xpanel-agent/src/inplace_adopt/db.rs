@@ -131,7 +131,9 @@ impl<'a> Client<'a> {
                 )
             })?;
         let mut argv = vec![bin.to_owned()];
-        if ops.path(Path::new(ADMIN_CNF)).exists() {
+        if let Some(sign_in) = xpanel_os::db::panel_sign_in(ops.root()) {
+            argv.push(sign_in);
+        } else if ops.path(Path::new(ADMIN_CNF)).exists() {
             argv.push(format!("--defaults-extra-file={ADMIN_CNF}"));
         }
         argv.extend(

@@ -20,7 +20,13 @@ const HOST_CRATES: [&str; 7] = [
 ];
 
 /// Files that give a setting its shape, check it, save it or show it, and use it for nothing.
-const NOT_A_READER: [&str; 4] = ["types.rs", "validate.rs", "store.rs", "tests.rs"];
+const NOT_A_READER: [&str; 5] = [
+    "types.rs",
+    "validate.rs",
+    "state_keys.rs",
+    "store.rs",
+    "tests.rs",
+];
 
 const READ_BY_THE_API: &[(&str, &[&str])] = &[
     (

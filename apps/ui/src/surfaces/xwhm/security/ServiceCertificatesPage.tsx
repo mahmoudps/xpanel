@@ -66,6 +66,8 @@ interface CertificatesServiceDetail {
   readonly observedAt: string
   readonly hostname: string | null
   readonly endpoints: readonly CertificateEndpoint[]
+  /** Why mail programs outside cannot send, with the step that ends it. */
+  readonly mailClosed: string | null
 }
 
 interface WebdiskTlsView {
@@ -358,17 +360,24 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
             value: 'endpoints',
             label: t('xwhmSecurity.serviceCertificates.serviceTlsEndpoints'),
             content: certsDetail ? (
-              <DataTable
-                rows={certsDetail.endpoints}
-                columns={columns}
-                getRowId={(row) => `${row.id} ${row.certPath ?? ''}`}
-                getRowLabel={(row) => SERVICES[row.id]}
-                searchPlaceholder={t('xwhmSecurity.serviceCertificates.searchEndpoints')}
-                searchMatcher={(row, q) =>
-                  SERVICES[row.id].toLowerCase().includes(q) ||
-                  (row.certificate?.names.some((n) => n.toLowerCase().includes(q)) ?? false)
-                }
-              />
+              <div className="space-y-4">
+                {certsDetail.mailClosed && (
+                  <p role="status" className="rounded-control border border-warn-line bg-warn-soft p-3 text-[13px] leading-[20px] text-text wrap-anywhere">
+                    {certsDetail.mailClosed}
+                  </p>
+                )}
+                <DataTable
+                  rows={certsDetail.endpoints}
+                  columns={columns}
+                  getRowId={(row) => `${row.id} ${row.certPath ?? ''}`}
+                  getRowLabel={(row) => SERVICES[row.id]}
+                  searchPlaceholder={t('xwhmSecurity.serviceCertificates.searchEndpoints')}
+                  searchMatcher={(row, q) =>
+                    SERVICES[row.id].toLowerCase().includes(q) ||
+                    (row.certificate?.names.some((n) => n.toLowerCase().includes(q)) ?? false)
+                  }
+                />
+              </div>
             ) : (
               <HostNoticeCard
                 title={t('xwhmSecurity.serviceCertificates.serviceCertificateObservationUnavailable')}

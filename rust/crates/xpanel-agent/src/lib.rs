@@ -103,6 +103,7 @@ mod log_cleanup;
 pub mod log_rotation;
 pub mod log_security;
 pub mod mail_calendar;
+mod mail_certificate;
 pub mod mail_collections;
 pub mod mail_contacts;
 pub mod mail_holds;
@@ -134,6 +135,7 @@ pub mod panel_snapshots;
 mod pear;
 pub mod peer_auth;
 pub mod php_functions;
+pub mod php_refresh;
 pub mod phpmyadmin;
 pub mod phppgadmin;
 pub mod ports;
@@ -601,6 +603,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         }
     });
 
+    let (units_in_place, units_ready) = tokio::sync::oneshot::channel();
     // Bandwidth collection and plan enforcement, site expiry, database size limits and snapshots.
     let scheduler_tasks = [
         spawn_scheduler(
@@ -649,6 +652,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                     (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
                 site_expiry::tick(&st, now_ms).await
             },
+        ),
+        spawn_scheduler(
+            "mail-certificate",
+            mail_certificate::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { mail_certificate::tick(&st).await },
         ),
         spawn_scheduler(
             "db-quota",
@@ -746,13 +756,29 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             shutdown_rx.clone(),
             |st| async move { updater::tick(&st, time::OffsetDateTime::now_utc()).await },
         ),
-        spawn_scheduler(
-            "release-packages",
-            release_packages::INTERVAL_SECS,
-            state.clone(),
-            shutdown_rx.clone(),
-            |st| async move { release_packages::tick(&st).await },
-        ),
+        // These start jobs, and a restart of the panel for the units of this release would end one.
+        tokio::spawn({
+            let (state, shutdown) = (state.clone(), shutdown_rx.clone());
+            async move {
+                if units_ready.await.is_ok() {
+                    let refresh = spawn_scheduler(
+                        "php-refresh",
+                        php_refresh::INTERVAL_SECS,
+                        state.clone(),
+                        shutdown.clone(),
+                        |st| async move { php_refresh::tick(&st).await },
+                    );
+                    let packages = spawn_scheduler(
+                        "release-packages",
+                        release_packages::INTERVAL_SECS,
+                        state,
+                        shutdown,
+                        |st| async move { release_packages::tick(&st).await },
+                    );
+                    let _ = tokio::join!(refresh, packages);
+                }
+            }
+        }),
     ];
 
     // Background terminal session authorization sweep
@@ -789,7 +815,11 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         }
     });
 
-    let release_task = tokio::spawn(release_apply::run(state.clone(), shutdown_rx.clone()));
+    let release_task = tokio::spawn(release_apply::run(
+        state.clone(),
+        shutdown_rx.clone(),
+        units_in_place,
+    ));
     let waiting_task = tokio::spawn(waiting::run(state.clone(), shutdown_rx.clone()));
 
     // Live host observation for the panel's open pages.

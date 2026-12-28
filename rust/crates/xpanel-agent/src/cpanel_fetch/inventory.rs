@@ -50,14 +50,7 @@ fi
 awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2);print "os\t"$2;exit}' /etc/os-release || :
 exports=/root
 if [ "$panel" = directadmin ]; then exports=/home; fi
-# HestiaCP makes its backup in the folder its settings name, and it moves to /root from there: the
-# smaller room counts.
-if [ "$panel" = hestia ]; then
-    backups=$(sed -n "s/^BACKUP='\([^']*\)'.*/\1/p" "$hestia/conf/hestia.conf" 2>/dev/null | head -n 1 || :)
-    backups=${backups:-/backup}
-    if [ -d "$backups" ]; then exports="/root $backups"; fi
-fi
-df -PB1 $exports | awk 'NR>1 && (free=="" || $4+0<free+0) {free=$4} END {print "free\t"free}'
+df -PB1 $exports | awk 'NR==2 {print "free\t"$4}'
 printf 'cpu\t%s\n' "$(nproc)"
 awk '/^MemTotal:/ {print "memory\t"$2}' /proc/meminfo
 for tool in /usr/local/cpanel/scripts/pkgacct /usr/local/cpanel/bin/whmapi1 /usr/bin/tar /usr/bin/gzip /usr/bin/sha256sum /usr/bin/nice /usr/bin/ionice /usr/sbin/runuser /usr/bin/mariadb-dump /usr/bin/mysqldump; do
@@ -143,20 +136,11 @@ plesk)
     ;;
 hestia)
     if [ -x "$hestia/bin/v-backup-user" ]; then printf 'tool\taccount-backup\n'; fi
-    system=$(value BACKUP_SYSTEM "$hestia/conf/hestia.conf")
     for dir in "$hestia"/data/users/*/; do
         conf="$dir/user.conf"
         [ -f "$conf" ] || continue
         user=$(basename "$dir")
-        limit=$(value BACKUPS "$conf")
-        records=$(grep -c "^BACKUP='" "$dir/backup.conf" 2>/dev/null || :)
-        files=$(find "$backups" -maxdepth 1 -type f -name "$user.[0-9]*.tar" 2>/dev/null | wc -l || :)
-        ready=no
-        case "$limit" in ''|*[!0-9]*) ;; *)
-            if [ "$system" = local ] && [ "$(value SUSPENDED "$conf")" = no ] &&
-                [ "${records:-0}" -lt "$limit" ] && [ "$files" -lt "$limit" ]; then ready=yes; fi ;;
-        esac
-        account "$user" "$(value DOMAIN "$dir/web.conf")" "$(value PACKAGE "$conf")" "$(disk "$(value U_DISK "$conf")" "$user")" "$(value SUSPENDED "$conf")" "$ready"
+        account "$user" "$(value DOMAIN "$dir/web.conf")" "$(value PACKAGE "$conf")" "$(disk "$(value U_DISK "$conf")" "$user")" "$(value SUSPENDED "$conf")" yes
     done
     (cd "$hestia/data/users" && awk -F"'" '{
         split(FILENAME, at, "/")
@@ -349,7 +333,10 @@ fn panel_accounts(panel: &str, text: &str, unlisted: &mut Vec<String>) -> Result
             }
             ["account", name, ..] if !name.is_empty() => unlisted.push((*name).to_owned()),
             ["websites", list] => {
-                let list: Vec<Value> = serde_json::from_str(list).map_err(|_| malformed())?;
+                // CyberPanel 2.3 prints the list as text inside a JSON string.
+                let inner: Option<String> = serde_json::from_str(list).ok();
+                let list: Vec<Value> = serde_json::from_str(inner.as_deref().unwrap_or(list))
+                    .map_err(|_| malformed())?;
                 for site in &list {
                     let name = site["domain"].as_str().unwrap_or_default();
                     if is_panel_account(panel, name) {
@@ -758,6 +745,11 @@ mod tests {
         assert_eq!(v["accounts"][0]["diskBytes"], 42);
         assert_eq!(v["accounts"][0]["domains"], json!(["blog.example.test"]));
         assert_eq!(v["accounts"][0]["suspended"], true);
+
+        let list = r#"[{"domain":"shop.example.test","package":"Default","state":"Active"}]"#;
+        let quoted = serde_json::to_string(list).unwrap();
+        let v = parse_probe(&format!("panel\tcyberpanel\nwebsites\t{quoted}\nend\tok\n")).unwrap();
+        assert_eq!(v["accounts"][0]["domain"], "shop.example.test");
     }
 
     #[test]
@@ -860,11 +852,9 @@ mod tests {
     }
 
     #[test]
-    fn hestiacp_has_the_smaller_room_of_its_backup_folder_and_of_roots() {
+    fn every_hestiacp_account_can_come_with_the_room_of_roots_folder() {
         let dir = crate::test_dir::TestDir::new("xpanel-probe-hestia");
-        let backup = dir.join("backup").display().to_string();
         let panel = dir.join("hestia").display().to_string();
-        std::fs::create_dir_all(&backup).unwrap();
         let user = |name: &str| dir.join("hestia/data/users").join(name);
         write(
             user("ann").join("user.conf"),
@@ -878,14 +868,11 @@ mod tests {
         );
         write(
             user("mail").join("user.conf"),
-            "U_DISK='3'\nSUSPENDED='no'\n",
+            "U_DISK='3'\nBACKUPS='0'\nSUSPENDED='yes'\n",
         );
-        let probe = PROBE
-            .replace("/usr/local/hestia", &panel)
-            .replace("/backup", &backup);
-        let script = format!(
-            "df() {{ [ \"$2 $3\" = '/root {backup}' ] && printf 'head\\nd 0 0 90\\nd 0 0 7\\n'; }}\n{probe}"
-        );
+        let probe = PROBE.replace("/usr/local/hestia", &panel);
+        let script =
+            format!("df() {{ [ \"$*\" = '-PB1 /root' ] && printf 'head\\nd 0 0 7\\n'; }}\n{probe}");
         let found = probed(&script);
         assert_eq!(found["source"]["panel"], "hestia");
         assert_eq!(found["source"]["freeBytes"], 7);
@@ -895,6 +882,9 @@ mod tests {
             json!(["ann-alias.test", "blog.ann.test", "second.test"])
         );
         assert_eq!(found["accounts"][1]["domains"], json!([]));
+        // The account is read from the disk: HestiaCP's limits on backups hold none back.
+        assert_eq!(found["accounts"][1]["suspended"], true);
+        assert_eq!(found["accounts"][1]["exportable"], true);
     }
 
     #[test]

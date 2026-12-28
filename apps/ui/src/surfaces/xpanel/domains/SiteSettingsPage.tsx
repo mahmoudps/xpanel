@@ -37,7 +37,6 @@ import type {
   DomainWorkspaceResponse,
   FpmMode,
   LimitValue,
-  PhpHandler,
   SiteDenyRule,
   SiteOptions,
   SiteSettingsResponse,
@@ -186,7 +185,6 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
             domainId: selectedDomain.id,
             revision,
             phpVersion: selectedDomain.php?.version ?? '8.3',
-            phpHandler: selectedDomain.php?.handler ?? ('fpm' as PhpHandler),
             fpmMode: selectedDomain.php?.fpm?.mode ?? ('ondemand' as FpmMode),
             fpmMaxChildren: String(selectedDomain.php?.fpm?.maxChildren ?? 4),
             fpmMaxRequests: String(selectedDomain.php?.fpm?.maxRequests ?? 500),
@@ -200,16 +198,14 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     domainId: '',
     revision: '',
     phpVersion: '8.3',
-    phpHandler: 'fpm' as PhpHandler,
     fpmMode: 'ondemand' as FpmMode,
     fpmMaxChildren: '4',
     fpmMaxRequests: '500',
     fpmIdleTimeout: '10',
     openBasedir: false,
   })
-  const { phpVersion, phpHandler, fpmMode, fpmMaxChildren, fpmMaxRequests, fpmIdleTimeout, openBasedir } = phpForm.values
+  const { phpVersion, fpmMode, fpmMaxChildren, fpmMaxRequests, fpmIdleTimeout, openBasedir } = phpForm.values
   const setPhpVersion = (value: string) => phpForm.set('phpVersion', value)
-  const setPhpHandler = (value: PhpHandler) => phpForm.set('phpHandler', value)
   const setFpmMode = (value: FpmMode) => phpForm.set('fpmMode', value)
   const setFpmMaxChildren = (value: string) => phpForm.set('fpmMaxChildren', value)
   const setFpmMaxRequests = (value: string) => phpForm.set('fpmMaxRequests', value)
@@ -352,7 +348,6 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
       const nextPhp = {
         ...selectedDomain.php,
         version: phpVersion,
-        handler: phpHandler,
         fpm: {
           ...selectedDomain.php.fpm,
           mode: fpmMode,
@@ -648,27 +643,13 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                       />
                     )}
                   </Field>
-                  <Field label={t('xpanelDomains.siteSettings.phpHandlerLabel')}>
-                    {({ id }) => (
-                      <Select
-                        id={id}
-                        value={phpHandler}
-                        onValueChange={v => setPhpHandler(v as PhpHandler)}
-                        disabled={isAlias || saving}
-                        options={[
-                          { value: 'fpm', label: 'PHP-FPM' },
-                          { value: 'cgi', label: 'CGI' },
-                        ]}
-                      />
-                    )}
-                  </Field>
                   <Field label={t('xpanelDomains.siteSettings.fpmModeLabel')}>
                     {({ id }) => (
                       <Select
                         id={id}
                         value={fpmMode}
                         onValueChange={v => setFpmMode(v as FpmMode)}
-                        disabled={isAlias || saving || phpHandler !== 'fpm'}
+                        disabled={isAlias || saving}
                         options={[
                           { value: 'ondemand', label: 'ondemand' },
                           { value: 'dynamic', label: 'dynamic' },
@@ -685,7 +666,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         min={1}
                         value={fpmMaxChildren}
                         onChange={e => setFpmMaxChildren(e.target.value)}
-                        disabled={isAlias || saving || phpHandler !== 'fpm'}
+                        disabled={isAlias || saving}
                         technicalLtr
                       />
                     )}
@@ -698,7 +679,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         min={0}
                         value={fpmMaxRequests}
                         onChange={e => setFpmMaxRequests(e.target.value)}
-                        disabled={isAlias || saving || phpHandler !== 'fpm'}
+                        disabled={isAlias || saving}
                         technicalLtr
                       />
                     )}
@@ -711,7 +692,7 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
                         min={1}
                         value={fpmIdleTimeout}
                         onChange={e => setFpmIdleTimeout(e.target.value)}
-                        disabled={isAlias || saving || phpHandler !== 'fpm'}
+                        disabled={isAlias || saving}
                         technicalLtr
                       />
                     )}
@@ -964,7 +945,6 @@ export function SiteSettingsPage(props: WorkspacePageProps) {
     saving,
     stoppedByAdmin,
     phpVersion,
-    phpHandler,
     fpmMode,
     fpmMaxChildren,
     fpmMaxRequests,

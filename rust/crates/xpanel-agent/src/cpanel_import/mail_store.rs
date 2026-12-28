@@ -35,6 +35,12 @@ pub(super) fn folder(domain: &str, local: &str) -> String {
     format!("{STORES}/{domain}/{local}")
 }
 
+/// The mailbox, below the home, that the store of `path` is read into; None for any other path.
+pub(super) fn mailbox_of(path: &str) -> Option<String> {
+    let mut parts = path.strip_prefix(STORES)?.strip_prefix('/')?.split('/');
+    Some(format!("mail/{}/{}/", parts.next()?, parts.next()?))
+}
+
 fn total(rows: &str) -> Option<u64> {
     serde_json::from_str::<Vec<Value>>(rows)
         .ok()?

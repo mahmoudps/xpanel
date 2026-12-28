@@ -117,12 +117,12 @@ pub use os_release::{
     supported_os_matrix,
 };
 pub use profiles::{
-    access_probe_argv, acme_dir_action, acme_traverse_acl_argv, acme_traverse_probe_argv,
-    apache_mpm_actions, apache_mpm_files, apache_userdir_file, apt_profile, apt_profile_for_os,
-    assert_modsecurity_packaged, detect_os, dnf_profile, dnf_profile_for_os, install_bundle,
-    install_configuration, install_files, install_plan, install_warnings, itk_available,
-    php_install_plan, profile_for_raw, profile_for_release, profile_for_supported_os,
-    release_features, resolve_install_options, stock_awstats_files,
+    PHP_REPOSITORY_BUILD, access_probe_argv, acme_dir_action, acme_traverse_acl_argv,
+    acme_traverse_probe_argv, apache_mpm_actions, apache_mpm_files, apache_userdir_file,
+    apt_profile, apt_profile_for_os, assert_modsecurity_packaged, detect_os, dnf_profile,
+    dnf_profile_for_os, install_bundle, install_configuration, install_files, install_plan,
+    install_warnings, itk_available, php_install_plan, profile_for_raw, profile_for_release,
+    profile_for_supported_os, release_features, resolve_install_options, stock_awstats_files,
 };
 pub use types::{
     AccountEdgePolicyExt, AccountRef, AccountRenderExt, AcmeChallengeType, ApacheWorkers,
@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(socket(&bookworm), None);
         assert_eq!(socket(&trixie), None);
 
-        // Debian has no add-apt-repository; its Sury source comes from the installer.
+        // Debian has no add-apt-repository; the Sury source comes from the installer.
         for p in [&bookworm, &trixie] {
             assert_eq!(p.bin.add_apt_repository, None);
             assert!(
@@ -326,15 +326,25 @@ mod tests {
                 .any(|c| c.contains("add-apt-repository"))
         );
 
-        // The PPA and Sury build every version; Ubuntu 26.04 has only its own PHP 8.5.
-        for p in [&jammy, &noble, &bookworm, &trixie] {
+        // The PPA and Sury build every version. A server installed without Sury's repository gets
+        // it as the missing part of the next release.
+        for (p, sury) in [
+            (&jammy, false),
+            (&noble, false),
+            (&resolute, true),
+            (&bookworm, true),
+            (&trixie, true),
+        ] {
             assert_eq!(p.php_versions(), SUPPORTED_PHP_VERSIONS);
+            let sources: Vec<String> = release_features(p)
+                .unwrap()
+                .into_iter()
+                .flat_map(|f| f.builds)
+                .map(|b| format!("{} {}", b.id, b.path))
+                .collect();
+            let wanted = "php-repository /etc/apt/sources.list.d/php.sources".to_string();
+            assert_eq!(sources, if sury { vec![wanted] } else { vec![] });
         }
-        assert_eq!(resolute.php_versions(), ["8.5"]);
-        assert_eq!(
-            resolute.php_packages("8.3").unwrap_err().message,
-            "PHP 8.3 is not built for this system: it has only its own PHP 8.5"
-        );
 
         // dig comes from bind9-dnsutils; the dnsutils name left Ubuntu 26.04 and Debian 13.
         for p in [&jammy, &noble, &resolute, &bookworm, &trixie] {

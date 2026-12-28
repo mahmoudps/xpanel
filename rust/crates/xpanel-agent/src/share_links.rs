@@ -86,15 +86,15 @@ fn open(account: &AccountRecord, file: &str) -> Result<(File, Metadata)> {
     let below = Path::new(file)
         .strip_prefix(home)
         .map_err(|_| unavailable())?;
-    open_below(home, below, account.account.uid)
+    open_below(home, below, account.account.uid).map_err(|_| unavailable())
 }
 
-fn open_below(home: &Path, file: &Path, uid: u32) -> Result<(File, Metadata)> {
+/// Opens the regular file of `uid` at `file` below `home`, through no link and with no second name.
+pub(crate) fn open_below(home: &Path, file: &Path, uid: u32) -> std::io::Result<(File, Metadata)> {
     let home = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(home)
-        .map_err(|_| unavailable())?;
+        .open(home)?;
     let how = OpenHow::new()
         .flags(OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOCTTY | OFlag::O_CLOEXEC)
         .resolve(
@@ -103,10 +103,10 @@ fn open_below(home: &Path, file: &Path, uid: u32) -> Result<(File, Metadata)> {
                 | ResolveFlag::RESOLVE_NO_MAGICLINKS
                 | ResolveFlag::RESOLVE_NO_XDEV,
         );
-    let file = File::from(openat2(&home, file, how).map_err(|_| unavailable())?);
-    let meta = file.metadata().map_err(|_| unavailable())?;
+    let file = File::from(openat2(&home, file, how)?);
+    let meta = file.metadata()?;
     if !meta.is_file() || meta.uid() != uid || meta.nlink() != 1 {
-        return Err(unavailable());
+        return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     Ok((file, meta))
 }
@@ -152,8 +152,8 @@ mod tests {
             "docs/hard.txt",
             "../other.txt",
         ] {
-            let err = open(refused, uid).unwrap_err();
-            assert_eq!(err.code, ErrorCode::NotFound, "{refused}");
+            let missing = open(refused, uid).unwrap_err().kind() == std::io::ErrorKind::NotFound;
+            assert_eq!(missing, refused == "docs/none.txt", "{refused}");
         }
         assert!(open("docs/list.txt", uid + 1).is_err());
     }

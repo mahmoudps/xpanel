@@ -16,6 +16,7 @@ use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::host_info::build_host_info;
+use crate::journal::Journal;
 use crate::ports::{AccountRecord, is_account_home, is_valid_uuid, now_iso_millis_utc};
 use crate::reconciler::{HostReconciler, MissingConfig};
 use crate::state_store::FileDesiredStateStore;
@@ -336,6 +337,7 @@ pub async fn account_ssh_keys(
 pub fn sshd_failures(journal_json: &str) -> Vec<Value> {
     journal_json
         .lines()
+        .rev()
         .filter_map(|line| {
             let v: Value = serde_json::from_str(line).ok()?;
             let micros: i128 = v["__REALTIME_TIMESTAMP"].as_str()?.parse().ok()?;
@@ -374,15 +376,21 @@ pub(crate) fn ssh_unit() -> &'static str {
 
 const SSH_COUNT_LINES: usize = 30_000;
 
-/// Each sign-in attempt logs one Accepted or Failed line; the journal keeps only what its
-/// retention keeps, so `complete` is false when the read hit its line bound.
-fn count_ssh_logins(stdout: &str) -> Value {
-    let lines: Vec<&str> = stdout.lines().filter(|l| !l.is_empty()).collect();
-    serde_json::json!({
-        "accepted": lines.iter().filter(|l| l.starts_with("Accepted ")).count(),
-        "failed": lines.iter().filter(|l| l.starts_with("Failed ")).count(),
-        "complete": lines.len() < SSH_COUNT_LINES,
-    })
+/// Each sign-in attempt logs one Accepted or Failed line. `complete` is false when older lines
+/// were left out.
+async fn count_ssh_logins(journal: &Journal<'_>, args: Vec<String>) -> Result<Value> {
+    let Some((lines, cut)) = journal.newest(args, SSH_COUNT_LINES).await else {
+        return Err(xpanel_err(
+            ErrorCode::EngineUnavailable,
+            "the SSH journal could not be read",
+        ));
+    };
+    let of = |start: &str| lines.lines().filter(|l| l.starts_with(start)).count();
+    Ok(serde_json::json!({
+        "accepted": of("Accepted "),
+        "failed": of("Failed "),
+        "complete": !cut,
+    }))
 }
 
 /// One open session is one unprivileged OpenSSH worker: `sshd: user@pts/0` or
@@ -489,26 +497,16 @@ pub async fn ssh_counters(executor: &LinuxHostExecutor) -> Result<Value> {
     };
     let mut counts = Vec::new();
     for today in [true, false] {
-        let mut argv = vec![
-            "/usr/bin/journalctl".to_string(),
+        let mut args = vec![
             "--unit".to_string(),
             unit.to_string(),
             "--no-pager".to_string(),
             "--output=cat".to_string(),
-            "--reverse".to_string(),
-            format!("--lines={SSH_COUNT_LINES}"),
         ];
         if today {
-            argv.extend(["--since".to_string(), "today".to_string()]);
+            args.extend(["--since".to_string(), "today".to_string()]);
         }
-        let res = executor.run_command(&argv).await?;
-        if !res.ok {
-            return Err(xpanel_err(
-                ErrorCode::EngineUnavailable,
-                "the SSH journal could not be read",
-            ));
-        }
-        counts.push(count_ssh_logins(&res.stdout));
+        counts.push(count_ssh_logins(&Journal::new(executor), args).await?);
     }
     let sessions = count_ssh_sessions();
     let effective = executor
@@ -545,26 +543,19 @@ pub async fn host_security_ssh(
         "30d" => 720,
         _ => 24,
     };
-    let journal = executor
-        .run_command(&[
-            "/usr/bin/journalctl".to_string(),
-            // OpenSSH 9.8+ logs authentication from its per-connection `sshd-session`.
-            "_COMM=sshd".to_string(),
-            "_COMM=sshd-session".to_string(),
-            format!("--since=-{hours}h"),
-            "--output=json".to_string(),
-            "--output-fields=MESSAGE".to_string(),
-            "--no-pager".to_string(),
-            "--reverse".to_string(),
-            "-n".to_string(),
-            "5000".to_string(),
-        ])
-        .await
-        .ok()
-        .filter(|r| r.ok);
+    let args = vec![
+        // OpenSSH 9.8+ logs authentication from its per-connection `sshd-session`.
+        "_COMM=sshd".to_string(),
+        "_COMM=sshd-session".to_string(),
+        format!("--since=-{hours}h"),
+        "--output=json".to_string(),
+        "--output-fields=MESSAGE".to_string(),
+        "--no-pager".to_string(),
+    ];
+    let journal = Journal::new(executor).newest(args, 5000).await;
     let failed_items = journal
         .as_ref()
-        .map(|r| sshd_failures(&r.stdout))
+        .map(|(lines, _)| sshd_failures(lines))
         .unwrap_or_default();
     let now = now_iso_millis_utc();
     Ok(serde_json::json!({
@@ -1052,11 +1043,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_counts_and_session_workers_follow_the_openssh_lines() {
-        let c = count_ssh_logins(
-            "Accepted publickey for root from 203.0.113.1 port 22 ssh2\nFailed password for x from 198.51.100.7 port 1 ssh2\nFailed password for y\nConnection closed\n",
-        );
-        assert_eq!(c, json!({ "accepted": 1, "failed": 2, "complete": true }));
+    fn ssh_session_workers_follow_the_openssh_process_names() {
         let st =
             |name: &str, ppid: u32| format!("Name:\t{name}\nPPid:\t{ppid}\nUid:\t1000\t1000\n");
         assert!(is_ssh_session_worker(
@@ -1081,12 +1068,35 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn ssh_counts_follow_the_openssh_lines_and_say_when_older_ones_are_left_out() {
+        let dir = crate::test_dir::TestDir::new("xpanel-ssh-counts");
+        let executor = LinuxHostExecutor::default();
+        let file = dir.join("journal");
+        let journal = Journal::of_file(&executor, &file);
+        let few = "Accepted publickey for root from 203.0.113.1 port 22 ssh2\nFailed password for x from 198.51.100.7 port 1 ssh2\nFailed password for y\nConnection closed\n";
+        std::fs::write(&file, few).unwrap();
+        assert_eq!(
+            count_ssh_logins(&journal, vec![]).await.unwrap(),
+            json!({ "accepted": 1, "failed": 2, "complete": true })
+        );
+        let failed =
+            "Failed password for invalid user administrator from 198.51.100.7 port 51234 ssh2\n";
+        let many = failed.repeat(SSH_COUNT_LINES);
+        assert!(many.len() > crate::executor::DEFAULT_MAX_OUTPUT_BYTES);
+        std::fs::write(&file, many).unwrap();
+        assert_eq!(
+            count_ssh_logins(&journal, vec![]).await.unwrap(),
+            json!({ "accepted": 0, "failed": 30_000, "complete": false })
+        );
+    }
+
     #[test]
     fn failed_ssh_logins_come_from_the_journal() {
         let journal = [
-            r#"{"__REALTIME_TIMESTAMP":"1765879270000000","MESSAGE":"Accepted publickey for root from 203.0.113.1 port 22 ssh2"}"#,
-            r#"{"__REALTIME_TIMESTAMP":"1765879260500000","MESSAGE":"Failed publickey for root from 2001:db8::7 port 22 ssh2"}"#,
             r#"{"__REALTIME_TIMESTAMP":"1765879200000000","MESSAGE":"Failed password for invalid user admin from 198.51.100.7 port 51234 ssh2"}"#,
+            r#"{"__REALTIME_TIMESTAMP":"1765879260500000","MESSAGE":"Failed publickey for root from 2001:db8::7 port 22 ssh2"}"#,
+            r#"{"__REALTIME_TIMESTAMP":"1765879270000000","MESSAGE":"Accepted publickey for root from 203.0.113.1 port 22 ssh2"}"#,
         ]
         .join("\n");
         let items = sshd_failures(&journal);

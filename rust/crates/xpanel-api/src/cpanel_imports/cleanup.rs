@@ -86,9 +86,6 @@ pub(super) fn restore(plan: &Value, mut request: Value, delta: bool) -> Value {
         .collect();
     if !selection.is_empty() {
         request["cleanup"] = json!(selection);
-        if delta {
-            request["delta"] = json!(true);
-        }
     }
     request
 }
@@ -131,7 +128,7 @@ mod tests {
         );
         assert_eq!(
             restore(&plan, json!({}), true),
-            json!({"cleanup":[{"kind":"file","target":"public_html/php.ini"}],"delta":true})
+            json!({"cleanup":[{"kind":"file","target":"public_html/php.ini"}]})
         );
         select(&mut plan, &json!({"cleanup":[]})).unwrap();
         assert!(skipped_records(&plan).unwrap().is_empty());

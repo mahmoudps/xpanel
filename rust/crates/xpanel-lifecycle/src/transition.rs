@@ -217,7 +217,7 @@ impl LifecycleOutcome {
             exit_code: err.exit_code(),
             code: err.code().to_string(),
             outcome: err.outcome().to_string(),
-            message: err.to_string(),
+            message: err.message(),
             details: serde_json::Value::Null,
         }
     }
@@ -2866,6 +2866,35 @@ fn switch_release(paths: &LifecyclePaths, switch: ReleaseSwitch) -> Result<Lifec
     }
 }
 
+/// Refuses a rollback while a record holds a value the older release does not take: one such record
+/// would stop its lists of every account. `known` is the list packed in that release.
+fn refuse_newer_values(
+    paths: &LifecyclePaths,
+    target_release: &str,
+    known: Option<&str>,
+) -> Result<()> {
+    const SHOWN: usize = 20;
+    let mut found = xpanel_state::state_keys::values_refused_by(&paths.state_dir, known)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let more = found.len().saturating_sub(SHOWN);
+    found.truncate(SHOWN);
+    if more > 0 {
+        found.push(format!("+{more}"));
+    }
+    Err(LifecycleError::prerequisite(
+        "ROLLBACK_VALUES_REFUSED",
+        format!(
+            "release {target_release} does not take these saved values, and its lists would stop at \
+             them for every account; in the panel, delete each such domain or address or give it \
+             another name, rename each such database, make each such database user again under \
+             another name, and set default_charset where it is empty; then plan again: {}",
+            found.join("; ")
+        ),
+    ))
+}
+
 pub fn rollback(
     paths: &LifecyclePaths,
     target_release: &str,
@@ -2894,12 +2923,10 @@ pub fn rollback(
     )?;
     check_binaries(&target_root, true)?;
     refuse_running_jobs(paths)?;
-    let dropped = xpanel_state::state_keys::settings_unknown_to(
-        &paths.state_dir,
-        fs::read_to_string(target_root.join(xpanel_state::state_keys::RELEASE_FILE))
-            .ok()
-            .as_deref(),
-    )?;
+    let known = fs::read_to_string(target_root.join(xpanel_state::state_keys::RELEASE_FILE)).ok();
+    refuse_newer_values(paths, target_release, known.as_deref())?;
+    let dropped =
+        xpanel_state::state_keys::settings_unknown_to(&paths.state_dir, known.as_deref())?;
     if !apply {
         return Ok(LifecycleOutcome::ok(
             "ROLLBACK_PLANNED",
@@ -3156,6 +3183,29 @@ mod tests {
         conn.execute("UPDATE jobs SET status = 'failed'", [])
             .unwrap();
         refuse_running_jobs(&paths).unwrap();
+    }
+
+    #[test]
+    fn a_rollback_waits_for_values_the_older_release_does_not_take() {
+        let (_root, paths) = temp_paths();
+        let dir = paths
+            .state_dir
+            .join("accounts/alice/databases/mariadb/users");
+        fs::create_dir_all(&dir).unwrap();
+        for n in 10..31 {
+            let name = format!("my-shop{n}");
+            let record = serde_json::json!({ "name": name }).to_string();
+            fs::write(dir.join(format!("{name}.json")), record).unwrap();
+        }
+        let refused = refuse_newer_values(&paths, "0.1.9", None).unwrap_err();
+        assert_eq!(refused.code(), "ROLLBACK_VALUES_REFUSED");
+        let text = refused.to_string();
+        assert!(text.contains("release 0.1.9 does not take"), "{text}");
+        let one = "accounts/alice/databases/mariadb/users/my-shop1";
+        assert_eq!(text.matches("name \"my-shop").count(), 20, "{text}");
+        assert!(text.contains(one) && text.ends_with("; +1"), "{text}");
+        let known = Some(xpanel_state::state_keys::STATE_KEYS);
+        refuse_newer_values(&paths, "0.1.9", known).unwrap();
     }
 
     /// The API and the agent refuse a lock of any other mode, so one made under a strict umask kept

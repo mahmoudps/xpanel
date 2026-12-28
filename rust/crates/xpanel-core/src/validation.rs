@@ -268,9 +268,12 @@ pub const RESERVED_TLDS: &[&str] = &[
 
 pub const MARIADB_SYSTEM_SCHEMAS: &[&str] =
     &["mysql", "information_schema", "performance_schema", "sys"];
-/// `root` and `mysql` sign in over the socket and `PUBLIC` is the role of everyone. No name the
-/// panel holds is one of them (`mariadb.sys` has a dot, so it is no name here at all).
-const MARIADB_ACCOUNTS: &[&str] = &["root", "mysql", "public"];
+/// `root` and `mysql` sign in over the socket, `PUBLIC` is the role of everyone and Debian's
+/// packages sign in as the last one. No name the panel holds is one of them.
+const MARIADB_ACCOUNTS: &[&str] = &["root", "mysql", "public", "debian-sys-maint"];
+/// The heads of the users MariaDB and MySQL make for themselves (`mariadb.sys`) and of the panel's
+/// sign-ons to phpMyAdmin. A name that ends in `.definer` runs the views of a database.
+const MARIADB_ACCOUNT_HEADS: &[&str] = &["mariadb.", "mysql.", "xpsso-"];
 /// No new user takes this name; one saved before that rule stays readable.
 const MARIADB_EVENT_SCHEDULER: &str = "event_scheduler";
 
@@ -437,6 +440,12 @@ pub fn assert_principal_username(v: &str) -> Result<String> {
 
 // ---- Domain & IDNA validation ---------------------------------------------------------------
 
+/// The name behind a label, `label` being what follows its `xn--`; None when it is no punycode.
+/// Every crate reads a label by this one rule.
+pub fn decode_punycode(label: &str) -> Option<String> {
+    idna::punycode::decode_to_string(label)
+}
+
 fn to_ascii_host(host: &str) -> Option<String> {
     let url_str = format!("http://{host}/");
     let parsed = Url::parse(&url_str).ok()?;
@@ -476,7 +485,7 @@ fn assert_typed_as_stored(input: &str, ascii: &str) -> Result<()> {
             continue;
         }
         if let Some(puny) = s_label.strip_prefix("xn--")
-            && let Some(decoded) = idna::punycode::decode_to_string(puny)
+            && let Some(decoded) = decode_punycode(puny)
             && decoded == *t_label
         {
             continue;
@@ -576,7 +585,7 @@ pub fn validate_domain_name(input: &str) -> Result<String> {
         }
         if let Some(puny) = label.strip_prefix("xn--") {
             has_punycode = true;
-            if idna::punycode::decode_to_string(puny).is_none() {
+            if decode_punycode(puny).is_none() {
                 return Err(invalid("domain contains an invalid punycode label"));
             }
         }
@@ -688,17 +697,22 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
 }
 
 /// The GRANT pattern of one database, each `_` escaped. The name is one the panel can hold:
-/// letters, digits and `_` after a letter or digit, and no system schema. Whose it is comes
-/// from the saved state: a name made in the panel carries its account's prefix
-/// (`assert_db_name_owned`), a name that came with an import or a transfer is as it was written.
+/// letters, digits, `_`, `-` and `.` after a letter or digit, and no system schema. It names files
+/// too, so no two dots stand together and none ends it. Whose it is comes from the saved state: a
+/// name made in the panel carries its account's prefix (`assert_db_name_owned`), a name that came
+/// with an import or a transfer is as it was written.
 pub fn db_grant_pattern(name: &str) -> Result<String> {
     let b = name.as_bytes();
     if b.is_empty()
         || !b[0].is_ascii_alphanumeric()
-        || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        || !b
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        || name.contains("..")
+        || name.ends_with('.')
     {
         return Err(invalid(
-            "database name may contain only letters, digits and _, starting with a letter or digit",
+            "database name may contain only letters, digits, _, - and single dots, starting with a letter or digit",
         ));
     }
     let checked = assert_db_name_fits(name)?;
@@ -706,7 +720,7 @@ pub fn db_grant_pattern(name: &str) -> Result<String> {
 }
 
 /// A MariaDB user name the panel can hold: a database name's letters within the user length,
-/// and none of MariaDB's own accounts.
+/// and none of the accounts MariaDB and the panel make for themselves.
 pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
     db_grant_pattern(name)?;
     if name.len() > DB_USER_MAX {
@@ -714,9 +728,10 @@ pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
             "database user name exceeds {DB_USER_MAX} characters"
         )));
     }
-    if MARIADB_ACCOUNTS
-        .iter()
-        .any(|u| u.eq_ignore_ascii_case(name))
+    let low = name.to_ascii_lowercase();
+    if MARIADB_ACCOUNTS.contains(&low.as_str())
+        || MARIADB_ACCOUNT_HEADS.iter().any(|h| low.starts_with(h))
+        || low.ends_with(".definer")
     {
         return Err(invalid(format!("{name} is an account of MariaDB itself")));
     }
@@ -1496,6 +1511,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_punycode_label_may_hold_a_hyphen() {
+        for (typed, stored) in [
+            ("موقع-عربي.test", "xn----1mc0a4ab5cuyy.test"),
+            ("سوق-غزة-الكبير.test", "xn-----dtdec5ccg8d1drl8bzb.test"),
+            ("bücher-laden.test", "xn--bcher-laden-thb.test"),
+            ("bücher.test", "xn--bcher-kva.test"),
+        ] {
+            assert_eq!(validate_domain_name(typed).unwrap(), stored);
+            assert_eq!(validate_domain_name(stored).unwrap(), stored);
+        }
+        // Only basic characters, no end, and a hyphen at either end of the written label.
+        for bad in ["xn--shop-", "xn--99999", "-shop", "shop-"] {
+            assert!(
+                validate_domain_name(&format!("{bad}.test")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn database_privileges_have_one_saved_form() {
         let saved = |list: &[&str]| {
             assert_db_privileges(&list.iter().map(|p| (*p).to_string()).collect::<Vec<_>>())
@@ -1532,8 +1567,11 @@ mod tests {
             " wordpress",
             "wordpress ",
             "_x",
-            "shop-db",
-            "a.b",
+            "-shop",
+            ".shop",
+            "shop.",
+            "shop..db",
+            "a/b",
             "a`b",
             "MySQL",
             "sys",
@@ -1547,6 +1585,8 @@ mod tests {
             "psrc1_shop",
             "WP_Main",
             "9lives",
+            "my-shop",
+            "Stock-Cap.v2",
             "test_shop",
             "event_scheduler",
         ] {
@@ -1556,7 +1596,18 @@ mod tests {
         assert!(db_grant_pattern(&format!("a_{}", "b".repeat(61))).is_ok());
         assert!(db_grant_pattern(&format!("a_{}", "b".repeat(62))).is_err());
         assert!(assert_mariadb_user_name(&"a".repeat(32)).is_ok());
-        for bad in ["root", "Mysql", "PUBLIC", &"a".repeat(33), &"a".repeat(40)] {
+        for bad in [
+            "root",
+            "Mysql",
+            "PUBLIC",
+            "debian-sys-maint",
+            "mariadb.sys",
+            "mysql.session",
+            "xpsso-1-ab",
+            "my-shop.definer",
+            &"a".repeat(33),
+            &"a".repeat(40),
+        ] {
             assert!(assert_mariadb_user_name(bad).is_err(), "{bad}");
         }
         for kept in [
@@ -1565,6 +1616,8 @@ mod tests {
             "WP_Main",
             "testimonials",
             "eventscheduler",
+            "my-shop",
+            "Stock-Cap.v2",
         ] {
             assert!(mariadb_name_keeps(kept), "{kept}");
         }

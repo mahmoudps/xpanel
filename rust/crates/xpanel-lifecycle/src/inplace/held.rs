@@ -549,6 +549,9 @@ mod tests {
             .dir(FOLDER);
         let root = fx.root_path();
         fx.answer_with(&["env"], move |args, _| {
+            if args.contains(&"--configure".to_owned()) {
+                return ok(Vec::new());
+            }
             // The script is gone before the removal, which takes the package's file.
             let info = root.join(format!("{}:amd64.prerm", &INFO[1..]));
             assert!(args.contains(&"plesk-mail".to_owned()) && !info.exists());

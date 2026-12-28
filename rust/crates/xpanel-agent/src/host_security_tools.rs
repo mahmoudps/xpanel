@@ -421,7 +421,7 @@ async fn handle_php_functions(
             state,
             &tool_state_rel(key)?,
             previous.as_ref(),
-            &json!({ "disabled": next, "updatedAt": now_iso_utc() }),
+            &php_functions::saved(&next),
             actor,
             "The host refused this PHP function list; the previous list stays active",
             "php_functions_refused",
@@ -724,21 +724,22 @@ pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
         .iter()
         .map(|b| b.address.split('/').next().unwrap_or_default().to_owned())
         .collect();
-    let journal = if policy.enabled {
-        state
-            .executor
-            .run_command(&crate::ssh_autoban::journal_argv(policy.window_min))
-            .await
-            .map(|r| r.stdout)
-            .unwrap_or_default()
+    let (refusals, read) = if policy.enabled {
+        let journal = crate::journal::Journal::new(&state.executor);
+        crate::ssh_autoban::read_refusals(
+            &journal,
+            policy.window_min,
+            crate::ssh_autoban::PASS_TIME,
+        )
+        .await
     } else {
-        String::new()
+        (Default::default(), true)
     };
     let panel_access: Option<Value> =
         read_json_if_exists(&state.store.root_dir().join("server/sec-panel-access.json"))
             .unwrap_or(None);
     let allowlist = crate::ssh_autoban::allowlist_from_panel_access(panel_access.as_ref());
-    let pass = crate::ssh_autoban::plan(&policy, &journal, &live, &ledger, &allowlist, unix_now());
+    let pass = crate::ssh_autoban::plan(&policy, &refusals, &live, &ledger, &allowlist, unix_now());
     let saved = ledger;
     let mut ledger = pass.ledger;
     let mut refused = 0;
@@ -769,6 +770,12 @@ pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
         return Err(xpanel_err(
             ErrorCode::ServiceUnavailable,
             format!("the firewall refused {refused} ban change(s); the next pass retries them"),
+        ));
+    }
+    if !read {
+        return Err(xpanel_err(
+            ErrorCode::EngineUnavailable,
+            "the SSH journal could not be read",
         ));
     }
     Ok(())

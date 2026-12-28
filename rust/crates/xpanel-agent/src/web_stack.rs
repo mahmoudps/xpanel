@@ -138,21 +138,10 @@ pub const PROFILES: [Profile; 3] = [
     },
 ];
 
-/// Those of `versions` this system has a build of; its newest one when it has none of them.
-fn php_built_here(versions: &[impl AsRef<str>], os: &XpanelOsProfile) -> Vec<String> {
-    let built = os.php_versions();
-    let mut here: Vec<&str> = versions.iter().map(AsRef::as_ref).collect();
-    here.retain(|v| built.contains(v));
-    if here.is_empty() {
-        here.extend(built.last());
-    }
-    here.into_iter().map(str::to_owned).collect()
-}
-
-fn profile_view(p: &Profile, os: &XpanelOsProfile) -> Value {
+fn profile_view(p: &Profile) -> Value {
     json!({
         "id": p.id, "name": p.name, "engine": p.engine, "mpm": "itk", "edge": "nginx",
-        "modules": p.modules, "phpVersions": php_built_here(p.php_versions, os), "phpExtensions": p.php_extensions,
+        "modules": p.modules, "phpVersions": p.php_versions, "phpExtensions": p.php_extensions,
         "extraPackages": p.extra_packages, "summary": p.summary,
     })
 }
@@ -529,9 +518,8 @@ fn current_selection(
     state: &AgentAppState,
     engine: &str,
     installed: &BTreeMap<String, String>,
-    os: &XpanelOsProfile,
 ) -> Selection {
-    let mut current = recorded(state).unwrap_or_else(|| {
+    recorded(state).unwrap_or_else(|| {
         let base = if engine == "openlitespeed" {
             &PROFILES[2]
         } else {
@@ -543,9 +531,7 @@ fn current_selection(
             sel.php_versions = php;
         }
         sel
-    });
-    current.php_versions = php_built_here(&current.php_versions, os);
-    current
+    })
 }
 
 /// `GET /host/web-stack`.
@@ -556,7 +542,7 @@ pub async fn view(state: &AgentAppState) -> Result<Value> {
     let base = json!({
         "observedAt": now_iso_millis_utc(), "family": family_name(family), "engine": engine,
         "isolationPolicy": "mpm_itk",
-        "profiles": PROFILES.iter().map(|p| profile_view(p, &profile)).collect::<Vec<_>>(),
+        "profiles": PROFILES.iter().map(profile_view).collect::<Vec<_>>(),
         "availableModules": MODULES, "availablePhpVersions": profile.php_versions(),
         "availablePhpExtensions": PHP_EXTENSIONS,
     });
@@ -571,7 +557,7 @@ pub async fn view(state: &AgentAppState) -> Result<Value> {
             return Ok(out);
         }
     };
-    let current = current_selection(state, &engine, &installed, &profile);
+    let current = current_selection(state, &engine, &installed);
     let missing: Vec<String> = plan(&current, &profile)?
         .packages
         .into_iter()
@@ -600,7 +586,7 @@ async fn preview_inner(state: &AgentAppState, body: &Value) -> Result<Preview> {
     let profile = profile_for_supported_os(&state.os)?;
     let engine = saved_engine(state)?;
     let installed = installed_packages(&state.executor, family).await?;
-    let current = current_selection(state, &engine, &installed, &profile);
+    let current = current_selection(state, &engine, &installed);
     let rev = revision(&packages_revision(family, &installed), &current);
     if let Some(expected) = body.get("expectedRevision")
         && expected.as_str() != Some(rev.as_str())
@@ -614,10 +600,7 @@ async fn preview_inner(state: &AgentAppState, body: &Value) -> Result<Preview> {
             ],
         ));
     }
-    let mut selection = parse_selection(body, &current.profile_id)?;
-    if body.get("phpVersions").is_none() {
-        selection.php_versions = php_built_here(&selection.php_versions, &profile);
-    }
+    let selection = parse_selection(body, &current.profile_id)?;
     let mut planned = plan(&selection, &profile)?;
     let install: Vec<String> = planned
         .packages
@@ -898,21 +881,15 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_offers_the_php_versions_its_system_has() {
-        for (id, version, wanted) in [
-            (SupportedOsId::Ubuntu, "26.04", ["8.5"].as_slice()),
-            (SupportedOsId::Ubuntu, "24.04", &["8.3", "8.4"]),
-            (SupportedOsId::Almalinux, "9.6", &["8.3", "8.4"]),
+    fn every_system_builds_the_php_versions_of_a_profile() {
+        for (id, version) in [
+            (SupportedOsId::Ubuntu, "26.04"),
+            (SupportedOsId::Ubuntu, "24.04"),
+            (SupportedOsId::Almalinux, "9.6"),
         ] {
             let os = os(id, version);
-            assert_eq!(
-                profile_view(&PROFILES[1], &os)["phpVersions"],
-                json!(wanted)
-            );
             for profile in PROFILES.iter().filter(|p| p.engine == "apache") {
-                let mut selection = Selection::of(profile);
-                selection.php_versions = php_built_here(profile.php_versions, &os);
-                plan(&selection, &os).unwrap();
+                plan(&Selection::of(profile), &os).unwrap();
             }
         }
     }

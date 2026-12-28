@@ -328,6 +328,14 @@ impl Journal {
         rows.into_iter().map(Self::run_from).collect()
     }
 
+    /// The run that is not finished, forward or back.
+    pub fn open_run(&self) -> Result<Option<RunRow>> {
+        Ok(self
+            .runs()?
+            .into_iter()
+            .find(|r| matches!(r.state, RunState::Running | RunState::RollbackFailed)))
+    }
+
     pub fn set_phase(&self, id: &str, phase: Phase) -> Result<()> {
         self.db
             .execute(

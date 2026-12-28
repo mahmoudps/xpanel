@@ -128,18 +128,55 @@ pub fn installed(family: OsFamily) -> bool {
     Path::new(&format!("{}/index.php", root_dir(family))).is_file()
 }
 
-/// The PHP versions the panel's tools run on that have an FPM binary on this host, newest
-/// last. A site may run an older or newer PHP; phpMyAdmin stays inside the range it supports.
-pub fn php_versions(profile: &XpanelOsProfile) -> Vec<String> {
+/// The lowest PHP the packaged phpMyAdmin starts on, as its own first page states it (`80200`). A
+/// package that shares the system's PHP libraries asks for a newer one than the release does.
+fn least_php(first_page: &str) -> Option<u32> {
+    let after = first_page.split_once("PHP_VERSION_ID < ")?.1;
+    let end = after.find(|c: char| !c.is_ascii_digit())?;
+    after[..end].parse().ok()
+}
+
+fn reaches(version: &str, least: u32) -> bool {
+    let id = version
+        .split_once('.')
+        .and_then(|(major, minor)| Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?)));
+    id.is_some_and(|(major, minor)| major * 10_000 + minor * 100 >= least)
+}
+
+/// The PHP versions the installed phpMyAdmin runs on, newest last. A site may run an older or newer
+/// PHP; phpMyAdmin stays inside the range it supports.
+fn supported_php(profile: &XpanelOsProfile) -> Vec<&'static str> {
+    let least = std::fs::read_to_string(format!("{}/index.php", root_dir(profile.family)))
+        .ok()
+        .and_then(|page| least_php(&page))
+        .unwrap_or(0);
     PANEL_TOOL_PHP_VERSIONS
         .iter()
+        .copied()
+        .filter(|v| reaches(v, least))
+        .collect()
+}
+
+/// Those of [`supported_php`] that have an FPM binary on this host.
+pub fn php_versions(profile: &XpanelOsProfile) -> Vec<String> {
+    supported_php(profile)
+        .into_iter()
         .filter(|v| {
             profile
                 .php_fpm_binary(v)
                 .is_ok_and(|b| Path::new(&b).is_file())
         })
-        .map(|v| (*v).to_owned())
+        .map(str::to_owned)
         .collect()
+}
+
+/// The saved version, or the newest offered: a server may have saved one its package does not start
+/// on, or have lost it since.
+fn serving(saved: Option<&str>, mut offered: Vec<String>) -> Option<String> {
+    match saved.and_then(|v| offered.iter().position(|o| o == v)) {
+        Some(at) => Some(offered.swap_remove(at)),
+        None => offered.pop(),
+    }
 }
 
 /// What the compiler renders for this host: the package, the chosen PHP-FPM and the panel
@@ -153,7 +190,7 @@ pub struct HostView {
     pub panel_port: Option<u16>,
 }
 
-/// `None` without the package or the chosen PHP-FPM binary.
+/// `None` without the package or a PHP-FPM it runs on.
 pub fn observe(
     profile: &XpanelOsProfile,
     state_root: &Path,
@@ -163,11 +200,7 @@ pub fn observe(
         return None;
     }
     let access = read_access(state_root);
-    let versions = php_versions(profile);
-    let version = match &access.php_version {
-        Some(v) => versions.iter().find(|x| *x == v)?.clone(),
-        None => versions.last()?.clone(),
-    };
+    let version = serving(access.php_version.as_deref(), php_versions(profile))?;
     let binary = profile.php_fpm_binary(&version).ok()?;
     Some(HostView {
         access: Access {
@@ -426,6 +459,7 @@ pub fn compile(
     view: &HostView,
     upload_mb: u64,
 ) -> (Vec<RenderedConfigFile>, Vec<HostAction>, Vec<HostAction>) {
+    let unit_path = format!("{}/{UNIT}", profile.paths.systemd_dir);
     let mut files = vec![
         root_file(
             format!("{}/xpanel-phpmyadmin.conf", profile.paths.nginx_vhost_dir),
@@ -434,12 +468,7 @@ pub fn compile(
             "root",
         ),
         root_file(FPM_CONF, render_fpm(profile, upload_mb), 0o644, "root"),
-        root_file(
-            format!("{}/{UNIT}", profile.paths.systemd_dir),
-            render_unit(&view.binary),
-            0o644,
-            "root",
-        ),
+        root_file(unit_path.clone(), render_unit(&view.binary), 0o644, "root"),
     ];
     if let Some(auth) = &view.access.basic_auth {
         files.push(root_file(
@@ -488,7 +517,11 @@ pub fn compile(
         },
         HostAction::SystemdDaemonReload,
         systemd("enable"),
-        systemd("start"),
+        // Another PHP version is another binary in the unit, and a reload keeps the one that runs.
+        HostAction::RestartOnChange {
+            unit: UNIT.to_owned(),
+            inputs: vec![unit_path],
+        },
         // A running pool picks up a changed pool file gracefully (USR2).
         systemd("try-reload-or-restart"),
     ];
@@ -953,6 +986,7 @@ pub fn host_facts(state: &crate::routes::AgentAppState) -> Result<Value> {
     Ok(json!({
         "installed": installed(state.os.family),
         "phpVersions": php_versions(&profile),
+        "supportedPhp": supported_php(&profile),
         "allowedPorts": (state.os.family == OsFamily::Rhel).then_some(EL_PORTS),
     }))
 }
@@ -1188,7 +1222,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, CREATE TEMPORA
     #[tokio::test]
     async fn a_kept_name_is_granted_and_a_system_schema_is_refused_before_any_user_exists() {
         let fake = ready_fake();
-        for refused in ["mysql", "shop-db"] {
+        for refused in ["mysql", "shop..db"] {
             let scope = Scope::Account {
                 databases: vec![refused.into()],
             };
@@ -1295,6 +1329,24 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, CREATE TEMPORA
     }
 
     #[test]
+    fn a_package_names_the_lowest_php_it_starts_on() {
+        let page = "if (PHP_VERSION_ID < 80200) {\n    die('PHP 8.2.0+ is required');\n}\n";
+        let least = least_php(page).unwrap();
+        let offered = |least| -> Vec<&str> {
+            let all = PANEL_TOOL_PHP_VERSIONS.iter().copied();
+            all.filter(|v| reaches(v, least)).collect()
+        };
+        assert_eq!(offered(least), ["8.2", "8.3", "8.4"]);
+        assert_eq!(offered(70205), PANEL_TOOL_PHP_VERSIONS);
+        let served = |saved, on: &[&str]| serving(saved, on.iter().map(|v| (*v).into()).collect());
+        assert_eq!(served(Some("8.2"), &["8.2", "8.3"]).unwrap(), "8.2");
+        assert_eq!(served(Some("7.4"), &["8.2", "8.3"]).unwrap(), "8.3");
+        assert_eq!(served(None, &["8.2", "8.3"]).unwrap(), "8.3");
+        assert_eq!(served(Some("7.4"), &[]), None);
+        assert_eq!(least_php("<?php require 'x.php';"), None);
+    }
+
+    #[test]
     fn access_validation_and_rendering() {
         assert_eq!(parse_access(&json!({})), None);
         let saved = json!({ "publicAccess": true, "httpPort": null, "httpsPort": 8009, "phpVersion": "8.3", "basicAuth": null });
@@ -1357,6 +1409,20 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, CREATE TEMPORA
             matches!(&pre[0], HostAction::EnsureDir { mode: 0o730, path, .. } if path == TICKET_DIR)
         );
         assert!(matches!(&post[0], HostAction::Exec { argv, .. } if argv[1] == "--test"));
+        // Another PHP version changes the unit, and a changed unit restarts.
+        let unit = |v: &HostView| {
+            let files = compile(&profile, v, 256).0;
+            files.into_iter().find(|f| f.path.ends_with(UNIT)).unwrap()
+        };
+        let other = HostView {
+            binary: "/usr/sbin/php-fpm7.4".into(),
+            ..view.clone()
+        };
+        assert_ne!(unit(&view).content, unit(&other).content);
+        assert!(post.contains(&HostAction::RestartOnChange {
+            unit: UNIT.into(),
+            inputs: vec![unit(&view).path],
+        }));
         assert_eq!(ports(&view), BTreeSet::from([8009]));
         // Public access off: the client answers only locally and renders no sign-on.
         let private = HostView {

@@ -11,6 +11,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 DRY_RUN=0
 EL_SOURCE_BUILD=""
+ADD_PHP_REPOSITORY=0
 OS_RELEASE_FILE="${XPANEL_OS_RELEASE:-/etc/os-release}"
 ENGINE="apache"
 PHP_VERSION=""
@@ -44,6 +45,9 @@ BACKUP_STAMP="$(date -u +%Y%m%dT%H%M%SZ).$$"
 MANAGEMENT_TLS_ARGS=()
 MIGRATE_IN_PLACE=0
 IN_PLACE_RUN=0
+PACKAGE_JOB=0
+PACKAGES_AHEAD=()
+PACKAGES_FETCHED=0
 INPLACE_ARGS=()
 INSTALLER_ARGS=()
 
@@ -65,6 +69,9 @@ for arg in "$@"; do
       ;;
     --el-source-build=*)
       EL_SOURCE_BUILD="${arg#*=}"
+      ;;
+    --add-php-repository)
+      ADD_PHP_REPOSITORY=1
       ;;
     --new-install)
       [[ "$NEW_INSTALL" -eq 0 ]] || { echo "ERROR: Select exactly one installation mode." >&2; exit 1; }
@@ -149,6 +156,13 @@ for arg in "$@"; do
     --in-place-run)
       IN_PLACE_RUN=1
       ;;
+    --packages-ahead=*)
+      PACKAGE_JOB=1
+      IFS=, read -r -a PACKAGES_AHEAD <<< "${arg#*=}"
+      ;;
+    --packages-fetched)
+      PACKAGES_FETCHED=1
+      ;;
     --help|-h)
       echo "Usage: $0 [--dry-run] [--migrate-in-place [--cleanup-after-verify] [--no-auto-rollback]] [--new-install|--resume-prepared --artifact=FILE --sha256=HEX --signing-key=FILE --key-id=ID] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms]"
       exit 0
@@ -188,7 +202,6 @@ if [[ "$MIGRATE_IN_PLACE" -eq 1 ]]; then
   [[ -x "$CTL_BIN" ]] || { echo "ERROR: --migrate-in-place runs from an extracted release: $CTL_BIN is missing." >&2; exit 1; }
   apply_args=(inplace apply "${INPLACE_ARGS[@]}")
   [[ "$DRY_RUN" -eq 0 ]] || apply_args+=(--dry-run)
-  "$CTL_BIN" inplace plan -- "${INSTALLER_ARGS[@]}"
   exec "$CTL_BIN" "${apply_args[@]}" -- "${INSTALLER_ARGS[@]}"
 fi
 if ((${#INPLACE_ARGS[@]})); then
@@ -239,12 +252,13 @@ OS_FAMILY=""
 PKG_MGR=""
 OS_MAJOR="${OS_VERSION_ID%%.*}"
 # What each system's archives hold, as `apt_profile_for_os` in rust/crates/xpanel-os reads it:
-# PHP_SOURCE is where PHP comes from (the Ubuntu PPA, Sury on Debian, Remi on Enterprise Linux, or
-# the system's own PHP where no source builds for it); DOVECOT_SYNTAX is how its Dovecot reads
-# settings (`named` for the Dovecot 2.4 of Ubuntu 26.04 and Debian 13, as
+# PHP_SOURCE is where PHP comes from (the PPA on Ubuntu 22.04 and 24.04, Sury on Ubuntu 26.04 and
+# Debian, Remi on Enterprise Linux); SURY_CODENAME is the suite there; DOVECOT_SYNTAX is how its
+# Dovecot reads settings (`named` for the Dovecot 2.4 of Ubuntu 26.04 and Debian 13, as
 # `XpanelOsProfile::dovecot_syntax` gives it); Ubuntu 26.04 and Debian 13 ship no Webalizer; only
 # Ubuntu 22.04 and 24.04 keep the quota modules in linux-modules-extra.
 PHP_SOURCE=""
+SURY_CODENAME=""
 PHP_DEFAULT="8.3"
 DOVECOT_SYNTAX=unnamed
 WEBALIZER_PACKAGED=1
@@ -254,8 +268,8 @@ case "$OS_ID" in
   ubuntu)
     case "$OS_VERSION_ID" in
       22.04|24.04) PHP_SOURCE=ppa QUOTA_EXTRA_MODULES=1 ;;
-      # shortcut: the PPA's resolute index was empty on 2026-12-21; add it here once it builds there.
-      26.04) PHP_SOURCE=distribution PHP_DEFAULT=8.5 DOVECOT_SYNTAX=named WEBALIZER_PACKAGED=0 ;;
+      # The PPA builds nothing for 26.04 (read on 2026-12-27); Sury's own repository does.
+      26.04) PHP_SOURCE=sury SURY_CODENAME=resolute DOVECOT_SYNTAX=named WEBALIZER_PACKAGED=0 ;;
       *)
         echo "ERROR: Unsupported Ubuntu version '$OS_VERSION_ID' (supported: 22.04, 24.04, 26.04)" >&2
         exit 1
@@ -267,18 +281,13 @@ case "$OS_ID" in
     ;;
   debian)
     case "$OS_VERSION_ID" in
-      12) debian_codename=bookworm ;;
-      13) debian_codename=trixie DOVECOT_SYNTAX=named WEBALIZER_PACKAGED=0 ;;
+      12) SURY_CODENAME=bookworm ;;
+      13) SURY_CODENAME=trixie DOVECOT_SYNTAX=named WEBALIZER_PACKAGED=0 ;;
       *)
         echo "ERROR: Unsupported Debian version '$OS_VERSION_ID' (supported: 12, 13)" >&2
         exit 1
         ;;
     esac
-    if [[ -n "$OS_CODENAME" && "$OS_CODENAME" != "$debian_codename" ]]; then
-      echo "ERROR: Debian codename '$OS_CODENAME' does not match VERSION_ID '$OS_VERSION_ID'" >&2
-      exit 1
-    fi
-    OS_CODENAME="$debian_codename"
     PHP_SOURCE=sury
     OS_FAMILY="debian"
     PKG_MGR="apt-get"
@@ -301,6 +310,10 @@ case "$OS_ID" in
     exit 1
     ;;
 esac
+if [[ "$PHP_SOURCE" == sury && -n "$OS_CODENAME" && "$OS_CODENAME" != "$SURY_CODENAME" ]]; then
+  echo "ERROR: Codename '$OS_CODENAME' does not match VERSION_ID '$OS_VERSION_ID'" >&2
+  exit 1
+fi
 
 if [[ -n "$KERNEL_SNAPSHOT" && "$QUOTA_EXTRA_MODULES" -ne 1 ]]; then
   echo "ERROR: Historical kernel snapshots are supported only for Ubuntu 22.04 and 24.04." >&2
@@ -313,17 +326,12 @@ fi
 php_at_least() { [[ "$(printf '%s\n' "$1" "$PHP_VERSION" | sort -V | head -n 1)" == "$1" ]]; }
 case "$PHP_SOURCE" in
   remi) PHP_BUILT=(7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6) ;;
-  distribution) PHP_BUILT=("$PHP_DEFAULT") ;;
   *) PHP_BUILT=(5.6 7.0 7.1 7.2 7.3 7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6) ;;
 esac
 case "$PHP_VERSION" in
   5.6|7.0|7.1|7.2|7.3|7.4|8.0|8.1|8.2|8.3|8.4|8.5|8.6)
     if [[ " ${PHP_BUILT[*]} " != *" $PHP_VERSION "* ]]; then
-      if ((${#PHP_BUILT[@]} == 1)); then
-        echo "ERROR: PHP $PHP_VERSION is not built for this system: it has only its own PHP ${PHP_BUILT[0]}." >&2
-      else
-        echo "ERROR: PHP $PHP_VERSION is not built for this system: its package source builds PHP ${PHP_BUILT[0]} to ${PHP_BUILT[-1]}." >&2
-      fi
+      echo "ERROR: PHP $PHP_VERSION is not built for this system: its package source builds PHP ${PHP_BUILT[0]} to ${PHP_BUILT[-1]}." >&2
       exit 1
     fi
     ;;
@@ -342,7 +350,7 @@ if [[ "$WITH_MODSECURITY" -eq 1 && "$OS_ID" == ubuntu && "$OS_VERSION_ID" == "22
   exit 1
 fi
 PHP_COMPACT="${PHP_VERSION//./}"
-# Sury's PHP source for Debian (https://packages.sury.org/php/README.txt). The key in its keyring
+# Sury's PHP source (https://packages.sury.org/php/README.txt). The key in its keyring
 # package must carry this primary fingerprint before apt trusts the source.
 SURY_PHP_URI="https://packages.sury.org/php/"
 SURY_PHP_KEYRING_PACKAGE_URL="https://packages.sury.org/debsuryorg-archive-keyring.deb"
@@ -351,14 +359,19 @@ SURY_PHP_KEYRING="/usr/share/keyrings/debsuryorg-archive-keyring.gpg"
 SURY_PHP_SOURCES="/etc/apt/sources.list.d/php.sources"
 if [[ "$OS_FAMILY" == "debian" ]]; then
   BOOTSTRAP_PACKAGES=(ca-certificates curl gnupg adduser acl openssl zstd logrotate)
+  # PHP programs name zones such as `US/Eastern`, `Asia/Calcutta` and `PRC`; the older systems have them in tzdata.
+  [[ "$OS_ID$OS_VERSION_ID" =~ ^(ubuntu22\.04|debian12)$ ]] || BOOTSTRAP_PACKAGES+=(tzdata-legacy)
   REPOSITORY_PACKAGES=()
-  case "$PHP_SOURCE" in
-    ppa) REPOSITORY_SOURCES=(universe ppa:ondrej/php) ;;
-    distribution) REPOSITORY_SOURCES=(universe) ;;
-    sury) REPOSITORY_SOURCES=("$SURY_PHP_URI $OS_CODENAME") ;;
-  esac
+  REPOSITORY_SOURCES=()
   # add-apt-repository enables Ubuntu's universe and the PPA; Debian 13 no longer ships it.
-  [[ "$OS_ID" == ubuntu ]] && BOOTSTRAP_PACKAGES=(software-properties-common "${BOOTSTRAP_PACKAGES[@]}")
+  if [[ "$OS_ID" == ubuntu ]]; then
+    BOOTSTRAP_PACKAGES=(software-properties-common "${BOOTSTRAP_PACKAGES[@]}")
+    REPOSITORY_SOURCES=(universe)
+  fi
+  case "$PHP_SOURCE" in
+    ppa) REPOSITORY_SOURCES+=(ppa:ondrej/php) ;;
+    sury) REPOSITORY_SOURCES+=("$SURY_PHP_URI $SURY_CODENAME") ;;
+  esac
   PACKAGES=(
     nginx
     acl
@@ -398,7 +411,8 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   )
   [[ "$WEBALIZER_PACKAGED" -eq 1 ]] && PACKAGES+=(webalizer)
   # The vendor's keyring package keeps the pinned Sury key current once its signed source is trusted.
-  [[ "$PHP_SOURCE" == sury ]] && PACKAGES+=(debsuryorg-archive-keyring)
+  # shortcut: the suite of Ubuntu 26.04 had no such package on 2026-12-27, and the key ends on 2028-02-04; ask for it there once it does.
+  [[ "$OS_ID" == debian ]] && PACKAGES+=(debsuryorg-archive-keyring)
   [[ "$WITH_MARIADB" -eq 1 ]] && PACKAGES+=(mariadb-server)
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(postfix opendkim dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sieve dovecot-managesieved dovecot-fts-xapian)
   [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns-server pdns-backend-bind bind9-utils bind9-dnsutils)
@@ -571,7 +585,8 @@ assert_rust_runtime() {
     rust/bin/xpanel-boxtrapper \
     rust/bin/xpanel-list-gate \
     rust/bin/xpanel-host-task \
-    rust/bin/xpanel-bind-guard
+    rust/bin/xpanel-bind-guard \
+    rust/bin/xpanel-sendmail
   do
     assert_root_file "$INSTALL_SOURCE_ROOT/$binary"
     [[ -x "$INSTALL_SOURCE_ROOT/$binary" ]] || die "The compiled $binary executable is not executable."
@@ -657,7 +672,50 @@ create_pdns_dnssec_db() {
 
 render_sury_php_sources() {
   printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main\nSigned-By: %s\n' \
-    "$SURY_PHP_URI" "$OS_CODENAME" "$SURY_PHP_KEYRING"
+    "$SURY_PHP_URI" "$SURY_CODENAME" "$SURY_PHP_KEYRING"
+}
+
+# The file "$other" with its entry for Sury's PHP repository switched off; every other line stays.
+# shortcut: a `.sources` entry that names further addresses goes off with them; split it here once one turns up.
+render_without_sury_php() {
+  if [[ "$other" != *.sources ]]; then
+    sed -E "s|^[[:space:]]*deb(-src)?[[:space:]].*packages\.sury\.org/php/?[[:space:]]+${SURY_CODENAME}[[:space:]]|# &|" -- "$other"
+    return
+  fi
+  awk -v suite="$SURY_CODENAME" '
+    function write_entry(  i, j, count, words, line, field, php, wanted, enabled) {
+      for (i = 1; i <= lines; i++) {
+        line = entry[i]
+        if (line ~ /^#/) continue
+        if (line ~ /^[^ \t]/) { field = tolower(line); sub(/[ \t]*:.*/, "", field); sub(/^[^:]*:/, "", line) }
+        if (field == "enabled") enabled = i
+        count = split(line, words)
+        for (j = 1; j <= count; j++) {
+          if (field == "uris" && words[j] ~ /packages[.]sury[.]org\/php\/?$/) php = 1
+          if (field == "suites" && words[j] == suite) wanted = 1
+        }
+      }
+      if (php && wanted) entry[enabled ? enabled : ++lines] = "Enabled: no"
+      for (i = 1; i <= lines; i++) print entry[i]
+      lines = 0
+    }
+    /^[ \t]*$/ { write_entry(); print; next }
+    { entry[++lines] = $0 }
+    END { write_entry() }
+  ' "$other"
+}
+
+# apt reads no source at all while two entries for one address name different keys, as another panel's
+# own `php.list` does beside the file written here.
+SWITCHED_SOURCES=()
+switch_off_other_sury_php() {
+  local other
+  for other in "${SURY_PHP_SOURCES%.d/*}" "${SURY_PHP_SOURCES%/*}"/*.{list,sources}; do
+    [[ -f "$other" && "$other" != "$SURY_PHP_SOURCES" && "$(render_without_sury_php)" != "$(cat -- "$other")" ]] || continue
+    write_config "$other" render_without_sury_php
+    SWITCHED_SOURCES+=("$other")
+    echo "The entry for $SURY_PHP_URI in $other is switched off; the file as it was: $other.bak.$BACKUP_STAMP"
+  done
 }
 
 # The keyring package is unpacked without running its scripts; only its key is installed, and only
@@ -680,6 +738,7 @@ add_sury_php_source() {
   fi
   install -o root -g root -m 0644 -- "$scratch/root$SURY_PHP_KEYRING" "$SURY_PHP_KEYRING"
   rm -rf -- "$scratch"
+  switch_off_other_sury_php
   write_config "$SURY_PHP_SOURCES" render_sury_php_sources 0644 root
 }
 
@@ -756,12 +815,13 @@ provision_mariadb_admin() {
     observed="$(mariadb --defaults-extra-file="$admin" --protocol=SOCKET --socket="$socket" --batch --skip-column-names --execute='SELECT @@socket' 2>/dev/null)" || die "Existing local MariaDB administrator access is unavailable; credentials were preserved."
   else
     observed="$(mariadb --no-defaults --protocol=SOCKET --socket="$socket" --user=root --batch --skip-column-names --execute='SELECT @@socket' 2>/dev/null)" || die "Local root socket authentication is unavailable; provide a protected administrator configuration without resetting credentials."
-    [[ "$observed" == "$socket" ]] || die "MariaDB reported another socket; no administrator configuration was created."
+    [[ "$observed" == "$socket" || "$observed" == "/var$socket" ]] || die "MariaDB reported another socket; no administrator configuration was created."
     assert_root_owned_path /etc/xpanel
     (umask 0077; set -o noclobber; printf '[client]\nuser=root\nprotocol=SOCKET\nsocket=%s\n' "$socket" > "$admin")
     [[ "$(stat -c '%U:%G:%a:%h' -- "$admin")" == root:root:600:1 ]] || die "MariaDB administrator file protection could not be verified."
   fi
-  [[ "$observed" == "$socket" ]] || die "MariaDB reported another socket; the existing administrator configuration was preserved."
+  # Older settings name the folder by its other path, /var/run.
+  [[ "$observed" == "$socket" || "$observed" == "/var$socket" ]] || die "MariaDB reported another socket; the existing administrator configuration was preserved."
   [[ "$(mariadb --defaults-extra-file="$admin" --protocol=SOCKET --socket="$socket" --batch --skip-column-names --execute='SELECT 1' 2>/dev/null)" == 1 ]] || die "MariaDB local administrator health is unverified."
 }
 
@@ -950,6 +1010,7 @@ restore_server_settings() {
     rows='/etc/dovecot/dovecot.conf dovecot-*
 /etc/pure-ftpd/pure-ftpd.conf pure-ftpd pure-ftpd-common
 /etc/powerdns/pdns.conf pdns-server pdns-backend-bind
+/etc/mysql/mariadb.cnf mysql-common mariadb-common mariadb-client mariadb-client-core
 /etc/postfix/main.cf postfix'
   else
     rows='/etc/dovecot/dovecot.conf dovecot
@@ -1257,6 +1318,44 @@ apt_get() {
   package_command apt-get -o DPkg::Lock::Timeout=600 "$@"
 }
 
+# A run cut off in a package change leaves apt refusing every other one until dpkg has ended it. The daemons the
+# package install keeps stopped stay so here too.
+finish_package_change() {
+  local held status=0
+  [[ -n "$(dpkg --audit)" || -n "$(ls -A /var/lib/dpkg/updates)" ]] || return 0
+  mapfile -t held < <(package_held_daemons)
+  if ((${#held[@]})); then systemctl mask --runtime -- "${held[@]}"; fi
+  package_command dpkg --force-confdef --force-confold --configure -a || status=$?
+  if ((${#held[@]})); then systemctl unmask --runtime -- "${held[@]}"; fi
+  ((status == 0)) || die "dpkg could not end a package change that was cut off."
+}
+
+# A package held at its version stays at it: apt would refuse the whole install, or its download, for it.
+leave_out_held_packages() {
+  local held package
+  mapfile -t held < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1 == "hi" { print $2 }')
+  for package in "${!PACKAGES[@]}"; do
+    [[ " ${held[*]} " != *" ${PACKAGES[package]} "* ]] || unset "PACKAGES[package]"
+  done
+  for package in "${!PACKAGES_AHEAD[@]}"; do
+    [[ " ${held[*]} " != *" ${PACKAGES_AHEAD[package]} "* ]] || unset "PACKAGES_AHEAD[package]"
+  done
+}
+
+# The tools of the install and the package sources of Debian and Ubuntu, with their lists read.
+add_package_sources() {
+  local repository
+  apt_get update -y
+  apt_get install -y --no-install-recommends "${BOOTSTRAP_PACKAGES[@]}"
+  for repository in "${REPOSITORY_SOURCES[@]}"; do
+    case "$repository" in
+      "$SURY_PHP_URI "*) add_sury_php_source ;;
+      *) add-apt-repository -y -n "$repository" ;;
+    esac
+  done
+  apt_get update -y
+}
+
 # dnf waits for another dnf too, but then runs the transaction it worked out before that one changed the
 # packages, and rpm refuses it. So it starts only when no other runs, as a new server's own first update.
 dnf_command() {
@@ -1506,6 +1605,40 @@ if [[ -n "$EL_SOURCE_BUILD" ]]; then
   exit 0
 fi
 
+# The package job of an upgrade: a server that an earlier release installed without this repository gets it.
+# A source apt cannot read would stop every later package change, so it goes again.
+if [[ "$ADD_PHP_REPOSITORY" -eq 1 ]]; then
+  [[ "$PHP_SOURCE" == sury && "$(id -u)" -eq 0 ]] || die "The PHP repository is added as root, on Debian and Ubuntu 26.04 only."
+  add_sury_php_source
+  if ! apt_get update; then
+    rm -f -- "$SURY_PHP_SOURCES"
+    for other in "${SWITCHED_SOURCES[@]}" "$SURY_PHP_SOURCES"; do
+      if [[ -f "$other.bak.$BACKUP_STAMP" ]]; then mv -fT -- "$other.bak.$BACKUP_STAMP" "$other"; fi
+    done
+    apt_get update || true
+    die "The PHP repository could not be read; it was removed again."
+  fi
+  exit 0
+fi
+
+# The package job of a conversion, while the old panel still serves its sites. What has no file, port or socket of
+# another panel is installed: the package sources, the kernel's quota modules, the default PHP version and the
+# packages given, as far as the sources have them. Every other package is only downloaded.
+if [[ "$PACKAGE_JOB" -eq 1 ]]; then
+  [[ "$OS_FAMILY" == debian && "$(id -u)" -eq 0 ]] || die "Packages come ahead of a conversion as root, on Debian and Ubuntu only."
+  export DEBIAN_FRONTEND=noninteractive
+  export NEEDRESTART_MODE=l
+  finish_package_change
+  add_package_sources
+  ensure_kernel_quota_format
+  leave_out_held_packages
+  mapfile -t default_php < <(printf '%s\n' "${PACKAGES[@]}" | grep "^php$PHP_VERSION-")
+  mapfile -t offered < <(apt-cache madison -- "${default_php[@]}" "${PACKAGES_AHEAD[@]}" | awk '{ print $1 }' | sort -u)
+  apt_get install -y --no-install-recommends "${offered[@]}"
+  apt_get install -y --no-install-recommends --download-only "${PACKAGES[@]}"
+  exit 0
+fi
+
 # The release trust file names the archive key ({"keyId": ..., "signingKeyPath": ...}); --key-id and --signing-key
 # override it. The archive manifest sits beside the archive.
 json_string_field() {
@@ -1670,7 +1803,8 @@ echo "[0/6] Preparing quota modules and extracting authenticated pure-Rust relea
 if [[ "$OS_FAMILY" == debian ]]; then
   export DEBIAN_FRONTEND=noninteractive
   export NEEDRESTART_MODE=l
-  apt_get update -y
+  finish_package_change
+  ((PACKAGES_FETCHED)) || apt_get update -y
 fi
 ensure_kernel_quota_format
 
@@ -1734,22 +1868,9 @@ echo "[2/6] Installing packages via ${PKG_MGR}..."
 if [[ "$OS_FAMILY" == "debian" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   export NEEDRESTART_MODE=l
-  apt_get update -y
-  apt_get install -y --no-install-recommends "${BOOTSTRAP_PACKAGES[@]}"
-  if [[ "$PHP_SOURCE" == sury ]]; then
-    add_sury_php_source
-  else
-    for repository in "${REPOSITORY_SOURCES[@]}"; do
-      add-apt-repository -y -n "$repository"
-    done
-  fi
-  apt_get update -y
+  ((PACKAGES_FETCHED)) || add_package_sources
   restore_server_settings
-  # A package held at its version stays at it: apt would refuse the whole install for it.
-  mapfile -t kept_packages < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1 == "hi" { print $2 }')
-  for package in "${!PACKAGES[@]}"; do
-    [[ " ${kept_packages[*]} " != *" ${PACKAGES[package]} "* ]] || unset "PACKAGES[package]"
-  done
+  leave_out_held_packages
   # A Redis this server had before stays as its administrator left it; only a new one is turned off.
   new_redis=1
   if systemctl cat -- redis-server.service &> /dev/null; then new_redis=0; fi

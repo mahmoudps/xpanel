@@ -105,7 +105,7 @@ impl ReadState {
         let kept = self
             .account_shadow
             .as_deref()
-            .and_then(service_password::kept);
+            .and_then(service_password::kept_for_mail);
         let base = &self.source_user;
         for i in 0..=occupied.len() {
             let local = match i {

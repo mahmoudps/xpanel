@@ -14,8 +14,8 @@ use xpanel_state::{
     MailOutboundMode, MailRoutingState, MutationOptions, NewAccount, NewCertificate,
     NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller,
     NewServiceUser, NginxWorkers, PhpSettings, ResellerAclList, ResellerOversell, ServerIpEntry,
-    ServerSettings, ServerWebSettings, ServiceUserServices, SnapshotInterval, SnapshotSchedule,
-    StateStore, StoredFirewallState, TeamFile,
+    ServerSettings, ServerWebSettings, ServiceUserPatch, ServiceUserServices, SnapshotInterval,
+    SnapshotSchedule, StateStore, StoredFirewallState, TeamFile,
 };
 
 static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -460,6 +460,37 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
             .is_file()
     );
     assert!(!tmp.path().join("service-users").exists());
+
+    // An MD5-crypt password opens mail only: FTP and Web Disk wait for a new one.
+    let old = |services: ServiceUserServices, hash: &str| ServiceUserPatch {
+        services: Some(services),
+        password_hash: Some(hash.to_owned()),
+        ..Default::default()
+    };
+    let mail = ServiceUserServices {
+        email: true,
+        ftp: false,
+        webdisk: false,
+    };
+    let md5 = "{MD5-CRYPT}$1$abcdefgh$0123456789012345678901";
+    store
+        .update_service_user(&su.id, &old(mail, md5), &opts)
+        .expect("a mailbox keeps an MD5-crypt hash");
+    for more in [
+        ServiceUserServices { ftp: true, ..mail },
+        ServiceUserServices {
+            webdisk: true,
+            ..mail
+        },
+    ] {
+        let refused = store
+            .update_service_user(&su.id, &old(more, md5), &opts)
+            .unwrap_err();
+        assert!(refused.message.contains("set a new password"), "{refused}");
+        store
+            .update_service_user(&su.id, &old(more, "{SHA512-CRYPT}$6$salt$hash"), &opts)
+            .expect("a new password opens them");
+    }
 
     let db = store
         .create_database(&acc.id, "alice_app", &opts)
@@ -1723,13 +1754,17 @@ fn a_kept_database_name_stays_as_written_outside_other_accounts_names() {
         assert_eq!(err.code, xpanel_core::ErrorCode::Conflict, "{name}");
     }
     // Another account's username and its `<username>_` names are that account's alone.
-    for name in ["bob", "bob_shop", "mysql", "shop-db", "_x"] {
+    for name in ["bob", "bob_shop", "mysql", "shop..db", "_x"] {
         assert!(
             store.keep_database(&alice.id, name, &opts).is_err(),
             "{name}"
         );
     }
     store.keep_database(&bob.id, "bob_shop", &opts).unwrap();
+    // A dash or a dot stays in a name, as the source's sites write it.
+    store
+        .keep_database(&alice.id, "shop-db.old", &opts)
+        .unwrap();
     // Capitals make no other name: not beside a saved name, and not beside an account.
     for (who, name) in [
         (&alice.id, "PSRC1_shop"),

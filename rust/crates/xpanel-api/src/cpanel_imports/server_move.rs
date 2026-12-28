@@ -65,6 +65,86 @@ pub(super) fn is_done(rec: &Value) -> bool {
     rec["state"] == "imported" || rec["state"] == "syncing"
 }
 
+/// The records of other accounts of the source that `rec` was fetched from, each with whether it
+/// stands before `rec`.
+fn others_of_source<'a>(
+    imports: &'a [Value],
+    rec: &'a Value,
+) -> impl Iterator<Item = (&'a Value, bool)> {
+    let ssh = &rec["ssh"];
+    let mut before = true;
+    imports.iter().filter_map(move |r| {
+        before &= r["id"] != rec["id"];
+        let other = ssh.is_object()
+            && r["ssh"]["cpanelUser"] != ssh["cpanelUser"]
+            && is_of(r, ssh, &r["ssh"]["cpanelUser"]);
+        other.then_some((r, before))
+    })
+}
+
+/// The databases that accounts moved from the source of `rec` brought and still have, with their
+/// database users: what an account whose sites use one of them too leaves there.
+pub(super) fn moved_databases(store: &StateStore, rec: &Value) -> Result<Vec<Value>> {
+    let imports = read_all(store)?;
+    let accounts = store.list_stored_accounts(None)?;
+    let mut out = Vec::new();
+    for (other, _) in others_of_source(&imports, rec).filter(|(r, _)| is_done(r)) {
+        let Some(account) = created(other, &accounts) else {
+            continue;
+        };
+        let databases = store.list_databases(Some(&account.id))?;
+        let users = store.list_stored_database_users(Some(&account.id))?;
+        for db in list_ref(&other["plan"]["databases"]) {
+            let here = |d: &xpanel_state::Database| db["name"] == d.name.as_str();
+            if !databases.iter().any(|d| here(d) && d.trashed_at.is_none()) {
+                continue;
+            }
+            let held: Vec<Value> = list_ref(&other["plan"]["dbUsers"])
+                .filter(|u| list_ref(&u["grants"]).any(|g| g["database"] == db["name"]))
+                .filter(|u| users.iter().any(|h| u["name"] == h.name.as_str()))
+                .map(|u| json!({ "sourceName": u["sourceName"], "name": u["name"] }))
+                .collect();
+            out.push(json!({
+                "sourceName": db["sourceName"], "name": db["name"], "shared": db["shared"] == true,
+                "account": account.username, "users": held,
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// Where another account of the source stands that has a database of `rec` too.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Holder {
+    /// It is being imported, or comes first: whether it brings the database is not settled.
+    AtWork,
+    /// It is here and brought it.
+    Here,
+}
+
+pub(super) fn shared_with(store: &StateStore, rec: &Value) -> Result<Option<Holder>> {
+    let shares = |other: &Value| {
+        list_ref(&rec["plan"]["databases"]).any(|d| {
+            list_ref(&other["plan"]["databases"]).any(|o| {
+                d["sourceName"] == o["sourceName"] && (d["shared"] == true || o["shared"] == true)
+            })
+        })
+    };
+    let imports = read_all(store)?;
+    let accounts = store.list_stored_accounts(None)?;
+    let mut holder = None;
+    for (other, before) in others_of_source(&imports, rec).filter(|(r, _)| shares(r)) {
+        let first = before && other["state"] == "review" && other["importWith"].is_object();
+        if is_running(other) && (first || other["state"] == "importing") {
+            return Ok(Some(Holder::AtWork));
+        }
+        if is_done(other) && created(other, &accounts).is_some() {
+            holder = Some(Holder::Here);
+        }
+    }
+    Ok(holder)
+}
+
 fn is_running(rec: &Value) -> bool {
     rec["id"].as_str().is_some_and(running)
 }
@@ -307,6 +387,44 @@ mod tests {
         let gone = records.iter().find(|r| r["id"] == "a").unwrap();
         assert_eq!(gone["createdAccountId"], Value::Null);
         assert_eq!(read_all(&store).unwrap()[0]["createdAccountId"], "x");
+    }
+
+    #[test]
+    fn an_account_waits_for_the_one_that_brings_its_shared_database() {
+        let dir = crate::test_dir::TestDir::new("xpanel-shared-database");
+        let store = StateStore::from_root(&*dir);
+        let rec = |id: &str, state: &str, database: &str, shared: bool| {
+            json!({ "id": id, "state": state, "importWith": {},
+                "ssh": { "host": "old.test", "port": 22, "cpanelUser": id },
+                "plan": { "databases": [{ "sourceName": database, "name": database, "shared": shared }] } })
+        };
+        let first = "shared-database-first";
+        let stands = |state: &str, database: &str, shared: bool, at_work: bool| {
+            let second = rec("second", "review", "shop", true);
+            let imports = [rec(first, state, database, shared), second.clone()];
+            write_all(&store, &imports).unwrap();
+            set_running(first, at_work);
+            let holder = shared_with(&store, &second).unwrap();
+            // The one that comes first never waits for the other, which waits for it.
+            set_running("second", true);
+            assert_eq!(shared_with(&store, &imports[0]).unwrap(), None);
+            set_running("second", false);
+            set_running(first, false);
+            holder
+        };
+        for state in ["review", "importing"] {
+            let holder = stands(state, "shop", true, true);
+            assert_eq!(holder, Some(Holder::AtWork), "{state}");
+        }
+        // The word of one of them is enough that it is the same database.
+        assert_eq!(
+            stands("importing", "shop", false, true),
+            Some(Holder::AtWork)
+        );
+        // One that ended without an account brought nothing, and another name is another database.
+        assert_eq!(stands("failed", "shop", true, false), None);
+        assert_eq!(stands("imported", "shop", true, false), None);
+        assert_eq!(stands("importing", "blog", true, true), None);
     }
 
     #[test]

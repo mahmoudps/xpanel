@@ -26,13 +26,28 @@ pub(super) fn holds(what: &str, name: &str) -> bool {
         }
 }
 
-/// `<target>_<rest>`, a name as the panel makes one, or why it is none.
+/// `<target>_<rest>`, a name as the panel makes one, or why it is none. A rest that is too long, or
+/// makes a name MariaDB uses itself, is cut, and a digest of the whole of it keeps two such names
+/// apart.
 pub(super) fn prefixed(
     what: &str,
     target: &str,
     rest: &str,
     max: usize,
 ) -> std::result::Result<String, String> {
+    made(what, target, rest, max).or_else(|why| {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let digest = crate::crypto_util::sha256_hex(rest.as_bytes());
+        (1..rest.len())
+            .rev()
+            .filter(|_| rest.bytes().all(plain))
+            .map(|at| format!("{}_{}", rest[..at].trim_end_matches('_'), &digest[..6]))
+            .find_map(|cut| made(what, target, &cut, max).ok())
+            .ok_or(why)
+    })
+}
+
+fn made(what: &str, target: &str, rest: &str, max: usize) -> std::result::Result<String, String> {
     let name = v::assert_db_name_owned(target, &format!("{target}_{rest}"))
         .map_err(|e| clip(&e.message, 200))?;
     if name.len() > max {
@@ -60,6 +75,11 @@ pub struct ServerNames {
     pub events_run: bool,
     /// The largest upload to a site, in MiB.
     pub upload_mb: u64,
+    /// The character set and the SQL mode MariaDB gives a connection that names none, where it
+    /// answered.
+    pub database_defaults: Option<(String, String)>,
+    /// The server's own addresses, and those the world reaches them at.
+    pub addresses: BTreeSet<String>,
 }
 
 impl ServerNames {
@@ -80,6 +100,13 @@ impl ServerNames {
                 .and_then(|s| s.settings.web)
                 .unwrap_or_default()
                 .client_max_body_mb,
+            database_defaults: crate::mariadb_ops::connection_defaults(executor).await.ok(),
+            addresses: snap
+                .ip_pool
+                .into_iter()
+                .flat_map(|ip| [Some(ip.address), ip.public_address])
+                .flatten()
+                .collect(),
         };
         let names = crate::mariadb_ops::names_held(executor).await;
         let scheduler = crate::mariadb_ops::event_scheduler_on(executor).await;
@@ -107,6 +134,88 @@ impl ServerNames {
 
 fn lower(name: &str) -> String {
     name.to_ascii_lowercase()
+}
+
+/// Takes a database that the sites of another account of the source use too out of the plan when
+/// that account brought it already (`moved`): the server has it once, as the source had, and the
+/// sites of this account go on using it there with the same database users. It counts as brought
+/// when each of its database users is there too.
+pub(super) fn leave_shared(read: &mut ReadResult, moved: &Value) {
+    let plan = &mut read.plan;
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut notes = Vec::new();
+    let mut left = false;
+    for db in list(&plan["databases"]) {
+        let uses = |user: &Value| {
+            let mut grants = user["grants"].as_array().into_iter().flatten();
+            grants.any(|g| g["database"] == db["name"])
+        };
+        let users: Vec<Value> = list(&plan["dbUsers"]).into_iter().filter(uses).collect();
+        let there = |user: &Value, held: &Value| {
+            let held = held["users"].as_array().into_iter().flatten();
+            let mut same = held.filter(|h| h["sourceName"] == user["sourceName"]);
+            same.next().cloned()
+        };
+        let Some(held) = list(moved).into_iter().find(|m| {
+            m["sourceName"] == db["sourceName"]
+                && (m["shared"] == true || db["shared"] == true)
+                && users.iter().all(|u| there(u, m).is_some())
+        }) else {
+            continue;
+        };
+        left = true;
+        let text = |v: &Value| clip(v.as_str().unwrap_or_default(), 80);
+        let account = text(&held["account"]);
+        let mut renamed = false;
+        let mut name = |code: &str, v: &Value| {
+            if v["name"] != v["sourceName"] {
+                renamed = true;
+                notes.push((code.to_owned(), format!(
+                    "{} is {} here, in the account {account}, which brought it; use the new name in the site's configuration",
+                    text(&v["sourceName"]),
+                    text(&v["name"])
+                )));
+            }
+        };
+        name("database-renamed", &held);
+        for user in &users {
+            name(
+                "database-user-renamed",
+                &there(user, &held).unwrap_or_default(),
+            );
+        }
+        if !renamed {
+            notes.push(("database-shared".to_owned(), format!(
+                "{} is in the account {account} here, which brought it; the sites of this account go on using it there with the same database user",
+                text(&db["name"])
+            )));
+        }
+        if let Some(all) = plan["databases"].as_array_mut() {
+            all.retain(|d| d["name"] != db["name"]);
+        }
+        if let Some(all) = plan["dbUsers"].as_array_mut() {
+            all.retain_mut(|user| {
+                let Some(grants) = user["grants"].as_array_mut() else {
+                    return true;
+                };
+                let before = grants.len();
+                grants.retain(|g| g["database"] != db["name"]);
+                before == grants.len() || !grants.is_empty()
+            });
+        }
+    }
+    // The other account's list opens the addresses its database users had.
+    if left && list(&plan["dbUsers"]).is_empty() {
+        plan["remoteDbHosts"] = json!([]);
+        let opened = |n: &Value| n["code"] == "remote-mysql-hosts-imported";
+        read.unmapped.retain(|n| !opened(n));
+        if let Some(warnings) = plan["warnings"].as_array_mut() {
+            warnings.retain(|n| !opened(n));
+        }
+    }
+    for (code, message) in notes {
+        read.note("review", &code, message);
+    }
 }
 
 /// Moves each database and database user name of a read plan that this server has no room for
@@ -256,6 +365,8 @@ mod tests {
             mariadb_read: true,
             events_run: true,
             upload_mb: 128,
+            database_defaults: None,
+            ..ServerNames::default()
         }
     }
 
@@ -307,6 +418,82 @@ mod tests {
             .iter()
             .filter_map(|w| w["code"].as_str())
             .collect()
+    }
+
+    #[test]
+    fn a_name_that_is_too_long_here_is_cut_and_stays_apart_from_its_neighbour() {
+        // MariaDB grants on a name with each `_` escaped, which has to fit in 64 characters.
+        let long = "a_database_with_a_very_long_name_of_sixty_characters_in_all1";
+        assert!(!holds("database", &format!("{long}2")));
+        let [one, two] = ["2", "3"]
+            .map(|last| prefixed("database", "shop", &format!("{long}{last}"), 64).unwrap());
+        assert!(one.starts_with("shop_a_database_with_a_very"), "{one}");
+        assert!(holds("database", &one) && holds("database", &two));
+        assert_ne!(one, two);
+        // A name that fails for another reason is still refused.
+        assert!(prefixed("database", "shop", "a b", 64).is_err());
+    }
+
+    #[test]
+    fn a_shared_database_stays_with_the_account_that_brought_it() {
+        let two_sites = || {
+            let mut r = read(
+                &["shop_live", "blog"],
+                &[("shop_app", "shop_live"), ("both", "shop_live")],
+            );
+            r.plan["databases"][0]["shared"] = json!(true);
+            r.plan["remoteDbHosts"] = json!(["192.0.2.7"]);
+            let blog = json!({ "database": "blog", "privileges": ["SELECT"] });
+            let grants = r.plan["dbUsers"][1]["grants"].as_array_mut().unwrap();
+            grants.push(blog);
+            r
+        };
+        let same = |name: &str| json!({ "sourceName": name, "name": name });
+        let mut moved = json!([{ "sourceName": "shop_live", "name": "shop_live",
+            "account": "alice", "users": [same("shop_app"), same("both")] }]);
+        let mut r = two_sites();
+        leave_shared(&mut r, &moved);
+        assert_eq!(r.plan["databases"], json!([same("blog")]));
+        // The user of the account's own database too stays, without a grant on the other one.
+        assert_eq!(r.plan["dbUsers"][0]["sourceName"], "both");
+        assert_eq!(r.plan["dbUsers"][0]["grants"][0]["database"], "blog");
+        assert_eq!(r.plan["dbUsers"].as_array().map(Vec::len), Some(1));
+        assert_eq!(r.plan["remoteDbHosts"], json!(["192.0.2.7"]));
+        assert_eq!(codes(&r), ["database-shared"]);
+        assert_eq!(
+            r.plan["warnings"][0]["message"],
+            "shop_live is in the account alice here, which brought it; the sites of this account go on using it there with the same database user"
+        );
+        // A name it does not keep there is named with the new one.
+        moved[0]["name"] = json!("alice_shop_live");
+        let mut r = two_sites();
+        leave_shared(&mut r, &moved);
+        assert_eq!(codes(&r), ["database-renamed"]);
+        // Without the users its sites sign in with, or with no word that it is the same database,
+        // it is one of its own.
+        for other in ["users", "shared"] {
+            let mut r = two_sites();
+            let mut moved = moved.clone();
+            if other == "users" {
+                moved[0]["users"] = json!([same("shop_app")]);
+            } else {
+                r.plan["databases"][0] = same("shop_live");
+            }
+            leave_shared(&mut r, &moved);
+            assert_eq!(r.plan["databases"].as_array().map(Vec::len), Some(2));
+            assert!(codes(&r).is_empty());
+        }
+        // The word of either account is enough, and the last database takes the addresses along.
+        let mut r = read(&["shop_live"], &[("shop_app", "shop_live")]);
+        r.plan["remoteDbHosts"] = json!(["192.0.2.7"]);
+        r.note("review", "remote-mysql-hosts-imported", "192.0.2.7");
+        moved[0]["shared"] = json!(true);
+        moved[0]["name"] = json!("shop_live");
+        leave_shared(&mut r, &moved);
+        assert_eq!(r.plan["dbUsers"], json!([]));
+        assert_eq!(r.plan["remoteDbHosts"], json!([]));
+        assert_eq!(codes(&r), ["database-shared"]);
+        assert_eq!(r.unmapped.len(), 1);
     }
 
     #[test]
@@ -435,7 +622,8 @@ mod tests {
 
     #[test]
     fn a_name_with_no_room_under_the_prefix_either_is_left_out_with_its_grants() {
-        let long = "d".repeat(60);
+        // A name that is not plain is not cut either.
+        let long = format!("{}-d", "d".repeat(58));
         let mut r = read(&[&long, "shop"], &[("u1", &long), ("u2", "shop")]);
         let s = server(&[], &[&long, "shop", "psrc1ftp_shop"], &[]);
         settle(&mut r, &s).unwrap();
@@ -501,13 +689,20 @@ mod tests {
 
     #[test]
     fn a_kept_name_is_one_mariadb_can_hold_as_written() {
-        for name in ["wordpress", "psrc1_shop", "WP_Main", "9lives"] {
+        for name in [
+            "wordpress",
+            "psrc1_shop",
+            "WP_Main",
+            "9lives",
+            "my-shop",
+            "Stock-Cap.v2",
+        ] {
             assert!(
                 holds("database", name) && holds("database-user", name),
                 "{name}"
             );
         }
-        for name in ["", "_x", "shop-db", "a.b", "mysql", "SYS"] {
+        for name in ["", "_x", ".x", "a..b", "a.", "a/b", "mysql", "SYS"] {
             assert!(!holds("database", name), "{name}");
         }
         // A default MariaDB opens `test` and `test_...` to everyone, and no account may take
@@ -518,15 +713,23 @@ mod tests {
                 "{name}"
             );
         }
-        for name in ["root", "PUBLIC", "event_scheduler", &"u".repeat(33)] {
+        for name in [
+            "root",
+            "PUBLIC",
+            "event_scheduler",
+            "mariadb.sys",
+            "shop.definer",
+            &"u".repeat(33),
+        ] {
             assert!(!holds("database-user", name), "{name}");
         }
         assert_eq!(
             prefixed("database", "alice", "mysql", 64).unwrap(),
             "alice_mysql"
         );
-        assert!(prefixed("database", "alice", &"d".repeat(60), 64).is_err());
-        assert!(prefixed("database-user", "event", "scheduler", 32).is_err());
+        // MariaDB's own `event_scheduler` is no name for a user here, so it is cut too.
+        let user = prefixed("database-user", "event", "scheduler", 32).unwrap();
+        assert!(user.starts_with("event_schedule_"), "{user}");
         assert!(prefixed("database", "alice", "a.b", 64).is_err());
     }
 }

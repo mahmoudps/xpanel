@@ -564,6 +564,25 @@ pub fn extract_argv(staged: &str, home: &str, incremental: bool) -> Vec<String> 
     argv
 }
 
+/// `argv`, which changes what lies in `home` as its account, with the folders there that are closed
+/// to their owner open for as long as it runs: tar cannot replace a file in one, nor add one. Each
+/// has its own mode again at the end, however that came.
+pub(crate) fn with_open_folders(home: &str, argv: Vec<String>) -> Vec<String> {
+    const SCRIPT: &str = r#"
+mapfile -d '' -t shut < <(find "$0" -xdev -type d -uid "$EUID" ! -perm -0700 -printf '%m %p\0' -exec chmod u+rwx {} \;)
+trap 'for ((i = ${#shut[@]}; i--; )); do
+  folder=${shut[i]#* }
+  [[ -L $folder || ! -d $folder ]] || chmod "${shut[i]%% *}" "$folder"
+done' EXIT
+"$@"
+"#;
+    let mut whole = ["/bin/bash", "-c", SCRIPT, home]
+        .map(str::to_owned)
+        .to_vec();
+    whole.extend(argv);
+    whole
+}
+
 /// Removes from the first copy what the source removed before it gave the name to a renamed
 /// folder, as the account; tar then has a free name to rename to.
 async fn clear_replaced(
@@ -597,7 +616,7 @@ async fn clear_replaced(
     let argv = ["/usr/bin/xargs", "-0", "/usr/bin/rm", "-rf", "--"].map(str::to_owned);
     let removed = executor
         .for_account_data()
-        .run_command_input(&argv, user, Some(&paths))
+        .run_command_input(&with_open_folders(home, argv.to_vec()), user, Some(&paths))
         .await?;
     if removed.ok {
         return Ok(());
@@ -962,7 +981,7 @@ pub async fn restore(
         }
         exec(
             executor,
-            extract_argv(&staged, &acc.home, incremental),
+            with_open_folders(&acc.home, extract_argv(&staged, &acc.home, incremental)),
             Some(user),
         )
         .await?;
@@ -1034,7 +1053,7 @@ pub async fn restore(
                 empty_database(executor, target).await?;
             }
             crate::mariadb_ops::load_into_database(
-                executor, account, databases, target, &reader, None,
+                executor, account, databases, source, target, &reader, None,
             )
             .await?;
         }
@@ -1506,14 +1525,16 @@ mod tests {
             assert!(out.status.success(), "{out:?}");
         };
         sh(
-            "mkdir -p src/{new,old,'ملف قديم',next,left,right,etc} src/top/{sub,gone} home
+            "mkdir -p src/{new,old,'ملف قديم',next,left,right,etc,shut} src/top/{sub,gone} home
+            echo 9 >src/shut/i; chmod 555 src/shut
             echo 1 >src/new/a; echo 2 >src/old/b; echo 3 >'src/ملف قديم/c'; echo 4 >src/next/d
             echo 5 >src/left/e; echo 6 >src/right/f; echo 7 >src/top/sub/g; echo 8 >src/top/gone/h
             tar -czf first.tar.gz --listed-incremental=level -C src .
-            tar -xzf first.tar.gz --incremental -C home
+            tar -xpzf first.tar.gz --incremental -C home
             cd src; rm -r old 'ملف قديم'; mv new old; mv next 'ملف قديم'
             mv left x; mv right left; mv x right
             mv top moved; rm -r moved/gone; mv moved/sub moved/gone
+            chmod 755 shut; echo nine >shut/i; echo 10 >shut/j; chmod 555 shut
             cd ..; tar -czf account.tar.gz --listed-incremental=level -C src . 2>/dev/null",
         );
         let (archive, home) = (dir.join("account.tar.gz"), dir.join("home"));
@@ -1525,11 +1546,15 @@ mod tests {
         // A folder that only changed its place is never removed first.
         assert!(home.join("left/e").exists() && home.join("top/sub/g").exists());
         let out = executor
-            .run_command(&extract_argv(&archive_s, &home_s, true))
+            .run_command(&with_open_folders(
+                &home_s,
+                extract_argv(&archive_s, &home_s, true),
+            ))
             .await
             .unwrap();
         assert!(out.ok, "{}", out.stderr);
-        sh("diff -r src home");
+        // A folder closed to its owner has what changed in it, and is closed again.
+        sh("diff -r src home; [ \"$(stat -c %a home/shut)\" = 555 ]; chmod u+w {src,home}/shut");
     }
 
     #[test]

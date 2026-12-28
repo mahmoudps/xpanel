@@ -409,7 +409,7 @@ pub(crate) fn forget(store: &StateStore, params: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     use xpanel_core::Limit;
-    use xpanel_state::NewFeatureList;
+    use xpanel_state::{NewAccount, NewFeatureList};
 
     const RUN: &str = "6f1c2b9e-1d2a-4c3b-8a4d-5e6f7a8b9c0d";
     // No system user holds this number on a test machine.
@@ -521,6 +521,98 @@ mod tests {
     }
 
     #[test]
+    fn the_tasks_of_a_closed_account_are_switched_on_once_the_import_closed_it() {
+        use super::super::{CRON_COMMENT, complete, plan_named};
+        let dir = crate::test_dir::TestDir::new("xpanel-import-tasks");
+        let store = store(&dir);
+        let opts = MutationOptions::default();
+        let (plan_id, _) = plan_named(&store, "gold", &json!({}), &opts).unwrap();
+        let tasks = json!([
+            { "schedule": "@daily", "command": "php ran.php" },
+            { "schedule": "@daily", "command": "php off.php", "held": "cron-off-at-source" },
+        ]);
+        let enabled = |user: &str, suspended: bool| {
+            let new = NewAccount {
+                username: user.to_owned(),
+                primary_domain: format!("{user}.example"),
+                plan_id: plan_id.clone(),
+                owner_id: None,
+                contact_email: format!("{user}@{user}.example"),
+                ipv4: None,
+                ipv6: None,
+                extra_ips: None,
+                shell: xpanel_core::ShellAccess::None,
+                home_base: None,
+                php: crate::default_php_settings(&store),
+            };
+            let aid = store.create_account(&new, &opts).unwrap().0.id;
+            for job in list_ref(&tasks) {
+                let (at, command) = (&job["schedule"], &job["command"]);
+                let (at, command) = (at.as_str().unwrap(), command.as_str().unwrap());
+                store
+                    .create_cron_job(&aid, at, command, CRON_COMMENT, false, None, &opts)
+                    .unwrap();
+            }
+            let plan = json!({ "account": { "suspended": suspended }, "cronJobs": tasks });
+            let rec = json!({ "id": user, "state": "importing", "createdAccountId": aid, "plan": plan, "result": {} });
+            write_all(&store, &[rec]).unwrap();
+            complete(&store, &json!({ "id": user, "restore": {} })).unwrap();
+            let jobs = store.list_cron_jobs(Some(&aid)).unwrap();
+            jobs.into_iter()
+                .filter(|j| j.enabled)
+                .map(|j| j.command)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(enabled("closed", true), ["php ran.php"]);
+        assert!(enabled("open", false).is_empty());
+    }
+
+    #[test]
+    fn a_folder_with_a_password_is_named_where_openlitespeed_serves_the_sites() {
+        for (engine, named) in [
+            (xpanel_core::Engine::Apache, 0),
+            (xpanel_core::Engine::Openlitespeed, 1),
+        ] {
+            let dir = crate::test_dir::TestDir::new("xpanel-import-password-engine");
+            let store = store(&dir);
+            let mut settings = rehearsal_settings();
+            settings.engine = engine;
+            let opts = MutationOptions::default();
+            store.save_server_settings(&settings, None, &opts).unwrap();
+            let mut read = json!({ "unmapped": [], "plan": {
+                "warnings": [], "passwordFolders": ["public_html/staff", ""],
+            } });
+            super::super::password_warning(&store, &mut read).unwrap();
+            let lines: Vec<&Value> = list_ref(&read["unmapped"]).collect();
+            assert_eq!(lines.len(), named, "{engine:?}");
+            for line in lines {
+                assert_eq!(line["code"], "protected-directory-open");
+                let message = line["message"].as_str().unwrap();
+                assert!(message.contains(" in public_html/staff, the home: "));
+            }
+        }
+    }
+
+    #[test]
+    fn a_site_that_had_a_slash_after_its_document_root_is_saved_with_it() {
+        let dir = crate::test_dir::TestDir::new("xpanel-inplace-slash");
+        let store = store(&dir);
+        let mut body = body();
+        let slashes = [true, false];
+        let sites = ["bob.example.test", "carol.example.test"];
+        body["read"]["plan"]["domains"] = json!([
+            { "name": sites[0], "docRoot": "public_html", "docRootSlash": slashes[0] },
+            { "name": sites[1], "docRoot": "carol", "docRootSlash": slashes[1], "kind": "addon" },
+        ]);
+        import(&store, "root", &request(body)).unwrap();
+        let saved = sites.map(|name| {
+            let site = store.get_domain(name).unwrap().unwrap().site;
+            site.is_some_and(|s| s.doc_root_slash == Some(true))
+        });
+        assert_eq!(saved, slashes);
+    }
+
+    #[test]
     fn a_conversion_on_a_server_without_a_feature_list_gives_the_new_plan_a_default_one() {
         let dir = crate::test_dir::TestDir::new("xpanel-inplace-feature-list");
         let store = store(&dir);
@@ -552,7 +644,8 @@ mod tests {
             { "name": "bob_wp", "sourceName": "bob_wp" },
             { "name": "bob_shop", "sourceName": "bob_shop" },
         ]);
-        plan["home"] = json!({ "bytes": 25 * 1024 * 1024 + 1 });
+        plan["home"] = json!({ "usedMb": 26, "roomMb": 1050 });
+        plan["domains"][0]["phpWorkers"] = json!(100);
         import(&store, "root", &request(body)).unwrap();
         let account = store.get_account("bob").unwrap().unwrap();
         let plan = store.get_plan(&account.plan_id).unwrap().unwrap();
@@ -561,8 +654,36 @@ mod tests {
         let own = xpanel_state::validate::effective_plan(&plan, &account);
         assert_eq!(own.caps.databases, Limit::Bounded(2));
         assert_eq!(own.caps.mailboxes, Limit::Bounded(3));
-        assert_eq!(own.resources.disk_mb, Limit::Bounded(26));
+        assert_eq!(own.resources.disk_mb, Limit::Bounded(1050));
+        // The source shows the size of the pool and sets no limit on it.
+        assert_eq!(own.caps.php_workers, Limit::Bounded(100));
+        let domains = store.list_domains(Some(&account.id)).unwrap();
+        assert_eq!(domains[0].php.fpm.max_children, 100);
         assert_eq!(store.list_databases(Some(&account.id)).unwrap().len(), 2);
+    }
+
+    /// The plan here of `user`, fetched from another server with `account` over what the reader says.
+    fn plan_of_fetched(store: &StateStore, user: &str, account: Value) -> xpanel_state::Plan {
+        let mut plan = read()["plan"].take();
+        plan["sourceUsername"] = json!(user);
+        plan["account"]["username"] = json!(user);
+        plan["account"]["primaryDomain"] = json!(format!("{user}.example.test"));
+        for (key, value) in account.as_object().unwrap() {
+            plan["account"][key] = value.clone();
+        }
+        plan["domains"][0]["name"] = json!(format!("{user}.example.test"));
+        plan["databases"] = json!([]);
+        // The imports that run are known by their id to every test of this process.
+        let id = Uuid::new_v4().to_string();
+        let rec = json!({ "id": id, "origin": "ssh", "state": "review", "targetUsername": user, "plan": plan });
+        write_all(store, std::slice::from_ref(&rec)).unwrap();
+        let mut params = request(json!({
+            "expectedRevision": super::super::revision(&rec), "action": "import", "planFromSource": true,
+        }));
+        params["id"] = json!(id);
+        super::super::import(store, &params).unwrap();
+        let account = store.get_account(user).unwrap().unwrap();
+        store.get_plan(&account.plan_id).unwrap().unwrap()
     }
 
     #[test]
@@ -570,26 +691,107 @@ mod tests {
         let dir = crate::test_dir::TestDir::new("xpanel-import-no-plan");
         let store = store(&dir);
         for user in ["bob", "ann"] {
-            let mut plan = read()["plan"].take();
-            plan["sourceUsername"] = json!(user);
-            plan["account"]["username"] = json!(user);
-            plan["account"]["primaryDomain"] = json!(format!("{user}.example.test"));
-            plan["account"]["sourcePlan"] = Value::Null;
-            plan["domains"][0]["name"] = json!(format!("{user}.example.test"));
-            plan["databases"] = json!([]);
-            let rec = json!({ "id": user, "origin": "ssh", "state": "review", "targetUsername": user, "plan": plan });
-            write_all(&store, std::slice::from_ref(&rec)).unwrap();
-            let mut params = request(json!({
-                "expectedRevision": super::super::revision(&rec), "action": "import", "planFromSource": true,
-            }));
-            params["id"] = json!(user);
-            super::super::import(&store, &params).unwrap();
-            let account = store.get_account(user).unwrap().unwrap();
-            let plan = store.get_plan(&account.plan_id).unwrap().unwrap();
+            let plan = plan_of_fetched(&store, user, json!({ "sourcePlan": null }));
             assert_eq!(plan.name, "default");
         }
         let plans = store.list_plans(None).unwrap();
         assert_eq!(plans.iter().filter(|p| p.name == "default").count(), 1);
+    }
+
+    #[test]
+    fn limits_a_source_does_not_state_are_named_once_and_a_larger_php_pool_is_kept() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-unstated");
+        let store = store(&dir);
+        let caps = |workers: Value| {
+            json!({
+                "addonDomains": 1, "aliasDomains": 1, "subdomains": 1, "mailboxes": 1, "forwarders": 1,
+                "mailingLists": 1, "ftpAccounts": 1, "databases": 1, "phpWorkers": workers,
+            })
+        };
+        let said = |workers: Value, pools: &[u64]| {
+            let domains: Vec<Value> = pools.iter().map(|n| json!({ "phpWorkers": n })).collect();
+            let mut read = json!({ "unmapped": [], "plan": { "warnings": [], "domains": domains, "account": {
+                "username": "bob", "sourcePlan": "gold", "diskQuotaMb": 500, "caps": caps(workers),
+            } } });
+            super::super::limits_warning(&store, &mut read).unwrap();
+            read["plan"]["warnings"].take()
+        };
+        let line = |values: &str| {
+            json!([{ "code": "limits-not-stated", "message": format!(
+            "the old server states no value for these limits, so they are those of the plan gold here: {values}; change them in the plan, or for this account alone with xwhmapi account set-limits bob"
+        ) }])
+        };
+        let rest = "bandwidthMbMonth 102400, memoryMb 2048, maxProcesses 64, cpuPercent 100";
+        assert_eq!(
+            said(json!(null), &[5, 8]),
+            line(&format!("{rest}, phpWorkers 8"))
+        );
+        assert_eq!(said(json!(null), &[5, 30]), line(rest));
+        assert_eq!(said(json!(4), &[5, 30]), line(rest));
+
+        let limits = |workers: u64| json!({ "phpWorkers": workers });
+        assert_eq!(
+            super::super::carry::stated_limits(
+                &json!({ "domains": [limits(30), limits(5000)] }),
+                Limit::Bounded(8)
+            ),
+            std::collections::BTreeMap::from([("phpWorkers", Limit::Bounded(1024))])
+        );
+    }
+
+    #[test]
+    fn an_account_whose_source_sets_no_limits_has_none_and_the_shared_plan_keeps_its_own() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-no-limits");
+        let store = store(&dir);
+        let free = json!("unlimited");
+        let plan = plan_of_fetched(
+            &store,
+            "bob",
+            json!({
+                "sourcePlan": null, "diskQuotaMb": free, "bandwidthMbMonth": free,
+                "resources": { "memoryMb": free, "cpuPercent": free, "maxProcesses": free },
+                "caps": { "phpWorkers": free, "databases": free },
+            }),
+        );
+        let ours = crate::default_resource_limits();
+        assert_eq!((plan.name.as_str(), &plan.resources), ("default", &ours));
+        let account = store.get_account("bob").unwrap().unwrap();
+        let own = xpanel_state::validate::effective_plan(&plan, &account);
+        for limit in [
+            own.resources.disk_mb,
+            own.resources.bandwidth_mb_month,
+            own.resources.memory_mb,
+            own.resources.cpu_percent,
+            own.resources.max_processes,
+            own.caps.php_workers,
+            own.caps.databases,
+        ] {
+            assert_eq!(limit, Limit::Unlimited);
+        }
+    }
+
+    #[test]
+    fn a_fetched_account_with_features_and_no_plan_does_not_get_those_of_a_plan_called_default() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-own-features");
+        let store = store(&dir);
+        let cron = |on: bool| json!([{ "sourceName": "manage_crontab", "xpanelName": "cron-jobs", "enabled": on }]);
+        let off = |plan: &xpanel_state::Plan| {
+            let lists = store.list_feature_lists(None).unwrap();
+            let list = lists.into_iter().find(|f| f.id == plan.feature_list_id);
+            list.unwrap().disabled
+        };
+        let plan = plan_of_fetched(
+            &store,
+            "ann",
+            json!({ "sourcePlan": "Default", "features": cron(false) }),
+        );
+        assert_eq!(off(&plan), ["cron-jobs"]);
+        let plan = plan_of_fetched(
+            &store,
+            "bob",
+            json!({ "sourcePlan": null, "features": cron(true) }),
+        );
+        assert_eq!((plan.name.as_str(), off(&plan).len()), ("bob", 0));
     }
 
     #[test]

@@ -254,9 +254,14 @@ fn project(rec: &Value) -> Value {
     if let Some(result) = out.get_mut("result").and_then(Value::as_object_mut) {
         result.remove("_mainInbox");
     }
+    // A record of an earlier release can hold web server lines of the source with a secret in them.
+    if let Some(rec) = out.as_object_mut() {
+        rec.remove("sourceFacts");
+    }
     // A password hash stays in the record for the build and never reaches a page. A record not
     // inspected yet keeps its plan as it is (`null`).
     if let Some(plan) = out.get_mut("plan").and_then(Value::as_object_mut) {
+        plan.remove("siteLines");
         for list in ["dbUsers", "mailboxes", "ftpAccounts"] {
             for user in plan
                 .get_mut(list)
@@ -384,6 +389,12 @@ fn part_rel(id: &str) -> String {
 
 fn archive_rel(id: &str) -> String {
     format!("{UPLOAD_DIR}/{id}.tar.gz")
+}
+
+/// What the host keeps beside the archive: the source server's words of the account, and what the
+/// last restore or sync did.
+fn beside_rel(id: &str) -> [String; 2] {
+    ["facts", "done"].map(|what| format!("{UPLOAD_DIR}/{id}.{what}.json"))
 }
 
 fn io_err(e: std::io::Error) -> XpanelError {
@@ -542,6 +553,9 @@ pub(crate) fn fetch_create(
         .ok_or_else(|| invalid("the source inventory is incomplete"))? as usize;
     let target = target_username(body)?;
     let import = &body["importWith"];
+    if import.is_object() {
+        store.assert_accounts_can_be_created()?;
+    }
     let now = crate::session::now_iso_utc();
     let queue = json!(Uuid::new_v4().to_string());
     let _guard = DOC_LOCK.lock().map_err(|_| {
@@ -741,15 +755,66 @@ pub(crate) async fn fetch_queue(
         .await;
 }
 
-/// Imports the account `id` when it was read and is to be imported at once.
+/// Imports the account `id` when it was read and is to be imported at once: the PHP versions its
+/// sites need come first, and a database that another account of the source brings stays there.
 async fn import_read(state: &AppState, caller: &CallerContext, id: &str) {
-    let Ok(rec) = saved_record(state, id) else {
+    // One account at a time takes its names, so each sees what the one before it brought.
+    static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let ready = || {
+        let rec = saved_record(state, id).ok()?;
+        (rec["state"] == "review" && rec["importWith"].is_object()).then_some(rec)
+    };
+    let Some(rec) = ready() else {
         return;
     };
-    if rec["state"] != "review" || !rec["importWith"].is_object() {
-        return;
+    let wanted: BTreeSet<String> = list_ref(&rec["plan"]["phpInstallable"])
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let extensions = &rec["plan"]["phpExtensions"];
+    let php_asked = !wanted.is_empty() || extensions.as_object().is_some_and(|e| !e.is_empty());
+    let php =
+        crate::transfer_runs::install_php_versions(state, caller, &wanted, extensions, Some(id))
+            .await;
+    let mut read_again = false;
+    let turn = loop {
+        let turn = STARTING.lock().await;
+        let Some(rec) = ready() else {
+            return;
+        };
+        match server_move::shared_with(&state.store, &rec) {
+            Ok(Some(server_move::Holder::AtWork)) => {
+                drop(turn);
+                tokio::time::sleep(crate::routes::JOB_POLL).await;
+            }
+            // Read before that account was here: now the review leaves the database there.
+            Ok(Some(server_move::Holder::Here)) if !read_again => {
+                drop(turn);
+                read_again = true;
+                change(state, id, |rec| {
+                    rec["state"] = json!("inspecting");
+                    Ok(())
+                })
+                .await;
+                if let Ok(started) = start_inspect(state, caller, id).await {
+                    inspected(state.clone(), caller.clone(), id.to_owned(), started).await;
+                }
+            }
+            _ => break turn,
+        }
+    };
+    if php_asked {
+        change(state, id, move |rec| {
+            php_installed(rec, &php);
+            Ok(())
+        })
+        .await;
     }
-    match start_import(state, caller, id, server_move::import_request(&rec)).await {
+    let Some(rec) = ready() else {
+        return;
+    };
+    let started = start_import(state, caller, id, server_move::import_request(&rec)).await;
+    drop(turn);
+    match started {
         Ok((_, started)) => {
             restore(state.clone(), caller.clone(), id.to_owned(), started).await;
         }
@@ -807,18 +872,6 @@ fn record_archive(rec: &mut Value, got: &Value) {
     rec["archiveSourceStartedAt"] = got["sourceStartedAt"].clone();
     // A backup the source would not remove after its download, named for the review.
     rec["sourceLeftover"] = got.get("sourceLeftover").cloned().unwrap_or(Value::Null);
-    // The PHP versions the source gives a site that names none; a sync does not read them again.
-    if let Some(php) = got.get("sourcePhp").filter(|v| v.is_object()) {
-        rec["sourcePhp"] = php.clone();
-    }
-    // The Apache files of the source's administrator, which the review names.
-    if let Some(files) = got.get("sourceWebFiles").filter(|v| v.is_array()) {
-        rec["sourceWebFiles"] = files.clone();
-    }
-    // What the source server says of the account that none of its records holds.
-    if let Some(facts) = got.get("sourceFacts").filter(|v| v.is_object()) {
-        rec["sourceFacts"] = facts.clone();
-    }
 }
 
 /// How long one of the host's jobs on an archive may run: as long as the archive is large.
@@ -841,19 +894,23 @@ async fn host_start(
             Some(request),
         )
         .await?;
-    // The record names its jobs, the current one last: who opens it later follows that one, and
-    // together they are the log of the account's move.
     if let Some(job) = started.pointer("/job/id").cloned() {
-        change(state, id, |rec| {
-            match rec["jobIds"].as_array_mut() {
-                Some(jobs) => jobs.push(job),
-                None => rec["jobIds"] = json!([job]),
-            }
-            Ok(())
-        })
-        .await;
+        add_job(state, id, job).await;
     }
     Ok(started)
+}
+
+/// The record names its jobs, the current one last: who opens it later follows that one, and
+/// together they are the log of the account's move.
+pub(crate) async fn add_job(state: &AppState, id: &str, job: Value) {
+    change(state, id, |rec| {
+        match rec["jobIds"].as_array_mut() {
+            Some(jobs) => jobs.push(job),
+            None => rec["jobIds"] = json!([job]),
+        }
+        Ok(())
+    })
+    .await;
 }
 
 /// [`update`] away from the async threads; nothing when the record is gone or was not saved.
@@ -1180,14 +1237,12 @@ pub(crate) async fn start_inspect(
 ) -> std::result::Result<Value, ApiError> {
     let rec = saved_record(state, id).unwrap_or_default();
     let mut request = json!({ "targetUsername": rec["targetUsername"] });
-    if rec["sourcePhp"].is_object() {
-        request["sourcePhp"] = rec["sourcePhp"].clone();
-    }
-    if rec["sourceWebFiles"].is_array() {
-        request["sourceWebFiles"] = rec["sourceWebFiles"].clone();
-    }
-    if rec["sourceFacts"].is_object() {
-        request["sourceFacts"] = rec["sourceFacts"].clone();
+    let store = state.store.clone();
+    let moved = tokio::task::spawn_blocking(move || server_move::moved_databases(&store, &rec));
+    if let Ok(Ok(moved)) = moved.await
+        && !moved.is_empty()
+    {
+        request["movedDatabases"] = json!(moved);
     }
     start_or_fail(state, caller, id, "inspect", request).await
 }
@@ -1226,7 +1281,9 @@ pub(crate) async fn inspected(
             let default = default_php_settings(&store).version;
             php_warnings(&mut read, &observed, &default);
             let found = conflicts(&store, &id_c, &read["plan"])
-                .and_then(|found| name_warnings(&store, &mut read).map(|()| found));
+                .and_then(|found| name_warnings(&store, &mut read).map(|()| found))
+                .and_then(|found| limits_warning(&store, &mut read).map(|()| found))
+                .and_then(|found| password_warning(&store, &mut read).map(|()| found));
             let saved = update(&store, &id_c, |rec| {
                 if read["sha256"] != rec["sha256"] || read["bytes"] != rec["bytes"] {
                     rec["state"] = json!("failed");
@@ -1325,7 +1382,8 @@ fn release(store: &StateStore) -> xpanel_core::Result<()> {
 
 /// An archive is no setting: the store's own removal would first copy all of it into memory.
 fn remove_archive(store: &StateStore, id: &str) -> xpanel_core::Result<()> {
-    for rel in [part_rel(id), archive_rel(id)] {
+    let archive = [part_rel(id), archive_rel(id)];
+    for rel in archive.into_iter().chain(beside_rel(id)) {
         match std::fs::remove_file(store.server_settings().resolve_rel(&rel)?) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(XpanelError::new(
@@ -1363,7 +1421,8 @@ fn mailbox_quota(m: &Value) -> Limit {
 }
 
 /// What an import made beside the account, removed again when the import does not happen.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct Made {
     pub(crate) plan: Option<String>,
     pub(crate) feature_list: Option<String>,
@@ -1381,6 +1440,15 @@ impl Made {
         if let Some(r) = &self.reseller {
             let _ = store.delete_reseller(r, opts);
         }
+    }
+
+    /// [`Made::undo`] of what the record of a failed import names, once its account is gone. A plan
+    /// or a reseller that another account has by now stays; no import begins meanwhile.
+    pub(crate) fn take_back(store: &StateStore, made: &Value) {
+        let _guard = DOC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::from_value::<Self>(made.clone())
+            .unwrap_or_default()
+            .undo(store, &MutationOptions::by_administrator());
     }
 }
 
@@ -1532,15 +1600,16 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     let mut report = carry::Report::new(&username);
     let (plan_id, mut created) = match chosen {
         Some(p) => (p.to_owned(), Made::default()),
-        // Some sources give an account no plan. A conversion then makes one named after it.
+        // Some sources give an account no plan. A conversion then makes one named after it, and so
+        // does a source that states the account's features: another account's plan has its own.
         None => {
-            let otherwise = if adopted.is_some() {
-                &username
-            } else {
-                "default"
-            };
-            let name = acc["sourcePlan"].as_str().unwrap_or(otherwise);
-            plan_named(store, name, acc, &opts)?
+            let own = adopted.is_some() || carry::disabled_features(acc).is_some();
+            match acc["sourcePlan"].as_str() {
+                Some(name) => plan_named(store, name, acc, &opts)?,
+                None if own => plan_named(store, &username, acc, &opts)?,
+                // Others share this one: the limits of a single source are its account's alone.
+                None => plan_named(store, "default", &json!({ "shell": acc["shell"] }), &opts)?,
+            }
         }
     };
     let plan_id = plan_id.as_str();
@@ -1557,10 +1626,20 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     // A plan of the archive's name that was here already keeps its values; the account keeps
     // its own where they differ.
     let mut limits = if from_source {
-        carry::source_limits(acc)
+        carry::stated_limits(&plan, chosen_plan.caps.php_workers)
     } else {
         BTreeMap::new()
     };
+    if from_source {
+        let unstated = carry::unstated(&chosen_plan.resources, &chosen_plan.caps, &limits);
+        if !unstated.is_empty() {
+            let note = format!(
+                "limits-not-stated: the old server states no value for these limits; they are those of the plan {}",
+                chosen_plan.name
+            );
+            report.converted("limit", "default", None, &unstated, &note);
+        }
+    }
     let mut effective = chosen_plan.clone();
     carry::set_limits(
         &mut effective.resources,
@@ -1574,11 +1653,21 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         let held = shortfalls(&effective.caps, &plan)
             .into_iter()
             .map(|(cap, needed, _)| (cap, needed));
-        let disk = plan["home"]["bytes"]
-            .as_u64()
-            .map(|b| b.div_ceil(1024 * 1024))
-            .filter(|used| matches!(effective.resources.disk_mb, Limit::Bounded(mb) if *used > mb))
-            .map(|used| ("diskMb", used));
+        let used = plan["home"]["usedMb"].as_u64().unwrap_or_default();
+        let disk = match effective.resources.disk_mb {
+            Limit::Bounded(mb) if used > mb => {
+                let room = plan["home"]["roomMb"].as_u64().unwrap_or(used);
+                report.converted(
+                    "limit",
+                    "disk",
+                    None,
+                    &room.to_string(),
+                    &format!("disk-limit-raised: the files take {used} MB, more than the {mb} MB of the plan {}", chosen_plan.name),
+                );
+                Some(("diskMb", room))
+            }
+            _ => None,
+        };
         limits.extend(held.chain(disk).map(|(key, n)| (key, Limit::Bounded(n))));
     } else if let Some(e) = plan_shortfall(&chosen_plan.name, &effective.caps, &plan) {
         drop_created();
@@ -1653,6 +1742,7 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     };
     rec["state"] = json!("importing");
     rec["createdAccountId"] = json!(account.id);
+    rec["made"] = json!(created);
     rec["result"] = summary;
     rec["error"] = Value::Null;
     rec["updatedAt"] = json!(crate::session::now_iso_utc());
@@ -1671,11 +1761,19 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
     }))
 }
 
-/// The source password's hash of a planned account, mailbox or FTP login, when this server reads it.
+/// The source password's hash of a planned account or FTP login, when this server reads it.
 fn kept_password(item: &Value) -> Option<String> {
     item["authString"]
         .as_str()
         .filter(|h| xpanel_os::service_password::movable(h))
+        .map(str::to_owned)
+}
+
+/// As [`kept_password`], for a planned mailbox.
+fn kept_mail_password(mailbox: &Value) -> Option<String> {
+    mailbox["authString"]
+        .as_str()
+        .filter(|h| xpanel_os::service_password::movable_for_mail(h))
         .map(str::to_owned)
 }
 
@@ -1904,8 +2002,8 @@ fn php_missing(domains: &Value, observed: &Value) -> BTreeMap<String, Vec<String
 }
 
 /// Review lines for the PHP version each site would run on when it is not the one its source
-/// ran, and `plan.phpInstallable`: the missing versions this system can install, which a server
-/// transfer installs before its accounts. A source that names no version, a host that could
+/// ran, and `plan.phpInstallable`: the missing versions this system can install, which the move of
+/// a server installs before its accounts. A source that names no version, a host that could
 /// not be read and a version missing here are three different lines.
 fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
     let host_read = observed["state"] == "read";
@@ -1916,8 +2014,10 @@ fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
             continue;
         };
         match d["phpVersion"].as_str() {
-            // An alias serves its parent's site.
-            None if d["kind"] != "alias" => unnamed.push(name),
+            // An alias serves its parent's site; a redirect, or a name without a site, runs no PHP.
+            None if d["kind"] != "alias" && d["redirect"].is_null() && d["withoutSite"] != true => {
+                unnamed.push(name);
+            }
             Some(_) if !host_read => unchecked.push(name),
             _ => {}
         }
@@ -1941,37 +2041,107 @@ fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
             ),
         ));
     }
-    let mut installable = Vec::new();
+    let mut installable: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let missing = if host_read {
         php_missing(&read["plan"]["domains"], observed)
     } else {
         BTreeMap::new()
     };
     for (v, names) in missing {
-        let on = crate::server_php::runs_on(observed, &v).unwrap_or(default);
-        let sites = names.join(", ");
-        lines.push(if crate::server_php::installable(observed, &v) {
-            installable.push(v.clone());
-            (
-                "php-version-installable",
-                format!(
-                    "PHP {v} is not installed here and this system can install it: a server transfer installs it before the accounts; for this import alone install it under Software, PHP first, or {sites} would run on PHP {on}"
-                ),
-            )
-        } else {
-            (
-                "php-version-not-built",
-                format!(
-                    "PHP {v} is not built for this system, so {sites} would run on PHP {on}, the nearest version installed here"
-                ),
-            )
-        });
+        if crate::server_php::installable(observed, &v) {
+            installable.entry(v).or_default().extend(names);
+            continue;
+        }
+        let on = crate::server_php::could_run_on(observed, &v).unwrap_or(default);
+        let to_install = crate::server_php::installable(observed, on);
+        lines.push((
+            "php-version-not-built",
+            format!(
+                "PHP {v} is not built for this system, so {} would run on PHP {on}, the nearest version {}",
+                names.join(", "),
+                if to_install { "this system can install" } else { "installed here" }
+            ),
+        ));
+        if to_install {
+            installable.entry(on.to_owned()).or_default().extend(names);
+        }
+    }
+    for (v, names) in &installable {
+        let on = crate::server_php::runs_on(observed, v).unwrap_or(default);
+        lines.push((
+            "php-version-installable",
+            format!(
+                "PHP {v} is not installed here and this system can install it: moving a server installs it before the account; to import this account alone, install it under Software, PHP first, or {} would run on PHP {on}",
+                names.join(", ")
+            ),
+        ));
+    }
+    if host_read {
+        lines.extend(extensions_lacking(&read["plan"]["phpExtensions"], observed));
     }
     review_lines(read, lines);
-    read["plan"]["phpInstallable"] = json!(installable);
+    read["plan"]["phpInstallable"] = json!(installable.keys().collect::<Vec<_>>());
 }
 
-fn review_lines(read: &mut Value, lines: Vec<(&str, String)>) {
+/// A line for each PHP version of the source whose extensions (`plan.phpExtensions`) the version its
+/// sites would run on here does not have.
+fn extensions_lacking(extensions: &Value, observed: &Value) -> Vec<(&'static str, String)> {
+    let mut lines = Vec::new();
+    for (version, modules) in extensions.as_object().into_iter().flatten() {
+        let Some(on) = crate::server_php::could_run_on(observed, version) else {
+            continue;
+        };
+        let row = list_ref(&observed["versions"]).find(|r| r["version"] == on);
+        let here = |module: &str| {
+            xpanel_os::validate::php_module_standard(on, module)
+                || row.is_some_and(|r| {
+                    list_ref(&r["extensions"])
+                        .any(|e| e["module"] == module && e["installed"] == true)
+                })
+        };
+        let lacking: Vec<&str> = list_ref(modules)
+            .filter_map(Value::as_str)
+            .filter(|m| !here(m))
+            .collect();
+        if !lacking.is_empty() {
+            lines.push((
+                crate::transfer_runs::PHP_EXTENSIONS,
+                format!(
+                    "PHP {version} of the old server has the extensions {}, which PHP {on} here lacks: moving the server, or this account with import server --account, installs those that this system has a package for",
+                    lacking.join(", ")
+                ),
+            ));
+        }
+    }
+    lines
+}
+
+/// Settles the lines of [`php_warnings`] on what was to be installed before the account `rec`: a
+/// version or an extension that is here now needs no line, and any other says why it is not.
+fn php_installed(rec: &mut Value, outcomes: &[crate::transfer_runs::PhpInstall]) {
+    use crate::transfer_runs::{PHP_EXTENSIONS, PHP_VERSION};
+    let kept = |note: &mut Value| {
+        if note["code"] != PHP_VERSION && note["code"] != PHP_EXTENSIONS {
+            return true;
+        }
+        let message = note["message"].as_str().unwrap_or_default().to_owned();
+        let failed = outcomes.iter().find(|o| {
+            let own = |v: &String| message.starts_with(&format!("PHP {v} "));
+            note["code"] == o.code && o.missing.is_some() && o.version.as_ref().is_none_or(own)
+        });
+        if let Some(outcome) = failed {
+            note["message"] = json!(outcome.line);
+        }
+        failed.is_some()
+    };
+    for list in ["/plan/warnings", "/unmapped"] {
+        if let Some(notes) = rec.pointer_mut(list).and_then(Value::as_array_mut) {
+            notes.retain_mut(kept);
+        }
+    }
+}
+
+pub(crate) fn review_lines(read: &mut Value, lines: Vec<(&str, String)>) {
     for (code, message) in lines {
         if let Some(a) = read["plan"]["warnings"].as_array_mut() {
             a.push(json!({ "code": code, "message": message }));
@@ -2005,6 +2175,58 @@ fn name_warnings(store: &StateStore, read: &mut Value) -> xpanel_core::Result<()
         }
     }
     review_lines(read, lines);
+    Ok(())
+}
+
+/// A review line for the limits the source says nothing of: they are those of the plan the account
+/// takes, which is made with this server's defaults when it is not here yet.
+fn limits_warning(store: &StateStore, read: &mut Value) -> xpanel_core::Result<()> {
+    let acc = &read["plan"]["account"];
+    let user = acc["username"].as_str().unwrap_or_default();
+    let own = carry::disabled_features(acc).map(|_| user);
+    let name = acc["sourcePlan"].as_str().or(own).unwrap_or("default");
+    let here = store
+        .list_plans(Some(None))?
+        .into_iter()
+        .find(|p| p.name.eq_ignore_ascii_case(name));
+    let (resources, caps) = here.map_or_else(
+        || (crate::default_resource_limits(), crate::default_plan_caps()),
+        |p| (p.resources, p.caps),
+    );
+    let stated = carry::stated_limits(&read["plan"], caps.php_workers);
+    let unstated = carry::unstated(&resources, &caps, &stated);
+    if unstated.is_empty() {
+        return Ok(());
+    }
+    let line = format!(
+        "the old server states no value for these limits, so they are those of the plan {name} here: {unstated}; change them in the plan, or for this account alone with xwhmapi account set-limits {user}"
+    );
+    review_lines(read, vec![("limits-not-stated", line)]);
+    Ok(())
+}
+
+/// A review line for the folders that ask for a password by their `.htaccess`, on a server whose
+/// OpenLiteSpeed takes only rewrite rules from one.
+pub(crate) fn password_warning(store: &StateStore, read: &mut Value) -> xpanel_core::Result<()> {
+    let engine = store.get_server_settings()?.map(|s| s.settings.engine);
+    let folders: Vec<&str> = list_ref(&read["plan"]["passwordFolders"])
+        .filter_map(Value::as_str)
+        .map(|folder| {
+            if folder.is_empty() {
+                "the home"
+            } else {
+                folder
+            }
+        })
+        .collect();
+    if engine != Some(xpanel_core::Engine::Openlitespeed) || folders.is_empty() {
+        return Ok(());
+    }
+    let named: String = folders.join(", ").chars().take(1000).collect();
+    let line = format!(
+        "OpenLiteSpeed, the web server here, asks for no password in {named}: it reads only the rewrite rules of an .htaccess; run the sites on Apache, or close these folders in another way"
+    );
+    review_lines(read, vec![("protected-directory-open", line)]);
     Ok(())
 }
 
@@ -2085,6 +2307,12 @@ fn build(
             .map(|rel| xpanel_os::validate::validate_doc_root(&home, rel))
             .transpose()
     };
+    let site = |d: &Value| {
+        (d["docRootSlash"] == true).then(|| xpanel_os::SiteOptions {
+            doc_root_slash: Some(true),
+            ..Default::default()
+        })
+    };
     let mut domains: HashMap<String, (String, String)> = store
         .list_domains(Some(&aid))?
         .into_iter()
@@ -2097,14 +2325,14 @@ fn build(
         let root = doc_root(p)?;
         let (pid, _) = domains[&primary].clone();
         report.same("domain", &primary, Some("primary"), "primary");
-        let php = p["phpIni"]
-            .is_object()
+        let php = (p["phpIni"].is_object() || p["phpWorkers"].is_u64())
             .then(|| -> xpanel_core::Result<_> {
                 let mut php = store
                     .get_domain_by_id(&pid)?
                     .ok_or_else(|| unchanged(ErrorCode::NotFound, "domain not found"))?
                     .php;
                 carry::php_ini(&mut php, p, upload_mb, &mut report);
+                carry::php_workers(&mut php, p, effective.caps.php_workers, &mut report);
                 Ok(php)
             })
             .transpose()?;
@@ -2117,6 +2345,7 @@ fn build(
                 redirect: planned_redirect(p).map(Some),
                 suspended: (p["suspended"] == true).then_some(true),
                 force_https: (p["forceHttps"] == true).then_some(Some(true)),
+                site: site(p).map(Some),
                 php,
                 ..DomainPatch::default()
             },
@@ -2139,8 +2368,15 @@ fn build(
         };
         let kind_name = d["kind"].as_str().unwrap_or_default();
         report.same("domain", &name, Some(kind_name), kind_name);
-        let mut php = php_for(store, observed, d["phpVersion"].as_str());
+        // An alias runs its parent's site, so it shares that site's PHP settings.
+        let of_parent = match (&kind, &parent) {
+            (DomainKind::Alias, Some((id, _))) => store.get_domain_by_id(id)?.map(|p| p.php),
+            _ => None,
+        };
+        let mut php =
+            of_parent.unwrap_or_else(|| php_for(store, observed, d["phpVersion"].as_str()));
         carry::php_ini(&mut php, &d, upload_mb, &mut report);
+        carry::php_workers(&mut php, &d, effective.caps.php_workers, &mut report);
         let created = store.create_domain(
             &NewDomain {
                 account_id: aid.clone(),
@@ -2163,7 +2399,7 @@ fn build(
                 ipv6: None,
                 proxy: None,
                 force_https: (d["forceHttps"] == true).then_some(true),
-                site: None,
+                site: site(&d),
             },
             &opts,
         )?;
@@ -2297,7 +2533,6 @@ fn build(
         .to_owned();
     // A mailbox or FTP login keeps its source password when the archive holds a hash this server
     // reads.
-    let hash_of = |m: &Value| kept_password(m).unwrap_or_else(|| mailbox_hash.clone());
     let mailboxes = list(&plan["mailboxes"]);
     let mut main_inbox = Value::Null;
     for m in &mailboxes {
@@ -2360,7 +2595,7 @@ fn build(
                 id: None,
                 account_id: aid.clone(),
                 login: m["address"].as_str().unwrap_or_default().to_owned(),
-                password_hash: hash_of(m),
+                password_hash: kept_mail_password(m).unwrap_or_else(|| mailbox_hash.clone()),
                 services: ServiceUserServices {
                     email: true,
                     ftp: ftp_dir.is_some(),
@@ -2379,12 +2614,13 @@ fn build(
     let ftp_accounts = list(&plan["ftpAccounts"]);
     for f in &ftp_accounts {
         let login = f["login"].as_str().unwrap_or_default();
+        let source = f["sourceLogin"].as_str().unwrap_or(login);
         let made = store.create_service_user(
             &NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
                 login: f["login"].as_str().unwrap_or_default().to_owned(),
-                password_hash: hash_of(f),
+                password_hash: kept_password(f).unwrap_or_else(|| mailbox_hash.clone()),
                 services: ServiceUserServices {
                     email: false,
                     ftp: true,
@@ -2398,11 +2634,18 @@ fn build(
             &opts,
         );
         match taken(made)? {
+            Ok(_) if source != login => report.converted(
+                "ftp",
+                source,
+                Some(source),
+                login,
+                "ftp-account-renamed: an FTP login here ends in its domain",
+            ),
             Ok(_) => report.same("ftp", login, Some(login), login),
             Err(why) => report.not_carried(
                 "ftp",
-                login,
-                Some(login),
+                source,
+                Some(source),
                 &format!("ftp-not-imported: {why}"),
             ),
         }
@@ -2444,6 +2687,13 @@ fn build(
             &opts,
         );
         match taken(made)? {
+            Ok(_) if runs_with_account(plan, job) => report.converted(
+                "cron",
+                &line,
+                Some(&line),
+                &line,
+                "cron-with-account: it runs again once the account is unsuspended",
+            ),
             Ok(_) => {
                 cron_paused += 1;
                 report.converted(
@@ -2803,12 +3053,40 @@ fn certificate_note(not_after: &str, acme: bool, now: &str) -> Option<&'static s
     }
 }
 
+/// Whether a task that ran at the source belongs to a closed account: nothing runs in one, so the
+/// task is switched on here and starts when the account is unsuspended.
+fn runs_with_account(plan: &Value, job: &Value) -> bool {
+    plan["account"]["suspended"] == true && job["held"].is_null()
+}
+
+/// Switches on the tasks that wait for their account. Only once it is suspended here: the account
+/// is open while its files come.
+fn resume_with_account(store: &StateStore, aid: &str, plan: &Value) -> xpanel_core::Result<()> {
+    let ran: BTreeSet<(&str, &str)> = list_ref(&plan["cronJobs"])
+        .filter(|job| runs_with_account(plan, job))
+        .filter_map(|job| Some((job["schedule"].as_str()?, job["command"].as_str()?)))
+        .collect();
+    if ran.is_empty() {
+        return Ok(());
+    }
+    let opts = MutationOptions::default();
+    for job in store.list_cron_jobs(Some(aid))? {
+        if ran.contains(&(job.schedule.as_str(), job.command.as_str())) {
+            store.update_cron_job(&job.id, None, None, None, Some(true), None, &opts)?;
+        }
+    }
+    Ok(())
+}
+
 /// `transfers.cpanel_imports.complete`: records the result of a restore whose host work is done.
 /// Nothing of it reaches the host.
 pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Result<Value> {
     let id = params["id"].as_str().unwrap_or_default().to_owned();
     let restored = &params["restore"];
-    restoring(store, &id)?;
+    let aid = restoring(store, &id)?;
+    if let Some(rec) = read_all(store)?.into_iter().find(|r| r["id"] == id) {
+        resume_with_account(store, &aid, &rec["plan"])?;
+    }
     let rec = update(store, &id, |rec| {
         rec["state"] = json!("imported");
         // Without a source clock there is no sync.
@@ -2866,10 +3144,22 @@ fn certificate_choices(plan: &Value) -> Vec<Value> {
 fn restore_request(rec: &Value, request: Value, delta: bool) -> Value {
     let mut request = cleanup::restore(&rec["plan"], request, delta);
     request["accountId"] = rec["createdAccountId"].clone();
+    if let Some(lines) = rec["plan"].get("siteLines").filter(|v| v.is_array()) {
+        request["siteLines"] = lines.clone();
+    }
     if let Some(inbox) = rec["result"].get("_mainInbox").filter(|v| v.is_object()) {
         request["mainInbox"] = inbox.clone();
-        if delta {
-            request["delta"] = json!(true);
+    }
+    // A sync's archive holds only what changed: what is not in it is not missing at the source.
+    if delta {
+        request["delta"] = json!(true);
+        // One copy of what it sets aside stays in the account's trash: the last run's takes it.
+        if let Some(id) = [&rec["lastSync"], &rec["result"]]
+            .map(|run| &run["cleanupTrashId"])
+            .into_iter()
+            .find(|id| id.is_string())
+        {
+            request["cleanupTrashId"] = id.clone();
         }
     }
     request
@@ -2914,11 +3204,27 @@ pub(crate) async fn start_restore(
     host_start(state, caller, id, "restore", request).await
 }
 
+/// Waits for the restore or sync job `started` of import `id` and answers all it did. The row of a
+/// job is cut where it is long, so it proves neither that an account arrived nor that it did not.
+async fn host_done(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    started: &Value,
+    limit: std::time::Duration,
+) -> std::result::Result<Value, ApiError> {
+    crate::routes::job_outcome(state, caller, started, limit).await?;
+    let path = format!("/transfers/cpanel-imports/{id}/restore");
+    state
+        .forward_agent_json(Some(caller), Method::GET, &path, None)
+        .await
+}
+
 /// Waits for the restore job `started`, then finishes the import and records the result. Any
 /// failure removes the account the import created, so a retry starts clean.
 pub(crate) async fn restore(state: AppState, caller: CallerContext, id: String, started: Value) {
     let outcome = async {
-        let restored = crate::routes::job_outcome(&state, &caller, &started, HOST_LIMIT).await?;
+        let restored = host_done(&state, &caller, &id, &started, HOST_LIMIT).await?;
         restore_steps(&state, &caller, &id, &restored).await
     }
     .await;
@@ -3135,9 +3441,11 @@ pub(crate) async fn start_sync(
 pub(crate) async fn synced(state: AppState, caller: CallerContext, id: String, started: Value) {
     // The job fetches, then restores: each may take as long as the archive is large.
     let outcome = async {
-        let done = crate::routes::job_outcome(&state, &caller, &started, 2 * HOST_LIMIT).await?;
+        let done = host_done(&state, &caller, &id, &started, 2 * HOST_LIMIT).await?;
         let rec = saved_record(&state, &id)?;
         let mut done = verified_sync(&rec, done)?;
+        // A site's `.htaccess` that changed at the source came without its Error Pages.
+        carry::error_pages(&state, &caller, &rec, &mut carry::Report::new("")).await;
         add_sites(&state, &caller, &rec, &mut done).await;
         Ok(done)
     }
@@ -3221,16 +3529,19 @@ pub(crate) async fn rollback(
     id: &str,
     cause: String,
 ) -> bool {
-    let created = read_all(&state.store)
+    let rec = read_all(&state.store)
         .ok()
         .and_then(|all| all.into_iter().find(|r| r["id"] == id))
-        .and_then(|r| r["createdAccountId"].as_str().map(str::to_owned));
-    let account = created.and_then(|aid| state.store.get_account_by_id(&aid).ok().flatten());
+        .unwrap_or_default();
+    let account = rec["createdAccountId"]
+        .as_str()
+        .and_then(|aid| state.store.get_account_by_id(aid).ok().flatten());
     let message = match account {
         None => cause,
         Some(acc) => {
-            match crate::routes::xwhm::terminate_account(state, caller, &Account::from(&acc)).await
-            {
+            let made = rec["made"].clone();
+            let account = Account::from(&acc);
+            match crate::routes::xwhm::take_back_account(state, caller, &account, made).await {
                 Ok(_) => format!("{cause}; the partial account was removed"),
                 Err(e) => format!(
                     "{cause}; the partial account could not be removed ({}), review it before retrying",
@@ -3280,6 +3591,28 @@ mod tests {
         let (same, made) = plan_named(&store, "Gold", &json!({}), &opts).unwrap();
         assert_eq!(same, gold.id);
         assert!(made.plan.is_none() && made.feature_list.is_none());
+    }
+
+    #[test]
+    fn the_host_is_told_of_every_sync_that_its_archive_holds_only_what_changed() {
+        // Neither a leftover of the old panel nor an inbox of its own: nothing else says it.
+        let rec = json!({"plan":{"cleanup":[]}, "result":{}, "createdAccountId":"a"});
+        assert_eq!(restore_request(&rec, json!({}), true)["delta"], true);
+        assert!(restore_request(&rec, json!({}), false)["delta"].is_null());
+    }
+
+    #[test]
+    fn a_sync_names_the_trash_item_of_the_run_before_it() {
+        let mut rec = json!({"plan":{}, "result":{"cleanupTrashId":"moved"}});
+        let named =
+            |rec: &Value, delta| restore_request(rec, json!({}), delta)["cleanupTrashId"].clone();
+        assert_eq!(named(&rec, true), "moved");
+        assert!(named(&rec, false).is_null());
+        rec["lastSync"] = json!({"cleanupTrashId":null});
+        assert_eq!(named(&rec, true), "moved");
+        // The first item was purged since, and the last sync made another.
+        rec["lastSync"]["cleanupTrashId"] = json!("synced");
+        assert_eq!(named(&rec, true), "synced");
     }
 
     #[test]
@@ -3562,11 +3895,50 @@ mod tests {
         let read = project(&json!({ "id": "x", "plan": {
             "account": { "user": "bob", "authString": "$6$a" },
             "mailboxes": [{ "address": "a@b.test", "authString": "$6$b" }],
-            "dbUsers": [], "ftpAccounts": null } }));
+            "dbUsers": [], "ftpAccounts": null, "siteLines": [{ "folder": "", "lines": "SetEnv KEY x" }] },
+            "sourceFacts": { "webFiles": [{ "path": "/x", "text": "SetEnv KEY x" }] } }));
+        assert!(!read.to_string().contains("SetEnv"));
         assert!(read["plan"]["account"].get("authString").is_none());
         assert!(read["plan"]["mailboxes"][0].get("authString").is_none());
         assert_eq!(read["plan"]["mailboxes"][0]["address"], "a@b.test");
         assert_eq!(read["plan"]["ftpAccounts"], Value::Null);
+    }
+
+    #[test]
+    fn a_move_is_refused_before_it_copies_when_no_account_could_be_made() {
+        let dir = crate::test_dir::TestDir::new("xpanel-move-refused");
+        let store = StateStore::from_root(&*dir);
+        let caller: CallerContext = serde_json::from_value(json!({
+            "principal": { "kind": "root", "id": "r", "username": "root" }, "team": null, "sessionId": null,
+            "apiTokenId": null, "scopes": ["*"], "tokenAccounts": [], "tokenDomains": [], "mailboxUserId": null,
+            "mfaVerified": true, "forcePasswordChange": false, "totpEnabled": false, "isMailbox": false,
+            "mailbox": null, "impersonator": null, "cliPeer": true,
+        }))
+        .unwrap();
+        let ask = |with: Value| {
+            let body = json!({ "sources": [{}], "parallelism": 1, "importWith": with });
+            fetch_create(&store, &caller, &body).map_err(|e| e.message)
+        };
+        let refused = ask(json!({ "planId": "p" })).unwrap_err();
+        assert!(
+            refused.contains("server settings are not saved"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_restore_and_a_sync_bring_the_lines_of_the_old_web_server() {
+        let lines = json!([{ "folder": "shop", "lines": "Header set X 1\n" }]);
+        let rec = json!({ "createdAccountId": "a1", "plan": { "siteLines": lines }, "result": {} });
+        for delta in [false, true] {
+            assert_eq!(restore_request(&rec, json!({}), delta)["siteLines"], lines);
+        }
+        let none = json!({ "createdAccountId": "a1", "plan": {}, "result": {} });
+        assert!(
+            restore_request(&none, json!({}), false)
+                .get("siteLines")
+                .is_none()
+        );
     }
 
     #[test]
@@ -3586,6 +3958,43 @@ mod tests {
     }
 
     #[test]
+    fn an_extension_the_old_php_had_and_this_one_lacks_is_named_until_it_is_installed() {
+        use crate::transfer_runs::{PHP_EXTENSIONS, PhpInstall};
+        let observed = json!({ "state": "read", "installable": ["7.4"], "versions": [
+            { "version": "5.6", "fpmInstalled": true, "extensions": [{ "module": "imagick", "installed": true }] },
+            { "version": "8.3", "fpmInstalled": true, "extensions": [{ "module": "redis", "installed": false }] } ] });
+        let mut read = json!({ "unmapped": [], "plan": { "warnings": [], "domains": [], "phpExtensions": {
+            "5.4": ["imagick", "mcrypt", "mysql"], "8.3": ["redis"] } } });
+        php_warnings(&mut read, &observed, "8.3");
+        let lines = |rec: &Value| -> Vec<String> {
+            list_ref(&rec["plan"]["warnings"])
+                .map(|w| {
+                    assert_eq!(w["code"], PHP_EXTENSIONS);
+                    w["message"].as_str().unwrap().to_owned()
+                })
+                .collect()
+        };
+        let said = lines(&read);
+        assert_eq!(said.len(), 2, "{said:?}");
+        // PHP 5.6 still has mysql in its database package.
+        assert!(said[0].starts_with(
+            "PHP 5.4 of the old server has the extensions mcrypt, which PHP 5.6 here lacks"
+        ));
+        assert!(said[1].starts_with("PHP 8.3 of the old server has the extensions redis,"));
+        // After the installation only what no package source offers is left.
+        php_installed(
+            &mut read,
+            &[PhpInstall {
+                code: PHP_EXTENSIONS,
+                version: Some("8.3".to_owned()),
+                line: "no package has it".to_owned(),
+                missing: Some("no package has it".to_owned()),
+            }],
+        );
+        assert_eq!(lines(&read), ["no package has it"]);
+    }
+
+    #[test]
     fn a_php_version_this_host_does_not_run_is_named_in_the_review() {
         let observed = json!({ "state": "read", "installable": ["7.2", "8.1", "8.4"], "versions": [
             { "version": "7.4", "fpmInstalled": true },
@@ -3598,7 +4007,7 @@ mod tests {
         assert_eq!(read["unmapped"][0]["tag"], "partial");
         let plan = &read["plan"];
         // what a server transfer installs before its accounts
-        assert_eq!(plan["phpInstallable"], json!(["8.1"]));
+        assert_eq!(plan["phpInstallable"], json!(["7.2", "8.1", "8.4"]));
         let w = plan["warnings"].as_array().unwrap();
         let line = |version: &str| {
             w.iter()
@@ -3609,7 +4018,7 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("{version}: {w:?}"))
         };
-        assert_eq!(w.len(), 4, "{w:?}");
+        assert_eq!(w.len(), 6, "{w:?}");
         assert_eq!(line("8.1")["code"], "php-version-installable");
         assert!(
             line("8.1")["message"]
@@ -3617,19 +4026,37 @@ mod tests {
                 .unwrap()
                 .ends_with("or a.example, b.example would run on PHP 8.3")
         );
-        // not built here: the nearest version above, else the highest below, never the default
+        // not built here: the nearest version above, else the highest below, never the default;
+        // one that has to be installed first is asked for like any other
         assert_eq!(line("5.6")["code"], "php-version-not-built");
         assert_eq!(
             line("5.6")["message"],
-            "PHP 5.6 is not built for this system, so old.example would run on PHP 7.4, the nearest version installed here"
+            "PHP 5.6 is not built for this system, so old.example would run on PHP 7.2, the nearest version this system can install"
+        );
+        assert!(
+            line("7.2")["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("or old.example would run on PHP 7.4")
         );
         assert!(
             line("8.6")["message"]
                 .as_str()
                 .unwrap()
-                .contains("new.example would run on PHP 8.3")
+                .contains("new.example would run on PHP 8.4")
         );
         assert_eq!(php_missing(&plan["domains"], &json!(null)).len(), 4);
+        // Nothing to install: the site runs on what is here.
+        let mut observed = observed.clone();
+        observed["installable"] = json!([]);
+        let mut read = json!({ "unmapped": [], "plan": { "warnings": [],
+            "domains": [{ "name": "old.example", "phpVersion": "5.4" }] } });
+        php_warnings(&mut read, &observed, "8.3");
+        assert_eq!(
+            read["plan"]["warnings"][0]["message"],
+            "PHP 5.4 is not built for this system, so old.example would run on PHP 7.4, the nearest version installed here"
+        );
+        assert_eq!(read["plan"]["phpInstallable"], json!([]));
     }
 
     #[test]
@@ -3639,7 +4066,9 @@ mod tests {
             { "version": "8.3", "fpmInstalled": true } ] });
         let domains = json!([
             { "name": "named.example", "kind": "primary", "phpVersion": "8.5" },
-            { "name": "unnamed.example", "kind": "addon" },
+            { "name": "unnamed.example", "kind": "addon", "redirect": null },
+            { "name": "mail.example", "kind": "addon", "redirect": null, "withoutSite": true },
+            { "name": "gone.example", "kind": "addon", "redirect": { "to": "https://named.example" } },
             { "name": "www.unnamed.example", "kind": "alias" } ]);
         let review = |observed: &Value| {
             let mut read =
@@ -3664,6 +4093,31 @@ mod tests {
         );
         assert_eq!(read["plan"]["phpInstallable"], json!(["8.5"]));
         assert_eq!(read["unmapped"].as_array().unwrap().len(), 2);
+        // What a move then installs: the version that came needs no line, a failure says why.
+        let outcome =
+            |version: Option<&str>, missing: Option<&str>| crate::transfer_runs::PhpInstall {
+                code: crate::transfer_runs::PHP_VERSION,
+                version: version.map(str::to_owned),
+                line: "what became of it".to_owned(),
+                missing: missing.map(str::to_owned),
+            };
+        for (outcomes, left) in [
+            (vec![], None),
+            (vec![outcome(Some("8.5"), None)], None),
+            (vec![outcome(Some("8.4"), Some("why"))], None),
+            (
+                vec![outcome(Some("8.5"), Some("why"))],
+                Some("what became of it"),
+            ),
+            (vec![outcome(None, Some("why"))], Some("what became of it")),
+        ] {
+            let mut rec = read.clone();
+            php_installed(&mut rec, &outcomes);
+            for list in [&rec["plan"]["warnings"], &rec["unmapped"]] {
+                assert_eq!(list[0]["code"], "php-version-unknown");
+                assert_eq!(list[1]["message"].as_str(), left);
+            }
+        }
         // An unread host is said as such: no version is called missing or installable.
         let read = review(&json!(null));
         let codes: Vec<&str> = read["plan"]["warnings"]

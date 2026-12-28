@@ -11,6 +11,8 @@ const MAX_DEPTH: usize = 12;
 pub struct Vacation {
     pub subject: String,
     pub body: String,
+    /// The body is HTML.
+    pub html: bool,
     pub interval_hours: Option<i64>,
 }
 
@@ -406,17 +408,24 @@ fn actions(block: &[Node], last: bool) -> Read<Vec<Value>> {
 }
 
 fn vacation(node: &Node) -> Read<Vacation> {
-    let (values, _, rest) = arguments(
+    let (values, tags, rest) = arguments(
         node,
         &["days", "seconds", "subject", "from", "addresses", "handle"],
-        &[],
+        &["mime"],
     )?;
     let [Arg::Texts(body)] = rest.as_slice() else {
         return Err("the script is not readable".to_owned());
     };
+    let body = body.concat();
+    let (body, html) = match tags.is_empty() {
+        true => (body, false),
+        false => one_text(&body)
+            .ok_or_else(|| "\"vacation :mime\" has no counterpart here".to_owned())?,
+    };
     let mut out = Vacation {
         subject: String::new(),
-        body: body.concat(),
+        body,
+        html,
         // A script that names no interval answers each sender once in seven days.
         interval_hours: Some(7 * 24),
     };
@@ -433,6 +442,32 @@ fn vacation(node: &Node) -> Read<Vacation> {
         }
     }
     Ok(out)
+}
+
+/// The text of a MIME message that is one readable text, and whether it is HTML.
+fn one_text(message: &str) -> Option<(String, bool)> {
+    let message = message.replace("\r\n", "\n");
+    let (head, body) = message.split_once("\n\n")?;
+    let mut html = false;
+    for line in head.lines() {
+        let (name, value) = line.split_once(':')?;
+        let value = value.trim().to_ascii_lowercase();
+        let value = value.split(';').next().unwrap_or_default().trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "content-type" => html = value == "text/html",
+            "content-transfer-encoding" if !matches!(value, "7bit" | "8bit" | "binary") => {
+                return None;
+            }
+            _ => continue,
+        }
+        if !matches!(
+            value,
+            "text/html" | "text/plain" | "7bit" | "8bit" | "binary"
+        ) {
+            return None;
+        }
+    }
+    Some((body.to_owned(), html))
 }
 
 /// The rule's name in the comment before it, as webmail writes it (`rule:[Name]`).
@@ -617,6 +652,7 @@ mod tests {
             [Entry::Vacation(Vacation {
                 subject: "Out".into(),
                 body: body.into(),
+                html: body.starts_with('<'),
                 interval_hours: hours,
             })]
         };
@@ -630,6 +666,23 @@ mod tests {
             read("if true { vacation :subject \"Out\" text:\nHi\n..dot\n.\n; }"),
             expected(Some(168), "Hi\n.dot\n")
         );
+        let mime = |head: &str| {
+            read(&format!(
+                "vacation :days 1 :subject \"Out\" :mime text:\n{head}\n\n<p>Away</p>\n.\n;"
+            ))
+        };
+        assert_eq!(
+            mime("Content-Type: text/html; charset=utf-8"),
+            expected(Some(24), "<p>Away</p>\n")
+        );
+        for other in [
+            "Content-Type: multipart/alternative; boundary=\"b\"",
+            "Content-Type: text/html\nContent-Transfer-Encoding: base64",
+        ] {
+            assert!(
+                matches!(&mime(other)[0], Entry::Refused { reason, .. } if reason.contains(":mime"))
+            );
+        }
     }
 
     #[test]

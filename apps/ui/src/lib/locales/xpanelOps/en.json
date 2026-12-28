@@ -232,7 +232,6 @@
   "software": {
     "noPhpDomainsAvailable": "No PHP domains available",
     "createSwitchDomainPhpSite": "Create or switch a domain to PHP site type to manage PHP versions and INI overrides.",
-    "phpVersionHandler": "PHP version & handler",
     "selectPhpDomain": "Select PHP domain",
     "phpVersionUpdated": "PHP version updated",
     "phpVersion": "PHP version",

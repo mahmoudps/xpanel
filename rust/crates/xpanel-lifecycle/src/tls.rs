@@ -2176,6 +2176,16 @@ fn execute_apply_or_renew(
     status_bytes.push(b'\n');
     write_atomic_file(Path::new(PATH_STATUS), &status_bytes, 0o600)?;
 
+    if !is_renew {
+        // The install only enables it, so it would wait for a restart. 5: no such unit yet.
+        run_trusted_command(
+            Path::new("/usr/bin/systemctl"),
+            &["start", "xpanel-management-tls.timer"],
+            &[],
+            &[0, 5],
+        )?;
+    }
+
     Ok(status_doc)
 }
 

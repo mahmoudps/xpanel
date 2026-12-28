@@ -15,15 +15,14 @@ use xpanel_core::{ErrorCode, Result};
 
 use crate::compiler::outside_ftp_view;
 use crate::error::xpanel_err;
-use crate::executor::{CommandResult, LinuxHostExecutor};
+use crate::executor::{DEFAULT_MAX_OUTPUT_BYTES, LinuxHostExecutor};
+use crate::journal::{Journal, journal_time};
 use crate::ports::now_iso_millis_utc;
 
-const JOURNALCTL: &str = "/usr/bin/journalctl";
 const DAEMON: &str = "/usr/sbin/pure-ftpd";
 const UNIT: &str = "pure-ftpd.service";
 /// Records of one read, newest kept; a longer window is reported as partial.
 const MAX_LINES: usize = 20_000;
-const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 /// All journal reads of one request; the API waits 30 s.
 const BUDGET: std::time::Duration = std::time::Duration::from_secs(24);
 /// A month is read a week at a time.
@@ -148,15 +147,8 @@ fn event(at: String, text: &str) -> Option<Event> {
     Some(e)
 }
 
-/// systemd.time(7): "YYYY-MM-DD HH:MM:SS UTC" is an absolute time.
-fn journal_time(at: OffsetDateTime) -> String {
-    let iso = crate::server_health::iso_millis(at);
-    format!("{} {} UTC", &iso[..10], &iso[11..19])
-}
-
-fn argv(since: OffsetDateTime, until: OffsetDateTime) -> Vec<String> {
-    let mut argv: Vec<String> = [
-        JOURNALCTL,
+fn args(since: OffsetDateTime, until: OffsetDateTime) -> Vec<String> {
+    let mut args: Vec<String> = [
         "--system",
         "--no-pager",
         "--quiet",
@@ -166,51 +158,44 @@ fn argv(since: OffsetDateTime, until: OffsetDateTime) -> Vec<String> {
     ]
     .map(str::to_owned)
     .into();
-    argv.extend([
+    args.extend([
         "--since".to_owned(),
         journal_time(since),
         "--until".to_owned(),
         journal_time(until),
-        "--reverse".to_owned(),
-        "-n".to_owned(),
-        MAX_LINES.to_string(),
         "-t".to_owned(),
         "pure-ftpd".to_owned(),
     ]);
-    argv
+    args
 }
 
 /// The newest journal record of any service before `at`: whether the journal reaches back to it.
-fn reach_argv(at: OffsetDateTime) -> Vec<String> {
-    let mut argv: Vec<String> = [
-        JOURNALCTL,
+fn reach_args(at: OffsetDateTime) -> Vec<String> {
+    let mut args: Vec<String> = [
         "--system",
         "--no-pager",
         "--quiet",
         "-o",
         "json",
         "--output-fields=_EXE",
-        "-n",
-        "1",
         "--until",
     ]
     .map(str::to_owned)
     .into();
-    argv.push(journal_time(at));
-    argv
+    args.push(journal_time(at));
+    args
 }
 
-async fn run(argv: &[String], deadline: Instant) -> Option<CommandResult> {
+/// `Journal::newest` that ends before `deadline`.
+async fn newest(args: Vec<String>, lines: usize, deadline: Instant) -> Option<(String, bool)> {
     let left = deadline
         .saturating_duration_since(Instant::now())
         .as_millis() as u64;
     if left == 0 {
         return None;
     }
-    LinuxHostExecutor::with_limits(left, MAX_OUTPUT_BYTES + 1)
-        .run_command(argv)
-        .await
-        .ok()
+    let executor = LinuxHostExecutor::with_limits(left, DEFAULT_MAX_OUTPUT_BYTES);
+    Journal::new(&executor).newest(args, lines).await
 }
 
 /// The daemon's records in the window and whether older ones were left out; `None` when the
@@ -220,13 +205,8 @@ async fn read(
     until: OffsetDateTime,
     deadline: Instant,
 ) -> Option<(Vec<(String, String)>, bool)> {
-    let out = run(&argv(since, until), deadline).await?;
-    if !out.ok || out.stdout.len() > MAX_OUTPUT_BYTES {
-        return None;
-    }
-    let log = crate::journal::oldest_first(&out.stdout);
-    let limited = log.lines().count() >= MAX_LINES;
-    Some((log.lines().filter_map(record).collect(), limited))
+    let (log, cut) = newest(args(since, until), MAX_LINES, deadline).await?;
+    Some((log.lines().filter_map(record).collect(), cut))
 }
 
 fn events(records: Vec<(String, String)>) -> impl Iterator<Item = Event> {
@@ -347,9 +327,9 @@ pub async fn monthly_report(
     }
     let needed = OffsetDateTime::parse(created_at, &Rfc3339).map_or(start, |c| c.max(start));
     if whole {
-        whole = run(&reach_argv(needed), deadline)
+        whole = newest(reach_args(needed), 1, deadline)
             .await
-            .is_some_and(|r| r.ok && !r.stdout.trim().is_empty());
+            .is_some_and(|(record, _)| !record.trim().is_empty());
     }
     Ok(sums.view(if whole { "read" } else { "partial" }, month))
 }

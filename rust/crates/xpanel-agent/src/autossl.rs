@@ -697,8 +697,9 @@ fn public_ips<'a>(bound: [Option<&'a str>; 2], pool: &'a [ServerIpEntry]) -> Vec
         .collect()
 }
 
-/// Applies the stored state, then reloads nginx: a renewed certificate keeps its file paths, so
-/// the rendered configuration is unchanged and reconcile alone would leave the old one served.
+/// Applies the stored state, then reloads nginx and the mail services: a renewed certificate keeps
+/// its file paths, so the rendered configuration is unchanged and reconcile alone would leave the
+/// old one served.
 async fn apply_web_config(state: &AgentAppState) -> Value {
     crate::job_progress::phase("reload");
     if let Err(e) = state
@@ -712,7 +713,11 @@ async fn apply_web_config(state: &AgentAppState) -> Value {
         verb: "reload".to_owned(),
         unit: "nginx.service".to_owned(),
     };
-    match state.executor.run_action(&reload).await {
+    let done = async {
+        state.executor.run_action(&reload).await?;
+        crate::mail_certificate::reload(state).await
+    };
+    match done.await {
         Ok(()) => json!({ "state": "applied" }),
         Err(e) => json!({ "state": "failed", "error": e.message }),
     }

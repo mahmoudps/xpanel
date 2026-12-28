@@ -656,8 +656,6 @@ pub fn reindex_from_state(db: &Db, snapshot: &StateSnapshot) -> Result<ReindexRe
         .map(|d| {
             let php_handler = match d.php.handler {
                 PhpHandler::Fpm => "fpm",
-                PhpHandler::Cgi => "cgi",
-                PhpHandler::Suphp => "suphp",
                 PhpHandler::Lsphp => "lsphp",
             }
             .to_string();

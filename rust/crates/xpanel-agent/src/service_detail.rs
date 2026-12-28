@@ -317,7 +317,7 @@ pub fn observed_panel_endpoint(hostname: Option<&str>) -> Value {
     panel_endpoint(config.as_deref(), hostname, now_ms)
 }
 
-const POSTCONF: &str = "/usr/sbin/postconf";
+pub(crate) const POSTCONF: &str = "/usr/sbin/postconf";
 const DOVECONF: &str = "/usr/bin/doveconf";
 
 /// One row for each certificate the mail submission and delivery ports serve: `main.cf` names the

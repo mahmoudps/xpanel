@@ -28,9 +28,12 @@ pub const DB_NAME_MAX: usize = 64;
 pub const DB_USER_MAX: usize = 32;
 const MARIADB_SYSTEM_SCHEMAS: [&str; 4] =
     ["mysql", "information_schema", "performance_schema", "sys"];
-/// `root` and `mysql` sign in over the socket and `PUBLIC` is the role of everyone. No name the
-/// panel holds is one of them (`mariadb.sys` has a dot, so it is no name here at all).
-const MARIADB_ACCOUNTS: [&str; 3] = ["root", "mysql", "public"];
+/// `root` and `mysql` sign in over the socket, `PUBLIC` is the role of everyone and Debian's
+/// packages sign in as the last one. No name the panel holds is one of them.
+const MARIADB_ACCOUNTS: [&str; 4] = ["root", "mysql", "public", "debian-sys-maint"];
+/// The heads of the users MariaDB and MySQL make for themselves (`mariadb.sys`) and of the panel's
+/// sign-ons to phpMyAdmin. A name that ends in `.definer` runs the views of a database.
+const MARIADB_ACCOUNT_HEADS: [&str; 3] = ["mariadb.", "mysql.", "xpsso-"];
 /// No new user takes this name; one saved before that rule stays readable.
 pub const MARIADB_EVENT_SCHEDULER: &str = "event_scheduler";
 pub const EMAIL_LOCAL_MAX: usize = 64;
@@ -293,15 +296,6 @@ pub const RESELLER_ACLS: &[&str] = &[
     "transfer",
 ];
 
-pub const PHP_EXCEPTION_FUNCTIONS: &[&str] = &[
-    "exec",
-    "shell_exec",
-    "system",
-    "passthru",
-    "proc_open",
-    "popen",
-];
-
 pub fn validation(msg: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Validation, msg)
 }
@@ -437,86 +431,6 @@ pub fn validate_username(name: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 
-fn decode_punycode_ok(input: &str) -> bool {
-    const BASE: u32 = 36;
-    const TMIN: u32 = 1;
-    const TMAX: u32 = 26;
-    const MAX_INT: u32 = 0x7fff_ffff;
-
-    if input.is_empty() {
-        return false;
-    }
-    let basic = input.rfind('-').unwrap_or(0);
-    let bytes = input.as_bytes();
-    let mut out_len: u32 = basic as u32;
-    for &b in &bytes[..basic] {
-        if !b.is_ascii() || b == b'-' {
-            return false;
-        }
-    }
-    let mut n: u32 = 128;
-    let mut i: u32 = 0;
-    let mut bias: u32 = 72;
-    let mut idx = if basic > 0 { basic + 1 } else { 0 };
-    while idx < bytes.len() {
-        let oldi = i;
-        let mut w: u32 = 1;
-        let mut k: u32 = BASE;
-        loop {
-            if idx >= bytes.len() {
-                return false;
-            }
-            let b = bytes[idx];
-            idx += 1;
-            let digit = match b {
-                b'0'..=b'9' => (b - b'0' + 26) as u32,
-                b'a'..=b'z' => (b - b'a') as u32,
-                _ => return false,
-            };
-            if digit > (MAX_INT - i) / w {
-                return false;
-            }
-            i += digit * w;
-            let t = if k <= bias {
-                TMIN
-            } else if k >= bias + TMAX {
-                TMAX
-            } else {
-                k - bias
-            };
-            if digit < t {
-                break;
-            }
-            if w > MAX_INT / (BASE - t) {
-                return false;
-            }
-            w *= BASE - t;
-            k += BASE;
-        }
-        let len = out_len + 1;
-        let mut delta = if oldi == 0 {
-            (i - oldi) / 700
-        } else {
-            (i - oldi) >> 1
-        };
-        delta += delta / len;
-        let mut adapt_k = 0u32;
-        while delta > ((BASE - TMIN) * TMAX) >> 1 {
-            delta /= BASE - TMIN;
-            adapt_k += BASE;
-        }
-        bias = adapt_k + ((BASE - TMIN + 1) * delta) / (delta + 38);
-        n += i / len;
-        if n > 0x10_ffff || (0xd800..=0xdfff).contains(&n) {
-            return false;
-        }
-        i %= len;
-        out_len += 1;
-        i += 1;
-    }
-    true
-}
-
 pub fn validate_domain_name(input: &str) -> Result<String> {
     if input.is_empty() || input.len() > 1024 {
         return Err(validation(
@@ -580,7 +494,7 @@ pub fn validate_domain_name(input: &str) -> Result<String> {
             ));
         }
         if let Some(rest) = label.strip_prefix("xn--")
-            && !decode_punycode_ok(rest)
+            && xpanel_core::validation::decode_punycode(rest).is_none()
         {
             return Err(validation("domain contains an invalid punycode label"));
         }
@@ -1052,18 +966,22 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
     assert_mariadb_name(&format!("{user}_{suffix}"))
 }
 
-/// A MariaDB database name the panel can hold: letters, digits and `_` after a letter or digit,
-/// within MariaDB's length with each `_` counted twice (GRANT stores it escaped), and no system
-/// schema. A name made in the panel also carries its account's prefix (`assert_db_name_owned`);
+/// A MariaDB database name the panel can hold: letters, digits, `_`, `-` and `.` after a letter or
+/// digit, no two dots together and none at the end (it names files too), within MariaDB's length
+/// with each `_` counted twice (GRANT stores it escaped), and no system schema. A name made in the panel also carries its account's prefix (`assert_db_name_owned`);
 /// a name that came with an import, a transfer or a map of the server is held as it was written.
 pub fn assert_mariadb_name(name: &str) -> Result<String> {
     let b = name.as_bytes();
     if b.is_empty()
         || !b[0].is_ascii_alphanumeric()
-        || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        || !b
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        || name.contains("..")
+        || name.ends_with('.')
     {
         return Err(validation(
-            "database name may contain only letters, digits and _, starting with a letter or digit",
+            "database name may contain only letters, digits, _, - and single dots, starting with a letter or digit",
         ));
     }
     let grant_len = name.len() + b.iter().filter(|&&c| c == b'_').count();
@@ -1082,7 +1000,7 @@ pub fn assert_mariadb_name(name: &str) -> Result<String> {
 }
 
 /// A MariaDB user name the panel can hold: a database name's letters within the user length,
-/// and none of MariaDB's own accounts.
+/// and none of the accounts MariaDB and the panel make for themselves.
 pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
     let name = assert_mariadb_name(name)?;
     if name.len() > DB_USER_MAX {
@@ -1090,9 +1008,10 @@ pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
             "database user name exceeds {DB_USER_MAX} characters"
         )));
     }
-    if MARIADB_ACCOUNTS
-        .iter()
-        .any(|u| u.eq_ignore_ascii_case(&name))
+    let low = name.to_ascii_lowercase();
+    if MARIADB_ACCOUNTS.contains(&low.as_str())
+        || MARIADB_ACCOUNT_HEADS.iter().any(|h| low.starts_with(h))
+        || low.ends_with(".definer")
     {
         return Err(validation(format!(
             "{name} is an account of MariaDB itself"
@@ -2209,6 +2128,14 @@ pub fn validate_service_user_file(
     }
     if u.mailbox_quota_mb == Limit::Bounded(0) {
         return Err(validation("mailboxQuotaMb must be >= 1 or unlimited"));
+    }
+    if (u.services.ftp || u.services.webdisk)
+        && xpanel_os::service_password::mail_only(&u.password_hash)
+    {
+        return Err(validation(
+            "the password of this mailbox is stored in an old, weak form that opens mail only; set a new password before FTP or Web Disk is switched on",
+        )
+        .on_field("services"));
     }
     let ftp_dir = assert_rel_path(&u.ftp_dir, "ftpDir")?;
     if u.services.webdisk && ftp_dir.chars().any(char::is_whitespace) {
@@ -4165,6 +4092,22 @@ mod tests {
     use xpanel_core::ShellAccess;
 
     #[test]
+    fn a_punycode_label_may_hold_a_hyphen() {
+        for name in [
+            "xn----1mc0a4ab5cuyy.test",
+            "xn-----dtdec5ccg8d1drl8bzb.test",
+            "xn--bcher-laden-thb.test",
+            "xn--bcher-kva.test",
+        ] {
+            assert_eq!(validate_domain_name(name).unwrap(), name);
+        }
+        for bad in ["xn--shop-", "xn--99999", "-shop", "shop-"] {
+            let refused = validate_domain_name(&format!("{bad}.test"));
+            assert!(refused.is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_mariadb_name_is_held_and_kept_by_one_rule_in_every_crate() {
         // The same names pass and fail in xpanel-core, xpanel-os and xpanel-state.
         let long = "a".repeat(65);
@@ -4173,8 +4116,11 @@ mod tests {
             " wordpress",
             "wordpress ",
             "_x",
-            "shop-db",
-            "a.b",
+            "-shop",
+            ".shop",
+            "shop.",
+            "shop..db",
+            "a/b",
             "a`b",
             "MySQL",
             "sys",
@@ -4188,6 +4134,8 @@ mod tests {
             "psrc1_shop",
             "WP_Main",
             "9lives",
+            "my-shop",
+            "Stock-Cap.v2",
             "test_shop",
             "event_scheduler",
         ] {
@@ -4197,7 +4145,18 @@ mod tests {
         assert!(assert_mariadb_name(&format!("a_{}", "b".repeat(61))).is_ok());
         assert!(assert_mariadb_name(&format!("a_{}", "b".repeat(62))).is_err());
         assert!(assert_mariadb_user_name(&"a".repeat(32)).is_ok());
-        for bad in ["root", "Mysql", "PUBLIC", &"a".repeat(33), &"a".repeat(40)] {
+        for bad in [
+            "root",
+            "Mysql",
+            "PUBLIC",
+            "debian-sys-maint",
+            "mariadb.sys",
+            "mysql.session",
+            "xpsso-1-ab",
+            "my-shop.definer",
+            &"a".repeat(33),
+            &"a".repeat(40),
+        ] {
             assert!(assert_mariadb_user_name(bad).is_err(), "{bad}");
         }
         for kept in [
@@ -4206,6 +4165,8 @@ mod tests {
             "WP_Main",
             "testimonials",
             "eventscheduler",
+            "my-shop",
+            "Stock-Cap.v2",
         ] {
             assert!(mariadb_name_keeps(kept), "{kept}");
         }

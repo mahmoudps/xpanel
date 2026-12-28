@@ -320,7 +320,6 @@
   "nfs_observation_unverified": "تعذّر التحقق من مشاركات NFS",
   "nfs_server_unavailable": "خادم NFS غير مثبّت أو متوقف",
   "nginx_modsecurity_module_missing": "وحدة ModSecurity لخادم NGINX غير مثبتة",
-  "output_limit": "البيانات أكبر من أن تُعرض دفعة واحدة",
   "package_missing": "الحزمة غير مثبتة",
   "php_not_installed": "PHP غير مثبّت",
   "provider_file_unreadable": "تعذّرت قراءة إعدادات المزوّد المحفوظة",

@@ -1,5 +1,6 @@
-//! The names of the settings this release may save, packed into it, so a rollback can name what
-//! the older release does not know: its next save of such a file drops the setting.
+//! The names of the settings this release may save and of its newer rules for their values, packed
+//! into it, so a rollback can name what the older release does not know: its next save of such a file
+//! drops the setting, and it refuses a record with such a value.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -7,7 +8,10 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 use xpanel_core::Result;
+use xpanel_os::db::{TWEAK_DEFAULT_COLLATION, TWEAK_DEFAULT_MODE};
 
+use crate::domain_forwards::DOMAIN_FORWARDS_FILE;
+use crate::paths;
 use crate::store::collect_rel_files_in_dir;
 
 /// One name a line; ` +` marks a name that came after the last release without this list.
@@ -28,27 +32,92 @@ pub struct UnknownSetting {
     pub examples: Vec<String>,
 }
 
+/// A rule for the text of a saved value that takes more than the release before it did, by its name
+/// in the list. A release that lacks the name refuses the record, and every list that holds it.
+struct ValueRule {
+    name: &'static str,
+    /// Whether the text saved under `key` in the file `rel` is one that only this rule takes.
+    newer: fn(rel: &str, key: &str, text: &str) -> bool,
+}
+
+const VALUE_RULES: [ValueRule; 3] = [
+    ValueRule {
+        name: "value:database-name-with-hyphen-or-dot",
+        newer: |rel, key, text| {
+            key == "name" && rel.contains("/databases/mariadb/") && text.contains(['-', '.'])
+        },
+    },
+    ValueRule {
+        name: "value:default-charset-empty",
+        newer: |_, key, text| key == "default_charset" && text.is_empty(),
+    },
+    ValueRule {
+        name: "value:punycode-with-hyphen",
+        newer: |_, key, text| DOMAIN_KEYS.contains(&key) && has_hyphen_in_punycode(text),
+    },
+];
+
+/// What a record holds as a domain or an address and is read through `validate_domain_name`.
+const DOMAIN_KEYS: [&str; 17] = [
+    "address",
+    "adminEmail",
+    "contactEmail",
+    "defaultHelo",
+    "domain",
+    "domainName",
+    "heloHostname",
+    "hostname",
+    "mailbox",
+    "name",
+    "names",
+    "nameservers",
+    "peer",
+    "primaryDomain",
+    "ptrHostname",
+    "sourceAddress",
+    "sourceDomain",
+];
+
+/// `xn--my-shop-abc`: the basic characters before the last hyphen hold one of their own.
+fn has_hyphen_in_punycode(name: &str) -> bool {
+    let host = name.rsplit('@').next().unwrap_or(name);
+    host.split('.').any(|label| {
+        label
+            .strip_prefix("xn--")
+            .and_then(|code| code.rsplit_once('-'))
+            .is_some_and(|(basic, _)| basic.contains('-'))
+    })
+}
+
+/// The names in the list that are no field of a saved type: the rules for values, and the keys of
+/// Tweak Settings that came after the first release with this list.
+pub fn names_beside_fields() -> impl Iterator<Item = &'static str> {
+    let rules = VALUE_RULES.iter().map(|rule| rule.name);
+    rules.chain([TWEAK_DEFAULT_COLLATION, TWEAK_DEFAULT_MODE])
+}
+
 fn names(list: &str) -> BTreeSet<&str> {
     list.lines()
         .filter_map(|line| line.split_whitespace().next())
         .collect()
 }
 
-/// The settings saved under `root` that a release does not know. `known` is the list packed in
-/// that release, `None` for a release that has none.
-// shortcut: a name is known wherever it stands; split the list by record when a known name moves
-// to a record that did not have it.
-pub fn settings_unknown_to(root: &Path, known: Option<&str>) -> Result<Vec<UnknownSetting>> {
-    let unknown: BTreeSet<&str> = match known {
+/// The names in the list of this release that another lacks. `known` is the list packed in that
+/// release, `None` for a release that has none.
+fn unknown_to(known: Option<&str>) -> BTreeSet<&str> {
+    match known {
         Some(list) => &names(STATE_KEYS) - &names(list),
         None => STATE_KEYS
             .lines()
             .filter_map(|line| line.strip_suffix(" +"))
             .collect(),
-    };
-    let mut found: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    if unknown.is_empty() || !root.is_dir() {
-        return Ok(Vec::new());
+    }
+}
+
+/// Every saved record under `root`, by its path there.
+fn each_record(root: &Path, mut each: impl FnMut(String, Value)) -> Result<()> {
+    if !root.is_dir() {
+        return Ok(());
     }
     let mut rels = Vec::new();
     collect_rel_files_in_dir(root, root, &mut rels)?;
@@ -56,18 +125,32 @@ pub fn settings_unknown_to(root: &Path, known: Option<&str>) -> Result<Vec<Unkno
         if rel.starts_with("generations/") || !rel.ends_with(".json") {
             continue;
         }
-        let Some(saved) = std::fs::read(root.join(&rel))
+        if let Some(saved) = std::fs::read(root.join(&rel))
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        else {
-            continue;
-        };
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        {
+            each(rel, saved);
+        }
+    }
+    Ok(())
+}
+
+/// The settings saved under `root` that a release does not know, `known` as in [`unknown_to`].
+// shortcut: a name is known wherever it stands; split the list by record when a known name moves
+// to a record that did not have it.
+pub fn settings_unknown_to(root: &Path, known: Option<&str>) -> Result<Vec<UnknownSetting>> {
+    let unknown = unknown_to(known);
+    let mut found: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    if unknown.is_empty() {
+        return Ok(Vec::new());
+    }
+    each_record(root, |rel, saved| {
         let mut held = BTreeSet::new();
         collect_names(&saved, &unknown, &mut held);
         for name in held {
             found.entry(name).or_default().push(rel.clone());
         }
-    }
+    })?;
     Ok(found
         .into_iter()
         .map(|(setting, mut files)| UnknownSetting {
@@ -97,6 +180,58 @@ fn collect_names<'a>(value: &Value, unknown: &BTreeSet<&'a str>, held: &mut BTre
             for item in items {
                 collect_names(item, unknown, held);
             }
+        }
+        _ => {}
+    }
+}
+
+/// The values saved under `root` that a release refuses, `known` as in [`unknown_to`], each as
+/// `<file>: <setting> "<value>"`. Only the records that release checks as it reads them are looked
+/// at: a history may name any domain, and nobody can change it there.
+pub fn values_refused_by(root: &Path, known: Option<&str>) -> Result<Vec<String>> {
+    let unknown = unknown_to(known);
+    let rules: Vec<&ValueRule> = VALUE_RULES
+        .iter()
+        .filter(|rule| unknown.contains(rule.name))
+        .collect();
+    let mut found = Vec::new();
+    if rules.is_empty() {
+        return Ok(found);
+    }
+    let forwards = paths::server_file(DOMAIN_FORWARDS_FILE);
+    each_record(root, |rel, saved| {
+        if rel == forwards
+            || paths::is_generation_managed_server_file(&rel)
+            || paths::is_generation_managed_reseller_file(&rel)
+            || paths::is_generation_managed_account_file(&rel)
+        {
+            collect_values(&rel, "", &saved, &rules, &mut found);
+        }
+    })?;
+    Ok(found)
+}
+
+/// A list's items stand under the name of the list.
+fn collect_values(
+    rel: &str,
+    key: &str,
+    value: &Value,
+    rules: &[&ValueRule],
+    found: &mut Vec<String>,
+) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                collect_values(rel, key, value, rules, found);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_values(rel, key, item, rules, found);
+            }
+        }
+        Value::String(text) if rules.iter().any(|rule| (rule.newer)(rel, key, text)) => {
+            found.push(format!("{rel}: {key} \"{text}\""));
         }
         _ => {}
     }

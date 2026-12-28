@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 use xpanel_core::{AccountStatus, DomainKind, Engine, ErrorCode, Result, SiteType, XpanelError};
 
-use crate::htaccess_blocks::Htaccess;
+use crate::htaccess_blocks::{Htaccess, SITE_RULES};
 use crate::ports::DomainRecord as Domain;
 
 pub const HTPASSWDS_DIR: &str = ".htpasswds";
@@ -69,8 +69,8 @@ fn crypt64_len(s: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&s.len()) && s.bytes().all(crypt64)
 }
 
-/// Hashes Apache verifies: bcrypt and apr1 natively, SHA-256/512-crypt and DES through crypt(3)
-/// on Linux, and `{SHA}`. A leading `!` is a disabled user: no password matches it.
+/// Hashes Apache verifies: bcrypt and apr1 natively, SHA-256/512-crypt, MD5-crypt and DES through
+/// crypt(3) on Linux, and `{SHA}`. A leading `!` is a disabled user: no password matches it.
 pub fn is_htpasswd_hash(value: &str) -> bool {
     let v = value.strip_prefix('!').unwrap_or(value);
     if let Some(rest) = v
@@ -97,7 +97,7 @@ pub fn is_htpasswd_hash(value: &str) -> bool {
         };
         return matches!(rest.split_once('$'), Some((salt, hash)) if crypt64_len(salt, 1, 16) && crypt64_len(hash, 43, 86));
     }
-    if let Some(rest) = v.strip_prefix("$apr1$") {
+    if let Some(rest) = v.strip_prefix("$apr1$").or_else(|| v.strip_prefix("$1$")) {
         return matches!(rest.split_once('$'), Some((salt, hash)) if crypt64_len(salt, 1, 8) && crypt64_len(hash, 22, 22));
     }
     if let Some(rest) = v.strip_prefix("{SHA}") {
@@ -107,7 +107,13 @@ pub fn is_htpasswd_hash(value: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
     }
-    crypt64_len(v, 13, 13)
+    is_des_hash(v)
+}
+
+/// The DES form of crypt(3): 13 characters, and 11 more for each further 8 of a password that it
+/// took as a whole.
+pub(crate) fn is_des_hash(value: &str) -> bool {
+    crypt64_len(value, 13, 178) && value.len() % 11 == 2
 }
 
 pub fn is_htpasswd_username(value: &str) -> bool {
@@ -188,17 +194,66 @@ pub fn passwd_path(folder: &str) -> String {
     format!("{HTPASSWDS_DIR}/{folder}/passwd")
 }
 
-/// The `.htaccess` block body; a disabled folder has none.
-pub fn render_block(home: &str, folder: &str, enabled: bool, auth_name: &str) -> Vec<String> {
-    if !enabled {
-        return Vec::new();
+/// The `.htaccess` block body. Apache reads an `<If>` section after every other one, those of the
+/// folders below included: no `Require` there lets a visitor in without the password, and what they
+/// refuse stays refused. A `Satisfy Any` still would: with `satisfy_all` the password counts instead
+/// of every Order, Allow, Deny and Satisfy line.
+pub fn render_block(home: &str, folder: &str, auth_name: &str, satisfy_all: bool) -> Vec<String> {
+    let mut lines = vec!["<If \"true\">".to_owned()];
+    lines.extend(password_lines(home, folder, auth_name));
+    lines.push("AuthMerging And".to_owned());
+    if satisfy_all {
+        lines.extend(SATISFY_ALL.map(str::to_owned));
     }
-    vec![
+    lines.push("</If>".to_owned());
+    lines
+}
+
+const SATISFY_ALL: [&str; 3] = [
+    "<IfModule mod_access_compat.c>",
+    "Satisfy All",
+    "</IfModule>",
+];
+
+fn password_lines(home: &str, folder: &str, auth_name: &str) -> [String; 4] {
+    [
         "AuthType Basic".to_owned(),
         format!("AuthName \"{auth_name}\""),
         format!("AuthUserFile \"{home}/{}\"", passwd_path(folder)),
         "Require valid-user".to_owned(),
     ]
+}
+
+/// Whether the policy of a hand-edited `.htaccess` lets `line` stand in the block.
+pub fn is_section_line(line: &str) -> bool {
+    ["<If \"true\">", "AuthMerging And", "</If>"].contains(&line) || SATISFY_ALL.contains(&line)
+}
+
+/// A block of this panel as it stands in a file.
+struct Block<'a> {
+    auth_name: &'a str,
+    /// Blocks written before the section existed are the four lines alone: an access rule beside
+    /// one opens the folder.
+    section: bool,
+    satisfy_all: bool,
+}
+
+impl<'a> Block<'a> {
+    /// `None` for a block edited by hand, which is reported and never reinterpreted.
+    fn read(home: &str, folder: &str, lines: &[&'a str]) -> Option<Self> {
+        let auth_name = lines
+            .iter()
+            .find_map(|l| l.strip_prefix("AuthName \"")?.strip_suffix('"'))
+            .filter(|n| assert_auth_name(n, true).is_ok())?;
+        let is = |body: &[String]| body.iter().map(String::as_str).eq(lines.iter().copied());
+        let satisfy_all = is(&render_block(home, folder, auth_name, true));
+        let section = satisfy_all || is(&render_block(home, folder, auth_name, false));
+        (section || is(&password_lines(home, folder, auth_name))).then_some(Self {
+            auth_name,
+            section,
+            satisfy_all,
+        })
+    }
 }
 
 pub fn render_passwd(users: &[(String, String)]) -> String {
@@ -293,31 +348,35 @@ fn project(
         .conflict
         .map(|(code, line)| json!({ "code": code, "line": line }));
     let (mut enabled, mut auth_name, mut directives) = (false, String::new(), Vec::new());
+    let mut lets_in = doc.access_rules;
     if conflict.is_none()
         && let Some(lines) = doc.block_lines(BLOCK)
     {
-        let name = lines
-            .get(1)
-            .and_then(|l| l.strip_prefix("AuthName \""))
-            .and_then(|l| l.strip_suffix('"'));
-        let expected = name
-            .filter(|n| assert_auth_name(n, true).is_ok())
-            .map(|n| render_block(ctx.home, folder, true, n));
-        // A hand-edited block is reported, never reinterpreted.
-        match expected {
-            Some(exp) if exp.iter().map(String::as_str).eq(lines.iter().copied()) => {
-                enabled = true;
-                auth_name = name.unwrap_or_default().to_owned();
-                directives = exp;
+        if let Some(block) = Block::read(ctx.home, folder, &lines) {
+            enabled = true;
+            auth_name = block.auth_name.to_owned();
+            if block.section {
+                lets_in = match doc.satisfy {
+                    line @ 1.. if !block.satisfy_all => line,
+                    _ => doc.conditional_access,
+                };
             }
-            _ => {
-                let line = doc.block_line(BLOCK).unwrap_or(0);
-                conflict = Some(json!({ "code": "block_modified", "line": line }));
-            }
+            directives = lines.iter().map(|l| (*l).to_owned()).collect();
+        } else {
+            let line = doc.block_line(BLOCK).unwrap_or(0);
+            conflict = Some(json!({ "code": "block_modified", "line": line }));
         }
     }
-    if conflict.is_none() && doc.access_rules > 0 {
-        conflict = Some(json!({ "code": "access_rules_present", "line": doc.access_rules }));
+    if conflict.is_none()
+        && let Some(line) = doc.block_line(SITE_RULES)
+        && doc
+            .site_rules(enabled)
+            .is_none_or(|own| own != doc.block_lines(SITE_RULES).unwrap_or_default())
+    {
+        conflict = Some(json!({ "code": "block_modified", "line": line }));
+    }
+    if conflict.is_none() && lets_in > 0 {
+        conflict = Some(json!({ "code": "access_rules_present", "line": lets_in }));
     }
     let entries = match &state.passwd {
         Some(t) => parse_htpasswd(&t.content),
@@ -577,10 +636,19 @@ pub(crate) async fn run<F: PrivacyFiles>(
         users.push((name, hash));
     }
 
-    let body_lines = render_block(ctx.home, folder, enabled, auth_name);
     let htaccess_path = format!("{folder}/.htaccess");
     let before = state.htaccess.as_ref().map(|t| t.content.as_str());
-    let merged = Htaccess::parse(before.unwrap_or("")).with_block(BLOCK, &body_lines);
+    let doc = Htaccess::parse(before.unwrap_or(""));
+    let satisfy_all = doc.satisfy > 0
+        || (doc.block_lines(BLOCK))
+            .and_then(|lines| Block::read(ctx.home, folder, &lines))
+            .is_some_and(|block| block.satisfy_all);
+    let body_lines = match enabled {
+        true => render_block(ctx.home, folder, auth_name, satisfy_all),
+        false => Vec::new(),
+    };
+    let merged = Htaccess::parse(&doc.with_block(BLOCK, &body_lines));
+    let merged = merged.with_block(SITE_RULES, &merged.site_rules(enabled).unwrap_or_default());
     let htaccess_after = (!merged.is_empty()).then_some(merged);
     if htaccess_after
         .as_ref()
@@ -788,6 +856,7 @@ impl PrivacyFiles for ConfinedFiles<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::htaccess_blocks::site_rules;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
@@ -800,6 +869,16 @@ mod tests {
         dirs: RefCell<Vec<String>>,
         /// The files, with their content, when each relabel ran.
         relabels: RefCell<Vec<BTreeMap<String, String>>>,
+    }
+
+    #[test]
+    fn a_des_hash_is_kept_whatever_the_length_of_its_password() {
+        for (length, kept) in [(12, false), (13, true), (23, false), (24, true), (35, true)] {
+            assert_eq!(is_htpasswd_hash(&"a".repeat(length)), kept, "{length}");
+        }
+        assert!(is_htpasswd_hash(&"a".repeat(178)));
+        assert!(!is_htpasswd_hash(&"a".repeat(189)));
+        assert!(!is_htpasswd_hash(&"$".repeat(24)));
     }
 
     #[test]
@@ -841,7 +920,7 @@ mod tests {
         for dir in [".htpasswds", ".htpasswds/public_html", "public_html"] {
             files.mkdir(dir).await.unwrap();
         }
-        let block = |home: &str| render_block(home, "public_html", true, "Area").join("\n");
+        let block = |home: &str| render_block(home, "public_html", "Area", false).join("\n");
         let put = |path: &str, text: String| {
             files
                 .files
@@ -1026,9 +1105,9 @@ mod tests {
         );
         assert_eq!(
             stored["public_html/private/.htaccess"].0,
-            "# BEGIN xPanel directory-privacy\r\nAuthType Basic\r\nAuthName \"Staff only\"\r\n\
+            "# BEGIN xPanel directory-privacy\r\n<If \"true\">\r\nAuthType Basic\r\nAuthName \"Staff only\"\r\n\
 AuthUserFile \"/home/alice/.htpasswds/public_html/private/passwd\"\r\nRequire valid-user\r\n\
-# END xPanel directory-privacy\r\nOptions -Indexes\r\n"
+AuthMerging And\r\n</If>\r\n# END xPanel directory-privacy\r\nOptions -Indexes\r\n"
         );
         assert!(
             files
@@ -1073,6 +1152,65 @@ AuthUserFile \"/home/alice/.htpasswds/public_html/private/passwd\"\r\nRequire va
             listed["directories"][0]["path"],
             json!("public_html/private")
         );
+    }
+
+    #[test]
+    fn the_line_that_opens_a_site_below_another_waits_while_its_own_folder_is_protected() {
+        let domains = vec![domain("example.com", "/home/alice/public_html")];
+        let ctx = Context {
+            account_id: "a1",
+            username: "alice",
+            home: "/home/alice",
+            status: AccountStatus::Active,
+            engine: Some(Engine::Apache),
+            domains: &domains,
+        };
+        let files = MemFiles::default();
+        let folder = "public_html/private";
+        files.dirs.borrow_mut().push(folder.to_owned());
+        let path = format!("{folder}/.htaccess");
+        let place = |text: &str| {
+            let file = (text.to_owned(), 0o644);
+            files.files.borrow_mut().insert(path.clone(), file);
+        };
+        let read = || {
+            let op = json!({ "op": "read", "path": folder });
+            futures_executor(run(&ctx, &files, &op)).unwrap()["directories"][0].clone()
+        };
+        let opened = Htaccess::parse("Options -Indexes\n")
+            .with_block(SITE_RULES, &site_rules(true, true, false));
+        place(&opened);
+        let now = read();
+        assert!(now["conflict"].is_null(), "{now}");
+        let users = json!([{ "username": "bob", "passwordHash": HASH }]);
+        save(
+            &files,
+            &ctx,
+            now["revision"].as_str().unwrap(),
+            true,
+            users.clone(),
+        )
+        .unwrap();
+        // One `Require` that lets everyone in would open the folder.
+        let on = files.files.borrow()[&path].0.clone();
+        let requires: Vec<&str> = on.lines().filter(|l| l.starts_with("Require")).collect();
+        assert_eq!(requires, ["Require valid-user"]);
+        let now = read();
+        assert!(now["enabled"] == true && now["conflict"].is_null(), "{now}");
+        save(
+            &files,
+            &ctx,
+            now["revision"].as_str().unwrap(),
+            false,
+            users,
+        )
+        .unwrap();
+        assert_eq!(files.files.borrow()[&path].0, opened);
+        // The line beside a protection, and a line of someone's own in the block.
+        place(&on.replace("# Require all granted", "Require all granted"));
+        assert_eq!(read()["conflict"]["code"], "block_modified");
+        place(&opened.replace("Require all granted", "Require ip 192.0.2.5"));
+        assert_eq!(read()["conflict"]["code"], "block_modified");
     }
 
     #[test]
@@ -1136,6 +1274,40 @@ AuthUserFile \"/home/alice/.htpasswds/public_html/private/passwd\"\r\nRequire va
             place("<Files x>\nRequire all denied\n</Files>\n"),
             Value::Null
         );
+        // Beside the four lines of an earlier release an access rule opens the folder; beside the
+        // section only what Apache reads after it does.
+        let block = |lines: &[String]| {
+            let lines = lines.join("\n");
+            format!("# BEGIN xPanel directory-privacy\n{lines}\n# END xPanel directory-privacy\n")
+        };
+        let four = block(&password_lines(
+            "/home/alice",
+            "public_html/private",
+            "Area",
+        ));
+        let section = |all| {
+            block(&render_block(
+                "/home/alice",
+                "public_html/private",
+                "Area",
+                all,
+            ))
+        };
+        let (grant, either) = ("Require all granted\n", "Allow from all\nSatisfy Any\n");
+        let later = "<If \"true\">\nRequire all granted\n</If>\n";
+        for (text, open) in [
+            (four.clone(), false),
+            (four + grant, true),
+            (section(false) + grant, false),
+            (section(false) + either, true),
+            (section(true) + either, false),
+            (section(true) + later, true),
+        ] {
+            let said = place(&text);
+            assert_eq!(said == json!("access_rules_present"), open, "{text}");
+            assert_eq!(said.is_null(), !open, "{text}");
+        }
+        place("<Files x>\nRequire all denied\n</Files>\n");
 
         let rev = futures_executor(run(
             &ctx,
@@ -1167,6 +1339,12 @@ AuthUserFile \"/home/alice/.htpasswds/public_html/private/passwd\"\r\nRequire va
             parse_htpasswd("bob:$apr1$abc$aaaaaaaaaaaaaaaaaaaaaa\n").map(|e| e.len()),
             Some(1)
         );
+        // MD5-crypt, which Plesk writes.
+        assert_eq!(
+            parse_htpasswd("bob:$1$abc$aaaaaaaaaaaaaaaaaaaaaa\n").map(|e| e.len()),
+            Some(1)
+        );
+        assert!(parse_htpasswd("bob:$1$abc$aaaa\n").is_none());
         assert!(parse_htpasswd("bob:plaintext\n").is_none());
         assert!(parse_htpasswd("bob:x:y\n").is_none());
     }

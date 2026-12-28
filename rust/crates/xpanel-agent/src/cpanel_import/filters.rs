@@ -31,7 +31,8 @@ pub(super) struct Files {
     bytes: usize,
 }
 
-const ACTIVE: &str = ".dovecot.sieve";
+/// The name of the script Dovecot runs: its own, and the one HestiaCP gives it.
+const ACTIVE: [&str; 2] = [".dovecot.sieve", "dovecot.sieve"];
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -50,7 +51,7 @@ impl Files {
                 let scripts = self.sieve.entry(mailbox).or_default();
                 scripts.files.insert(name, text);
             }
-        } else if name == ACTIVE
+        } else if ACTIVE.contains(&name.as_str())
             && let (Kind::Symlink | Kind::Hardlink, Some(target)) = (&e.kind, &e.link)
         {
             let scripts = self.sieve.entry(mailbox).or_default();
@@ -86,12 +87,16 @@ pub(super) fn add(s: &mut ReadState, own: &BTreeSet<String>) {
     let files = std::mem::take(&mut s.filter_files);
     for (mailbox, mut scripts) in files.sieve {
         // Without a link the file of that name is the script itself.
-        let active = scripts.active.unwrap_or_else(|| ACTIVE.to_owned());
+        let itself = ACTIVE
+            .iter()
+            .find(|name| scripts.files.contains_key(**name));
+        let active = scripts
+            .active
+            .unwrap_or_else(|| (*itself.unwrap_or(&ACTIVE[0])).to_owned());
         let running = scripts.files.remove(&active);
-        let others = scripts
-            .files
-            .into_iter()
-            .filter(|(name, text)| name != ACTIVE && Some(text) != running.as_ref());
+        let others = scripts.files.into_iter().filter(|(name, text)| {
+            !ACTIVE.contains(&name.as_str()) && Some(text) != running.as_ref()
+        });
         let all = running.iter().map(|t| (active.clone(), t.clone(), true));
         for (name, text, runs) in all.chain(others.map(|(n, t)| (n, t, false))) {
             sieve(s, own, &mailbox, &name, &text, runs);
@@ -147,7 +152,7 @@ fn sieve(
                         enabled: runs,
                         subject: &v.subject,
                         body: &v.body,
-                        html: false,
+                        html: v.html,
                         start: None,
                         end: None,
                         interval_hours: v.interval_hours,

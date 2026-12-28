@@ -73,6 +73,7 @@ jobs:
             xpanel-list-gate \
             xpanel-host-task \
             xpanel-bind-guard \
+            xpanel-sendmail \
             xpanel-account-files \
             xpanel-terminal-pty; do
             cp "target/release/$bin" "rust/bin/$bin"

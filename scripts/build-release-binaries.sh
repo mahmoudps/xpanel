@@ -8,7 +8,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 GLIBC_FLOOR=2.28
 TARGET=x86_64-unknown-linux-gnu
 BINARIES=(xpanel-account-files xpanel-agent xpanel-api xpanel-bind-guard xpanel-boxtrapper xpanel-cli xpanel-mcp xpanel-setup xpanel-ctl
-  xpanel-host-task xpanel-lifecycle xpanel-list-gate xpanel-terminal-pty mod_xpanel_https.so)
+  xpanel-host-task xpanel-lifecycle xpanel-list-gate xpanel-sendmail xpanel-terminal-pty mod_xpanel_https.so)
 
 zig_version="$(tr -d '[:space:]' < .zig-version)"
 [[ "$(zig version)" == "$zig_version" ]] || { echo "zig $zig_version is required (.zig-version)" >&2; exit 1; }

@@ -25,6 +25,16 @@ use crate::routes::AgentAppState;
 
 pub const CLAMSCAN: &str = "/usr/bin/clamscan";
 pub const FRESHCLAM: &str = "/usr/bin/freshclam";
+const SIGNATURE_DIR: &str = "/var/lib/clamav";
+/// The system's own settings of freshclam: Debian and Ubuntu, then Enterprise Linux.
+const FRESHCLAM_CONFIGS: [&str; 2] = ["/etc/clamav/freshclam.conf", "/etc/freshclam.conf"];
+const WEB_CONFIG: &str = "/etc/xpanel/freshclam-web.conf";
+/// Linux Malware Detect's signatures of harmful website files, which ClamAV's own hardly cover.
+const WEB_SIGNATURES: [&str; 3] = [
+    "https://cdn.rfxn.com/downloads/rfxn.ndb",
+    "https://cdn.rfxn.com/downloads/rfxn.hdb",
+    "https://cdn.rfxn.com/downloads/rfxn.yara",
+];
 const NICE: &str = "/usr/bin/nice";
 const SCAN_SECS: u32 = 3600;
 pub const SCAN_JOB_KIND: &str = "security.antivirus.scan";
@@ -163,6 +173,8 @@ pub fn scan_argv(acc: &AccountRecord, target: &str, scope: Scope) -> Result<Vec<
             "--exclude-dir=^{}(/|$)",
             xpanel_os::web::account_probe_target(target)
         ));
+        // What is held there was found before, and no site runs it.
+        argv.push(format!("--exclude-dir=^{target}/{QUARANTINE_DIR}(/|$)"));
         argv.push(target.to_owned());
     } else {
         let before = argv.len();
@@ -276,13 +288,14 @@ pub fn account_scan_kind(account_id: &str) -> String {
     format!("{SCAN_JOB_KIND}:{account_id}")
 }
 
-fn first_exit_code(job: &DurableJobRecord) -> Option<i64> {
-    job.detail["steps"][0]["exitCode"].as_i64()
+fn exit_code(job: &DurableJobRecord, step: &str) -> Option<i64> {
+    let steps = job.detail["steps"].as_array()?;
+    steps.iter().find(|s| s["id"] == step)?["exitCode"].as_i64()
 }
 
 /// clamscan(1): 0 no virus found, 1 virus(es) found, 2 error.
 pub(crate) fn scan_result(job: &DurableJobRecord) -> &'static str {
-    match (job.status.as_str(), first_exit_code(job)) {
+    match (job.status.as_str(), exit_code(job, "scan")) {
         ("queued" | "running", _) => "pending",
         ("cancelled", _) => "cancelled",
         _ if job.failure_class.as_deref() == Some("unknown_outcome") => "unknown",
@@ -294,7 +307,7 @@ pub(crate) fn scan_result(job: &DurableJobRecord) -> &'static str {
 
 /// freshclam(1): 0 databases updated, 1 databases already up to date.
 fn update_result(job: &DurableJobRecord) -> &'static str {
-    match (job.status.as_str(), first_exit_code(job)) {
+    match (job.status.as_str(), exit_code(job, "update")) {
         ("queued" | "running", _) => "pending",
         ("cancelled", _) => "cancelled",
         _ if job.failure_class.as_deref() == Some("unknown_outcome") => "unknown",
@@ -339,7 +352,7 @@ fn scan_view(state: &AgentAppState, job: &DurableJobRecord) -> Value {
         "target": (!target.is_empty()).then_some(target),
         "status": job.status,
         "result": result,
-        "exitCode": first_exit_code(job),
+        "exitCode": exit_code(job, "scan"),
         "createdAt": job.created_at,
         "finishedAt": (!matches!(job.status.as_str(), "queued" | "running")).then_some(&job.updated_at),
         "summary": if consistent { summary.unwrap_or(Value::Null) } else { Value::Null },
@@ -360,7 +373,7 @@ fn update_view(job: &DurableJobRecord) -> Value {
         "referenceCode": job.reference_code,
         "status": job.status,
         "result": update_result(job),
-        "exitCode": first_exit_code(job),
+        "exitCode": exit_code(job, "update"),
         "createdAt": job.created_at,
         "finishedAt": (!matches!(job.status.as_str(), "queued" | "running")).then_some(&job.updated_at),
         "signatureVersion": signature,
@@ -507,8 +520,32 @@ pub fn scan_plan(acc: &AccountRecord, target: &str, scope: Scope) -> Result<JobP
         ),
         account_id: Some(acc.account.id.clone()),
         detail: json!({ "username": acc.account.username, "target": target, "scope": scope.to_value() }),
-        // Exit 1 is a completed scan that found infected files.
         steps: vec![
+            // The scan runs as the account, and freshclam may keep its files to its own group.
+            JobStep::new(
+                "signatures",
+                StoredMessage::new("Let the scan read the ClamAV signatures", json!({})),
+                [
+                    "/usr/bin/find",
+                    SIGNATURE_DIR,
+                    "-maxdepth",
+                    "1",
+                    "-type",
+                    "f",
+                    "!",
+                    "-name",
+                    "freshclam.dat",
+                    "-exec",
+                    "/usr/bin/chmod",
+                    "a+r",
+                    "{}",
+                    "+",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+                60,
+            ),
+            // Exit 1 is a completed scan that found infected files.
             JobStep::new(
                 "scan",
                 StoredMessage::new("Scan the account home with ClamAV", json!({})),
@@ -533,6 +570,15 @@ pub async fn scan(state: &AgentAppState, body: &Value, actor: &str) -> Result<Va
     Ok(json!({ "job": { "id": job.id, "status": job.status, "kind": job.kind } }))
 }
 
+/// The system's settings of freshclam, its proxy among them, with the web signatures added.
+fn web_config(system: &str) -> String {
+    let mut text = format!("{}\n", system.trim_end());
+    for url in WEB_SIGNATURES {
+        text.push_str(&format!("DatabaseCustomURL {url}\n"));
+    }
+    text
+}
+
 pub fn update_plan(executor: std::sync::Arc<crate::executor::LinuxHostExecutor>) -> JobPlan {
     JobPlan {
         kind: SIGNATURE_JOB_KIND.to_owned(),
@@ -545,6 +591,18 @@ pub fn update_plan(executor: std::sync::Arc<crate::executor::LinuxHostExecutor>)
                 "update",
                 StoredMessage::new("Download ClamAV signature updates", json!({})),
                 vec![FRESHCLAM.to_owned(), "--quiet".to_owned()],
+                900,
+            )
+            .with_ok_codes(&[0, 1]),
+            // Last, so that ClamAV's own signatures are new also when this source does not answer.
+            JobStep::new(
+                "web",
+                StoredMessage::new("Download signatures of harmful website files", json!({})),
+                vec![
+                    FRESHCLAM.to_owned(),
+                    "--quiet".to_owned(),
+                    format!("--config-file={WEB_CONFIG}"),
+                ],
                 900,
             )
             .with_ok_codes(&[0, 1]),
@@ -574,6 +632,15 @@ pub async fn update(state: &AgentAppState, actor: &str) -> Result<Value> {
     if !Path::new(FRESHCLAM).exists() {
         return Err(package_missing("freshclam"));
     }
+    let system = FRESHCLAM_CONFIGS
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    // It may hold the password of a proxy.
+    state
+        .executor
+        .write_file(WEB_CONFIG, &web_config(&system), 0o600, "root", "root")
+        .await?;
     let job = state
         .jobs
         .submit(update_plan(state.executor.clone()), actor)
@@ -779,7 +846,8 @@ pub async fn restore(state: &AgentAppState, body: &Value) -> Result<Value> {
     .await?;
     entries.remove(at);
     save_quarantine(state, &entries)?;
-    let mode = entry["mode"].as_u64().unwrap_or(0o644) as u32;
+    // The file helper gives no file rights for everyone; an imported one may have had them.
+    let mode = entry["mode"].as_u64().unwrap_or(0o640) as u32 & 0o640;
     helper(state, &acc, AccountFileRequest::Chmod { path: rel, mode }).await?;
     Ok(json!({ "restored": entry }))
 }
@@ -1092,6 +1160,7 @@ mod tests {
                 "--max-filesize=100M",
                 "--max-scansize=400M",
                 "--exclude-dir=^/home/alice/.xpanel-probe(/|$)",
+                "--exclude-dir=^/home/alice/.xpanel-quarantine(/|$)",
                 "/home/alice",
             ]
         );
@@ -1127,6 +1196,43 @@ mod tests {
             "accountId": "a1", "createdAt": created_at, "updatedAt": created_at,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_scan_may_read_the_signatures_and_its_own_program_decides_the_result() {
+        let mut done = job("succeeded", "2026-12-16T09:40:00Z");
+        let read = json!({ "id": "signatures", "exitCode": 0 });
+        for (steps, result) in [
+            (json!([read, { "id": "scan", "exitCode": 1 }]), "infected"),
+            (json!([read, { "id": "scan", "exitCode": 0 }]), "clean"),
+            (json!([{ "id": "scan", "exitCode": 1 }]), "infected"),
+            (json!([read]), "error"),
+        ] {
+            done.detail = json!({ "steps": steps });
+            assert_eq!(scan_result(&done), result);
+        }
+        let plan = scan_plan(
+            &crate::account_software::tests::account(),
+            "/home/alice",
+            WHOLE_HOME,
+        )
+        .unwrap();
+        let [signatures, scan] = &plan.steps[..] else {
+            panic!("{} steps", plan.steps.len())
+        };
+        assert_eq!(signatures.argv[..2], ["/usr/bin/find", SIGNATURE_DIR]);
+        assert!(scan.argv.contains(&CLAMSCAN.to_owned()));
+    }
+
+    #[test]
+    fn the_web_signatures_keep_the_settings_of_the_system() {
+        assert_eq!(
+            web_config("DatabaseOwner clamav\nHTTPProxyServer proxy.test\n\n"),
+            "DatabaseOwner clamav\nHTTPProxyServer proxy.test\n\
+             DatabaseCustomURL https://cdn.rfxn.com/downloads/rfxn.ndb\n\
+             DatabaseCustomURL https://cdn.rfxn.com/downloads/rfxn.hdb\n\
+             DatabaseCustomURL https://cdn.rfxn.com/downloads/rfxn.yara\n"
+        );
     }
 
     #[test]

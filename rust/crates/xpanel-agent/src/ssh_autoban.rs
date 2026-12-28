@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -17,10 +18,16 @@ use xpanel_os::validate::{
     CidrVal, IpAddrVal, cidr_contains, format_ip, is_loopback, parse_cidr, parse_ip,
 };
 
+use crate::journal::{End, Journal};
+
 pub const MAX_FAILURES: u32 = 500;
 pub const MAX_WINDOW_MIN: u32 = 1440;
 pub const MAX_BAN_MIN: u32 = 10080;
 const MAX_BANS: usize = 1000;
+/// What one pass, each minute, may spend on the journal.
+pub const PASS_TIME: Duration = Duration::from_secs(5);
+/// The most addresses one pass counts: a few megabytes.
+const MAX_ADDRESSES: usize = 50_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,9 +190,9 @@ pub fn restore_argvs_from_root(root: &std::path::Path, now: i64) -> Vec<Vec<Stri
 }
 
 /// What the root sshd wrote inside the window; Debian names the unit `ssh`, EL `sshd`.
-pub fn journal_argv(window_min: u32) -> Vec<String> {
+fn journal_args(window_min: u32) -> Vec<String> {
     [
-        "/usr/bin/journalctl",
+        "--reverse",
         "-u",
         "ssh.service",
         "-u",
@@ -193,7 +200,7 @@ pub fn journal_argv(window_min: u32) -> Vec<String> {
         "--since",
         &format!("-{window_min}min"),
         "-o",
-        "cat",
+        "short-unix",
         "-q",
         "--no-pager",
         "_UID=0",
@@ -204,8 +211,8 @@ pub fn journal_argv(window_min: u32) -> Vec<String> {
     .to_vec()
 }
 
-/// The address of each refused sign-in: the last one of its line, which is the connection's own.
-fn refused_addresses(journal: &str) -> impl Iterator<Item = IpAddrVal> + '_ {
+/// The address of a refused sign-in: the last one of its message, which is the connection's own.
+fn refused_address(message: &str) -> Option<IpAddrVal> {
     static FORMS: OnceLock<Regex> = OnceLock::new();
     let forms = FORMS.get_or_init(|| {
         Regex::new(concat!(
@@ -215,17 +222,60 @@ fn refused_addresses(journal: &str) -> impl Iterator<Item = IpAddrVal> + '_ {
         ))
         .expect("static regex")
     });
-    journal.lines().filter_map(|line| {
-        let address = forms.captures(line)?.iter().skip(1).flatten().next()?;
-        parse_ip(address.as_str())
-    })
+    let address = forms.captures(message)?.iter().skip(1).flatten().next()?;
+    parse_ip(address.as_str())
+}
+
+/// The refusals of one address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused {
+    pub times: usize,
+    /// Unix seconds of the newest one.
+    pub last: i64,
+}
+
+pub type Refusals = BTreeMap<String, Refused>;
+
+/// One line of the journal: its time, the host, the process and the message.
+fn count(refusals: &mut Refusals, line: &str) {
+    let Some((head, message)) = line.split_once("]: ") else {
+        return;
+    };
+    let at = head.split_once('.').and_then(|(at, _)| at.parse().ok());
+    if let (Some(at), Some(address)) = (at, refused_address(message).map(format_ip))
+        && (refusals.len() < MAX_ADDRESSES || refusals.contains_key(&address))
+    {
+        let refused = refusals
+            .entry(address)
+            .or_insert(Refused { times: 0, last: at });
+        refused.times += 1;
+        refused.last = refused.last.max(at);
+    }
+}
+
+/// The refusals inside the window, and whether the journal could be read. The newest lines come
+/// first: when there are more than `time` is enough for, the addresses that try now are counted
+/// and the oldest part of the window is not.
+pub async fn read_refusals(
+    journal: &Journal<'_>,
+    window_min: u32,
+    time: Duration,
+) -> (Refusals, bool) {
+    let deadline = Instant::now() + time;
+    let mut refusals = Refusals::new();
+    let mut take = |line: &str| {
+        count(&mut refusals, line);
+        Instant::now() < deadline
+    };
+    let end = journal.each(journal_args(window_min), &mut take).await;
+    (refusals, !matches!(end, End::Failed(_)))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Pass {
     /// Addresses to add to the ban sets now, with the seconds left.
     pub add: Vec<(String, i64)>,
-    /// Addresses to remove from the ban sets (policy turned off).
+    /// Addresses to remove from the ban sets (policy turned off, or a full list).
     pub remove: Vec<String>,
     pub ledger: Ledger,
 }
@@ -247,7 +297,7 @@ pub fn allowlist_from_panel_access(saved: Option<&Value>) -> Vec<CidrVal> {
 /// One enforcement pass, without side effects: what to ban, re-add or remove, and the next ledger.
 pub fn plan(
     policy: &Policy,
-    journal: &str,
+    refusals: &Refusals,
     live: &BTreeSet<String>,
     ledger: &Ledger,
     allowlist: &[CidrVal],
@@ -289,40 +339,54 @@ pub fn plan(
         .filter(|b| !live.contains(&b.address))
         .map(|b| (b.address.clone(), b.until - now))
         .collect();
-    let mut counts = BTreeMap::<String, usize>::new();
-    for ip in refused_addresses(journal) {
-        let address = format_ip(ip);
-        if is_loopback(ip)
-            || allowlist.iter().any(|c| cidr_contains(*c, ip))
-            || next
-                .cutoffs
-                .get(&address)
-                .is_some_and(|at| *at > window_start)
-        {
-            continue;
-        }
-        *counts.entry(address).or_insert(0) += 1;
-    }
+    let mut remove = Vec::new();
     let ban_secs = i64::from(policy.ban_min) * 60;
-    for (address, failures) in counts {
-        if failures < policy.failures as usize
-            || live.contains(&address)
-            || next.bans.iter().any(|b| b.address == address)
-            || next.bans.len() >= MAX_BANS
+    let mut over: Vec<(&String, &Refused)> = refusals
+        .iter()
+        .filter(|(address, refused)| {
+            refused.times >= policy.failures as usize
+                && !live.contains(*address)
+                && !next.bans.iter().any(|b| b.address == **address)
+                && next
+                    .cutoffs
+                    .get(*address)
+                    .is_none_or(|at| *at <= window_start)
+                && parse_ip(address).is_some_and(|ip| {
+                    !is_loopback(ip) && !allowlist.iter().any(|c| cidr_contains(*c, ip))
+                })
+        })
+        .collect();
+    over.sort_by_key(|(_, refused)| std::cmp::Reverse(refused.last));
+    for (address, refused) in over {
+        // In a full list an address that tried after the oldest ban began takes its place: many
+        // addresses must not keep the list closed for the next one. Of the bans of one pass the
+        // last is the address refused longest ago.
+        if next.bans.len() >= MAX_BANS
+            && let Some(oldest) = (0..next.bans.len())
+                .rev()
+                .min_by_key(|&n| next.bans[n].since)
         {
-            continue;
+            if next.bans[oldest].since >= refused.last {
+                break;
+            }
+            let ban = next.bans.remove(oldest);
+            if live.contains(&ban.address) {
+                remove.push(ban.address);
+            } else {
+                add.retain(|(address, _)| *address != ban.address);
+            }
         }
         add.push((address.clone(), ban_secs));
         next.bans.push(Ban {
-            address,
+            address: address.clone(),
             since: now,
             until: now + ban_secs,
-            failures,
+            failures: refused.times,
         });
     }
     Pass {
         add,
-        remove: Vec::new(),
+        remove,
         ledger: next,
     }
 }
@@ -382,6 +446,50 @@ Failed password for root from 127.0.0.1 port 2 ssh2\n\
 Failed password for root from 127.0.0.1 port 3 ssh2\n\
 Failed password for bob from 2001:db8::7 port 9 ssh2\n";
 
+    fn refusals(log: &str) -> Refusals {
+        let mut refusals = Refusals::new();
+        log.lines()
+            .for_each(|line| count(&mut refusals, &format!("999990.123456 mx sshd[7]: {line}")));
+        refusals
+    }
+
+    #[tokio::test]
+    async fn an_address_that_tries_now_is_counted_behind_any_number_of_other_lines() {
+        let dir = crate::test_dir::TestDir::new("xpanel-ssh-guard");
+        let executor = crate::executor::LinuxHostExecutor::default();
+        let file = dir.join("journal");
+        let journal = Journal::of_file(&executor, &file);
+        let refused = |ip: &str, n: usize| {
+            format!(
+                "999990.123456 mx sshd[7]: Failed password for invalid user u{n} from {ip} port 4022 ssh2\n"
+            )
+        };
+        // Newest first, as the journal is asked for it.
+        let mut log = refused("203.0.113.9", 0).repeat(3);
+        log.extend((0..40_000).map(|n| refused(&format!("10.0.{}.{}", n / 250, n % 250), n)));
+        log.push_str(&refused("203.0.113.8", 0).repeat(3));
+        assert!(log.len() > crate::executor::DEFAULT_MAX_OUTPUT_BYTES);
+        std::fs::write(&file, log).unwrap();
+        // Longer than a pass, so that a busy machine does not cut the read short.
+        let time = Duration::from_secs(60);
+        let (refusals, read) = read_refusals(&journal, 10, time).await;
+        assert!(read && refusals.len() == 40_002);
+        let live = BTreeSet::new();
+        let pass = plan(
+            &policy(true),
+            &refusals,
+            &live,
+            &Ledger::default(),
+            &[],
+            1_000_000,
+        );
+        let banned: Vec<&str> = pass.add.iter().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(banned, ["203.0.113.8", "203.0.113.9"]);
+
+        let missing = Journal::of_file(&executor, &dir.join("missing"));
+        assert!(!read_refusals(&missing, 10, time).await.1);
+    }
+
     fn policy(enabled: bool) -> Policy {
         Policy {
             enabled,
@@ -395,7 +503,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
     fn addresses_over_the_threshold_are_banned_with_the_ban_length() {
         let pass = plan(
             &policy(true),
-            LOG,
+            &refusals(LOG),
             &BTreeSet::new(),
             &Ledger::default(),
             &[],
@@ -421,13 +529,20 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
         // Already in the live set: nothing to add. After a swap empties the set: put back.
         let live = BTreeSet::from(["203.0.113.9".to_owned()]);
         assert!(
-            plan(&policy(true), LOG, &live, &pass.ledger, &[], 1_000_060)
-                .add
-                .is_empty()
+            plan(
+                &policy(true),
+                &refusals(LOG),
+                &live,
+                &pass.ledger,
+                &[],
+                1_000_060
+            )
+            .add
+            .is_empty()
         );
         let healed = plan(
             &policy(true),
-            "",
+            &Refusals::new(),
             &BTreeSet::new(),
             &pass.ledger,
             &[],
@@ -438,7 +553,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
         assert!(
             plan(
                 &policy(true),
-                "",
+                &Refusals::new(),
                 &BTreeSet::new(),
                 &pass.ledger,
                 &[],
@@ -451,8 +566,65 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
     }
 
     #[test]
+    fn a_full_list_takes_the_address_that_tries_now_for_its_oldest_ban() {
+        let refused = |last| Refused { times: 3, last };
+        let mut refusals: Refusals = (0..1_500)
+            .map(|n| (format!("10.0.{}.{}", n / 250, n % 250), refused(1_000 + n)))
+            .collect();
+        refusals.insert("203.0.113.9".to_owned(), refused(5_000));
+        let on = policy(true);
+        let live = |ledger: &Ledger| ledger.bans.iter().map(|b| b.address.clone()).collect();
+        let first = plan(
+            &on,
+            &refusals,
+            &BTreeSet::new(),
+            &Ledger::default(),
+            &[],
+            5_010,
+        );
+        assert_eq!((first.add.len(), first.ledger.bans.len()), (1_000, 1_000));
+        assert_eq!(first.add[0].0, "203.0.113.9");
+        assert_eq!(first.add[1].0, "10.0.5.249");
+
+        // The other 501 tried before these bans began: they wait.
+        let same = plan(
+            &on,
+            &refusals,
+            &live(&first.ledger),
+            &first.ledger,
+            &[],
+            5_070,
+        );
+        assert!(same.add.is_empty() && same.remove.is_empty());
+
+        refusals.insert("203.0.113.10".to_owned(), refused(5_100));
+        let next = plan(
+            &on,
+            &refusals,
+            &live(&first.ledger),
+            &first.ledger,
+            &[],
+            5_130,
+        );
+        assert_eq!(next.add, [("203.0.113.10".to_owned(), 3_600)]);
+        assert_eq!(next.remove, ["10.0.2.1"]);
+        assert_eq!(next.ledger.bans.len(), 1_000);
+
+        // The one that made room does not come back for its old refusals.
+        let after = plan(
+            &on,
+            &refusals,
+            &live(&next.ledger),
+            &next.ledger,
+            &[],
+            5_190,
+        );
+        assert!(after.add.is_empty() && after.remove.is_empty());
+    }
+
+    #[test]
     fn a_refused_sign_in_counts_to_the_address_of_its_connection() {
-        let read = |line: &str| refused_addresses(line).map(format_ip).collect::<Vec<_>>();
+        let read = |line: &str| refused_address(line).map(format_ip);
         for (name, connection) in [
             ("root", "203.0.113.9"),
             ("invalid user a from 198.51.100.7", "203.0.113.9"),
@@ -468,7 +640,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
                 format!("Invalid user {name} port 4022"),
                 format!("error: PAM: Authentication failure for {name}"),
             ] {
-                assert_eq!(read(&line), [connection], "{line}");
+                assert_eq!(read(&line).as_deref(), Some(connection), "{line}");
             }
         }
         for other in [
@@ -476,7 +648,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
             "Connection closed by invalid user Failed password from 203.0.113.9 port 1 [preauth]",
             "Invalid user a from 198.51.100.7 from host.example.test port 4022",
         ] {
-            assert!(read(other).is_empty(), "{other}");
+            assert!(read(other).is_none(), "{other}");
         }
     }
 
@@ -484,7 +656,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
     fn a_manual_unban_and_turning_the_policy_off_lift_panel_bans() {
         let mut ledger = plan(
             &policy(true),
-            LOG,
+            &refusals(LOG),
             &BTreeSet::new(),
             &Ledger::default(),
             &[],
@@ -492,7 +664,14 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
         )
         .ledger;
         let live = BTreeSet::from(["203.0.113.9".to_owned()]);
-        let off = plan(&policy(false), LOG, &live, &ledger, &[], 1_000_060);
+        let off = plan(
+            &policy(false),
+            &refusals(LOG),
+            &live,
+            &ledger,
+            &[],
+            1_000_060,
+        );
         assert_eq!(off.remove, vec!["203.0.113.9".to_owned()]);
         assert!(off.add.is_empty() && off.ledger.bans.is_empty());
 
@@ -500,7 +679,14 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
         let mut refused = off.ledger.clone();
         keep_unremoved(&mut refused, &ledger, "203.0.113.9");
         assert_eq!(refused.bans, ledger.bans);
-        let retry = plan(&policy(false), "", &live, &refused, &[], 1_000_120);
+        let retry = plan(
+            &policy(false),
+            &Refusals::new(),
+            &live,
+            &refused,
+            &[],
+            1_000_120,
+        );
         assert_eq!(retry.remove, vec!["203.0.113.9".to_owned()]);
 
         record_unban(&mut ledger, "203.0.113.9", 1_000_100);
@@ -508,7 +694,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
         assert!(
             plan(
                 &policy(true),
-                LOG,
+                &refusals(LOG),
                 &BTreeSet::new(),
                 &ledger,
                 &[],
@@ -531,7 +717,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
         p.failures = 1;
         let pass = plan(
             &p,
-            LOG,
+            &refusals(LOG),
             &BTreeSet::new(),
             &Ledger::default(),
             &allow,

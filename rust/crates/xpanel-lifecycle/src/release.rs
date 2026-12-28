@@ -68,6 +68,10 @@ pub const REQUIRED_RUST_BINARIES: &[&str] = &[
 /// an installed one runs without it, so a rollback to a release from before it stays possible.
 pub const APACHE_MODULE: &str = "rust/bin/mod_xpanel_https.so";
 
+/// The sendmail of the accounts' programs. Every new release carries it, and an installed one runs
+/// without it, so a rollback to a release from before it stays possible.
+pub const SITE_SENDMAIL: &str = "rust/bin/xpanel-sendmail";
+
 /// The setup page of a new server and the program that serves it. Every new release carries them, and
 /// an installed one runs without them, so a rollback to a release from before them stays possible.
 pub const SETUP_FILES: [&str; 2] = ["rust/bin/xpanel-setup", "apps/ui/dist/setup.html"];
@@ -919,9 +923,10 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
     let mut files: BTreeMap<String, (Vec<u8>, u32)> = BTreeMap::new();
 
     // 1. Required Rust binaries (`rust/bin/xpanel-*`).
-    for rel in REQUIRED_RUST_BINARIES
-        .iter()
-        .chain([&APACHE_MODULE, &SETUP_FILES[0]])
+    for rel in
+        REQUIRED_RUST_BINARIES
+            .iter()
+            .chain([&APACHE_MODULE, &SITE_SENDMAIL, &SETUP_FILES[0]])
     {
         let bytes = load_binary_bytes(&source_root, rel)?;
         files.insert((*rel).to_string(), (bytes, 0o755));
@@ -2103,6 +2108,33 @@ pub fn extract_authenticated_release(verified: &VerifiedArchive, dest: &Path) ->
     }
 
     Ok(())
+}
+
+/// Puts a verified release at `dest`, true, or finds that release there already, as after a
+/// rollback, false. A folder that holds anything else stays as it is.
+pub fn place_release(verified: &VerifiedArchive, dest: &Path, key_path: &Path) -> Result<bool> {
+    let empty = match fs::read_dir(dest) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => return Err(LifecycleError::io(format!("read {}", dest.display()), e)),
+    };
+    if empty {
+        extract_authenticated_release(verified, dest)?;
+        return Ok(true);
+    }
+    verify_release_tree(dest, Some(&verified.manifest), key_path).map_err(|e| {
+        LifecycleError::prerequisite(
+            "RELEASE_FOLDER_DIFFERS",
+            format!(
+                "{} is there already and does not hold release {} as this archive has it; \
+                 nothing was changed: {}",
+                dest.display(),
+                verified.manifest.version,
+                e.message()
+            ),
+        )
+    })?;
+    Ok(false)
 }
 
 // =================================================================================================
@@ -3384,10 +3416,11 @@ pub fn run_release_command(args: &[String]) -> Result<Value> {
                 let dest = dest.ok_or_else(|| {
                     LifecycleError::usage("MISSING_OPTION_VALUE", "--dest is required")
                 })?;
-                extract_authenticated_release(&verified, &dest)?;
+                let extracted = place_release(&verified, &dest, &hmac_key_file)?;
                 Ok(json!({
                     "ok": true,
                     "extracted": dest,
+                    "alreadyThere": !extracted,
                     "version": verified.manifest.version,
                     "archiveSha256": verified.archive_sha256,
                     "filesCount": verified.manifest.files.len(),

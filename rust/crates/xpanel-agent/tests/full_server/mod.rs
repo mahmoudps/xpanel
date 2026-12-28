@@ -205,6 +205,12 @@ impl Server {
             "app.example.com",
             json!({ "siteType": "node", "upstream": "http://127.0.0.1:3000" }),
         );
+        // One of bob's, in a folder of his first site.
+        let bob = store.get_domain("bob.example.com").unwrap().unwrap();
+        site(
+            "inner.example.com",
+            json!({ "accountId": bob.account_id, "docRoot": "/home/bob/public_html/partner/site" }),
+        );
         let headers: Vec<Value> = (0..32)
             .map(|n| json!({ "name": format!("X{n:0>63}"), "value": "\"".repeat(512) }))
             .collect();

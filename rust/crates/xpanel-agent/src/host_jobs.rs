@@ -15,10 +15,12 @@ pub use packages::PackageStep;
 use packages::Transaction;
 
 use std::collections::HashMap;
+use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nix::sys::signal::Signal;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -33,6 +35,8 @@ use crate::ports::{AgentDbPort, BoxFuture, DurableJobRecord, is_valid_username, 
 
 /// Marks the jobs this runner owns in their detail, so recovery never touches other jobs.
 pub const RUNNER_MARK: &str = "host-jobs";
+/// The error of a job that a stop of the agent ended.
+pub const INTERRUPTED: &str = "interrupted by restart";
 /// Bytes of command output kept per job.
 pub const LOG_TAIL_BYTES: usize = 64 * 1024;
 /// Jobs that may wait in the queue; a full queue refuses new work instead of growing.
@@ -252,6 +256,11 @@ impl StepRunner for HostStepRunner {
                         output = why.unwrap_or_else(|| format!("Package manager: {status}"));
                         output.push('\n');
                     }
+                    if let Some(signal) = status.signal() {
+                        let name = Signal::try_from(signal)
+                            .map_or_else(|_| signal.to_string(), |s| s.as_str().to_owned());
+                        output.push_str(&format!("\nended by signal {name}\n"));
+                    }
                     StepOutput {
                         code: status.code(),
                         output,
@@ -383,7 +392,7 @@ impl HostJobRunner {
                     continue;
                 }
                 job.status = "failed".to_owned();
-                job.error = Some("interrupted by restart".to_owned());
+                job.error = Some(INTERRUPTED.to_owned());
                 job.failure_class = Some("unknown_outcome".to_owned());
                 job.updated_at = now_iso_utc();
                 self.db.update_durable_job(job).await?;
@@ -1204,6 +1213,28 @@ mod tests {
             .map(|s| s.id.clone())
             .collect();
         assert_eq!(ids, ["stop", "install", "undo-install"]);
+    }
+
+    #[tokio::test]
+    async fn a_step_ended_by_a_signal_names_it() {
+        let db = db();
+        let runner = HostJobRunner::start(db.clone(), Arc::new(HostStepRunner), Arc::new(|| false));
+        let mut killed = step("reload-pools");
+        killed.argv = ["/bin/sh", "-c", "echo at work; kill -TERM $$"]
+            .map(str::to_owned)
+            .to_vec();
+        let job = runner
+            .submit(plan(vec![killed], vec![]), "root")
+            .await
+            .unwrap();
+        let error = settle(&db, &job.id).await.error.unwrap();
+        assert_eq!(error, "step reload-pools failed: ended by signal SIGTERM");
+        assert_eq!(
+            xpanel_core::translator(Locale::Ar)
+                .translation(&error)
+                .unwrap(),
+            "فشلت الخطوة reload-pools: أنهتها الإشارة SIGTERM"
+        );
     }
 
     #[tokio::test]

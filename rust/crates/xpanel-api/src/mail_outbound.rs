@@ -13,7 +13,8 @@ use xpanel_state::{MutationOptions, StateStore, now_iso_utc};
 use crate::routes::CallerContext;
 
 /// `server.mail_outbound.lift`: drops one hold and its counter, and saves the outbound section
-/// from the holds that remain. Returns the senders the lifted hold covered.
+/// from the holds that remain. Returns the senders and system users the lifted hold covered, and
+/// those that stay held.
 pub fn lift(
     store: &StateStore,
     caller: &CallerContext,
@@ -32,15 +33,15 @@ pub fn lift(
     let hold = lifted.into_iter().next().ok_or_else(not_held)?;
     let accounts = store.list_stored_accounts(None)?;
     let domains = store.list_domains(None)?;
-    let (senders, _) = hold_maps(std::slice::from_ref(&hold), &accounts, &domains);
-    let (all_senders, uids) = hold_maps(&remaining, &accounts, &domains);
-    let section = mail_policy::parse("outbound", &json!({ "senders": all_senders, "uids": uids }))
-        .map_err(|field| {
-            XpanelError::new(
-                ErrorCode::PreconditionFailed,
-                format!("the remaining holds do not form a valid outbound policy ({field})"),
-            )
-        })?;
+    let (senders, lifted_uids) = hold_maps(std::slice::from_ref(&hold), &accounts, &domains);
+    let (kept_senders, kept_uids) = hold_maps(&remaining, &accounts, &domains);
+    let kept = json!({ "senders": kept_senders, "uids": kept_uids });
+    let section = mail_policy::parse("outbound", &kept).map_err(|field| {
+        XpanelError::new(
+            ErrorCode::PreconditionFailed,
+            format!("the remaining holds do not form a valid outbound policy ({field})"),
+        )
+    })?;
     store.write_json(
         &format!("server/{}", mail_policy::section_path("outbound")),
         &json!({
@@ -60,5 +61,11 @@ pub fn lift(
     };
     usage.holds = remaining;
     store.write_json(&format!("server/{USAGE_FILE}"), &usage, 0o640, opts)?;
-    Ok(json!({ "key": key, "scope": hold.scope, "senders": senders }))
+    let held = json!({
+        "senders": senders,
+        "uids": lifted_uids,
+        "keptSenders": kept_senders,
+        "keptUids": kept_uids,
+    });
+    Ok(json!({ "key": key, "scope": hold.scope, "held": held }))
 }

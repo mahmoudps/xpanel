@@ -17,9 +17,9 @@ use xpanel_core::Result;
 
 use super::formats::{
     AccountFacts, Entry, Responder, Source, Walk, account_json, add_domain, add_responder,
-    add_wildcard, caps_of, crypt_hash, db_hosts, home_rel, join, key_values, name_account,
-    note_features, note_limits, password_notices, php_of, remote_notice, set_redirect, under,
-    unpacked,
+    add_wildcard_name, caps_of, crypt_hash, db_hosts, home_rel, join, key_values, mail_hash,
+    name_account, note_features, note_limits, password_notices, php_of, remote_notice,
+    set_redirect, under, unpacked,
 };
 use super::web_config::{self, Site};
 use super::{
@@ -933,15 +933,19 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         }
     }
     // The names an administrator added to a site beside the ones DirectAdmin gives it.
-    for d in &names {
+    let served = domains.iter().filter(|p| p.kind != "alias");
+    let served: Vec<_> = served
+        .map(|p| (p.name.clone(), p.doc_root.clone(), p.php_version.clone()))
+        .collect();
+    for (d, root, version) in &served {
         let added = h.sites.get(d).map_or(&[][..], |site| &site.names);
         for name in added.iter().map(|n| n.to_ascii_lowercase()) {
             let plain = name.strip_prefix("www.").unwrap_or(&name);
             if let Some(base) = name.strip_prefix("*.") {
-                add_wildcard(s, &mut domains, base, None, None);
+                add_wildcard_name(s, &mut domains, base, d);
             } else if is_domain(plain) && !domains.iter().any(|p| p.name == plain) {
-                let (root, version) = (site_root(d), php[d].clone());
-                add_domain(s, &mut domains, plain, "alias", Some(d), &root, version);
+                let version = version.clone();
+                add_domain(s, &mut domains, plain, "alias", Some(d), root, version);
             }
         }
     }
@@ -1047,7 +1051,7 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             db_users.push(u);
         }
     }
-    let remote = remote_notice(s, &remote);
+    let remote = remote_notice(s, &remote, &db_users);
 
     if account["passwordResetRequired"] == true {
         s.warn(
@@ -1067,11 +1071,11 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             .entry(primary.clone())
             .or_default()
             .push(source.clone());
-        if let Some(hash) = account["authString"].as_str() {
+        if let Some(hash) = s.account_shadow.as_deref().and_then(mail_hash) {
             s.mail_shadow
                 .entry(primary.clone())
                 .or_default()
-                .insert(source.clone(), hash.to_owned());
+                .insert(source.clone(), hash);
         }
     } else {
         s.maildirs.remove(&inbox);
@@ -1091,7 +1095,7 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                 .entry(d.clone())
                 .or_default()
                 .push(local.clone());
-            if let Some(hash) = f.next().and_then(crypt_hash) {
+            if let Some(hash) = f.next().and_then(mail_hash) {
                 s.mail_shadow
                     .entry(d.clone())
                     .or_default()
@@ -1128,7 +1132,10 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                 &own,
                 &mut mailboxes,
                 &mut ftp_accounts,
-                &login,
+                super::FtpLogin {
+                    login: &login,
+                    source: &login,
+                },
                 rel,
                 hash,
             );
@@ -1361,7 +1368,9 @@ fn leftover(rel: &str, e: &Entry) -> Option<(String, &'static str)> {
 mod tests {
     use serde_json::json;
 
-    use super::super::formats::tests::{Item, codes, gz, plan_of, staged, tar_of, zst};
+    use super::super::formats::tests::{
+        Item, codes, gz, plan_of, reads_in_any_order, staged, tar_of, zst,
+    };
 
     #[test]
     fn reads_a_directadmin_backup_into_a_plan() {
@@ -1519,6 +1528,11 @@ mod tests {
             ),
             (Some(true), Some(true))
         );
+        assert!(
+            plan["warnings"]
+                .to_string()
+                .contains("set a new one for each: old@fred.example")
+        );
         let inbox = m
             .iter()
             .find(|x| x["address"] == "fred@fred.example")
@@ -1597,7 +1611,7 @@ mod tests {
             "ftp-account-skipped",
             "forwarder-unsafe",
             "grant-dropped",
-            "remote-mysql-hosts",
+            "remote-mysql-hosts-imported",
             "cron-variable-skipped",
             "php-version-unknown",
             "mailbox-password-not-kept",
@@ -1662,6 +1676,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_md5_crypt_password_goes_on_opening_the_mail_and_not_the_account() {
+        let hash = "$1$abcdefgh$0123456789012345678901";
+        let passwd = format!("info:{hash}:500:12::/home/fred/imap/fred.example/info:/bin/false\n");
+        let home = gz(&tar_of(&[Item::File("Maildir/new/1", b"Subject: cron\n")]));
+        let archive = gz(&tar_of(&[
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\n"),
+            Item::File("backup/.shadow", hash.as_bytes()),
+            Item::File("backup/fred.example/domain.conf", b"domain=fred.example\n"),
+            Item::File("backup/fred.example/email/passwd", passwd.as_bytes()),
+            Item::File("backup/home.tar.gz", &home),
+        ]));
+        let plan = plan_of(&archive).unwrap().plan;
+        let boxes = plan["mailboxes"].as_array().unwrap();
+        assert_eq!(boxes.len(), 2, "the account's own inbox and one mailbox");
+        for mailbox in boxes {
+            assert_eq!(mailbox["authString"], format!("{{MD5-CRYPT}}{hash}"));
+        }
+        assert_eq!(plan["account"]["passwordResetRequired"], true);
+        assert!(codes(&plan).contains(&"mailbox-password-weak".to_owned()));
+    }
+
     /// The configuration DirectAdmin writes for the web server, in the shape of its templates.
     fn vhost(names: &str, root: &str, https: bool, own: &str) -> String {
         let (port, tls) = match https {
@@ -1692,6 +1728,13 @@ mod tests {
                 false => format!("{home}/domains/shop.example/public_html"),
             };
             httpd += &vhost("shop.example", &root, https, "");
+            let any = format!("{home}/domains/shop.example/public_html/any");
+            httpd += &vhost(
+                "any.shop.example",
+                &any,
+                https,
+                "ServerAlias *.shop.example\n",
+            );
         }
         httpd += "<VirtualHost 192.0.2.20:80 >\nServerName fred.org\nServerAlias www.fred.org\nRedirect 301 / http://www.fred.example/new/\n</VirtualHost>\n";
         let filters = b"catchall=:fail:\n1=type=domain&value=spam.example\n2=type=word&value=casino\n3=type=size&value=2048\n4=type=email&value=bad%40other.example\nhigh_score=15\nhigh_score_block=yes\nwhere=userspamfolder\n";
@@ -1718,6 +1761,7 @@ mod tests {
             Item::File("backup/fred.example/fred.net.db", zone_two.as_bytes()),
             Item::File("backup/shop.example/domain.conf", b"domain=shop.example\nphp1_select=9\nlocal_domain=0\n"),
             Item::File("backup/shop.example/domain.pointers", b"shop.net=type=alias\n"),
+            Item::File("backup/shop.example/subdomain.list", b"any\n"),
             Item::File("backup/shop.example/email/aliases", b"sales: boss@other.example\n"),
             Item::File("backup/fred_wp.sql.gz", &dump),
             Item::File("backup/crontab.conf", b"1=5 * * * * /usr/bin/php /home2/fred/run.php\n"),
@@ -1740,6 +1784,7 @@ mod tests {
             ),
             Item::File("backup/server/dkim_selector", b"x\n"),
         ]);
+        reads_in_any_order(&[gz(&backup), gz(&server)].concat(), &["domains", "imap"]);
         for packed in [
             [backup.clone(), server.clone()].concat(),
             [gz(&backup), gz(&server)].concat(),
@@ -1766,6 +1811,10 @@ mod tests {
                 "a place that is off runs the first"
             );
             assert_eq!(shop["phpIni"], main["phpIni"], "one pool serves both sites");
+            assert_eq!(shop["wildcard"], true);
+            let any = "domains/shop.example/public_html/any";
+            assert_eq!(shop["wildcardDocRoot"], any);
+            assert_eq!(site("any.shop.example")["docRoot"], any);
             assert_eq!(site("fred.net")["redirect"], json!(null));
             let moved = &site("fred.org")["redirect"];
             assert_eq!(moved["to"], "http://www.fred.example/new", "{moved}");

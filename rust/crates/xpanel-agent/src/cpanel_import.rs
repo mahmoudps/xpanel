@@ -7,7 +7,7 @@
 //! becomes a sanitized tar that the account user extracts into its own home, and each SQL dump is
 //! loaded by a MariaDB user confined to its one database.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ use crate::executor::{HostAction, LinuxHostExecutor, command_failed};
 use crate::ports::{AccountRecord, DatabaseRecord};
 
 mod aapanel;
+pub(crate) mod beside;
 pub mod check;
 mod cleanup;
 mod cyberpanel;
@@ -38,12 +39,14 @@ mod formats;
 pub(crate) mod generic;
 mod hestia;
 pub(crate) mod home_list;
+pub(crate) mod host_lines;
 mod inbox;
 pub mod live;
 pub(crate) mod mail_route;
 mod mail_store;
 mod names;
-mod php_directives;
+pub(crate) mod php_directives;
+mod php_handlers;
 mod plesk;
 pub(crate) mod proof;
 mod server_facts;
@@ -52,6 +55,7 @@ mod tar_links;
 mod web_config;
 
 pub use db_names::ServerNames;
+pub(crate) use formats::{Rehomed, rehome_file};
 
 /// Root-owned parent of the per-import staging folders; 0711 so an account reaches only its own.
 pub const IMPORT_STAGING_DIR: &str = "/var/lib/xpanel-import-staging";
@@ -156,6 +160,22 @@ fn invalid(message: impl Into<String>) -> xpanel_core::XpanelError {
 
 fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+/// `names` with `between` them in at most `max` characters, and the number of the ones left out.
+fn listed<T: AsRef<str>>(names: &[T], between: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (at, name) in names.iter().enumerate() {
+        let name = clip(name.as_ref(), max);
+        if at > 0 {
+            if out.chars().count() + between.len() + name.chars().count() > max {
+                return format!("{out} (+{})", names.len() - at);
+            }
+            out.push_str(between);
+        }
+        out.push_str(&name);
+    }
+    out
 }
 
 /// A command without the words that can hold a secret: its variables, and what follows the first
@@ -855,6 +875,8 @@ struct ReadState {
     db_auth: Option<String>,
     /// Each database the source began to dump, whether or not the dump is here.
     dumped: BTreeSet<String>,
+    /// The databases that the sites of another account of the source use too.
+    shared_databases: BTreeSet<String>,
     sql: BTreeMap<String, SqlRef>,
     mail_passwd: BTreeMap<String, Vec<String>>,
     mail_quota: BTreeMap<String, BTreeMap<String, u64>>,
@@ -892,6 +914,8 @@ struct ReadState {
     /// The source server's public addresses, when it sits behind an address mapping.
     related_ips: Vec<String>,
     home_seen: bool,
+    /// The path in the home each link of the home leads to.
+    home_links: BTreeMap<String, String>,
     quota: Option<String>,
     /// The account password's crypt hash, from `shadow`.
     account_shadow: Option<String>,
@@ -907,12 +931,18 @@ struct ReadState {
     /// The mailing lists of the plan, in the fields a new list takes.
     mailing_lists: Vec<Value>,
     cron: Option<String>,
+    /// The lines of `cron` a conversion leaves paused, and why.
+    cron_held: HashMap<String, &'static str>,
     leech_rules: BTreeMap<String, (u32, String)>,
     leech_conf: BTreeMap<String, (Option<String>, bool)>,
     /// Home paths (relative to it) that were not stored: a hardlink to one is skipped too.
     unstored: HashSet<String>,
     /// The `.user.ini` of each home folder whose `.htaccess` carried PHP settings to it.
     php_ini: BTreeMap<String, FolderIni>,
+    /// The PHP-FPM pool each site ran in at the source.
+    php_pools: BTreeMap<String, PhpPool>,
+    /// The PHP settings a restore gives single sites: folder of the home, setting and value.
+    site_php: Vec<(String, String, String)>,
     user_ini_bytes: u64,
     /// The `.htaccess` files whose PHP lines were guarded, those left as they are because their
     /// sections do not pair up, and the settings `.user.ini` cannot hold.
@@ -921,8 +951,34 @@ struct ReadState {
     php_not_carried: Vec<String>,
     /// The folders with PHP code that opens with `<?`, each with the newest such file's time.
     php_short_tags: BTreeMap<String, u64>,
-    /// The folders with PHP code encoded with ionCube.
-    php_encoded: BTreeSet<String>,
+    /// The number of encoded PHP files, by encoder and folder.
+    php_encoded: BTreeMap<(&'static str, String), u64>,
+    /// The number of `.phtml` files, by folder, as `php_encoded` has its own.
+    phtml: BTreeMap<(&'static str, String), u64>,
+    /// The folders whose PHP code signs in to MySQL, and whether it names a character set for that.
+    php_connects: BTreeMap<String, (bool, bool)>,
+    /// The site of each virtual host of the source, by cPanel's name for it.
+    host_sites: BTreeMap<String, String>,
+    /// The folders whose `.htaccess` is a link or too large to be rewritten.
+    closed_htaccess: BTreeSet<String>,
+    /// The folders whose `.htaccess` holds a `Satisfy`, and those where it has an access rule that
+    /// Apache reads after Directory Privacy's own.
+    satisfy: BTreeSet<String>,
+    late_access: BTreeSet<String>,
+    /// The folders that ask for a password by their `.htaccess`.
+    password_folders: BTreeSet<String>,
+    /// The folders whose `.htaccess` has rewrite rules of its own: those of a folder above do not
+    /// count there.
+    own_rewrites: BTreeSet<String>,
+    /// The entries of a folder read where it lies that were passed by: why, the first and how many.
+    refused: BTreeMap<&'static str, (&'static str, String, u64)>,
+    /// The files that named the old home by its full path.
+    home_named: Vec<String>,
+    /// The files that still do, since the new path would spoil them.
+    home_left: Vec<String>,
+    /// The lines a restore puts before the `.htaccess` of a folder: what the administrator of the
+    /// source wrote for its site.
+    site_lines: BTreeMap<String, String>,
     /// Bytes of text kept so far.
     texts: u64,
     /// Archive paths of links: an entry below one would be written through it.
@@ -931,6 +987,8 @@ struct ReadState {
     directories: u64,
     symlinks: u64,
     bytes: u64,
+    /// The 4 KiB blocks these files and folders take, which a disk quota counts.
+    blocks: u64,
     skipped: u64,
     warnings: Vec<Value>,
     warning_count: usize,
@@ -995,6 +1053,43 @@ impl ReadState {
         self.warn(code, reason, Some(path));
     }
 
+    /// Whether the account comes from cPanel. A server without a panel is packed in the same
+    /// layout and names itself in the account's record.
+    fn of_cpanel(&self) -> bool {
+        matches!(self.format, "cpmove" | "backup" | "account")
+            && self.cp.as_ref().is_none_or(|cp| cp.get("SOURCE").is_none())
+    }
+
+    /// Notes what the `.htaccess` of `folder` says of who gets in.
+    fn note_access(&mut self, folder: &str, text: &str) {
+        let doc = crate::htaccess_blocks::Htaccess::parse(text);
+        for (found, folders) in [
+            (doc.satisfy > 0, &mut self.satisfy),
+            (doc.conditional_access > 0, &mut self.late_access),
+            (doc.asks_password, &mut self.password_folders),
+        ] {
+            if found {
+                folders.insert(folder.to_owned());
+            }
+        }
+    }
+
+    /// Whether the site of `folder`, the nearest one above it, runs on PHP-FPM.
+    fn on_fpm(&self, folder: &str) -> bool {
+        let root = |d: &UserdataDomain| {
+            let root = d.documentroot.as_deref()?;
+            self.old_homes
+                .iter()
+                .find_map(|h| formats::home_rel(root, h))
+        };
+        self.userdata
+            .iter()
+            .filter_map(|(site, d)| Some((root(d)?, site)))
+            .filter(|(root, _)| root == folder || formats::under(folder, root).is_some())
+            .max_by_key(|(root, _)| root.len())
+            .is_some_and(|(_, site)| self.php.fpm.contains(site))
+    }
+
     /// The account's home here.
     fn new_home(&self) -> String {
         format!(
@@ -1018,14 +1113,15 @@ struct FolderIni {
 }
 
 /// A `.user.ini` the restore writes at the end of the home: one the archive holds, with the PHP
-/// settings its folder's `.htaccess` carried, or a new one for them.
+/// settings its folder's `.htaccess` carried, or a new one for them. Or an `.htaccess` for the lines
+/// of a site that had none ([`host_lines`]).
 #[derive(Debug, Clone)]
 pub struct UserIniFile {
     rel: String,
     mode: u32,
     mtime: u64,
     body: Vec<u8>,
-    /// The archive has no `.user.ini` in the folder.
+    /// The archive has no such file in the folder, and nobody knows whether the home here has one.
     made: bool,
 }
 
@@ -1035,10 +1131,16 @@ pub struct Sink {
     sql_dir: PathBuf,
     cleanup: cleanup::Selection,
     inbox: Option<inbox::Inbox>,
+    /// The lines for the `.htaccess` of each folder, as [`ReadState`] takes them.
+    site_lines: BTreeMap<String, String>,
     trash: Option<String>,
     old_trash: String,
+    /// The account's home here and its uid. A sync reads there what the source did not send.
+    home_here: Option<(PathBuf, u32)>,
     /// Set for a list of names: where each one goes, and nothing is written.
     placed: Option<Vec<home_list::Placed>>,
+    /// The PHP settings of single sites, as [`ReadState`] takes them.
+    site_php: Vec<(String, String, String)>,
 }
 
 impl Sink {
@@ -1053,9 +1155,12 @@ impl Sink {
             sql_dir,
             cleanup: cleanup::Selection::default(),
             inbox: None,
+            site_lines: BTreeMap::new(),
             trash: None,
             old_trash: format!(".source-trash-{}", uuid::Uuid::new_v4().simple()),
+            home_here: None,
             placed: None,
+            site_php: Vec::new(),
         }
     }
 
@@ -1531,7 +1636,7 @@ fn on_home(
             return Ok(());
         };
         if &c[2] == "shadow" {
-            s.mail_shadow.insert(domain, crypt_hashes(&t));
+            s.mail_shadow.insert(domain, mail_hashes(&t));
             return Ok(());
         }
         if &c[2] == "passwd" {
@@ -1748,7 +1853,13 @@ fn htaccess_for_here(
     body: &mut impl Read,
 ) -> Result<Option<Vec<u8>>> {
     let named = e.rel == ".htaccess" || e.rel.ends_with("/.htaccess");
-    if e.kind != Kind::File || !named || e.size > HTACCESS_CAP {
+    if !named || e.kind == Kind::Dir {
+        return Ok(replaced);
+    }
+    let folder = e.rel.rsplit_once('/').map_or("", |(folder, _)| folder);
+    if e.kind != Kind::File || e.size > HTACCESS_CAP {
+        s.site_lines.remove(folder);
+        s.closed_htaccess.insert(folder.to_owned());
         return Ok(replaced);
     }
     let mut bytes = match replaced {
@@ -1759,6 +1870,18 @@ fn htaccess_for_here(
             bytes
         }
     };
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let line = line.trim();
+        let (name, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let value = value.trim().trim_matches('"');
+        if name.eq_ignore_ascii_case("rewriteengine") && value.eq_ignore_ascii_case("on") {
+            s.own_rewrites.insert(folder.to_owned());
+        }
+        if name.eq_ignore_ascii_case("authuserfile") {
+            live::name_lost_passwords(s, folder, value);
+        }
+    }
+    bytes = host_lines::prepend(s, folder, bytes);
     let new_home = formats::join(&s.new_home(), &s.old_home_place);
     if let Some(text) = std::str::from_utf8(&bytes)
         .ok()
@@ -1794,12 +1917,17 @@ fn htaccess_for_here(
             list.push(item);
         }
     };
+    if s.of_cpanel() {
+        bytes = php_handlers::note(s, folder, bytes);
+    }
     match php_directives::guard(&bytes) {
         php_directives::Outcome::Unchanged => {}
         php_directives::Outcome::Ambiguous => named(&mut s.php_unread, e.rel.to_owned()),
         php_directives::Outcome::Guarded(g) => {
             bytes = g.content;
-            named(&mut s.php_guarded, e.rel.to_owned());
+            if !g.carried.is_empty() || !g.not_carried.is_empty() {
+                named(&mut s.php_guarded, e.rel.to_owned());
+            }
             for line in g.not_carried {
                 named(&mut s.php_not_carried, format!("{line} ({})", e.rel));
             }
@@ -1809,6 +1937,47 @@ fn htaccess_for_here(
                 ini.mtime = e.mtime;
             }
         }
+    }
+    s.note_access(folder, &String::from_utf8_lossy(&bytes));
+    Ok(Some(bytes))
+}
+
+/// The body of a text file of the home as this server takes it: a full path of the source home
+/// names the new one, as after the conversion of a server.
+fn text_for_here(
+    s: &mut ReadState,
+    e: &HomeEntry<'_>,
+    replaced: Option<Vec<u8>>,
+    body: &mut impl Read,
+) -> Result<Option<Vec<u8>>> {
+    let new_home = formats::join(&s.new_home(), &s.old_home_place);
+    if e.kind != Kind::File
+        || e.size >= live::TEXT_CAP
+        || e.rel.starts_with("mail/")
+        || s.old_homes.iter().all(|old| *old == new_home)
+    {
+        return Ok(replaced);
+    }
+    let mut bytes = match replaced {
+        Some(bytes) => bytes,
+        None => {
+            let mut bytes = Vec::new();
+            body.read_to_end(&mut bytes).map_err(unreadable)?;
+            bytes
+        }
+    };
+    let named = match rehome_file(&bytes, &s.old_homes, &new_home) {
+        Rehomed::Same => return Ok(Some(bytes)),
+        Rehomed::New(new) => {
+            bytes = new;
+            &mut s.home_named
+        }
+        Rehomed::Unsure => &mut s.home_left,
+    };
+    // The old panel's own data and statistics are no site's: their many names would hide the rest.
+    let of_panel = [".cpanel/", "tmp/"].iter().any(|p| e.rel.starts_with(p));
+    if !of_panel && named.len() < PHP_NAMED {
+        named.push(e.rel.to_owned());
     }
     Ok(Some(bytes))
 }
@@ -1824,6 +1993,10 @@ fn store_home(
     body: &mut impl Read,
     sink: Option<&mut Sink>,
 ) -> Result<()> {
+    if e.kind == Kind::File && e.rel.ends_with(source_php::PHTML) {
+        let folder = (source_php::PHTML, parent_dir(e.rel));
+        *s.phtml.entry(folder).or_default() += 1;
+    }
     if e.kind != Kind::File || e.size > SITE_CODE_CAP || !php_directives::is_site_code(e.rel) {
         return store_entry(s, e, link, replaced, body, sink);
     }
@@ -1831,8 +2004,15 @@ fn store_home(
     store_entry(s, e, link, replaced, &mut body, sink)?;
     // A review stores nothing, so nobody has read the file yet.
     std::io::copy(&mut body, &mut std::io::sink()).map_err(unreadable)?;
-    if body.encoded() {
-        s.php_encoded.insert(parent_dir(e.rel));
+    if let Some(encoder) = body.encoder() {
+        *s.php_encoded
+            .entry((encoder, parent_dir(e.rel)))
+            .or_default() += 1;
+    }
+    let (connects, names_charset) = body.connection();
+    if connects || names_charset {
+        let seen = s.php_connects.entry(parent_dir(e.rel)).or_default();
+        *seen = (seen.0 || connects, seen.1 || names_charset);
     }
     if body.short_tags() {
         let newest = s.php_short_tags.entry(parent_dir(e.rel)).or_default();
@@ -1851,9 +2031,19 @@ fn store_entry(
     body: &mut impl Read,
     sink: Option<&mut Sink>,
 ) -> Result<()> {
+    s.blocks += match e.kind {
+        Kind::Dir => 1,
+        _ => e.size.div_ceil(4096),
+    };
     match e.kind {
         Kind::Dir => s.directories += 1,
-        Kind::Symlink => s.symlinks += 1,
+        Kind::Symlink => {
+            s.symlinks += 1;
+            let dir = e.rel.rsplit_once('/').map_or("", |(dir, _)| dir);
+            if let Some(to) = link.as_deref().and_then(|to| resolve_link(dir, to)) {
+                s.home_links.insert(e.rel.to_owned(), to);
+            }
+        }
         _ => s.files += 1,
     }
     s.bytes += e.size;
@@ -1870,8 +2060,18 @@ fn store_entry(
         s.php_ini.entry(parent_dir(e.rel)).or_default().unmerged = true;
     }
     if let Some(r) = s.recorder.clone() {
-        return live::lock(&r).stored(s, e, link.as_deref(), replaced.as_deref(), body);
+        let link = link.as_deref();
+        if merged {
+            // What the folder's own file sets stays when settings are added to it.
+            let mut own = Vec::new();
+            body.read_to_end(&mut own).map_err(unreadable)?;
+            s.php_ini.entry(parent_dir(e.rel)).or_default().held =
+                Some((e.mode & 0o777, e.mtime, own.clone()));
+            return live::lock(&r).stored(s, e, link, replaced.as_deref(), &mut own.as_slice());
+        }
+        return live::lock(&r).stored(s, e, link, replaced.as_deref(), body);
     }
+    replaced = text_for_here(s, e, replaced, body)?;
     // Named at the review already, when nothing is written yet.
     if e.mode & 0o7000 != 0 {
         s.warn_once(
@@ -2015,7 +2215,7 @@ fn on_meta_file(
                 s.warn(
                     "php-settings-not-carried",
                     format!(
-                        "the PHP-FPM pool of {} had limits of its own, which are not imported: {}; set the PHP workers of the site here",
+                        "the PHP-FPM pool of {} had settings of its own, which are not imported: {}; set those the site needs here",
                         clip(site, 100),
                         clip(&limits.join(", "), 300)
                     ),
@@ -2497,7 +2697,20 @@ pub fn read_archive(
     if let Some(t) = target_username {
         v::validate_username(t)?;
     }
-    let mut s = ReadState::default();
+    let (site_php, site_lines) = sink
+        .as_mut()
+        .map(|sink| {
+            (
+                std::mem::take(&mut sink.site_php),
+                std::mem::take(&mut sink.site_lines),
+            )
+        })
+        .unwrap_or_default();
+    let mut s = ReadState {
+        site_php,
+        site_lines,
+        ..ReadState::default()
+    };
     // A fetched account is pkgacct's archive followed by its home as a second gzip part;
     // `pkgacct --nocompress` writes a plain tar.
     let mut decoded = tar_links::LinkSizes::new(formats::unpacked(source)?);
@@ -2576,10 +2789,14 @@ fn read_live(
         };
         on_home(&mut s, entry, &mut body, None)
     })?;
+    live::name_refused(&mut s);
     tree.lend_databases(&mut s);
     let mut read = finalize(s, now_iso)?;
     source_php::settle(&mut read, &server["php"]);
+    source_php::encoded(&mut read, &server["facts"]);
+    source_php::connections(&mut read, &server["facts"], None);
     mail_route::settle(&mut read, &server["mail"]);
+    host_lines::settle(&mut read, &Value::Null);
     note_web_files(&mut read, &server["webFiles"]);
     Ok(read)
 }
@@ -2964,6 +3181,10 @@ struct PlanDomain {
     suspended: bool,
     /// The source sent every visitor from HTTP to HTTPS.
     force_https: bool,
+    /// The source had mail or a zone for the name and no website: nothing of one is missed here.
+    without_site: bool,
+    /// The source's web server gave PHP the document root with `/` at its end.
+    doc_root_slash: bool,
 }
 
 impl PlanDomain {
@@ -2981,6 +3202,7 @@ impl PlanDomain {
             "wildcardDocRoot": self.wildcard_doc_root,
             "redirect": self.redirect.as_ref().map(|(to, code, keep_path)| json!({ "to": to, "code": code, "keepPath": keep_path })),
             "suspended": self.suspended, "forceHttps": self.force_https,
+            "withoutSite": self.without_site, "docRootSlash": self.doc_root_slash,
         })
     }
 }
@@ -3090,16 +3312,29 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
                 fallback
             }
         };
-        if s.php.fpm.contains(ud_name)
-            || ud
-                .phpversion
-                .as_deref()
-                .is_some_and(|v| v.starts_with("alt-"))
-        {
+        s.host_sites.insert(ud_name.to_owned(), name.to_owned());
+        let fpm = s.php.fpm.contains(ud_name);
+        let by_line = s.php.package_of(&doc_root, |_| true).filter(|_| !fpm);
+        let by_line = by_line.cloned();
+        let package = by_line.as_deref().or(ud.phpversion.as_deref());
+        let version = php_version_hint(package);
+        let alt = package.is_some_and(source_php::is_alt);
+        if alt {
+            s.php.alt.insert(name.to_owned());
+        }
+        if by_line.as_deref().is_some_and(source_php::is_alt) {
+            let other = s.php.package_of(&doc_root, |p| !source_php::is_alt(p));
+            let without = php_version_hint(other.or(ud.phpversion.as_ref()).map(String::as_str));
+            s.php.without_alt.insert(name.to_owned(), without);
+        }
+        if fpm || alt || by_line.is_some() {
             s.php.fixed.insert(name.to_owned());
         }
         if let Some(own) = s.php.pools.get(ud_name).cloned() {
             s.php.own.insert(name.to_owned(), own);
+        }
+        if let Some(pool) = s.php.sizes.get(ud_name) {
+            s.php_pools.insert(name.to_owned(), *pool);
         }
         out.push(PlanDomain {
             name: name.to_owned(),
@@ -3112,12 +3347,14 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
                 .filter(|a| is_domain(a) || a.strip_prefix("*.").is_some_and(is_domain))
                 .cloned()
                 .collect(),
-            php_version: php_version_hint(ud.phpversion.as_deref()),
+            php_version: version,
             wildcard: false,
             wildcard_doc_root: None,
             redirect: None,
             suspended: false,
             force_https: ud.ssl_redirect,
+            without_site: false,
+            doc_root_slash: false,
         });
     };
     add(s, &mut out, primary, "primary", None, primary);
@@ -3164,6 +3401,8 @@ fn build_domains(s: &mut ReadState, primary: &str) -> Vec<PlanDomain> {
             redirect: None,
             suspended: false,
             force_https: false,
+            without_site: false,
+            doc_root_slash: false,
         });
     }
     for sub in &main.sub_domains {
@@ -3222,14 +3461,6 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
     let moved = db_names::prefixed(what, &s.target, &rest.replace(['-', '.'], "_"), max);
     let (code, message) = match &moved {
         Ok(name) if name == src => return moved.ok(),
-        Ok(name) if src.contains('-') => (
-            "renamed",
-            format!(
-                "{} is {} here, since names here have no -; use the new name in the site's configuration",
-                clip(src, 80),
-                clip(name, 80)
-            ),
-        ),
         Ok(name) => (
             "renamed",
             format!(
@@ -3251,6 +3482,21 @@ fn map_prefixed(s: &mut ReadState, src: &str, what: &str, max: usize) -> Option<
 type PlanDbUser = (String, String, Vec<String>, Vec<(String, Vec<String>)>);
 
 const LOCAL_HOSTS: &[&str] = &["localhost", "127.0.0.1", "::1"];
+
+/// Names the databases that the sites of another account of the source use too.
+fn name_shared_databases(s: &mut ReadState, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    s.warn(
+        "database-shared",
+        format!(
+            "sites of more than one account of the source use these databases; the first of these accounts that is moved brings each one with its database users, and the sites of the others go on using it there: {}",
+            clip(&names.join(", "), 1000)
+        ),
+        None,
+    );
+}
 
 fn build_databases(s: &mut ReadState) -> (Vec<Value>, BTreeMap<String, String>) {
     let mut map = BTreeMap::new();
@@ -3287,6 +3533,9 @@ fn build_databases(s: &mut ReadState) -> (Vec<Value>, BTreeMap<String, String>) 
         if sql.events {
             db["events"] = json!(true);
         }
+        if s.shared_databases.contains(&src) {
+            db["shared"] = json!(true);
+        }
         out.push(db);
     }
     (out, map)
@@ -3296,7 +3545,31 @@ fn build_db_users(
     s: &mut ReadState,
     db_map: &BTreeMap<String, String>,
 ) -> (Vec<Value>, Vec<String>) {
-    let grants = s.grants.as_deref().map(parse_grants).unwrap_or_default();
+    let mut remote = formats::RemoteHosts::new();
+    let users = granted_db_users(s, db_map, &mut remote);
+    let remote = formats::remote_notice(s, &remote, &users);
+    (users, remote)
+}
+
+/// The users `s.grants` names, their addresses put into `remote`. A reader that adds users of its
+/// own judges the addresses when it has all of them.
+fn granted_db_users(
+    s: &mut ReadState,
+    db_map: &BTreeMap<String, String>,
+    remote: &mut formats::RemoteHosts,
+) -> Vec<Value> {
+    let sql = s.grants.as_deref().unwrap_or_default();
+    let users_shut = sql
+        .lines()
+        .any(|l| l == crate::cpanel_fetch::export::USERS_SHUT);
+    let grants = parse_grants(sql);
+    if users_shut {
+        s.warn(
+            "source-database-users-unreadable",
+            "mysql.user of the old server cannot be read, most likely because its owner mariadb.sys was deleted there; the database users and their passwords were read from mysql.global_priv instead. To repair the old server, run mariadb-upgrade --force there as root",
+            None,
+        );
+    }
     if grants.ignored > 0 {
         s.warn(
             "grant-unparsed",
@@ -3310,10 +3583,10 @@ fn build_db_users(
     // (name, sourceName, hosts, [(database, privileges)])
     let mut users: Vec<PlanDbUser> = Vec::new();
     let mut names: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut remote = formats::RemoteHosts::new();
     for g in &grants.grants {
         let who = clip(&g.user, 80);
-        if g.user == s.source_user {
+        // cPanel's own database user of the account; on another panel a customer made it.
+        if s.cp.is_some() && g.user == s.source_user {
             continue;
         }
         let database = match g.database.as_deref() {
@@ -3398,7 +3671,7 @@ fn build_db_users(
         } else {
             g.host.as_str()
         };
-        let Some(host) = formats::db_hosts(s, &g.user, &[host_name.to_owned()], &mut remote).pop()
+        let Some(host) = formats::db_hosts(s, &g.user, &[host_name.to_owned()], remote).pop()
         else {
             continue;
         };
@@ -3425,9 +3698,8 @@ fn build_db_users(
             None => u.3.push((db, privileges)),
         }
     }
-    let remote = formats::remote_notice(s, &remote);
     let auth = s.db_auth.as_deref().map(db_user_hashes).unwrap_or_default();
-    let out = users
+    users
         .into_iter()
         .map(|(name, source, hosts, grants)| {
             let grants: Vec<Value> = grants
@@ -3446,8 +3718,7 @@ fn build_db_users(
             }
             user
         })
-        .collect();
-    (out, remote)
+        .collect()
 }
 
 /// The stored password of each source database user, from `mysql.sql-auth.json`
@@ -3497,8 +3768,8 @@ fn build_zones(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
             );
             continue;
         }
-        let parsed = match xpanel_os::dns::parse_bind_zone(&text, &zone) {
-            Ok(p) => p,
+        let read = match xpanel_os::dns::read_bind_zone(&text, &zone) {
+            Ok(read) => read,
             Err(e) => {
                 s.warn(
                     "zone-unreadable",
@@ -3508,20 +3779,56 @@ fn build_zones(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                 continue;
             }
         };
-        for k in parsed.skipped.iter().take(50) {
-            s.warn(
-                "dns-record-skipped",
-                format!("{zone}: {}", clip(k, 200)),
-                None,
-            );
-        }
-        out.push(zone_json(&zone, &parsed.records));
+        let skipped = read.skipped.iter().map(|k| clip(k, 200));
+        let unreadable = (read.unreadable.iter())
+            .map(|(line, e)| format!("{}: {}", clip(line, 200), clip(&e.message, 200)));
+        warn_records(s, &zone, &skipped.chain(unreadable).collect::<Vec<_>>());
+        out.push(zone_json(s, &zone, &read.records));
     }
     out
 }
 
-/// A zone of the plan: its records without the SOA, and the name servers its apex names.
-fn zone_json(zone: &str, records: &[xpanel_os::types::ZoneRecord]) -> Value {
+/// Names the records of `zone` that do not come, each with its reason. After fifty of them their
+/// number alone leaves room for the other notices of the account.
+fn warn_records(s: &mut ReadState, zone: &str, records: &[String]) {
+    for said in records.iter().take(50) {
+        s.warn("dns-record-skipped", format!("{zone}: {said}"), None);
+    }
+    if records.len() > 50 {
+        let more = records.len() - 50;
+        s.warn(
+            "dns-record-skipped",
+            format!("{more} more records of {zone} do not come either; compare the zone with the one on the old server"),
+            None,
+        );
+    }
+}
+
+/// A zone of the plan: its records without the SOA, each checked as the zone editor checks it, and
+/// the name servers its apex names.
+fn zone_json(s: &mut ReadState, zone: &str, records: &[xpanel_os::types::RecordInput]) -> Value {
+    let (mut ok, mut refused) = (Vec::new(), Vec::new());
+    // The records of one name and type have one TTL: a name server answers with that of the first.
+    let mut ttls = BTreeMap::new();
+    for r in records {
+        match xpanel_os::dns::validate_record(r) {
+            Ok(mut rec) => {
+                rec.ttl = *ttls
+                    .entry((rec.name.clone(), rec.record_type))
+                    .or_insert(rec.ttl);
+                ok.push(rec);
+            }
+            Err(e) => refused.push(format!(
+                "{} {} {}: {}",
+                clip(&r.name, 100),
+                clip(&r.record_type, 10),
+                clip(&r.content, 100),
+                clip(&e.message, 200)
+            )),
+        }
+    }
+    warn_records(s, zone, &refused);
+    let records = ok;
     let ns: Vec<String> = records
         .iter()
         .filter(|r| {
@@ -3634,13 +3941,14 @@ fn installed_pair(text: &str) -> (String, String) {
     (key, chain)
 }
 
-/// `name:hash:...` lines with a hash this server keeps; other schemes need a new password.
-fn crypt_hashes(text: &str) -> BTreeMap<String, String> {
+/// `name:hash:...` lines of mailboxes with a hash this server keeps; other schemes need a new
+/// password.
+fn mail_hashes(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .filter_map(|l| {
             let mut f = l.split(':');
             let name = f.next()?.to_ascii_lowercase();
-            Some((name, service_password::kept(f.next()?)?))
+            Some((name, service_password::kept_for_mail(f.next()?)?))
         })
         .collect()
 }
@@ -3675,9 +3983,19 @@ fn build_ftp(s: &mut ReadState, own: &BTreeSet<String>, mailboxes: &mut [Value])
                     && !has_control(r)
             });
         let hash = f.get(1).and_then(|h| service_password::kept(h));
-        add_ftp(s, own, mailboxes, &mut out, &login, rel, hash);
+        let login = FtpLogin {
+            login: &login,
+            source: &login,
+        };
+        add_ftp(s, own, mailboxes, &mut out, login, rel, hash);
     }
     out
+}
+
+/// An FTP account's login here, and the one it signed in with at the source.
+struct FtpLogin<'a> {
+    login: &'a str,
+    source: &'a str,
 }
 
 /// One FTP login with its folder in the new home (None: outside it) and its kept hash. A login
@@ -3687,7 +4005,7 @@ fn add_ftp(
     own: &BTreeSet<String>,
     mailboxes: &mut [Value],
     out: &mut Vec<Value>,
-    login: &str,
+    FtpLogin { login, source }: FtpLogin<'_>,
     rel: Option<String>,
     hash: Option<String>,
 ) {
@@ -3695,6 +4013,17 @@ fn add_ftp(
         s.warn(
             "ftp-account-skipped",
             format!("FTP account {} {why}", clip(login, 100)),
+            None,
+        );
+    };
+    let renamed = |s: &mut ReadState| {
+        s.warn(
+            "ftp-account-renamed",
+            format!(
+                "FTP account {} signs in as {} here",
+                clip(source, 64),
+                clip(login, 100)
+            ),
             None,
         );
     };
@@ -3710,6 +4039,9 @@ fn add_ftp(
     if let Some(m) = mailboxes.iter_mut().find(|m| m["address"] == login) {
         if hash.is_some() && m["authString"].as_str() == hash.as_deref() {
             m["ftpDir"] = json!(rel);
+            if source != login {
+                renamed(s);
+            }
         } else {
             skip(
                 s,
@@ -3722,6 +4054,10 @@ fn add_ftp(
         json!({ "login": login, "ftpDir": rel, "passwordResetRequired": hash.is_none() });
     if let Some(h) = hash {
         item["authString"] = json!(h);
+    }
+    if source != login {
+        item["sourceLogin"] = json!(source);
+        renamed(s);
     }
     out.push(item);
 }
@@ -4073,7 +4409,8 @@ fn select_certificates(
     (out.into_iter().map(|(c, _)| c).collect(), left)
 }
 
-/// `command` with each panel's own PHP programs under the name `os` has for the same version.
+/// `command` with each panel's own PHP programs under the name `os` has for the same version, or for
+/// the nearest one it can have, as the sites get it.
 fn php_programs(command: &str, os: &xpanel_os::types::XpanelOsProfile) -> String {
     static PHP: OnceLock<Regex> = OnceLock::new();
     let php = re(
@@ -4081,22 +4418,46 @@ fn php_programs(command: &str, os: &xpanel_os::types::XpanelOsProfile) -> String
         r"(^|[\s;&|('\x22=`])(?:/opt/cpanel/ea-php|/usr/(?:local/)?bin/(?:ea-)?php|/opt/alt/php|/opt/plesk/php/|/usr/local/php|/www/server/php/|/usr/local/lsws/lsphp|/opt/remi/php)([5-9])\.?(\d)(?:(?:/root)?(?:/usr)?/bin/(?:ls)?php)?($|[\s;&|)'\x22`])",
     );
     php.replace_all(command, |c: &regex::Captures<'_>| {
-        match os.php_binary(&format!("{}.{}", &c[2], &c[3])) {
-            Ok(here) => format!("{}{here}{}", &c[1], &c[4]),
-            Err(_) => c[0].to_owned(),
-        }
+        let versions = os.php_versions().iter().copied();
+        v::nearest_php_version(&format!("{}.{}", &c[2], &c[3]), versions)
+            .and_then(|version| os.php_binary(version).ok())
+            .map_or_else(
+                || c[0].to_owned(),
+                |here| format!("{}{here}{}", &c[1], &c[4]),
+            )
     })
     .into_owned()
 }
 
+/// A crontab's command as the script it is here, run by the account itself. Cron takes the
+/// backslash off `\%`, a shell leaves it between quotes; and the account needs no `sudo` to be the
+/// login its old server ran this as.
+fn own_command(command: &str) -> String {
+    static AS_LOGIN: OnceLock<Regex> = OnceLock::new();
+    let as_login = re(
+        &AS_LOGIN,
+        r"(^|[\s;&|('\x22`])sudo(?:\s+-[nHE]+)*\s+-u\s*([\w.-]+)\s+([^\s-])",
+    );
+    let command = command.replace(r"\%", "%");
+    as_login
+        .replace_all(&command, |c: &regex::Captures<'_>| match &c[2] {
+            "root" => c[0].to_owned(),
+            _ => format!("{}{}", &c[1], &c[3]),
+        })
+        .into_owned()
+}
+
 /// The account crontab as jobs in the new home. A variable goes before the command of each job
 /// after it, as cron gives it to them; those that steer cron itself and `@reboot` are reported, not
-/// imported. Every imported job starts paused so the owner reviews it before it runs here.
+/// imported. Every imported job starts paused so the owner reviews it before it runs here; `held`
+/// says why a conversion, which switches the others on again, leaves one so.
 fn build_cron(s: &mut ReadState) -> Vec<Value> {
     static SCHEDULE: OnceLock<Regex> = OnceLock::new();
     static VAR: OnceLock<Regex> = OnceLock::new();
     static KEYWORD: OnceLock<Regex> = OnceLock::new();
     static FIELDS: OnceLock<Regex> = OnceLock::new();
+    static SUDO: OnceLock<Regex> = OnceLock::new();
+    static INPUT: OnceLock<Regex> = OnceLock::new();
     let Some(text) = s.cron.clone() else {
         return Vec::new();
     };
@@ -4129,6 +4490,8 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
     ];
     let os = xpanel_os::profiles::detect_os().ok();
     let mut panel_programs = Vec::new();
+    let mut with_sudo = Vec::new();
+    let mut with_input = Vec::new();
     let mut jobs = Vec::new();
     let mut variables = std::collections::BTreeMap::new();
     for raw in text.lines() {
@@ -4188,8 +4551,8 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
             .captures(line)
             .or_else(|| re(&FIELDS, r"^(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+)$").captures(line))
             .map(|c| {
-                let command = formats::rehome(&c[2], &s.old_homes, &new_home)
-                    .unwrap_or_else(|| c[2].to_owned());
+                let command = own_command(&c[2]);
+                let command = formats::rehome(&command, &s.old_homes, &new_home).unwrap_or(command);
                 let command = os
                     .as_ref()
                     .map_or_else(|| command.clone(), |os| php_programs(&command, os));
@@ -4221,13 +4584,28 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
             );
             break;
         }
+        let mut held = s.cron_held.get(line).copied();
         if PANEL_PROGRAMS
             .iter()
             .any(|p| command.contains(p) && !Path::new(p).is_file())
         {
             panel_programs.push(clip(&command, 80));
+            held = held.or(Some("cron-source-program"));
         }
-        jobs.push(json!({ "schedule": schedule, "command": command }));
+        if re(&SUDO, r"(^|[\s;&|('\x22`/])sudo\s").is_match(&command) {
+            with_sudo.push(clip(&command, 80));
+            held = held.or(Some("cron-needs-sudo"));
+        }
+        // Cron ends the command there and gives it the rest as its input.
+        if re(&INPUT, r"[^\\]%").is_match(line) {
+            with_input.push(clip(&command, 80));
+            held = held.or(Some("cron-percent"));
+        }
+        let mut job = json!({ "schedule": schedule, "command": command });
+        if let Some(why) = held {
+            job["held"] = json!(why);
+        }
+        jobs.push(job);
     }
     if !panel_programs.is_empty() {
         s.warn(
@@ -4240,14 +4618,49 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
             None,
         );
     }
-    if !jobs.is_empty() {
-        let path = format!("cron/{}", s.source_user);
+    if !with_sudo.is_empty() {
+        s.warn(
+            "cron-needs-sudo",
+            format!(
+                "{} cron jobs use sudo, which an account cannot use on this server; change their commands before enabling them: {}",
+                with_sudo.len(),
+                clip(&with_sudo.join("; "), 300)
+            ),
+            None,
+        );
+    }
+    if !with_input.is_empty() {
+        s.warn(
+            "cron-percent",
+            format!(
+                "{} cron jobs hold a % without a backslash before it: the old server ended the command there and gave it the rest as input, this server runs the whole line; check them before enabling them: {}",
+                with_input.len(),
+                clip(&with_input.join("; "), 300)
+            ),
+            None,
+        );
+    }
+    let path = format!("cron/{}", s.source_user);
+    // Nothing runs in a closed account: the import switches these on, and they start with it.
+    let with_account = if s.suspended {
+        jobs.iter().filter(|j| j["held"].is_null()).count()
+    } else {
+        0
+    };
+    if with_account > 0 {
+        s.warn(
+            "cron-with-account",
+            format!(
+                "{with_account} cron jobs that ran before the account was suspended run again once it is unsuspended"
+            ),
+            Some(&path),
+        );
+    }
+    let paused = jobs.len() - with_account;
+    if paused > 0 {
         s.warn(
             "cron-paused",
-            format!(
-                "{} cron jobs imported and paused until the owner reviews them",
-                jobs.len()
-            ),
+            format!("{paused} cron jobs imported and paused until the owner reviews them"),
             Some(&path),
         );
     }
@@ -4376,7 +4789,10 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
             limits: Held::when(panel),
         },
     };
+    php_handlers::notices(&mut s);
+    let made = host_lines::made(&mut s)?;
     let php = s.php.to_json();
+    let host_lines = host_lines::to_json(&s);
     let choices: BTreeMap<String, &str> = own
         .iter()
         .filter_map(|d| Some((d.clone(), mail_route::choice(s.cp.as_ref()?, d)?)))
@@ -4392,7 +4808,9 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         })
         .collect();
     let mut read = assemble(s, planned, now_iso)?;
+    read.user_ini.extend(made);
     read.plan["phpSource"] = php;
+    read.plan["hostLines"] = host_lines;
     read.plan["mailChoices"] = json!(choices);
     read.plan["errorPages"] = json!(pages);
     Ok(read)
@@ -4410,6 +4828,88 @@ struct Planned {
     ftp_accounts: Vec<Value>,
     mail: Vec<Value>,
     services: Services,
+}
+
+/// What a PHP-FPM pool of the source allowed, as far as its settings say so: the pages it ran at
+/// once, and the seconds after which it ended one (0 for never).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct PhpPool {
+    workers: Option<u64>,
+    seconds: Option<u64>,
+}
+
+impl PhpPool {
+    /// Takes one setting of the pool, in the form PHP-FPM reads it. Answers whether it is kept.
+    fn set(&mut self, name: &str, value: &str) -> bool {
+        match name {
+            "pm.max_children" => self.workers = value.parse().ok().filter(|n| *n > 0),
+            "request_terminate_timeout" => {
+                let digits = value.trim_end_matches(['s', 'm', 'h', 'd']);
+                let unit = match &value[digits.len()..] {
+                    "m" => 60,
+                    "h" => 3600,
+                    "d" => 86_400,
+                    _ => 1,
+                };
+                self.seconds = digits.parse::<u64>().ok().map(|n| n.saturating_mul(unit));
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// Names what the pools of the source allowed the sites and this server does not.
+fn name_pools(s: &mut ReadState) {
+    const SECONDS: u64 = xpanel_os::web_backend::REQUEST_SECONDS as u64;
+    const WORKERS: u64 = v::FPM_MAX_CHILDREN as u64;
+    let mut times: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let mut sizes: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    for (site, pool) in &s.php_pools {
+        // Zero ends no page. A shorter time than here takes nothing from the site.
+        if let Some(n) = pool.seconds.filter(|n| *n == 0 || *n > SECONDS) {
+            times.entry(n).or_default().push(site.clone());
+        }
+        if let Some(n) = pool.workers.filter(|n| *n > WORKERS) {
+            sizes.entry(n).or_default().push(site.clone());
+        }
+    }
+    for (seconds, sites) in times {
+        let sites = clip(&sites.join(", "), 400);
+        s.warn(
+            "php-time-limit",
+            match seconds {
+                0 => format!("a PHP page of {sites} that runs longer than {SECONDS} seconds is ended here; the old server ended none"),
+                n => format!("a PHP page of {sites} that runs longer than {SECONDS} seconds is ended here; the old server ended it after {n} seconds"),
+            },
+            None,
+        );
+    }
+    for (n, sites) in sizes {
+        let sites = clip(&sites.join(", "), 400);
+        s.warn(
+            "php-workers",
+            format!("PHP of {sites} ran up to {n} pages at once on the old server; here it runs at most {WORKERS}"),
+            None,
+        );
+    }
+}
+
+/// The disk space the files of the account take, and the limit that leaves them room to grow (a
+/// tenth, at least 1 GiB), in MB. A limit of the source below what they take rises to that one and
+/// is named: a home at its limit takes no file, no session and no letter.
+fn disk_space(s: &mut ReadState, account: &mut Value) -> (u64, u64) {
+    let used = s.blocks.div_ceil(256);
+    let room = used + (used / 10).max(1024);
+    if let Some(limit) = account["diskQuotaMb"].as_u64().filter(|mb| *mb < used) {
+        account["diskQuotaMb"] = json!(room);
+        s.warn(
+            "disk-limit-raised",
+            format!("the files of this account take {used} MB, more than its limit of {limit} MB at the source; its limit here is {room} MB"),
+            None,
+        );
+    }
+    (used, room)
 }
 
 /// What a source says of one service of an account.
@@ -4452,6 +4952,23 @@ struct Services {
     limits: Held,
 }
 
+/// `folder` of the home with each link on its way followed: an FTP login here opens no folder
+/// behind a link. A path that goes round in circles stays as it is.
+fn behind_links(links: &BTreeMap<String, String>, folder: &str) -> String {
+    let mut at = folder.to_owned();
+    for _ in 0..16 {
+        let ends = at.match_indices('/').map(|(end, _)| end);
+        let Some((end, to)) = ends
+            .chain([at.len()])
+            .find_map(|end| Some((end, links.get(&at[..end])?)))
+        else {
+            return at;
+        };
+        at = formats::join(to, at[end..].trim_start_matches('/'));
+    }
+    folder.to_owned()
+}
+
 /// Certificates, DKIM keys, cron jobs and Leech Protection, then the plan and its notices.
 fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
     let Planned {
@@ -4461,11 +4978,16 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         db_users,
         remote,
         zones,
-        mailboxes,
-        ftp_accounts,
+        mut mailboxes,
+        mut ftp_accounts,
         mut mail,
         services,
     } = p;
+    for login in mailboxes.iter_mut().chain(&mut ftp_accounts) {
+        if let Some(folder) = login["ftpDir"].as_str() {
+            login["ftpDir"] = json!(behind_links(&s.home_links, folder));
+        }
+    }
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let (certificates, certificates_left) = select_certificates(&mut s, &domains, now_iso);
     // A moved key keeps signing under the source's selector, which the imported zone publishes.
@@ -4478,7 +5000,8 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         .filter(|d| !dkim.contains_key(*d))
         .map(String::as_str)
         .collect();
-    if !new_keys.is_empty() {
+    // Where no mail server runs, no mail of these domains was ever signed.
+    if !new_keys.is_empty() && !matches!(services.mail, Held::Never) {
         s.warn(
             "dkim-keys-not-imported",
             format!(
@@ -4489,7 +5012,37 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         );
     }
     let cron = build_cron(&mut s);
+    if !s.home_named.is_empty() {
+        s.warn(
+            "home-path-in-files",
+            format!(
+                "these files named the old home folder by its full path and name the new one here: {}",
+                clip(&s.home_named.join(", "), 600)
+            ),
+            None,
+        );
+    }
+    if !s.home_left.is_empty() {
+        s.warn(
+            "home-path-left",
+            format!(
+                "these files name the old home folder by its full path beside serialized values whose length cannot be told, so they were left as they are; correct the path there by hand: {}",
+                clip(&s.home_left.join(", "), 600)
+            ),
+            None,
+        );
+    }
+    let (used_mb, room_mb) = disk_space(&mut s, &mut account);
+    name_pools(&mut s);
     let user_ini = php_settings(&mut s, &domains);
+    let encoded = source_php::encoded_folders(&s.php_encoded);
+    let phtml = source_php::encoded_folders(&s.phtml);
+    let no_charset: Vec<String> = s
+        .php_connects
+        .iter()
+        .filter(|(_, (connects, names))| *connects && !names)
+        .map(|(site, _)| site.clone())
+        .collect();
     account["suspended"] = json!(s.suspended);
     source_account(&mut s, &mut account);
     if s.suspended {
@@ -4554,8 +5107,11 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         .map(|w| {
             let tag = match w["code"].as_str().unwrap_or("") {
                 "cron-paused"
+                | "cron-with-account"
                 | "cron-off-at-source"
                 | "cron-source-program"
+                | "cron-needs-sudo"
+                | "cron-percent"
                 | "account-suspended"
                 | "site-suspended" => "paused",
                 "password-not-kept"
@@ -4574,6 +5130,11 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
                 | "mailing-list-changed"
                 | "database-definers"
                 | "database-collations"
+                | "disk-limit-raised"
+                | "php-time-limit"
+                | "php-workers"
+                | "no-limits"
+                | "web-config-kept"
                 | "special-mode-bits" => "changed",
                 _ => "skipped",
             };
@@ -4590,7 +5151,10 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         .iter()
         .map(|d| d["forwarders"].as_array().map_or(0, Vec::len))
         .sum::<usize>();
-    let limits = account["caps"].as_object().map_or(0, serde_json::Map::len);
+    let limits = match services.limits {
+        Held::Never => 0,
+        _ => account["caps"].as_object().map_or(0, serde_json::Map::len),
+    };
     let services: Vec<Value> = [
         ("web", services.web, sites.clone().count()),
         (
@@ -4629,7 +5193,15 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "topDir": s.top,
         "sourceUsername": s.source_user,
         "account": account,
-        "domains": domains.iter().map(PlanDomain::to_json).collect::<Vec<_>>(),
+        "domains": domains.iter().map(|d| {
+            let mut out = d.to_json();
+            let pool = s.php_pools.get(&d.name);
+            out["phpWorkers"] = json!(pool.and_then(|p| p.workers));
+            out
+        }).collect::<Vec<_>>(),
+        "phpEncoded": encoded,
+        "phtml": phtml,
+        "phpNoCharset": no_charset,
         "databases": databases,
         "dbUsers": db_users,
         "remoteDbHosts": remote,
@@ -4646,7 +5218,8 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "cronJobs": cron,
         "cronMailto": s.cron_mailto,
         "leechProtection": leech,
-        "home": { "files": s.files, "directories": s.directories, "symlinks": s.symlinks, "bytes": s.bytes, "skipped": s.skipped },
+        "passwordFolders": s.password_folders,
+        "home": { "files": s.files, "directories": s.directories, "symlinks": s.symlinks, "bytes": s.bytes, "skipped": s.skipped, "usedMb": used_mb, "roomMb": room_mb },
         "warnings": s.warnings,
     });
     Ok(ReadResult {
@@ -4742,21 +5315,23 @@ fn php_settings(s: &mut ReadState, domains: &[PlanDomain]) -> Vec<UserIniFile> {
             *newest = mtime.max(*newest);
         }
     }
-    let encoded: BTreeSet<String> = std::mem::take(&mut s.php_encoded)
-        .iter()
-        .filter_map(|folder| site_of(folder))
-        .collect();
-    if !encoded.is_empty() {
-        let sites: Vec<String> = encoded.into_iter().collect();
-        s.warn(
-            "php-encoded",
-            format!(
-                "PHP code in {} is encoded with ionCube; it runs only where the ionCube Loader is installed for the site's PHP version, and this server does not install the loader",
-                list(&sites)
-            ),
-            None,
-        );
+    let mut connects: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    for (folder, seen) in std::mem::take(&mut s.php_connects) {
+        if let Some(root) = site_of(&folder) {
+            let all = connects.entry(root).or_default();
+            *all = (all.0 || seen.0, all.1 || seen.1);
+        }
     }
+    // Whether they matter the two database servers say: `source_php::connections`.
+    s.php_connects = connects;
+    // Whether they matter the source's own PHP says: `source_php::encoded`.
+    s.php_encoded
+        .retain(|(_, folder), _| site_of(folder).is_some());
+    // PHP stays off where the old server had it off.
+    let off = &s.php.off;
+    s.phtml.retain(|(_, folder), _| {
+        site_of(folder).is_some() && !off.iter().any(|o| Path::new(folder).starts_with(o))
+    });
     if !short.is_empty() {
         let sites: Vec<String> = short.keys().cloned().collect();
         s.warn(
@@ -4774,6 +5349,19 @@ fn php_settings(s: &mut ReadState, domains: &[PlanDomain]) -> Vec<UserIniFile> {
         if !ini.carried.iter().any(|(k, _)| k == "short_open_tag") {
             ini.carried
                 .push(("short_open_tag".to_owned(), "On".to_owned()));
+        }
+    }
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs();
+    for (folder, key, value) in std::mem::take(&mut s.site_php) {
+        let file = formats::join(&behind_links(&s.home_links, &folder), ".user.ini");
+        let ini = s.php_ini.entry(parent_dir(&file)).or_default();
+        // The folder's own `.htaccess` wins, as it did at the source.
+        if !ini.carried.iter().any(|(k, _)| *k == key) {
+            ini.mtime = ini.mtime.max(now);
+            ini.carried.push((key, value));
         }
     }
     let mut not_carried = std::mem::take(&mut s.php_not_carried);
@@ -4836,9 +5424,14 @@ fn php_settings(s: &mut ReadState, domains: &[PlanDomain]) -> Vec<UserIniFile> {
 
 // --- Host side ----------------------------------------------------------------------------------
 
+/// Whether `id` is an identifier as this server writes them.
+fn is_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id)
+}
+
 /// The uploaded or fetched archive of import `id`, opened without following links.
 pub fn open_archive(state_root: &Path, id: &str) -> Result<(PathBuf, std::fs::File)> {
-    if uuid::Uuid::parse_str(id).map(|u| u.hyphenated().to_string()) != Ok(id.to_owned()) {
+    if !is_id(id) {
         return Err(invalid("invalid archive reference"));
     }
     let path = state_root
@@ -4892,8 +5485,9 @@ pub(crate) fn inspect_job(
     id: &str,
     body: &Value,
     server: &ServerNames,
+    ask: &mail_route::Ask<'_>,
 ) -> Result<Value> {
-    let read = inspect(state_root, id, body, server)?;
+    let read = inspect(state_root, id, body, server, ask)?;
     let archive = json!({ "archive": id, "bytes": read["bytes"], "sha256": read["sha256"] });
     READS
         .lock()
@@ -4906,7 +5500,7 @@ pub(crate) fn inspect_job(
 /// while it does, resolvers refuse a zone this server answers unsigned or signs with its own key.
 /// A lookup that does not answer in time says nothing.
 pub(crate) async fn note_signed_domains(executor: &crate::executor::LinuxHostExecutor, id: &str) {
-    let names: Vec<String> = READS
+    let names: Vec<(String, &'static str)> = READS
         .lock()
         .expect("archive reads")
         .get(id)
@@ -4915,22 +5509,15 @@ pub(crate) async fn note_signed_domains(executor: &crate::executor::LinuxHostExe
         .flatten()
         .filter_map(|d| d["name"].as_str())
         .filter(|name| !name.starts_with('*'))
-        .map(str::to_owned)
+        .map(|name| (name.to_owned(), "DS"))
         .collect();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    let asked = names.into_iter().map(|name| async move {
-        let argv = crate::network_tools::dig_argv(&name, "DS");
-        let out = tokio::time::timeout_at(deadline, executor.run_command(&argv))
-            .await
-            .ok()?
-            .ok()?;
-        let said = crate::network_tools::parse_dig(out.code, &out.stdout, "DS");
-        (said["status"] == "answer").then_some(name)
-    });
-    let signed: Vec<String> = crate::dns_host::at_most(asked.collect())
-        .await
+    let limit = std::time::Duration::from_secs(20);
+    let said = crate::network_tools::look_up_all(executor, &names, limit).await;
+    let signed: Vec<String> = names
         .into_iter()
-        .flatten()
+        .zip(said)
+        .filter(|(_, said)| said["status"] == "answer")
+        .map(|((name, _), _)| name)
         .collect();
     if let Some(read) = READS.lock().expect("archive reads").get_mut(id) {
         name_signed(read, &signed);
@@ -4971,7 +5558,13 @@ pub(crate) fn take_read(id: &str) -> Result<Value> {
 
 /// Reads the archive without writing anything: its size, digest, plan and unmapped items. It
 /// tells the job it runs in each step of [`INSPECT_STEPS`].
-pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) -> Result<Value> {
+pub fn inspect(
+    state_root: &Path,
+    id: &str,
+    body: &Value,
+    server: &ServerNames,
+    ask: &mail_route::Ask<'_>,
+) -> Result<Value> {
     let target = match body.get("targetUsername") {
         None | Some(Value::Null) => None,
         Some(Value::String(t)) => Some(t.as_str()),
@@ -4982,18 +5575,40 @@ pub fn inspect(state_root: &Path, id: &str, body: &Value, server: &ServerNames) 
     let (bytes, sha256) = sha256_of(&mut f)?;
     crate::job_progress::phase("read-archive");
     let mut read = formats::read_path(&path, target, Limits::default(), None, &now_iso())?;
+    let source = crate::cpanel_fetch::facts::kept(state_root, id)?;
+    let facts = &source["facts"];
+    server_facts::add_db_users(&mut read, &facts["databaseUsers"]);
+    db_names::leave_shared(&mut read, &body["movedDatabases"]);
     db_names::settle(&mut read, server)?;
     php_directives::note_large_uploads(&mut read, server.upload_mb);
-    source_php::settle(&mut read, &body["sourcePhp"]);
-    source_php::inherit(&mut read, &body["sourceFacts"]["php"], server.upload_mb);
+    source_php::settle(&mut read, &source["php"]);
+    source_php::inherit(&mut read, &facts["php"], server.upload_mb);
+    source_php::encoded(&mut read, facts);
+    source_php::phtml(&mut read, facts["phtml"].as_bool());
+    source_php::extensions(&mut read, facts);
+    let defaults = server.database_defaults.as_ref();
+    source_php::connections(
+        &mut read,
+        facts,
+        defaults.map(|(charset, _)| charset.as_str()),
+    );
+    server_facts::database_mode(&mut read, facts, defaults.map(|(_, mode)| mode.as_str()));
     let os = xpanel_os::profiles::detect_os().ok();
-    source_php::tasks(&mut read, &body["sourceFacts"]["phpCommands"], |version| {
+    if os.as_ref().is_some_and(|os| !os.crypt_reads_yescrypt()) {
+        formats::without_yescrypt(&mut read);
+    }
+    source_php::tasks(&mut read, &facts["phpCommands"], |version| {
         let program = os.as_ref()?.php_binary(version).ok()?;
         Path::new(&program).is_file().then_some(program)
     });
-    mail_route::settle(&mut read, &body["sourceFacts"]["mail"]);
-    server_facts::note(&mut read, &body["sourceFacts"]);
-    note_web_files(&mut read, &body["sourceWebFiles"]);
+    if let Some(os) = &os {
+        source_php::task_settings(&mut read, &facts["php"], os);
+    }
+    mail_route::settle(&mut read, &facts["mail"]);
+    mail_route::look_up(&mut read, &server.addresses, ask);
+    server_facts::note(&mut read, facts);
+    host_lines::settle(&mut read, &facts["webFiles"]);
+    server_facts::unserved(&mut read, |program| Path::new(program).is_file());
     note_empty_mailboxes(&mut read);
     Ok(
         json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
@@ -5022,7 +5637,7 @@ fn note_empty_mailboxes(read: &mut ReadResult) {
 
 /// Names the web server files the source's administrator wrote for the account: a site that lives
 /// behind one, such as a proxy to an application, answers differently here without it.
-fn note_web_files(read: &mut ReadResult, files: &Value) {
+pub(super) fn note_web_files(read: &mut ReadResult, files: &Value) {
     let names: Vec<&str> = files
         .as_array()
         .into_iter()
@@ -5037,7 +5652,7 @@ fn note_web_files(read: &mut ReadResult, files: &Value) {
         "web-config-not-carried",
         format!(
             "the old server's administrator wrote web server settings for this account, which its archive does not hold: {}; set up here what its sites need of them, such as a proxy to an application",
-            clip(&names.join(", "), 600)
+            listed(&names, ", ", 600)
         ),
     );
 }
@@ -5194,6 +5809,12 @@ struct RestoreRequest {
     certificates: Vec<(usize, String)>,
     cleanup: cleanup::Selection,
     inbox: Option<inbox::Inbox>,
+    site_lines: BTreeMap<String, String>,
+    site_php: Vec<(String, String, String)>,
+    /// The item of the account's trash that the last run filled. It takes what this one sets aside.
+    trash_id: Option<String>,
+    /// The folder for the source's own trash, the same at every sync.
+    source_trash: String,
 }
 
 /// The files tar has written so far, by the names it prints as it starts each one.
@@ -5246,6 +5867,8 @@ fn parse_restore(body: &Value, account_id: &str) -> Result<RestoreRequest> {
             "cleanup",
             "delta",
             "mainInbox",
+            "siteLines",
+            "cleanupTrashId",
         ]
         .contains(&k.as_str())
     }) {
@@ -5295,9 +5918,22 @@ fn parse_restore(body: &Value, account_id: &str) -> Result<RestoreRequest> {
         Some(Value::Bool(v)) => *v,
         _ => return Err(invalid("invalid cleanup selection")),
     };
+    let trash_id = match obj.get("cleanupTrashId") {
+        None => None,
+        Some(id) => Some(
+            id.as_str()
+                .filter(|id| is_id(id))
+                .ok_or_else(|| invalid("invalid trash item"))?
+                .to_owned(),
+        ),
+    };
     Ok(RestoreRequest {
         inbox: None,
+        site_php: Vec::new(),
+        trash_id,
+        source_trash: String::new(),
         cleanup: cleanup::Selection::parse(&list("cleanup")?, delta)?,
+        site_lines: host_lines::parse(&list("siteLines")?)?,
         sha256,
         databases,
         certificates,
@@ -5352,9 +5988,26 @@ pub(crate) async fn prepare_restore(
     req.inbox = inbox::Inbox::resolve(store, executor, account, body)
         .await
         .map_err(before_restore)?;
+    let sites: Vec<_> = store
+        .list_domains(Some(&account.account.id))
+        .map_err(before_restore)?
+        .iter()
+        .map(crate::compiler::to_os_domain)
+        .collect();
+    req.site_php = php_directives::of_single_sites(&sites);
+    for (folder, ..) in &mut req.site_php {
+        *folder = formats::home_rel(folder, &account.account.home).ok_or_else(|| {
+            before_restore(invalid(
+                "a document root of the account is outside its home",
+            ))
+        })?;
+    }
     if !req.cleanup.empty() && !has_files {
         return Err(before_restore(files_helper_missing()));
     }
+    let home = Path::new(&account.account.home);
+    req.trash_id = req.trash_id.filter(|id| cleanup::in_trash(home, id));
+    req.source_trash = format!(".source-trash-{id}");
     let (path, archive) = open_archive(store.root_dir(), id).map_err(before_restore)?;
     Ok(PreparedRestore { req, path, archive })
 }
@@ -5402,15 +6055,36 @@ pub(crate) async fn restore(
         })
         .await;
     let (mut value, trash) = result?;
-    if let Some(folder) = trash {
-        crate::job_progress::phase("cleanup");
-        let trash_id = files
-            .ok_or_else(files_helper_missing)?
-            .trash(&folder)
-            .await?;
-        value["cleanupTrashId"] = json!(trash_id);
+    let trash_id = match (req.trash_id, trash) {
+        (Some(id), _) => Some(id),
+        (None, Some(folder)) => {
+            crate::job_progress::phase("cleanup");
+            let files = files.ok_or_else(files_helper_missing)?;
+            Some(files.trash(&folder).await?)
+        }
+        (None, None) => None,
+    };
+    if let Some(id) = trash_id {
+        value["cleanupTrashId"] = json!(id);
     }
     Ok(value)
+}
+
+/// Keeps what a restore or a sync of import `id` did for [`done`] and answers what its job says of
+/// it: how much was restored. The rows stand for the proof that all of it arrived.
+pub fn finished(state_root: &Path, id: &str, done: &Value) -> Result<Value> {
+    beside::keep(state_root, id, beside::DONE, done)?;
+    let count = |list: &str| done[list].as_array().map_or(0, Vec::len);
+    Ok(
+        json!({ "archive": id, "home": done["home"], "databases": count("databases"), "checks": count("checks") }),
+    )
+}
+
+/// What the last restore or sync of import `id` that ended well did, whole.
+pub fn done(state_root: &Path, id: &str) -> Result<Value> {
+    let unread = "what was restored could not be read";
+    beside::kept(state_root, id, beside::DONE, unread)?
+        .ok_or_else(|| xpanel_err(ErrorCode::NotFound, unread))
 }
 
 /// The steps of a sync job (`restore.cpanel-import.sync`): the fetch, then the restore without
@@ -5497,9 +6171,12 @@ async fn stage_restore(
     executor: &LinuxHostExecutor,
     archive: &Path,
     stage: &Path,
-    user: &str,
+    account: &AccountRecord,
     req: &RestoreRequest,
 ) -> Result<(ReadResult, Option<String>)> {
+    let acc = &account.account;
+    let user = acc.username.as_str();
+    let home_here = (PathBuf::from(&acc.home), acc.uid);
     let stage_s = stage.to_string_lossy().into_owned();
     executor
         .run_action(&HostAction::EnsureDir {
@@ -5524,6 +6201,10 @@ async fn stage_restore(
         (archive.to_path_buf(), user.to_owned(), home_tar.clone());
     let selection = req.cleanup.clone();
     let inbox = req.inbox.clone();
+    let site_lines = req.site_lines.clone();
+    let site_php = req.site_php.clone();
+    let trash = req.trash_id.as_deref().map(cleanup::trash_item);
+    let source_trash = req.source_trash.clone();
     let (read, trash) = crate::job_progress::blocking(move || {
         let out = std::fs::OpenOptions::new()
             .write(true)
@@ -5535,6 +6216,11 @@ async fn stage_restore(
         let mut sink = Sink::new(out, sql_dir);
         sink.cleanup = selection;
         sink.inbox = inbox;
+        sink.site_lines = site_lines;
+        sink.site_php = site_php;
+        sink.home_here = Some(home_here);
+        sink.trash = trash;
+        sink.old_trash = source_trash;
         let read = formats::read_path(
             &archive_path,
             Some(&target),
@@ -5587,6 +6273,25 @@ fn needs_room(path: &Path, bytes: u64) -> Result<()> {
     Ok(())
 }
 
+/// tar unpacking the staged home. A folder gets its mode at the end: one its owner may not write in
+/// may have more to come after a file that lies elsewhere here, such as a leftover of the old panel.
+/// A sync finds such folders in the home already.
+fn restore_argv(staged: &str, home: &str) -> Vec<String> {
+    let argv = owned(&[
+        "/usr/bin/tar",
+        "--extract",
+        "--gzip",
+        "--verbose",
+        &format!("--file={staged}"),
+        &format!("--directory={home}"),
+        "--no-same-owner",
+        "--no-overwrite-dir",
+        "--preserve-permissions",
+        "--delay-directory-restore",
+    ]);
+    crate::transfer_tasks::with_open_folders(home, argv)
+}
+
 async fn restore_in(
     executor: &LinuxHostExecutor,
     store: &crate::state_store::FileDesiredStateStore,
@@ -5605,7 +6310,7 @@ async fn restore_in(
         .len();
     needs_room(Path::new(IMPORT_STAGING_DIR), packed).map_err(before_restore)?;
     // The bytes are those of the archive, as its reader takes them.
-    let (read, trash) = stage_restore(executor, archive, stage, &user, req)
+    let (read, trash) = stage_restore(executor, archive, stage, account, req)
         .await
         .map_err(before_restore)?;
     // Staging can take time. Recheck the username immediately before extraction
@@ -5626,17 +6331,7 @@ async fn restore_in(
         Path::new(&acc.home).join(tar_unquote(name))
     };
     let written = Mutex::new(Written::default());
-    let argv = owned(&[
-        "/usr/bin/tar",
-        "--extract",
-        "--gzip",
-        "--verbose",
-        &format!("--file={home_s}"),
-        &format!("--directory={}", acc.home),
-        "--no-same-owner",
-        "--no-overwrite-dir",
-        "--preserve-permissions",
-    ]);
+    let argv = restore_argv(&home_s, &acc.home);
     let mut named = |name: &str| {
         if !name.ends_with('/') {
             let mut written = written.lock().expect("restored files");
@@ -5742,7 +6437,7 @@ async fn restore_in(
             dump.to_string_lossy().into_owned(),
         ];
         let load = crate::mariadb_ops::load_into_database(
-            executor, account, databases, target, &reader, None,
+            executor, account, databases, source, target, &reader, None,
         );
         let read = || crate::job_progress::read_by_cat(&dump).map(|read| before + read);
         crate::job_progress::watch_bytes(read, all, load).await?;
@@ -5959,6 +6654,10 @@ mod tests {
                 )
             );
         }
+        // Neither system can have 5.4, and Rocky 9 begins at 7.4.
+        let old = "/www/server/php/54/bin/php cron.php";
+        assert_eq!(on(DEBIAN, old), "/usr/bin/php5.6 cron.php");
+        assert_eq!(on(ROCKY, old), "/opt/remi/php74/root/usr/bin/php cron.php");
         let same = "/home/bob/bin/php82 x; /usr/local/bin/php y; echo /usr/bin/php8.2-tool";
         assert_eq!(on(DEBIAN, same), same);
     }
@@ -6047,9 +6746,13 @@ mod tests {
         let kind = "restore.cpanel-import.inspect";
         let (root, import) = (dir.to_path_buf(), id.clone());
         jobs.run(spec(kind, INSPECT_STEPS), async move {
-            blocking(move || inspect_job(&root, &import, &json!({}), &ServerNames::default()))
-                .await
-                .unwrap()
+            blocking(move || {
+                inspect_job(&root, &import, &json!({}), &ServerNames::default(), &|_| {
+                    Vec::new()
+                })
+            })
+            .await
+            .unwrap()
         })
         .await
         .unwrap();
@@ -6069,6 +6772,152 @@ mod tests {
         );
         assert_eq!(take_read(&id).unwrap()["plan"]["sourceUsername"], "bob");
         assert!(take_read(&id).is_err());
+    }
+
+    #[test]
+    fn every_record_of_a_large_zone_comes_and_the_ones_that_do_not_are_counted() {
+        let mut zone = String::from(
+            "$TTL 300\n@ IN SOA ns1.example. root.bob.example. 1 3600 600 604800 300\n",
+        );
+        for n in 0..6000 {
+            zone += &format!("h{n} IN A 192.0.2.{}\n", n % 250);
+        }
+        for n in 0..70 {
+            zone += &format!("bad{n} IN A 192.0.2.999\n");
+        }
+        let mut s = ReadState::default();
+        s.zones.insert("bob.example".to_owned(), zone);
+        let zones = build_zones(&mut s, &BTreeSet::from(["bob.example".to_owned()]));
+        assert_eq!(zones[0]["records"].as_array().unwrap().len(), 6000);
+        assert_eq!(s.warning_count, 51);
+        let last = s.warnings.last().unwrap()["message"].as_str().unwrap();
+        assert!(last.starts_with("20 more records of bob.example"), "{last}");
+    }
+
+    #[test]
+    fn a_list_in_a_message_ends_with_the_number_it_leaves_out() {
+        assert_eq!(listed(&["a", "b"], ", ", 10), "a, b");
+        assert_eq!(
+            listed(&["alpha", "beta", "gamma", "d"], ", ", 12),
+            "alpha, beta (+2)"
+        );
+        assert_eq!(listed::<&str>(&[], ", ", 10), "");
+    }
+
+    #[tokio::test]
+    async fn what_the_source_says_reaches_the_site_and_the_user_and_no_job_shows_it() {
+        use crate::cpanel_fetch::{FETCH_STEPS, WEB_USERDATA_DIR, facts::Said, received};
+        use crate::job_progress::{JobSpec, TrackedJobs, blocking};
+        use base64::Engine as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::test_dir::TestDir::new("xpanel-source-words");
+        let db: std::sync::Arc<dyn crate::ports::AgentDbPort> = std::sync::Arc::new(
+            crate::state_store::LocalAgentDb::new(Path::new(":memory:"), &dir),
+        );
+        let jobs = TrackedJobs::new(db.clone());
+        let spec = |kind, steps| JobSpec {
+            kind,
+            account_id: None,
+            actor: "root".to_owned(),
+            summary: "Archive".to_owned(),
+            steps,
+            cancellable: false,
+        };
+        let row = async |kind: &str| {
+            let mut rows = db.list_durable_jobs(Some(kind), None, 1).await.unwrap();
+            json!(rows.remove(0).detail).to_string()
+        };
+
+        // A user made by SQL, a block of many lines, and a choice of PHP from another server.
+        let hash = "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19";
+        let headers: String = (0..60)
+            .map(|n| format!("Header set X-Shop-{n} \"value {n} with some words\"\n"))
+            .collect();
+        let block = format!("{headers}RewriteEngine On\nRewriteRule ^/old$ /new [R=301,L]\n");
+        let said = Said {
+            php: "---\ndefault: ea-php83\n".to_owned(),
+            facts: format!(
+                "web\t{WEB_USERDATA_DIR}/std/2_4/bob/bob.example/own.conf\t{}\n\
+                 dbuser\treport\tlocalhost\tmysql_native_password\t{hash}\n\
+                 grant\tGRANT USAGE ON *.* TO `report`@`localhost` IDENTIFIED BY PASSWORD '{hash}'\n\
+                 grant\tGRANT SELECT ON `bob\\_wp`.* TO `report`@`localhost`\nread\n",
+                base64::engine::general_purpose::STANDARD.encode(&block)
+            ),
+        };
+        let bytes = archive(&[
+            Item::Dir("cpmove-bob"),
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/userdata/main", MAIN),
+            Item::File(
+                "cpmove-bob/userdata/bob.example",
+                b"---\ndocumentroot: /home/bob/public_html\nhomedir: /home/bob\nphpversion: inherit\n",
+            ),
+            Item::File("cpmove-bob/mysql/bob_wp.sql", b"CREATE TABLE t (id int);\n"),
+            Item::Dir("cpmove-bob/homedir"),
+            Item::File(
+                "cpmove-bob/homedir/.cl.selector/defaults.cfg",
+                b"[versions]\nphp = 7.4\n",
+            ),
+            Item::File("cpmove-bob/homedir/public_html/.htaccess", b"# own\n"),
+        ]);
+        let id = uuid::Uuid::new_v4().to_string();
+        let folder = dir.join("server/transfers/cpanel");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("{id}.tar.gz")), &bytes).unwrap();
+
+        let fetch = "restore.cpanel-import.fetch";
+        let (root, import) = (dir.to_path_buf(), id.clone());
+        let of_archive = (bytes.len() as u64, "a".repeat(64), 100);
+        jobs.run(spec(fetch, FETCH_STEPS), async move {
+            received(&root, &import, of_archive, Some(&said))
+        })
+        .await
+        .unwrap();
+        let kept = folder.join(format!("{id}.facts.json"));
+        let mode = std::fs::metadata(&kept).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let inspect = "restore.cpanel-import.inspect";
+        // `report` keeps its name, so the import asks MariaDB whether it is free.
+        let answered = ServerNames {
+            mariadb_read: true,
+            ..ServerNames::default()
+        };
+        let (root, import) = (dir.to_path_buf(), id.clone());
+        jobs.run(spec(inspect, INSPECT_STEPS), async move {
+            blocking(move || inspect_job(&root, &import, &json!({}), &answered, &|_| Vec::new()))
+                .await
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        for shown in [row(fetch).await, row(inspect).await] {
+            assert!(shown.contains("\"succeeded\""), "{shown}");
+            let part = (0..=hash.len() - 8).find(|at| shown.contains(&hash[*at..at + 8]));
+            assert_eq!(part, None, "{shown}");
+            assert!(!shown.contains("X-Shop"), "{shown}");
+        }
+
+        let plan = take_read(&id).unwrap()["plan"].take();
+        let users = plan["dbUsers"].as_array().unwrap();
+        let user = users.iter().find(|u| u["name"] == "report").unwrap();
+        assert_eq!(user["authString"], hash);
+        assert_eq!(
+            user["grants"],
+            json!([{ "database": "bob_wp", "privileges": ["SELECT"] }])
+        );
+        assert_eq!(plan["domains"][0]["phpVersion"], "8.3");
+        let lines = host_lines::parse(plan["siteLines"].as_array().unwrap()).unwrap();
+        let home = staged_with(&bytes, |sink| {
+            sink.site_lines = lines;
+            Ok(())
+        });
+        let site = String::from_utf8(home.unwrap().1["public_html/.htaccess"].clone()).unwrap();
+        for line in block.lines().filter(|l| l.starts_with("Header")) {
+            assert!(site.lines().any(|l| l == line), "{line} in {site}");
+        }
+        assert!(site.lines().any(|l| l == "RewriteEngine On"), "{site}");
+        assert!(site.ends_with("# own\n"), "{site}");
     }
 
     #[tokio::test]
@@ -6225,6 +7074,32 @@ mod tests {
         assert!(body["details"]["restoreStarted"].is_null());
     }
 
+    #[test]
+    fn a_disk_limit_below_the_blocks_of_the_files_rises_with_room_to_grow() {
+        let mut s = ReadState {
+            // 14,548 MB of blocks: more than the sizes of the files add up to.
+            blocks: 14_548 * 256,
+            ..ReadState::default()
+        };
+        let mut raised = json!({ "diskQuotaMb": 13_685 });
+        assert_eq!(disk_space(&mut s, &mut raised), (14_548, 16_002));
+        assert_eq!(raised["diskQuotaMb"], 16_002);
+        assert_eq!(s.warnings.len(), 1);
+        let text = s.warnings[0]["message"].as_str().unwrap();
+        assert!(
+            text.contains("14548 MB") && text.contains("13685 MB"),
+            "{text}"
+        );
+        for kept in [json!(20_000), json!("unlimited"), Value::Null] {
+            let mut account = json!({ "diskQuotaMb": kept });
+            disk_space(&mut s, &mut account);
+            assert_eq!(account["diskQuotaMb"], kept);
+        }
+        assert_eq!(s.warnings.len(), 1);
+        s.blocks = 1;
+        assert_eq!(disk_space(&mut s, &mut json!({})), (1, 1025));
+    }
+
     enum Item<'a> {
         File(&'a str, &'a [u8]),
         Dir(&'a str),
@@ -6333,6 +7208,11 @@ DROP DATABASE bob_wp;\n";
     const NOW: &str = "2026-12-16T00:00:00.000Z";
 
     #[test]
+    fn an_account_reads_the_same_whichever_of_its_records_comes_first() {
+        formats::tests::reads_in_any_order(&sample(&[]), &["cpmove-bob/homedir"]);
+    }
+
+    #[test]
     fn a_home_packed_as_a_link_is_named_as_missing() {
         let read = |home: Item<'_>| {
             let bytes = archive(&[
@@ -6366,7 +7246,7 @@ DROP DATABASE bob_wp;\n";
             Item::File("cpmove-bob/userdata/bob.example", moved.as_bytes()),
             Item::File(
                 "cpmove-bob/userdata/bob.example.php-fpm.yaml",
-                b"---\n_is_present: 1\npm_max_children: 9\nphp_admin_value_memory_limit:\n  name: php_admin_value[memory_limit]\n  value: 384M\nphp_admin_value_error_log:\n  name: php_admin_value[error_log]\n  value: '[% homedir %]/logs/x.log'\n",
+                b"---\n_is_present: 1\npm_max_children: 9\npm_max_requests: 500\nphp_admin_value_memory_limit:\n  name: php_admin_value[memory_limit]\n  value: 384M\nphp_admin_value_error_log:\n  name: php_admin_value[error_log]\n  value: '[% homedir %]/logs/x.log'\n",
             ),
             Item::File("cpmove-bob/vad/bob.net", b"bob.net: bob.example\n"),
             Item::File(
@@ -6375,7 +7255,7 @@ DROP DATABASE bob_wp;\n";
             ),
             Item::File("cpmove-bob/psql/bob_stats.tar", b"dump"),
             Item::File("cpmove-bob/team/bob", b"ann:x\n"),
-            Item::File("cpmove-bob/cron/bob", b"1 2 * * * /srv/homes/bob/bin/job\n"),
+            Item::File("cpmove-bob/cron/bob", b"1 2 * * * /srv/homes/bob/bin/job\n3 4 * * * sudo service php reload\n5 6 * * * cat%hello\n"),
             Item::Dir("cpmove-bob/homedir"),
         ]);
         let mut read = read_archive(bytes.as_slice(), None, Limits::default(), None, NOW).unwrap();
@@ -6386,6 +7266,7 @@ DROP DATABASE bob_wp;\n";
             plan["domains"][0]["phpIni"],
             json!({ "memory_limit": "384M" })
         );
+        assert_eq!(plan["domains"][0]["phpWorkers"], 9);
         assert_eq!(
             plan["mailRoutes"],
             json!([{ "domain": "shop.example", "mode": "remote" }])
@@ -6409,7 +7290,9 @@ DROP DATABASE bob_wp;\n";
             "default-address-truncated",
             "bob_stats",
             "logins-not-imported",
-            "pm_max_children 9",
+            "cron-needs-sudo",
+            "hold a % without a backslash before it: the old server ended the command there and gave it the rest as input, this server runs the whole line; check them before enabling them: cat%hello",
+            "not imported: pm_max_requests 500;",
             "second@bob.example",
         ] {
             assert!(said.contains(named), "{named} in {said}");
@@ -6454,6 +7337,70 @@ DROP DATABASE bob_wp;\n";
     }
 
     #[test]
+    fn an_ftp_folder_and_a_sites_php_settings_follow_the_links_of_the_home() {
+        let ftp = "up@bob.example:$1$x$y:1:1:bob:/home/bob/shop/files:/bin/ftpsh\nround@bob.example:$1$x$y:1:1:bob:/home/bob/round:/bin/ftpsh\n";
+        let data = sample(&[
+            Item::File("cpmove-bob/proftpdpasswd", ftp.as_bytes()),
+            Item::Dir("cpmove-bob/homedir/sites/shop/data"),
+            Item::Symlink("cpmove-bob/homedir/shop", "/home/bob/sites/shop"),
+            Item::Symlink("cpmove-bob/homedir/sites/shop/files", "data"),
+            Item::Symlink("cpmove-bob/homedir/round", "round"),
+            Item::File("cpmove-bob/homedir/own/.user.ini", b"memory_limit = 64M\n"),
+        ]);
+        use nix::sys::memfd::{MFdFlags, memfd_create};
+        use std::io::Seek;
+        let mut file =
+            std::fs::File::from(memfd_create("import-links", MFdFlags::MFD_CLOEXEC).unwrap());
+        let sql = crate::test_dir::TestDir::new("xpanel-import-dumps");
+        let mut sink = Sink::new(file.try_clone().unwrap(), sql.to_path_buf());
+        sink.site_php = ["shop", "own", ""]
+            .into_iter()
+            .flat_map(|folder| {
+                [("memory_limit", "300M"), ("max_input_time", "90")]
+                    .map(|(key, value)| [folder, key, value].map(str::to_owned).into())
+            })
+            .collect();
+        let read = read_archive(
+            data.as_slice(),
+            None,
+            Limits::default(),
+            Some(&mut sink),
+            NOW,
+        )
+        .unwrap();
+        sink.finish().unwrap();
+        let folder = |login: &str| {
+            let accounts = read.plan["ftpAccounts"].as_array().unwrap();
+            accounts.iter().find(|a| a["login"] == login).unwrap()["ftpDir"].clone()
+        };
+        assert_eq!(folder("up@bob.example"), "sites/shop/data");
+        assert_eq!(folder("round@bob.example"), "round");
+        file.rewind().unwrap();
+        let mut home = BTreeMap::new();
+        for entry in tar::Archive::new(flate2::read::GzDecoder::new(file))
+            .entries()
+            .unwrap()
+        {
+            let mut entry = entry.unwrap();
+            let name = entry.path().unwrap().to_string_lossy().into_owned();
+            let mut text = Vec::new();
+            entry.read_to_end(&mut text).unwrap();
+            home.insert(name, String::from_utf8_lossy(&text).into_owned());
+        }
+        for file in ["sites/shop/.user.ini", ".user.ini"] {
+            let made = &home[file];
+            assert!(
+                made.ends_with("memory_limit = 300M\nmax_input_time = 90\n"),
+                "{file}: {made}"
+            );
+        }
+        // The site's own file wins over the setting of its old panel.
+        let own = &home["own/.user.ini"];
+        assert!(own.starts_with("memory_limit = 64M\n") && own.ends_with("max_input_time = 90\n"));
+        assert!(!own.contains("300M"), "{own}");
+    }
+
+    #[test]
     fn the_account_keeps_its_sha512_password_and_other_schemes_need_a_reset() {
         let read_with = |shadow: &'static [u8]| {
             read_archive(
@@ -6480,7 +7427,42 @@ DROP DATABASE bob_wp;\n";
     }
 
     #[test]
-    fn a_database_name_keeps_its_capitals_and_loses_only_its_dashes() {
+    fn an_md5_crypt_password_goes_on_opening_the_mail_and_nothing_else() {
+        let hash = "$1$saltsalt$abcdefghijklmnopqrstuv";
+        let shadow = format!("info:{hash}:19000::::::\n");
+        let ftp = format!("up@bob.example:{hash}:1:1:bob:/home/bob/public_html:/bin/ftpsh\n");
+        let data = archive(&[
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/shadow", hash.as_bytes()),
+            Item::File("cpmove-bob/proftpdpasswd", ftp.as_bytes()),
+            Item::File(
+                "cpmove-bob/homedir/etc/bob.example/passwd",
+                b"info:x:1:1::/home/bob/mail/bob.example/info:/home/bob\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/etc/bob.example/shadow",
+                shadow.as_bytes(),
+            ),
+            Item::File("cpmove-bob/homedir/mail/new/88", b"new"),
+        ]);
+        let (plan, _, _) = staged_with_inbox(&data, &[], false, Some("bob@bob.example")).unwrap();
+        for mailbox in plan["mailboxes"].as_array().unwrap() {
+            assert_eq!(mailbox["authString"], format!("{{MD5-CRYPT}}{hash}"));
+            assert_eq!(mailbox["passwordResetRequired"], false);
+        }
+        assert_eq!(plan["account"]["passwordResetRequired"], true);
+        assert_eq!(plan["ftpAccounts"][0]["login"], "up@bob.example");
+        assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], true);
+        let said = plan["warnings"].to_string();
+        assert!(
+            said.contains("in a strong one: info@bob.example, bob@bob.example"),
+            "{said}"
+        );
+        assert!(!said.contains(hash));
+    }
+
+    #[test]
+    fn a_database_name_keeps_its_capitals_dashes_and_dots() {
         let read = read_archive(
             sample(&[
                 Item::File(
@@ -6489,6 +7471,10 @@ DROP DATABASE bob_wp;\n";
                 ),
                 Item::File(
                     "cpmove-bob/mysql/bob_my-db.sql",
+                    b"CREATE TABLE t (id int);\n",
+                ),
+                Item::File(
+                    "cpmove-bob/mysql/Stock-Cap.v2.sql",
                     b"CREATE TABLE t (id int);\n",
                 ),
                 // A server with prefixing off: the name stays as the site's configuration has it.
@@ -6516,10 +7502,12 @@ DROP DATABASE bob_wp;\n";
             .map(|d| d["name"].as_str().unwrap().to_owned())
             .collect();
         assert!(names.contains(&"bob_ShopDB".to_owned()), "{names:?}");
-        assert!(names.contains(&"bob_my_db".to_owned()), "{names:?}");
+        assert!(names.contains(&"bob_my-db".to_owned()), "{names:?}");
+        assert!(names.contains(&"Stock-Cap.v2".to_owned()), "{names:?}");
         let warnings = read.plan["warnings"].to_string();
         assert!(!warnings.contains("bob_ShopDB"), "{warnings}");
-        assert!(warnings.contains("bob_my_db"), "{warnings}");
+        assert!(!warnings.contains("my-db"), "{warnings}");
+        assert!(!warnings.contains("Stock"), "{warnings}");
         assert!(names.contains(&"wordpress".to_owned()), "{names:?}");
         assert!(!warnings.contains("wordpress"), "{warnings}");
         // MariaDB's own schema name and a name a default MariaDB opens to everyone get the
@@ -6992,6 +7980,11 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             plan["mailboxes"],
             json!([{ "address": "info@bob.example", "quotaMb": 50, "maildir": "mail/bob.example/info", "hasMaildir": true, "passwordResetRequired": true }])
         );
+        assert!(
+            plan["warnings"]
+                .to_string()
+                .contains("set a new one for each: info@bob.example")
+        );
         assert_eq!(
             plan["cronJobs"],
             json!([
@@ -7014,13 +8007,13 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             "cron-line-skipped",
             "cron-paused",
             "mailbox-skipped",
-            "remote-mysql-hosts",
+            "remote-mysql-hosts-imported",
         ] {
             assert!(c.iter().any(|x| x == expected), "{expected} in {c:?}");
         }
-        assert!(read.unmapped.iter().any(|u| u["code"] == "remote-mysql-hosts"
+        assert!(read.unmapped.iter().any(|u| u["code"] == "remote-mysql-hosts-imported"
             && u["message"]
-                == "remote MySQL access is not imported: 192.0.2.9 (bob_wpuser); add each address a site still needs under Remote database access"));
+                == "every database user of this account could sign in from these addresses at the source, and Remote database access lets all of them in from there: 192.0.2.9"));
         assert!(
             read.unmapped
                 .iter()
@@ -7067,6 +8060,8 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             redirect: None,
             suspended: false,
             force_https: false,
+            without_site: false,
+            doc_root_slash: false,
         });
         let in_ten_days = (time::OffsetDateTime::now_utc() + time::Duration::days(10))
             .format(&time::format_description::well_known::Rfc3339)
@@ -7099,10 +8094,25 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
                 b"info@bob.example: \"|/usr/local/cpanel/bin/autorespond info@bob.example /home/bob/.autorespond\"\n",
             ),
         ];
-        let home = [Entry::File(
-            "bob/homedir/public_html/private/.htaccess",
-            htaccess,
-        )];
+        // Written in windows-1256, on the third disk of the source.
+        let settings = b"<?php $dir = '/home3/bob/shop'; $own = '/home/bob'; // \xe3\xca\xcc\xd1\n";
+        let home = [
+            Entry::File("bob/homedir/public_html/private/.htaccess", htaccess),
+            Entry::File(
+                "bob/homedir/tmp/awstats/bob.conf",
+                b"DirData=/home/bob/tmp\n",
+            ),
+            Entry::File("bob/homedir/public_html/config.php", settings),
+            Entry::File("bob/homedir/public_html/logo.gif", b"GIF\0/home/bob"),
+            Entry::File(
+                "bob/homedir/public_html/cache.txt",
+                b"s:15:\"/home/bob/cache\";",
+            ),
+            Entry::File(
+                "bob/homedir/public_html/dump.sql",
+                b"('s:15:\\\"/home/bob/cache\\\";')",
+            ),
+        ];
         let data = tar_of(&meta.iter().chain(&home).cloned().collect::<Vec<_>>());
         assert_eq!(
             formats::tests::plan_of(&data).unwrap().plan["format"],
@@ -7166,6 +8176,31 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             "AuthUserFile \"/home/bobby/.htpasswds/public_html/private/passwd\"\nErrorDocument 404 /home/bob2/x\n"
         );
         assert!(codes(&plan).iter().any(|x| x == "htaccess-home-path"));
+        assert_eq!(
+            staged["public_html/config.php"],
+            b"<?php $dir = '/home/bobby/shop'; $own = '/home/bobby'; // \xe3\xca\xcc\xd1\n"
+        );
+        assert_eq!(staged["public_html/logo.gif"], b"GIF\0/home/bob");
+        assert_eq!(
+            staged["public_html/cache.txt"],
+            b"s:17:\"/home/bobby/cache\";"
+        );
+        assert_eq!(
+            staged["public_html/dump.sql"],
+            b"('s:15:\\\"/home/bob/cache\\\";')"
+        );
+        for (code, files) in [
+            (
+                "home-path-in-files",
+                "public_html/config.php, public_html/cache.txt",
+            ),
+            ("home-path-left", "public_html/dump.sql"),
+        ] {
+            let mut notes = plan["warnings"].as_array().unwrap().iter();
+            let note = notes.find(|w| w["code"] == code).unwrap();
+            let message = note["message"].as_str().unwrap();
+            assert!(message.ends_with(&format!(": {files}")), "{message}");
+        }
 
         let without_home =
             read_archive(tar_of(&meta).as_slice(), None, Limits::default(), None, NOW);
@@ -7182,19 +8217,140 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         staged_with_inbox(data, choices, delta, None)
     }
 
+    #[test]
+    fn a_site_takes_the_lines_of_the_old_web_server_and_the_php_of_its_htaccess() {
+        let main = b"---\naddon_domains:\n  shop.example: shop.bob.example\n  old.example: old.bob.example\nmain_domain: bob.example\nparked_domains: []\nsub_domains:\n  - shop.bob.example\n  - old.bob.example\n";
+        let site = |folder: &str, version: &str| {
+            format!(
+                "---\ndocumentroot: /home/bob/{folder}\nhomedir: /home/bob\nphpversion: {version}\n"
+            )
+        };
+        let (own, shop, old) = (
+            site("public_html", "ea-php82"),
+            site("shop", "ea-php82"),
+            site("old", "ea-php82"),
+        );
+        let block = |package: &str| {
+            format!(
+                "<IfModule mime_module>\n  AddHandler application/x-httpd-{package} .php .phtml\n</IfModule>\n"
+            )
+        };
+        let (of_shop, of_blog) = (block("alt-php74"), block("ea-php81"));
+        let data = archive(&[
+            Item::Dir("cpmove-bob"),
+            Item::File("cpmove-bob/cp/bob", CP),
+            Item::File("cpmove-bob/userdata/main", main),
+            Item::File("cpmove-bob/userdata/bob.example", own.as_bytes()),
+            Item::File("cpmove-bob/userdata/shop.bob.example", shop.as_bytes()),
+            Item::File("cpmove-bob/userdata/old.bob.example", old.as_bytes()),
+            Item::File(
+                "cpmove-bob/userdata/old.bob.example.php-fpm.yaml",
+                b"---\n_is_present: 1\n",
+            ),
+            Item::Dir("cpmove-bob/homedir"),
+            Item::Dir("cpmove-bob/homedir/public_html"),
+            Item::File("cpmove-bob/homedir/shop/.htaccess", of_shop.as_bytes()),
+            Item::File("cpmove-bob/homedir/shop/blog/.htaccess", of_blog.as_bytes()),
+            Item::File(
+                "cpmove-bob/homedir/shop/uploads/.htaccess",
+                b"RemoveHandler .php .phtml\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/old/.htaccess",
+                b"AddHandler application/x-httpd-ea-php56 .php .html\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/old/files/.htaccess",
+                b"RemoveHandler .php\n",
+            ),
+        ]);
+        let mut read = read_archive(data.as_slice(), None, Limits::default(), None, NOW).unwrap();
+        source_php::settle(&mut read, &Value::Null);
+        let file = |path: &str, text: &str| json!({ "path": format!("{}/{path}", crate::cpanel_fetch::WEB_USERDATA_DIR), "text": text });
+        let lines = "Header set X-Shop lab\nphp_value memory_limit 300M\nLoadFile /x.so\n";
+        let files = json!([
+            file("std/2_4/bob/shop.bob.example/own.conf", lines),
+            file("ssl/2_4/bob/shop.bob.example/own.conf", lines),
+            file("ssl/2_4/bob/bob.example/own.conf", "RewriteEngine On\nRewriteRule ^/old$ /new [R=301,L]\n"),
+            { "path": "/etc/nginx/conf.d/users/bob/bob.example/cache.conf", "text": "expires 1h;" },
+        ]);
+        host_lines::settle(&mut read, &files);
+        let plan = &read.plan;
+        assert!(plan["hostLines"].is_null() && plan["phpSource"].is_null());
+        // The line of the folder decides, but not under PHP-FPM.
+        let versions: Vec<_> = plan["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["name"].clone(), d["phpVersion"].clone()))
+            .collect();
+        assert_eq!(
+            json!(versions),
+            json!([
+                ["bob.example", "8.2"],
+                ["shop.example", "7.4"],
+                ["old.example", "8.2"]
+            ])
+        );
+        let said = plan["warnings"].to_string();
+        for named in [
+            "shop/blog (PHP 8.1, here 7.4)",
+            "refuses the PHP files there: shop/uploads\"",
+            ".html in old\"",
+            "bob.example/cache.conf",
+            "loadfile /x.so",
+        ] {
+            assert!(said.contains(named), "{named} in {said}");
+        }
+
+        let site_lines = host_lines::parse(plan["siteLines"].as_array().unwrap()).unwrap();
+        let home = staged_with(&data, |sink| {
+            sink.site_lines = site_lines;
+            Ok(())
+        });
+        let home = home.unwrap().1;
+        let text = |path: &str| String::from_utf8(home[path].clone()).unwrap();
+        assert_eq!(
+            text("shop/.htaccess"),
+            format!(
+                "# From the configuration of the old web server\n<IfModule mod_headers.c>\nHeader set X-Shop lab\n</IfModule>\n<IfModule mod_php.c>\nphp_value memory_limit \"300M\"\n</IfModule>\n{of_shop}"
+            )
+        );
+        assert!(text("shop/.user.ini").contains("memory_limit = 300M\n"));
+        assert!(text("shop/uploads/.htaccess").ends_with("Require all denied\n</FilesMatch>\n"));
+        assert_eq!(text("old/files/.htaccess"), "RemoveHandler .php\n");
+        // A site without the file gets one, for the visitors its lines were for.
+        let made = text("public_html/.htaccess");
+        assert!(made.contains("RewriteCond %{HTTPS} on\n"), "{made}");
+        for bad in [
+            json!({ "folder": "../x", "lines": "a" }),
+            json!({ "folder": "x", "lines": "a\u{0}" }),
+        ] {
+            assert!(host_lines::parse(&[bad]).is_err());
+        }
+    }
+
     fn staged_with_inbox(
         data: &[u8],
         choices: &[Value],
         delta: bool,
         inbox: Option<&str>,
     ) -> Result<StagedHome> {
+        staged_with(data, |sink| {
+            sink.cleanup = cleanup::Selection::parse(choices, delta)?;
+            sink.inbox = inbox.map(inbox::Inbox::fixture);
+            Ok(())
+        })
+    }
+
+    fn staged_with(data: &[u8], set: impl FnOnce(&mut Sink) -> Result<()>) -> Result<StagedHome> {
         use nix::sys::memfd::{MFdFlags, memfd_create};
         use std::io::Seek;
         let mut file =
             std::fs::File::from(memfd_create("import-test", MFdFlags::MFD_CLOEXEC).unwrap());
-        let mut sink = Sink::new(file.try_clone().unwrap(), PathBuf::new());
-        sink.cleanup = cleanup::Selection::parse(choices, delta)?;
-        sink.inbox = inbox.map(inbox::Inbox::fixture);
+        let sql = crate::test_dir::TestDir::new("xpanel-import-dumps");
+        let mut sink = Sink::new(file.try_clone().unwrap(), sql.to_path_buf());
+        set(&mut sink)?;
         let read = read_archive(data, Some("bobby"), Limits::default(), Some(&mut sink), NOW)?;
         sink.verify_inbox(&read.plan)?;
         sink.finish_cleanup(&read.plan)?;
@@ -7938,6 +9094,61 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    #[test]
+    fn a_folder_closed_to_its_owner_takes_what_follows_a_leftover() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("xpanel-closed-{}", uuid::Uuid::new_v4()));
+        let (home, archive) = (base.join("home"), base.join("home.tar.gz"));
+        // The same site as an earlier copy left it, which a sync finds.
+        let site = home.join("web/bob.example");
+        let close = |mode: u32| {
+            std::fs::set_permissions(&site, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::write(site.join("page.html"), b"before").unwrap();
+        close(0o551);
+        let gz = flate2::write::GzEncoder::new(
+            std::fs::File::create(&archive).unwrap(),
+            flate2::Compression::fast(),
+        );
+        let mut tar = tar::Builder::new(gz);
+        for (path, mode) in [
+            ("web/", 0o751),
+            ("web/bob.example/", 0o551),
+            (".leftovers/", 0o700),
+            ("web/bob.example/private/", 0o751),
+            ("web/bob.example/private/note.txt", 0o644),
+            ("web/bob.example/page.html", 0o644),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(mode);
+            h.set_size(0);
+            h.set_entry_type(if path.ends_with('/') {
+                EntryType::Directory
+            } else {
+                EntryType::Regular
+            });
+            tar.append_data(&mut h, path, std::io::empty()).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        let argv = restore_argv(&archive.to_string_lossy(), &home.to_string_lossy());
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(site.join("private/note.txt").is_file());
+        assert_eq!(std::fs::read(site.join("page.html")).unwrap(), b"");
+        let mode = std::fs::metadata(&site).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o551);
+        close(0o751);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     /// cPanel closes `public_ftp` (mode 0) when it suspends an account. The words are tar's own.
     #[test]
     fn a_folder_closed_to_its_owner_does_not_fail_the_comparison() {
@@ -8086,6 +9297,31 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
     }
 
     #[test]
+    fn a_task_arrives_as_the_account_itself_can_run_it() {
+        for (there, here) in [
+            (
+                r#"tar czf "a-$(date +'\%F').tgz" web"#,
+                r#"tar czf "a-$(date +'%F').tgz" web"#,
+            ),
+            ("sudo -u www php a.php", "php a.php"),
+            (
+                "cd /srv && sudo -nH -u www-data php a.php",
+                "cd /srv && php a.php",
+            ),
+            ("sudo -u www bash -c 'php a.php'", "bash -c 'php a.php'"),
+        ] {
+            assert_eq!(own_command(there), here);
+        }
+        for kept in [
+            "sudo -u root php a.php",
+            "sudo service php reload",
+            "run --pseudo -u x y",
+        ] {
+            assert_eq!(own_command(kept), kept);
+        }
+    }
+
+    #[test]
     fn a_suspended_cpanel_account_arrives_suspended_and_its_cron_names_the_new_home() {
         let data = archive(&[
             Item::File("cpmove-bob/cp/bob", b"USER=bob\nDNS=bob.example\nSUSPENDED=1\n"),
@@ -8109,14 +9345,21 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             json!([
                 { "schedule": "0 3 * * *", "command": format!("{php} /home/bobby/public_html/cron.php") },
                 { "schedule": "15 4 * * *", "command": "/home/bobby/bin/run.sh >> /home/bobcat/log 2>&1" },
-                { "schedule": "5 5 * * *", "command": "/usr/local/cpanel/scripts/own-task" },
+                { "schedule": "5 5 * * *", "command": "/usr/local/cpanel/scripts/own-task", "held": "cron-source-program" },
             ])
         );
-        for code in ["cron-source-program", "cron-paused", "account-suspended"] {
+        for (code, message) in [
+            ("cron-source-program", "1 cron jobs run a program"),
+            ("cron-with-account", "2 cron jobs that ran before"),
+            ("cron-paused", "1 cron jobs imported and paused"),
+            ("account-suspended", "the account is suspended"),
+        ] {
             assert!(
-                read.unmapped
-                    .iter()
-                    .any(|u| u["tag"] == "paused" && u["code"] == code),
+                read.unmapped.iter().any(|u| u["tag"] == "paused"
+                    && u["code"] == code
+                    && u["message"]
+                        .as_str()
+                        .is_some_and(|m| m.starts_with(message))),
                 "{code} in {:?}",
                 read.unmapped
             );
@@ -8157,6 +9400,17 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
                 "cpmove-bob/homedir/public_html/lib/core.php",
                 b"<?php //0046a\nif(!extension_loaded('ionCube Loader')){}\n?>\nHR+c",
             ),
+            Item::File(
+                "cpmove-bob/homedir/public_html/old/a.php",
+                b"<?php @Zend;\n3074;\n",
+            ),
+            Item::File(
+                "cpmove-bob/homedir/public_html/old/in/b.php",
+                b"<?php @Zend;\n3074;\n",
+            ),
+            Item::File("cpmove-bob/homedir/tools/c.php", b"<?php @Zend;\n3074;\n"),
+            Item::File("cpmove-bob/homedir/public_html/up/a.phtml", b"GIF89a"),
+            Item::File("cpmove-bob/homedir/tools/b.phtml", b"GIF89a"),
         ]);
         let (plan, home, _) = staged_home(&data, &[], false).unwrap();
         assert_eq!(home["public_html/lib/db.php"], b"<?\n$password = 'x';\n");
@@ -8166,18 +9420,19 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         );
         // No site serves this folder.
         assert!(!home.contains_key("tools/.user.ini"));
-        for (code, part) in [
-            ("php-short-tags", "public_html opens"),
-            ("php-encoded", "public_html is encoded"),
-        ] {
-            let named = plan["warnings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|w| w["code"] == code)
-                .unwrap();
-            assert!(named["message"].as_str().unwrap().contains(part), "{named}");
-        }
+        assert_eq!(
+            plan["phpEncoded"],
+            json!({ "Zend Guard": [["public_html/old"], 2], "ionCube": [["public_html/lib"], 1] })
+        );
+        assert_eq!(plan["phtml"], json!({ ".phtml": [["public_html/up"], 1] }));
+        let named = plan["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["code"] == "php-short-tags")
+            .unwrap();
+        let said = named["message"].as_str().unwrap();
+        assert!(said.contains("public_html opens"), "{named}");
     }
 
     #[test]

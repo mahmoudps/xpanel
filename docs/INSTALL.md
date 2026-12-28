@@ -12,7 +12,7 @@ Check the host first ([step 1](#1-check-the-host)) and point the DNS names at it
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash
 ```
 
-It opens the [setup page](#the-setup-page). To install in the terminal instead, give options after `| sudo bash -s --`: `--dry-run` shows the plan, `--management-hostname=NAME` installs. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. `--migrate-in-place --dry-run` plans the conversion of a server that runs another panel, or none, and changes nothing; this release refuses the conversion itself ([CONVERT.md](CONVERT.md)).
+It opens the [setup page](#the-setup-page). To install in the terminal instead, give options after `| sudo bash -s --`: `--dry-run` shows the plan, `--management-hostname=NAME` installs. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. `--migrate-in-place --dry-run` plans the conversion of a server that runs another panel, or none, and changes nothing; this release carries it out for aaPanel only ([CONVERT.md](CONVERT.md#8-aapanel)).
 
 `xpanel-install.sh` stops at the first problem. It:
 
@@ -57,7 +57,7 @@ Steps 3 to 5 below describe the same installation by hand, from release files yo
 | Requirement | Detail |
 |---|---|
 | Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12, Debian 13, AlmaLinux or Rocky Linux 8, 9 or 10, or CentOS Stream 9 or 10. These are the qualification profiles. On 2026-12-24 the public release 0.1.266 was installed on a clean lab guest of each system except the three of version 10 with MariaDB, mail, DNS and FTP, then updated to 0.1.267 while every one of these services kept answering. This includes mail with Dovecot 2.4 on Ubuntu 26.04 and Debian 13. Mail to and from other hosts was not part of these trials. AlmaLinux 10, Rocky Linux 10 and CentOS Stream 10 joined them the same day: the public release 0.1.268 installed on a clean lab guest of each with the same services and SELinux enforcing, ran a site on every PHP version from 7.4 to 8.6 across them, and kept every service after a restart. On CentOS Stream 10, a 0.1.267 installed with the installer of 0.1.268 was updated to 0.1.268 while every service kept answering. Install 0.1.268 or later on version 10: earlier releases stop there with "SELinux refused the xpanel-account-probe context". AlmaLinux 8.10 and Rocky Linux 8.10 followed that day with a lab build of 0.1.269, which they need: see [Enterprise Linux 8](#enterprise-linux-8). |
-| Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP, CyberPanel or aaPanel keeps its panel: install xPanel on another one and transfer the accounts from xWHM → Transfers. Converting a server in place is planned only in this release ([CONVERT.md](CONVERT.md)). |
+| Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP, CyberPanel or aaPanel keeps its panel: install xPanel on another one and transfer the accounts from xWHM → Transfers. A server with aaPanel 8, Apache and one site on Ubuntu 24.04 can be converted in place, with a way back ([CONVERT.md](CONVERT.md#8-aapanel)); for the other panels this release only plans it. |
 | cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. AlmaLinux 8 and Rocky Linux 8 start with cgroup v1: see [Enterprise Linux 8](#enterprise-linux-8). |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
 | `/home` | ext4, where the installer enables journaled user quota, or XFS mounted with `uquota` at boot. An account is created on a filesystem without user quota too, but its disk limit is then not in force: the answer of the change, the account list and **Site health** in xWHM say so until quotas are on (step 4 of [First start](#6-first-start)). Disk limits for single sites also need XFS mounted with `prjquota`; they are optional. |
@@ -73,8 +73,8 @@ The live installer provisions Apache with `mpm-itk` behind nginx. It refuses oth
 | Profile | Repositories the installer enables |
 |---|---|
 | Ubuntu 22.04 and 24.04 | `universe` and the `ppa:ondrej/php` PHP archive |
-| Ubuntu 26.04 | `universe`. The PPA had published no packages for 26.04 when its index was read on 2026-12-21, so the system's own PHP is used. |
-| Debian 12 and 13 | Sury's PHP repository, `https://packages.sury.org/php/`, as `/etc/apt/sources.list.d/php.sources`. The installer unpacks the vendor's keyring package without running its scripts. It installs the key only if the keyring holds exactly the pinned primary key `1505 8500 A023 5D97 F5D1 0063 B188 E2B6 95BD 4743`. apt then installs `debsuryorg-archive-keyring` from the signed source, which keeps the key current. |
+| Ubuntu 26.04 | `universe` and Sury's PHP repository, added as on Debian: the PPA has no packages for 26.04. Its suite for 26.04 has no keyring package, so the pinned key, valid until 2028-02-04, is not renewed by apt there. |
+| Debian 12 and 13 | Sury's PHP repository, `https://packages.sury.org/php/`, as `/etc/apt/sources.list.d/php.sources`. The installer unpacks the vendor's keyring package without running its scripts. It installs the key only if the keyring holds exactly the pinned primary key `1505 8500 A023 5D97 F5D1 0063 B188 E2B6 95BD 4743`. apt then installs `debsuryorg-archive-keyring` from the signed source, which keeps the key current. Another entry for the same repository, as another panel or an administrator leaves in a `.list` or `.sources` file, is switched off with a copy beside it: apt refuses two keys for one address. |
 | Enterprise Linux | CRB (`powertools` on 8), EPEL and Remi. Packages the repositories lack, such as `mpm-itk`, are built from pinned upstream sources, in `/var/lib/xpanel/source-builds`, so a server may mount `/tmp` `noexec`. |
 
 ### Enterprise Linux 8
@@ -128,13 +128,13 @@ An account's login shows no warning. Both effects end when the login isolation s
 
 ### PHP versions
 
-The versions a server can install are the ones its PHP package source builds, read on 2026-12-21:
+The versions a server can install are the ones its PHP package source builds, read on 2026-12-21, for
+Ubuntu 26.04 on 2026-12-27:
 
 | Profile | Source | PHP versions |
 |---|---|---|
 | Ubuntu 22.04 and 24.04 | `ppa:ondrej/php` | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
-| Ubuntu 26.04 | Ubuntu's own archive | 8.5 only |
-| Debian 12 and 13 | `packages.sury.org/php` | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
+| Ubuntu 26.04, Debian 12 and 13 | `packages.sury.org/php` | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
 | Enterprise Linux 9 and 10 | Remi (`remi-safe`) | 7.4, 8.0 to 8.6 |
 | Enterprise Linux 8 | Remi (`remi-safe`) | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
 
@@ -142,9 +142,9 @@ The versions a server can install are the ones its PHP package source builds, re
   range the system builds ("PHP 5.6 is not built for this system: its package source builds PHP 7.4 to 8.6").
 - An account chooses among the versions with PHP-FPM installed on its server
   (`GET /api/domains`, `phpVersions`); a request that puts a site on another version is refused.
-- `php` in a scheduled task or a shell is the server's default version. On Enterprise Linux, whose packages install only
-  `php83` and the like, xPanel writes it as `/usr/local/bin/php`; a program already there stays as it is. Name a version
-  (`php8.3` on Debian and Ubuntu, `php83` on Enterprise Linux) where a task needs one.
+- `php` in a scheduled task or a shell is the server's default version, whichever others are installed: xPanel writes
+  it as `/usr/local/bin/php`; a program already there stays as it is. Name a version (`php8.3` on Debian and Ubuntu,
+  `php83` on Enterprise Linux) where a task needs one.
 - Each version is listed with its upstream state from php.net: active support, security fixes only, or end of life,
   with the date security fixes end. A version past its end of life stays listed and installable, because a moved
   site may need it; the mark is the warning.
@@ -152,10 +152,12 @@ The versions a server can install are the ones its PHP package source builds, re
   8.5; on Enterprise Linux `zip` is `pecl-zip` below 8.6 and `zip` from 8.6, `sodium` is
   `pecl-libsodium` below 7.2, and `json` is `pecl-jsonc` on 5.6.
 - The panel's own PHP tools (phpMyAdmin, phpPgAdmin) run on a version from 7.4 to 8.4, the range their packaged
-  releases support, whatever versions the sites use. OpenLiteSpeed's PHP is offered for 7.4 to 8.4. Ubuntu 26.04 has
-  no PHP in that range, so phpMyAdmin has no PHP to run on there.
-- On Ubuntu 26.04 the default `--php` is 8.5, its only version. The installer refuses any other version there
-  ("PHP 8.3 is not built for this system: it has only its own PHP 8.5").
+  releases support, whatever versions the sites use. The phpMyAdmin package of Ubuntu 26.04 and Debian 13 starts on 8.2
+  at least, and only such versions are offered for it there. OpenLiteSpeed's PHP is offered for 7.4 to 8.4.
+- A server that an earlier release installed on Ubuntu 26.04 has only the PHP 8.5 of Ubuntu. The first start of this
+  release adds Sury's repository, in the package job of the update, and **Software, PHP** then installs the other
+  versions. The first of them brings Sury's `libpcre2` and `php-common`; PHP 8.5 goes on with its files. The next system
+  update replaces its packages with Sury's newer 8.5 build.
 
 The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL, Redis, certbot, nftables, quota tools, the Web Disk and calendar servers, and the statistics engines. Ubuntu 26.04 and Debian 13 no longer package Webalizer, so AWStats is their statistics engine. Redis is installed as the program each account runs its own cache from; the server-wide Redis service of a new installation is off until the administrator starts it under Databases, and one the server had before stays as it was. The `--with-*` options add the optional services listed in [step 5](#5-install). Target hosts do **not** require Node.js, pnpm, or a C compiler; release archives carry compiled Rust binaries (`rust/bin/*`) and the prebuilt static SPA (`apps/ui/dist/`).
 
@@ -256,7 +258,7 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 |---|---|
 | `--new-install` | Required for live provisioning: an authenticated, versioned release under `/opt/xpanel/releases/<version>` with the `/opt/xpanel/current` link |
 | `--artifact`, `--artifact-sha256`, `--release-trust-file`, `--release-keys-file` | The authenticated release inputs from [step 3](#3-prepare-the-release-inputs) |
-| `--php=8.3` | PHP version for the default pool (default `8.3`, on Ubuntu 26.04 `8.5`): any version this system builds, see [PHP versions](#php-versions); another is refused before anything is installed |
+| `--php=8.3` | PHP version for the default pool (default `8.3`): any version this system builds, see [PHP versions](#php-versions); another is refused before anything is installed |
 | `--with-mail` | Postfix, Dovecot with LMTP, Sieve and full-text search, and OpenDKIM. Ubuntu 26.04 and Debian 13 ship Dovecot 2.4, and xPanel writes its configuration form there; the other systems ship Dovecot 2.3 |
 | `--with-dns --dns-address=IP` | PowerDNS with the BIND backend on an address assigned to this host |
 | `--with-ftp` | Pure-FTPd |
@@ -270,7 +272,7 @@ The installer runs in numbered phases and records each one in `/var/lib/xpanel/i
 1. prepares the kernel quota modules, then verifies the Rust binaries (`rust/bin/*`), static SPA (`apps/ui/dist/index.html`), and release;
 2. creates the `xpanel` and `xpanel-agent` service identities and the directory layout, and sets `/home` to `0711`;
 3. installs the packages, applies the OS profile, sets SELinux policy on Enterprise Linux, and configures the optional services;
-4. installs the jailed shell and the compiled Rust helpers/CLIs (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-ctl`, `xpanel-mcp`, `xpanel-cli` as `xuapi`/`xwhmapi`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`; `xpanel-bind-guard` runs from the release itself, `/opt/xpanel/current/rust/bin`);
+4. installs the jailed shell and the compiled Rust helpers/CLIs (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-ctl`, `xpanel-mcp`, `xpanel-cli` as `xuapi`/`xwhmapi`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`; `xpanel-bind-guard` and `xpanel-sendmail` run from the release itself, `/opt/xpanel/current/rust/bin`);
 5. applies kernel link protection, writes the systemd slice, units, and socket-activated `xpanel-lifecycle.socket`, initializes `control.db` via `xpanel-ctl db migrate`, and enforces user disk quota on `/home` via `xpanel-ctl quota-setup --apply --yes`;
 6. finalizes installation via `xpanel-ctl install --apply --yes`, plans/applies management TLS (`xpanel-ctl tls plan/apply`), configures nginx for static `apps/ui/dist/` + `xpanel-api`, and enables `xpanel.slice`, `xpanel-lifecycle.socket`, `xpanel-agent.service`, and `xpanel-api.service`.
 

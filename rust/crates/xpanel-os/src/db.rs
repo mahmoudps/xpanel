@@ -16,6 +16,27 @@ use crate::validate::{
 /// Tweak Settings: SQL keys in `server/tweak-settings.json`, with the value used when unset.
 pub const TWEAK_AUTOTUNE_LIMITS: (&str, bool) = ("sql.autotuneLimits", true);
 pub const TWEAK_INNODB_BY_RAM: (&str, bool) = ("sql.innodbBufferPoolByRam", false);
+/// The collation, and with it the character set, and the SQL mode of every connection that names
+/// none. An empty text keeps MariaDB's own; mode `0` is no mode at all.
+pub const TWEAK_DEFAULT_COLLATION: &str = "sql.defaultCollation";
+pub const TWEAK_DEFAULT_MODE: &str = "sql.defaultMode";
+
+/// The options of the MariaDB server that hold the default `value` of the Tweak Setting `key`.
+pub fn default_options<'a>(key: &str, value: &'a str) -> Vec<(&'static str, &'a str)> {
+    match key {
+        _ if value.is_empty() => Vec::new(),
+        // A collation's name begins with its character set.
+        TWEAK_DEFAULT_COLLATION => vec![
+            (
+                "character_set_server",
+                value.split('_').next().unwrap_or(value),
+            ),
+            ("collation_server", value),
+        ],
+        TWEAK_DEFAULT_MODE => vec![("sql_mode", value)],
+        _ => Vec::new(),
+    }
+}
 
 pub const DEFAULT_DB_PRIVILEGES: &[&str] = &[
     "SELECT",
@@ -36,6 +57,23 @@ pub const DEFAULT_DB_PRIVILEGES: &[&str] = &[
     "EVENT",
     "TRIGGER",
 ];
+
+/// xPanel's administrator sign-in to its database server, as its installer reads it.
+pub const DATABASE_ADMIN: &str = "/etc/xpanel/mariadb-admin.cnf";
+/// The root sign-in to the database server a panel built itself, written while an in-place
+/// conversion works on that server and removed after it.
+pub const PANEL_SIGN_IN: &str = "/var/lib/xpanel-inplace/database.cnf";
+
+/// The client's option that signs root in to the database server during the in-place conversion of
+/// such a server, by xPanel's own sign-in once there is one: the server that answers changes with
+/// it. None on every other server. The client takes it as its first option only.
+pub fn panel_sign_in(root: &std::path::Path) -> Option<String> {
+    let there = |file: &str| root.join(file.trim_start_matches('/')).exists();
+    let file = [DATABASE_ADMIN, PANEL_SIGN_IN]
+        .into_iter()
+        .find(|f| there(f))?;
+    there(PANEL_SIGN_IN).then(|| format!("--defaults-file={file}"))
+}
 
 pub fn quote_ident(name: &str) -> Result<String> {
     assert_no_control("SQL identifier", name, 128)?;
@@ -266,7 +304,8 @@ pub const DUMP_OPTIONS: [&str; 7] = [
 ];
 
 /// The MariaDB user that the views, routines, triggers and events of a loaded dump run as. It
-/// reaches this one database and cannot sign in. No account's own user has a dot in its name.
+/// reaches this one database and cannot sign in. No account's own user has a name that ends so
+/// (`assert_mariadb_user_name`).
 pub fn definer_user(db: &str) -> String {
     format!("{db}.definer")
 }

@@ -190,6 +190,21 @@ impl LifecycleError {
         }
     }
 
+    /// What happened, for a reader who has the code beside it.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Completed { message, .. }
+            | Self::Usage { message, .. }
+            | Self::Prerequisite { message, .. }
+            | Self::LockBusy { message, .. }
+            | Self::PreviousFailure { message, .. }
+            | Self::Attention { message, .. }
+            | Self::BootstrapPending { message, .. } => message.clone(),
+            Self::Io { .. } | Self::Json { .. } => self.to_string(),
+            Self::Core(err) => err.message.clone(),
+        }
+    }
+
     pub const fn outcome(&self) -> &'static str {
         match self.exit_code() {
             EXIT_OK => "read",
@@ -211,7 +226,7 @@ impl LifecycleError {
             status,
             outcome,
             code: sanitize_machine_code(self.code(), "LIFECYCLE_ERROR"),
-            message: self.to_string(),
+            message: self.message(),
             exit_code,
         }
     }
@@ -348,6 +363,7 @@ mod tests {
         assert_eq!(report.status, "attention");
         assert_eq!(report.outcome, "attention");
         assert_eq!(report.code, "COORDINATOR_ATTENTION");
+        assert_eq!(report.message, "requires inspection");
         assert_eq!(report.exit_code, 6);
         assert_eq!(err.disposition(), ExitDisposition::Attention);
     }

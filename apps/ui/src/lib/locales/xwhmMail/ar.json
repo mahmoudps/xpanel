@@ -823,6 +823,7 @@
     "assignedDomains": "النطاقات المرتبطة",
     "removeStoredCertificate": "حذف الشهادة المحفوظة",
     "mailServiceCertificateInstalled": "تم تثبيت شهادة خدمة البريد",
+    "mailKeepsLongerCertificate": "حُفظت الشهادة، ويبقى البريد على شهادة أخرى تنتهي بعدها.",
     "installFailed": "فشل التثبيت",
     "useMail": "تعيين للبريد",
     "serverSslStorage": "مخزن شهادات الخادم",

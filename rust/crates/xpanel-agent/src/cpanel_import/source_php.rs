@@ -6,6 +6,9 @@ use super::*;
 
 /// The account's CloudLinux folder in its home.
 pub(super) const SELECTOR_DIR: &str = ".cl.selector";
+/// The program of PHP Selector. It says that the server is CloudLinux, whose newest release keeps the
+/// name of the system below it in `os-release`.
+pub(crate) const SELECTOR: &str = "/usr/bin/selectorctl";
 /// The choice in place of a version: the server's own PHP.
 const NATIVE: &str = "native";
 
@@ -16,10 +19,21 @@ pub(super) struct SourcePhp {
     pub(super) fpm: BTreeSet<String>,
     /// The PHP settings of each of those sites' own pool, by the name of its userdata file.
     pub(super) pools: BTreeMap<String, BTreeMap<String, String>>,
+    /// What each of those pools allowed.
+    pub(super) sizes: BTreeMap<String, PhpPool>,
     /// The same by domain, for the plan.
     pub(super) own: BTreeMap<String, BTreeMap<String, String>>,
     /// The domains whose version PHP Selector does not change.
     pub(super) fixed: BTreeSet<String>,
+    /// The domains that name one of CloudLinux's own packages (`alt-php74`).
+    pub(super) alt: BTreeSet<String>,
+    /// The version of each domain that names one only by a line of its `.htaccess`, without that line.
+    pub(super) without_alt: BTreeMap<String, Option<String>>,
+    /// The package whose PHP a folder of the home runs by a line of its `.htaccess`.
+    pub(super) folders: BTreeMap<String, String>,
+    /// The folders whose `.htaccess` switched PHP off, and the other endings some of them ran.
+    pub(super) off: Vec<String>,
+    pub(super) others: Vec<String>,
     /// The version chosen in PHP Selector, or [`NATIVE`].
     selected: Option<String>,
     /// The account's own PHP settings, by the version they are for.
@@ -43,15 +57,19 @@ impl SourcePhp {
 
     /// The pool file of `site`: cPanel writes a setting as `php_admin_value_memory_limit` with
     /// its name for PHP-FPM and its value below. One that names a path of the server through a
-    /// template is the server's own. Answers with the limits of the pool itself.
+    /// template is the server's own. Answers with the settings of the pool that are not kept.
     pub(super) fn note_pool(&mut self, site: &str, text: &str) -> Vec<String> {
         self.fpm.insert(site.to_owned());
         let lines = parse_yaml(text).unwrap_or_default();
+        let size = self.sizes.entry(site.to_owned()).or_default();
         let limits = lines
             .iter()
-            .filter(|(key, _)| key.starts_with("pm_"))
+            .filter(|(key, _)| key.starts_with("pm_") || *key == "request_terminate_timeout")
             .filter_map(|(key, value)| match value {
-                Yaml::Str(v) if !v.is_empty() => Some(format!("{key} {v}")),
+                Yaml::Str(v) if !v.is_empty() => {
+                    let kept = size.set(&key.replacen("pm_", "pm.", 1), v);
+                    (!kept).then(|| format!("{key} {v}"))
+                }
                 _ => None,
             })
             .collect();
@@ -81,9 +99,28 @@ impl SourcePhp {
         limits
     }
 
+    /// The package that `counts` of the nearest folder on the way up from `folder` that names one.
+    pub(super) fn package_of(
+        &self,
+        folder: &str,
+        counts: impl Fn(&str) -> bool,
+    ) -> Option<&String> {
+        let mut at = Some(folder);
+        while let Some(folder) = at {
+            if let Some(package) = self.folders.get(folder).filter(|p| counts(p)) {
+                return Some(package);
+            }
+            at = match folder.rsplit_once('/') {
+                Some((above, _)) => Some(above),
+                None => (!folder.is_empty()).then_some(""),
+            };
+        }
+        None
+    }
+
     /// For [`settle`], which knows the source server's own versions.
     pub(super) fn to_json(&self) -> Value {
-        json!({ "fixed": self.fixed, "selected": self.selected, "options": self.options, "own": self.own })
+        json!({ "fixed": self.fixed, "selected": self.selected, "options": self.options, "own": self.own, "alt": self.alt, "withoutAlt": self.without_alt, "folders": self.folders })
     }
 }
 
@@ -107,14 +144,28 @@ fn selected(text: &str) -> Option<String> {
     }
 }
 
-/// The versions the source server gives a site that names none, from cPanel's `php.conf` followed
-/// by the server's own PHP Selector `defaults.cfg`, each empty where the file does not exist.
+/// Whether `package` is one of CloudLinux's own (`alt-php74`).
+pub(super) fn is_alt(package: &str) -> bool {
+    package.starts_with("alt-")
+}
+
+/// The versions the source server gives a site that names none, and whether it has PHP Selector with
+/// a version to choose. `files` is cPanel's `php.conf` followed by PHP Selector's `selector.conf`,
+/// which lists its versions, its `defaults.cfg` and the path of [`SELECTOR`], each empty where the
+/// server has it not. A server without CloudLinux can hold those files too.
 pub(crate) fn server_versions(files: &str) -> Value {
+    let lists = |l: &str| {
+        l.starts_with("php ")
+            && l.split_whitespace()
+                .last()
+                .is_some_and(|w| w.starts_with('/'))
+    };
     let default = files
         .lines()
         .find_map(|l| l.strip_prefix("default:"))
         .and_then(|v| php_version_hint(Some(v)));
-    json!({ "default": default, "selected": selected(files) })
+    let selector = files.lines().any(|l| l == SELECTOR) && files.lines().any(lists);
+    json!({ "default": default, "selector": selector, "selected": selected(files) })
 }
 
 /// Gives each domain of the plan the version it ran on, and one that ran on the account's choice in
@@ -133,29 +184,52 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
             .and_then(|v| php_version_hint(Some(&format!("php{v}"))))
     };
     let default = version(&server["default"]);
+    // A server without PHP Selector followed neither the choice nor a folder's line for one of
+    // CloudLinux's packages, whichever server they came from.
+    let unused = default.is_some() && server["selector"] != true;
+    let mut folders = source["folders"].clone();
+    let mut left = Vec::new();
+    if unused {
+        if let Some(chosen) = version(&source["selected"]) {
+            left.push(format!("PHP {chosen} in {SELECTOR_DIR}/defaults.cfg"));
+        }
+        if let Some(folders) = folders.as_object_mut() {
+            folders.retain(|folder, package| {
+                let Some(package) = package.as_str().filter(|p| is_alt(p)) else {
+                    return true;
+                };
+                let file = format!("{folder}/.htaccess");
+                left.push(format!("{package} in {}", file.trim_start_matches('/')));
+                false
+            });
+        }
+    }
     let chosen = if source["selected"].is_null() {
         &server["selected"]
     } else {
         &source["selected"]
     };
-    let chosen = version(chosen);
-    let is_fixed = |name: &Value| source["fixed"].as_array().is_some_and(|l| l.contains(name));
-    let options = chosen
-        .as_ref()
-        .and_then(|c| source["options"][c].as_object())
-        .filter(|o| !o.is_empty());
+    let chosen = version(chosen).filter(|_| !unused);
+    let listed =
+        |list: &str, name: &Value| source[list].as_array().is_some_and(|l| l.contains(name));
+    let options_of = |v: &str| source["options"][v].as_object().filter(|o| !o.is_empty());
+    let options = chosen.as_deref().and_then(options_of);
     let mut unsure = Vec::new();
     for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
         // An alias serves its parent's site.
         let alias = d["kind"] == "alias";
-        let fixed = is_fixed(if alias { &d["parent"] } else { &d["name"] });
-        let named = version(&d["phpVersion"]);
+        let site = if alias { &d["parent"] } else { &d["name"] };
+        let (fixed, mut alt) = (listed("fixed", site), listed("alt", site));
+        let mut named = version(&d["phpVersion"]);
+        let without = site.as_str().and_then(|n| source["withoutAlt"].get(n));
+        if let Some(without) = without.filter(|_| unused) {
+            alt = false;
+            named = version(without);
+        }
         let own = named.is_some() && default.is_some() && named != default;
         let runs = match &chosen {
             Some(c) if !fixed && !own && (named.is_none() || default.is_some()) => {
-                if let Some(options) = options {
-                    d["phpIni"] = json!(options);
-                }
+                alt = true;
                 Some(c.clone())
             }
             Some(c) if !fixed && !own && named.as_ref() != Some(c) => {
@@ -166,6 +240,12 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
             }
             _ => named.or_else(|| default.clone()),
         };
+        if alt {
+            d["phpAlt"] = json!(true);
+            if let Some(options) = runs.as_deref().and_then(options_of) {
+                d["phpIni"] = json!(options);
+            }
+        }
         d["phpVersion"] = json!(runs);
         if !alias
             && let Some(own) = d["name"].as_str().and_then(|n| source["own"].get(n))
@@ -173,6 +253,17 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
         {
             d["phpIni"] = own.clone();
         }
+    }
+    note_folders(read, &folders);
+    if !left.is_empty() {
+        read.note(
+            "skipped",
+            "php-selector-unused",
+            format!(
+                "these files choose a PHP version of CloudLinux, which the old server does not have, so nothing there followed them and each site keeps the version it ran on: {}",
+                clip(&left.join(", "), 800)
+            ),
+        );
     }
     let Some(chosen) = chosen else { return };
     if !unsure.is_empty() {
@@ -197,6 +288,44 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
     }
 }
 
+/// Names the folders below a site that ran another version than the site, each by the package of its
+/// `.htaccess`: a site has one version here.
+fn note_folders(read: &mut ReadResult, folders: &Value) {
+    let domains = read.plan["domains"].as_array().cloned().unwrap_or_default();
+    let mut other = Vec::new();
+    for (folder, package) in folders.as_object().into_iter().flatten() {
+        let serves = |d: &&Value| {
+            let root = d["docRoot"].as_str().unwrap_or_default();
+            folder == root || formats::under(folder, root).is_some()
+        };
+        let depth = |d: &&Value| d["docRoot"].as_str().map_or(0, str::len);
+        let Some(site) = domains.iter().filter(serves).max_by_key(depth) else {
+            continue;
+        };
+        let ran = php_version_hint(package.as_str());
+        if site["docRoot"] != **folder
+            && site["phpVersion"].is_string()
+            && site["phpVersion"].as_str() != ran.as_deref()
+        {
+            let runs = site["phpVersion"].as_str().unwrap_or_default();
+            other.push(format!(
+                "{folder} (PHP {}, here {runs})",
+                ran.unwrap_or_default()
+            ));
+        }
+    }
+    if !other.is_empty() {
+        read.note(
+            "review",
+            "php-version-differs",
+            format!(
+                "these folders chose a PHP version of their own at the source, and here each runs the version of its site: {}; make a subdomain for a folder that needs its old version",
+                clip(&other.join(", "), 800)
+            ),
+        );
+    }
+}
+
 /// Whether the old server changed `key` for all its sites: `value` is not what PHP ships with. An
 /// upload counts only above `upload_mb`, which every site has here.
 fn changed(key: &str, value: &str, upload_mb: u64) -> bool {
@@ -210,16 +339,29 @@ fn changed(key: &str, value: &str, upload_mb: u64) -> bool {
         "max_input_time" => "60",
         "max_input_vars" => "1000",
         "session.gc_maxlifetime" => "1440",
+        "short_open_tag" => "Off",
+        // `E_ALL & ~E_DEPRECATED & ~E_STRICT`, and since PHP 8.4 without the last. A site whose
+        // server hid more would print notices into its pages.
+        "error_reporting" => return !["", "22527", "24575"].contains(&value),
+        // Empty is a value too: the browser then takes the one a page names itself.
+        "default_charset" => return !value.eq_ignore_ascii_case("UTF-8"),
         _ => "UTC",
     };
     !value.is_empty() && value != shipped
 }
 
 /// Gives each site what its old server set for every site on that PHP version, where the site has
-/// no value of its own. `php` is what the server said of each version.
+/// no value of its own. `php` is what the server said of each version; CloudLinux's own package of
+/// a version is `alt-<version>` there.
 pub(super) fn inherit(read: &mut ReadResult, php: &Value, upload_mb: u64) {
     for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
-        let said = d["phpVersion"].as_str().and_then(|v| php[v].as_object());
+        let alt = d
+            .as_object_mut()
+            .is_some_and(|d| d.remove("phpAlt").is_some());
+        let said = d["phpVersion"].as_str().and_then(|v| {
+            let (own, of_alt) = (php[v].as_object(), php[format!("alt-{v}")].as_object());
+            if alt { of_alt.or(own) } else { own.or(of_alt) }
+        });
         let Some(said) = said.filter(|_| d["kind"] != "alias") else {
             continue;
         };
@@ -230,6 +372,199 @@ pub(super) fn inherit(read: &mut ReadResult, php: &Value, upload_mb: u64) {
             }
         }
     }
+}
+
+/// The settings that decide how PHP reads a program and what its texts and times mean.
+const OF_CODE: [&str; 3] = ["short_open_tag", "default_charset", "date.timezone"];
+
+/// Gives the tasks that run PHP what the old server's `php.ini` said of [`OF_CODE`]: the command
+/// line reads neither a site's settings nor its `.user.ini`, so code after `<?` would be printed and
+/// not run.
+pub(super) fn task_settings(
+    read: &mut ReadResult,
+    php: &Value,
+    os: &xpanel_os::types::XpanelOsProfile,
+) {
+    for here in os.php_versions() {
+        let of_here = |v: &&String| {
+            xpanel_os::validate::nearest_php_version(v, os.php_versions().iter().copied())
+                == Some(*here)
+        };
+        let said = php[*here].as_object().or_else(|| {
+            let versions = php.as_object()?;
+            versions[versions.keys().find(of_here)?].as_object()
+        });
+        let (Some(said), Ok(program)) = (said, os.php_binary(here)) else {
+            continue;
+        };
+        let plain = |c: char| c.is_ascii_alphanumeric() || "_-+./".contains(c);
+        let options: String = OF_CODE
+            .iter()
+            .filter_map(|key| Some((key, said.get(*key)?.as_str()?)))
+            .filter(|(key, value)| changed(key, value, 0) && value.chars().all(plain))
+            .map(|(key, value)| format!("-d {key}={value} "))
+            .collect();
+        for job in read.plan["cronJobs"].as_array_mut().into_iter().flatten() {
+            let command = job["command"].as_str().unwrap_or_default();
+            job["command"] = command
+                .replace(&format!("{program} "), &format!("{program} {options}"))
+                .into();
+        }
+    }
+}
+
+/// The encoded files of each encoder for the plan: their number and the topmost folders that hold any.
+pub(super) fn encoded_folders(files: &BTreeMap<(&'static str, String), u64>) -> Value {
+    let mut found: BTreeMap<&str, (Vec<&str>, u64)> = BTreeMap::new();
+    for ((encoder, folder), number) in files {
+        let (folders, all) = found.entry(encoder).or_default();
+        *all += number;
+        let within = |top: &&str| *top == "." || Path::new(folder).starts_with(top);
+        if !folders.iter().any(within) {
+            folders.push(folder);
+        }
+    }
+    json!(found)
+}
+
+/// An ending that not every panel gave to PHP. This server runs it as `.php`.
+pub(super) const PHTML: &str = ".phtml";
+
+/// Names the `.phtml` files of the sites where the old server did not run them (`ran`): what went out
+/// as text there, also what a stranger once uploaded, runs here.
+pub(super) fn phtml(read: &mut ReadResult, ran: Option<bool>) {
+    let found = read.plan.as_object_mut().and_then(|p| p.remove("phtml"));
+    let Some(found) = found.filter(|f| ran == Some(false) && f[PHTML].is_array()) else {
+        return;
+    };
+    let folders: Vec<&str> = found[PHTML][0]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    read.note(
+        "review",
+        "phtml-runs-here",
+        format!(
+            "the old server sent .phtml files as text, and this server runs them as PHP; look through them before the site is served here, since a visitor may have uploaded one: {} (files: {})",
+            clip(&folders.join(", "), 600),
+            found[PHTML][1]
+        ),
+    );
+}
+
+/// Names the encoded PHP files. `facts` is what the source server said, or null: it knows whether a
+/// PHP program there runs them. In doubt the files of Zend Guard ran there, since nobody makes its
+/// loader for a PHP version that is still maintained.
+pub(super) fn encoded(read: &mut ReadResult, facts: &Value) {
+    let found = read
+        .plan
+        .as_object_mut()
+        .and_then(|p| p.remove("phpEncoded"));
+    let loaders = facts["loaders"].as_array();
+    for (encoder, found) in found.iter().filter_map(Value::as_object).flatten() {
+        let ran = loaders.map_or(encoder == php_directives::ZEND_GUARD, |l| {
+            l.iter().any(|name| name == encoder)
+        });
+        let folders: Vec<&str> = found[0]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let (folders, files) = (clip(&folders.join(", "), 600), &found[1]);
+        let message = if ran || loaders.is_none() {
+            format!(
+                "PHP code in {folders} is encoded with {encoder} (files: {files}); it runs only with that encoder's loader, which this server does not have, so pages that use it stop working"
+            )
+        } else {
+            format!(
+                "PHP code in {folders} is encoded with {encoder} (files: {files}); the old server does not run it either"
+            )
+        };
+        let code = if ran {
+            "php-encoded-unrunnable"
+        } else {
+            "php-encoded"
+        };
+        read.note("partial", code, message);
+    }
+}
+
+/// Tools of a developer: they slow a site down and none needs them.
+const DEBUGGERS: &[&str] = &[
+    "blackfire",
+    "newrelic",
+    "pcov",
+    "tideways",
+    "tideways_xhprof",
+    "uopz",
+    "xdebug",
+    "xhprof",
+];
+
+/// `phpExtensions` of the plan: for each PHP version its sites ran on, the extensions of the old
+/// server's PHP that not every PHP has. The API installs those this server lacks with the version.
+pub(crate) fn extensions(read: &mut ReadResult, facts: &Value) {
+    let newest = v::SUPPORTED_PHP_VERSIONS
+        .last()
+        .copied()
+        .unwrap_or_default();
+    let ran: BTreeSet<&str> = read.plan["domains"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["phpVersion"].as_str())
+        .collect();
+    let mut out = serde_json::Map::new();
+    for version in ran {
+        let names: BTreeSet<&str> = facts["phpModules"][version]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|m| !v::php_module_standard(newest, m) && !DEBUGGERS.contains(m))
+            // The web server's own part, and a loader, which is named with the files that need it.
+            .filter(|m| !matches!(*m, "litespeed" | "sourceguardian"))
+            .collect();
+        if !names.is_empty() {
+            out.insert(version.to_owned(), json!(names));
+        }
+    }
+    read.plan["phpExtensions"] = Value::Object(out);
+}
+
+/// Names the sites whose PHP code signs in to MySQL without a character set: it gets the one of the
+/// server, so its letters come out wrong where the old server had another one than `here`.
+pub(super) fn connections(read: &mut ReadResult, facts: &Value, here: Option<&str>) {
+    let found = read
+        .plan
+        .as_object_mut()
+        .and_then(|p| p.remove("phpNoCharset"));
+    let sites: Vec<&str> = found
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let (Some(there), Some(here)) = (facts["databaseCharset"].as_str(), here) else {
+        return;
+    };
+    // `utf8mb4` reads all that `utf8` wrote.
+    let same = there == here || (there.starts_with("utf8") && here == "utf8mb4");
+    if sites.is_empty() || same {
+        return;
+    }
+    read.note(
+        "partial",
+        "database-connection-charset",
+        format!(
+            "PHP code in {} opens its database without naming a character set; the old server then used {there}, this one uses {here}, so letters other than English ones can come out wrong until the code runs SET NAMES {there} after it connects",
+            clip(&sites.join(", "), 600)
+        ),
+    );
 }
 
 /// Gives a task that runs the old server's plain `php` the program of the same version here, and
@@ -305,6 +640,108 @@ mod tests {
         (versions, codes)
     }
 
+    #[test]
+    fn phtml_files_are_named_only_where_the_old_server_sent_them_as_text() {
+        let named = |ran: Option<bool>| {
+            let mut read = ReadResult {
+                plan: json!({ "phtml": { ".phtml": [["public_html/up", "public_html/img"], 3] }, "warnings": [] }),
+                unmapped: Vec::new(),
+                certificates: Vec::new(),
+                dkim: BTreeMap::new(),
+                user_ini: Vec::new(),
+            };
+            phtml(&mut read, ran);
+            assert!(read.plan.get("phtml").is_none());
+            read.unmapped
+        };
+        let said = named(Some(false));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0]["code"], "phtml-runs-here");
+        let said = said[0]["message"].as_str().unwrap();
+        assert!(
+            said.ends_with(": public_html/up, public_html/img (files: 3)"),
+            "{said}"
+        );
+        assert!(named(Some(true)).is_empty());
+        // Nobody could be asked: an archive says nothing about its server.
+        assert!(named(None).is_empty());
+    }
+
+    #[test]
+    fn encoded_code_is_named_by_what_the_old_server_did_with_it() {
+        let named = |facts: Value| {
+            let mut read = ReadResult {
+                plan: json!({
+                    "phpEncoded": { "Zend Guard": [["public_html/old"], 193], "ionCube": [["."], 1] },
+                    "warnings": [],
+                }),
+                unmapped: Vec::new(),
+                certificates: Vec::new(),
+                dkim: BTreeMap::new(),
+                user_ini: Vec::new(),
+            };
+            encoded(&mut read, &facts);
+            assert!(read.plan.get("phpEncoded").is_none());
+            read.unmapped
+                .iter()
+                .map(|u| {
+                    (
+                        u["code"].as_str().unwrap().to_owned(),
+                        u["message"].to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let codes = |facts: Value| named(facts).into_iter().map(|(c, _)| c).collect::<Vec<_>>();
+        // Nobody could be asked.
+        assert_eq!(
+            codes(Value::Null),
+            ["php-encoded-unrunnable", "php-encoded"]
+        );
+        assert_eq!(
+            codes(json!({ "loaders": ["ionCube"] })),
+            ["php-encoded", "php-encoded-unrunnable"]
+        );
+        let dead = named(json!({ "loaders": [] }));
+        assert!(
+            dead.iter().all(
+                |(code, said)| code == "php-encoded" && said.contains("does not run it either")
+            ),
+            "{dead:?}"
+        );
+        assert!(
+            dead[0]
+                .1
+                .contains("public_html/old is encoded with Zend Guard (files: 193)")
+        );
+        assert!(dead[1].1.contains("PHP code in . is"));
+    }
+
+    #[test]
+    fn a_connection_that_names_no_character_set_is_named_where_the_servers_differ() {
+        let named = |there: Value, here: Option<&str>| {
+            let mut read = ReadResult {
+                plan: json!({ "phpNoCharset": ["public_html"], "warnings": [] }),
+                unmapped: Vec::new(),
+                certificates: Vec::new(),
+                dkim: BTreeMap::new(),
+                user_ini: Vec::new(),
+            };
+            connections(&mut read, &json!({ "databaseCharset": there }), here);
+            assert!(read.plan.get("phpNoCharset").is_none());
+            read.unmapped.first().map(|u| u["message"].to_string())
+        };
+        let said = named(json!("latin1"), Some("utf8mb4")).unwrap();
+        assert!(
+            said.contains("in public_html opens") && said.contains("SET NAMES latin1"),
+            "{said}"
+        );
+        assert_eq!(named(json!("utf8mb4"), Some("utf8mb4")), None);
+        assert_eq!(named(json!("utf8mb3"), Some("utf8mb4")), None);
+        assert_eq!(named(Value::Null, Some("utf8mb4")), None);
+        assert_eq!(named(json!("latin1"), None), None);
+    }
+
     fn runs(php: &SourcePhp, server: Value) -> (Vec<Option<String>>, Vec<String>) {
         let (domains, codes) = carried(php, server);
         let version = |(v, _): &(Value, Value)| v.as_str().map(str::to_owned);
@@ -329,7 +766,7 @@ mod tests {
 
     #[test]
     fn the_selector_decides_only_for_sites_on_the_default_of_the_source() {
-        let server = json!({ "default": "7.4", "selected": null });
+        let server = json!({ "default": "7.4", "selector": true, "selected": null });
         // Both forms CloudLinux writes, with the sections around them.
         for text in [
             "[versions]\nphp = 5.6\n\n[php56]\nmodules = json\n",
@@ -349,7 +786,7 @@ mod tests {
             assert_eq!(codes.len(), 0);
         }
         // `native` is the server's own version, also where the server chose one for everybody.
-        let everybody = json!({ "default": "7.4", "selected": "7.2" });
+        let everybody = json!({ "default": "7.4", "selector": true, "selected": "7.2" });
         let own = [
             Some("7.4"),
             Some("7.4"),
@@ -376,7 +813,7 @@ mod tests {
 
     #[test]
     fn the_settings_of_the_selector_go_with_the_sites_it_decides_for() {
-        let server = json!({ "default": "7.4", "selected": null });
+        let server = json!({ "default": "7.4", "selector": true, "selected": null });
         let (domains, _) = carried(&account("[versions]\nphp = 5.6\n"), server.clone());
         let limits: Vec<_> = domains.iter().map(|(_, limit)| limit.as_str()).collect();
         assert_eq!(
@@ -416,21 +853,65 @@ mod tests {
     }
 
     #[test]
-    fn the_source_server_names_its_versions_in_two_files() {
-        assert_eq!(
-            server_versions(
-                "---\ndefault: ea-php74\nea-php74: suphp\n[global]\nselector=enabled\n[versions]\nphp=5.4\n[php5.4]\nmodules=json\n"
-            ),
-            json!({ "default": "7.4", "selected": "5.4" })
-        );
+    fn the_source_server_names_its_versions_and_its_selector() {
+        let conf = "---\ndefault: ea-php74\nea-php74: suphp\n";
+        let list = "php 5.4 5.4.45 /opt/alt/php54/usr/bin/php-cgi\n";
+        let set = "[global]\nselector=enabled\n[versions]\nphp=5.4\n[php5.4]\nmodules=json\n";
+        for (files, selector) in [
+            (format!("{conf}{list}{set}{SELECTOR}\n"), true),
+            // Files another server left, and the program without a version to choose.
+            (format!("{conf}{list}{set}"), false),
+            (format!("{conf}{set}{SELECTOR}\n"), false),
+        ] {
+            assert_eq!(
+                server_versions(&files),
+                json!({ "default": "7.4", "selector": selector, "selected": "5.4" })
+            );
+        }
         assert_eq!(
             server_versions(""),
-            json!({ "default": null, "selected": null })
+            json!({ "default": null, "selector": false, "selected": null })
+        );
+    }
+
+    #[test]
+    fn a_choice_of_cloudlinux_counts_only_where_the_old_server_has_it() {
+        let mut php = account("[versions]\nphp = 5.6\n");
+        php.folders.insert("alt".to_owned(), "alt-php72".to_owned());
+        php.folders.insert(String::new(), "alt-php56".to_owned());
+        php.fixed.insert("default.example".to_owned());
+        php.alt.insert("default.example".to_owned());
+        php.without_alt.insert("default.example".to_owned(), None);
+        let (ran, codes) = runs(
+            &php,
+            json!({ "default": "7.4", "selector": false, "selected": null }),
+        );
+        assert_eq!(
+            ran,
+            versions([
+                Some("7.4"),
+                Some("7.4"),
+                Some("8.1"),
+                Some("7.4"),
+                Some("7.4")
+            ])
+        );
+        assert_eq!(codes, ["php-selector-unused"]);
+        // A server whose own files could not be read says nothing against the choice.
+        let (_, codes) = runs(
+            &php,
+            json!({ "default": null, "selector": false, "selected": null }),
+        );
+        assert!(
+            !codes.contains(&"php-selector-unused".to_owned()),
+            "{codes:?}"
         );
     }
 
     #[test]
     fn a_site_takes_what_its_old_server_set_for_every_site() {
+        let os = xpanel_os::profiles::detect_os().unwrap();
+        let [php82, php74] = ["8.2", "7.4"].map(|v| os.php_binary(v).unwrap());
         let mut read = ReadResult {
             plan: json!({ "domains": [
                 { "name": "plain.example", "kind": "primary", "phpVersion": "8.2" },
@@ -438,6 +919,9 @@ mod tests {
                 { "name": "alias.example", "kind": "alias", "phpVersion": "8.2" },
                 { "name": "other.example", "kind": "addon", "phpVersion": "7.4" },
                 { "name": "static.example", "kind": "addon", "phpVersion": null },
+            ], "cronJobs": [
+                { "schedule": "@daily", "command": format!("cd a && {php82} -q b.php") },
+                { "schedule": "@daily", "command": format!("{php74} b.php") },
             ] }),
             unmapped: Vec::new(),
             certificates: Vec::new(),
@@ -447,19 +931,90 @@ mod tests {
         let php = json!({ "8.2": {
             "memory_limit": "257M", "max_execution_time": "300", "max_input_time": "60", "max_input_vars": "1000",
             "date.timezone": "PRC", "upload_max_filesize": "50M", "post_max_size": "2G", "session.gc_maxlifetime": "1440",
-        }, "7.4": { "memory_limit": "128M", "date.timezone": "UTC" } });
+            "short_open_tag": "On", "default_charset": "", "error_reporting": "22519",
+        }, "7.4": { "memory_limit": "128M", "date.timezone": "UTC", "short_open_tag": "Off", "default_charset": "UTF-8", "error_reporting": "22527" } });
         inherit(&mut read, &php, 128);
         let ini = |n: usize| read.plan["domains"][n]["phpIni"].clone();
         assert_eq!(
             ini(0),
-            json!({ "memory_limit": "257M", "max_execution_time": "300", "date.timezone": "PRC", "post_max_size": "2G" })
+            json!({ "memory_limit": "257M", "max_execution_time": "300", "date.timezone": "PRC", "post_max_size": "2G",
+                "short_open_tag": "On", "default_charset": "", "error_reporting": "22519" })
         );
         assert_eq!(ini(1)["memory_limit"], "64M");
         assert_eq!(ini(1)["date.timezone"], "PRC");
         assert!((2..5).all(|n| ini(n).as_object().is_none_or(|o| o.is_empty())));
+        task_settings(&mut read, &php, &os);
+        let command = |n: usize| read.plan["cronJobs"][n]["command"].as_str().unwrap();
+        assert_eq!(
+            command(0),
+            format!(
+                "cd a && {php82} -d short_open_tag=On -d default_charset= -d date.timezone=PRC -q b.php"
+            )
+        );
+        assert_eq!(command(1), format!("{php74} b.php"));
         let before = read.plan.clone();
         inherit(&mut read, &Value::Null, 128);
         assert_eq!(read.plan, before);
+    }
+
+    #[test]
+    fn a_site_on_a_package_of_cloudlinux_takes_the_settings_of_that_package() {
+        let mut php = account("");
+        php.note("alt_php74.cfg", "max_input_vars = 9000\n");
+        php.fixed.insert("default.example".to_owned());
+        php.alt.insert("default.example".to_owned());
+        let mut read = ReadResult {
+            plan: json!({
+                "domains": [
+                    { "name": "default.example", "kind": "addon", "phpVersion": "7.4" },
+                    { "name": "fpm.example", "kind": "addon", "phpVersion": "7.4" },
+                    { "name": "old.example", "kind": "addon", "phpVersion": "5.4" },
+                ],
+                "phpSource": php.to_json(),
+                "warnings": [],
+            }),
+            unmapped: Vec::new(),
+            certificates: Vec::new(),
+            dkim: BTreeMap::new(),
+            user_ini: Vec::new(),
+        };
+        settle(&mut read, &json!({ "default": "8.1", "selected": null }));
+        let said = json!({ "7.4": { "memory_limit": "256M" }, "alt-7.4": { "memory_limit": "512M" }, "alt-5.4": { "memory_limit": "64M" } });
+        inherit(&mut read, &said, 128);
+        let ini: Vec<&Value> = (0..3).map(|n| &read.plan["domains"][n]["phpIni"]).collect();
+        assert_eq!(
+            *ini[0],
+            json!({ "max_input_vars": "9000", "memory_limit": "512M" })
+        );
+        assert_eq!(*ini[1], json!({ "memory_limit": "256M" }));
+        assert_eq!(*ini[2], json!({ "memory_limit": "64M" }));
+        assert!(!read.plan.to_string().contains("phpAlt"));
+    }
+
+    #[test]
+    fn the_extensions_a_sites_php_had_beyond_every_php_go_with_the_plan() {
+        let mut read = ReadResult {
+            plan: json!({ "domains": [
+                { "name": "old.example", "phpVersion": "5.6" }, { "name": "new.example", "phpVersion": "8.3" },
+                { "name": "static.example", "phpVersion": null },
+            ] }),
+            unmapped: Vec::new(),
+            certificates: Vec::new(),
+            dkim: BTreeMap::new(),
+            user_ini: Vec::new(),
+        };
+        let facts = json!({ "phpModules": {
+            "5.6": ["core", "mysqli", "mysql", "mcrypt", "xdebug", "sourceguardian"],
+            "7.4": ["imagick"], "8.3": ["core", "curl", "sodium"],
+        } });
+        extensions(&mut read, &facts);
+        // mysql is part of PHP 5 and gone from later versions, which its site may get here.
+        assert_eq!(
+            read.plan["phpExtensions"],
+            json!({ "5.6": ["mcrypt", "mysql"] })
+        );
+        extensions(&mut read, &Value::Null);
+        assert_eq!(read.plan["phpExtensions"], json!({}));
     }
 
     #[test]

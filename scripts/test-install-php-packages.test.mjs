@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const script = fileURLToPath(new URL('./install.sh', import.meta.url))
+const source = readFileSync(script, 'utf8')
 const linux = { skip: process.platform !== 'linux' }
 const systems = {
   jammy: 'ID=ubuntu\nVERSION_ID="22.04"\nID_LIKE=debian\nVERSION_CODENAME=jammy\n',
@@ -47,6 +48,7 @@ const cases = [
   ['ubuntu', '8.5', ['php8.5-zip'], ['php8.5-json', 'php8.5-opcache']],
   ['bookworm', '5.6', ['php5.6-json', 'php5.6-opcache', 'php5.6-zip'], []],
   ['trixie', '8.6', ['php8.6-zip'], ['php8.6-json', 'php8.6-opcache']],
+  ['resolute', '5.6', ['php5.6-json', 'php5.6-opcache', 'php5.6-zip'], []],
   ['resolute', '8.5', ['php8.5-fpm', 'php8.5-zip'], ['php8.5-opcache']],
   ['el8', '5.6', ['php56-php-pecl-jsonc', 'php56-php-pecl-libsodium', 'php56-php-pecl-zip'], ['php56-php-json', 'php56-php-sodium']],
   ['el8', '7.1', ['php71-php-json', 'php71-php-pecl-libsodium'], ['php71-php-sodium']],
@@ -72,12 +74,7 @@ test('the installer refuses a PHP version the system cannot build', linux, (t) =
   const unknown = dryRun(t, 'ubuntu', '9.0')
   assert.equal(unknown.status, 1)
   assert.match(unknown.stderr, /--php takes a version from 5\.6 to 8\.6/)
-  // Ubuntu 26.04 has no PHP repository yet: only its own PHP 8.5, which is also its default.
-  const older = dryRun(t, 'resolute', '8.3')
-  assert.equal(older.status, 1)
-  assert.match(older.stderr, /PHP 8\.3 is not built for this system: it has only its own PHP 8\.5\./)
-  assert.equal(dryRun(t, 'resolute').php, '8.5')
-  assert.equal(dryRun(t, 'trixie').php, '8.3')
+  for (const system of ['resolute', 'trixie']) assert.equal(dryRun(t, system).php, '8.3')
 })
 
 // Mirrors `apt_profile_for_os` in rust/crates/xpanel-os: where PHP comes from, the mail packages
@@ -98,11 +95,13 @@ test('each Debian-family system takes PHP, mail and statistics from its own arch
   }
   assert.ok(!bookworm.all.includes('dnsutils'))
 
-  for (const [system, sources] of [['resolute', 'universe'], ['trixie', 'https://packages.sury.org/php/ trixie']]) {
+  for (const [system, sources] of [['resolute', 'universe https://packages.sury.org/php/ resolute'], ['trixie', 'https://packages.sury.org/php/ trixie']]) {
     const run = dryRun(t, system, '', '--with-dns')
     assert.equal(run.status, 0, run.stderr)
     assert.equal(run.sources, sources)
     assert.ok(!run.all.includes('webalizer'), `${system} ships no webalizer`)
+    // Sury's suite for Ubuntu 26.04 has no keyring package.
+    assert.equal(run.all.includes('debsuryorg-archive-keyring'), system === 'trixie')
     const mail = dryRun(t, system, '', '--with-mail')
     assert.equal(mail.status, 0, mail.stderr)
     for (const name of ['postfix', 'dovecot-core', 'dovecot-sieve', 'dovecot-fts-xapian']) {
@@ -133,13 +132,19 @@ test('the installer writes Dovecot settings in the syntax each system reads', li
 test('the installer refuses Debian and Ubuntu releases it does not install on', linux, (t) => {
   for (const [osRelease, refusal] of [
     ['ID=debian\nVERSION_ID="11"\nVERSION_CODENAME=bullseye\n', /Unsupported Debian version '11' \(supported: 12, 13\)/],
-    ['ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=bookworm\n', /Debian codename 'bookworm' does not match VERSION_ID '13'/],
+    ['ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=bookworm\n', /Codename 'bookworm' does not match VERSION_ID '13'/],
     ['ID=ubuntu\nVERSION_ID="25.10"\nVERSION_CODENAME=questing\n', /Unsupported Ubuntu version '25\.10' \(supported: 22\.04, 24\.04, 26\.04\)/],
   ]) {
     const run = dryRun(t, osRelease, '')
     assert.equal(run.status, 1)
     assert.match(run.stderr, refusal)
   }
+})
+
+test('only a system that takes PHP from Sury gets that repository added later', linux, (t) => {
+  const noble = dryRun(t, 'ubuntu', '', '--add-php-repository')
+  assert.equal(noble.status, 1)
+  assert.match(noble.stderr, /The PHP repository is added as root, on Debian and Ubuntu 26\.04 only\./)
 })
 
 // Jammy builds libmodsecurity3 but no libnginx-mod-http-modsecurity (jammy, -updates, -security and
@@ -153,4 +158,27 @@ test('the installer refuses ModSecurity on Ubuntu 22.04 before anything is insta
   const noble = dryRun(t, 'ubuntu', '8.3', '--with-modsecurity')
   assert.equal(noble.status, 0, noble.stderr)
   for (const name of ['libnginx-mod-http-modsecurity', 'modsecurity-crs']) assert.ok(noble.all.includes(name), name)
+})
+
+test('the package job before a conversion installs PHP and only downloads the rest', linux, () => {
+  const block = source.match(/^if \[\[ "\$PACKAGE_JOB" -eq 1 \]\]; then\n[\s\S]*?\n  exit 0\nfi\n/m)?.[0]
+  assert.ok(block, 'the package job is missing from install.sh')
+  const stub = `set -euo pipefail
+OS_FAMILY=debian PACKAGE_JOB=1 PHP_VERSION=8.3 PACKAGES=(nginx php8.3-fpm php8.3-cli php-pear) PACKAGES_AHEAD=(php5.6-fpm php5.6-none)
+leave_out_held_packages() { echo held; }
+id() { echo 0; }
+die() { echo "$1" >&2; exit 1; }
+finish_package_change() { echo finish; }
+add_package_sources() { echo sources; }
+ensure_kernel_quota_format() { echo kernel; }
+apt-cache() { shift 2; for name in "$@"; do [[ "$name" == *-none ]] || echo " $name | 1.0 | http://archive.example"; done; }
+apt_get() { echo "$*"; }
+`
+  const run = spawnSync('bash', ['-c', stub + block], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(run.stdout.trim().split('\n'), [
+    'finish', 'sources', 'kernel', 'held',
+    'install -y --no-install-recommends php5.6-fpm php8.3-cli php8.3-fpm',
+    'install -y --no-install-recommends --download-only nginx php8.3-fpm php8.3-cli php-pear',
+  ])
 })

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage, msgid};
+use xpanel_os::profiles::{extension_package, extension_packages};
 use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
 use xpanel_os::{PackageRole, XpanelOsProfile, profile_for_supported_os};
 
@@ -496,7 +497,7 @@ const CATALOG: &[Component] = &[
         "ClamAV",
         "Antivirus scanner with signature updates. A scan can use about 1 GB of memory.",
         &["clamav"],
-        Some(&["clamav", "clamav-update"]),
+        Some(&["clamav", "clamav-freshclam"]),
         1000,
         400,
         &["clamav-freshclam.service"],
@@ -1514,22 +1515,32 @@ fn is_module_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// The distribution package of a curated extension; Remi names some PECL builds its own way.
-fn extension_package(family: OsFamily, version: &str, key: &str) -> String {
-    match family {
-        OsFamily::Debian => format!("php{version}-{key}"),
-        OsFamily::Rhel => {
-            let remi = match key {
-                "mysql" => "mysqlnd",
-                "zip" => xpanel_os::validate::remi_zip_module(version),
-                "redis" => "pecl-redis5",
-                "imagick" => "pecl-imagick-im7",
-                "xdebug" => "pecl-xdebug3",
-                other => other,
-            };
-            format!("php{}-php-{remi}", version.replace('.', ""))
-        }
+/// Which of `names` a package source of this server offers.
+async fn offered(
+    family: OsFamily,
+    names: &[String],
+) -> std::result::Result<BTreeSet<String>, String> {
+    let query: &[&str] = match family {
+        OsFamily::Debian => &["/usr/bin/apt-cache", "madison", "--"],
+        OsFamily::Rhel => &[
+            "/usr/bin/dnf",
+            "-q",
+            "repoquery",
+            "--queryformat",
+            "%{name} ",
+            "--",
+        ],
+    };
+    let res = LinuxHostExecutor::with_limits(60_000, MAX_OFFERED_BYTES)
+        .run_command(&with_names(query, names))
+        .await
+        .map_err(|e| e.message)?;
+    if !res.ok {
+        return Err(last_line(&res.stderr));
     }
+    let said: BTreeSet<&str> = res.stdout.split_whitespace().collect();
+    let here = |n: &&String| said.contains(n.as_str());
+    Ok(names.iter().filter(here).cloned().collect())
 }
 
 /// Where PHP-FPM loads module ini files: the FPM SAPI's conf.d on Debian, php.d on Remi.
@@ -1715,7 +1726,7 @@ pub(crate) fn extension_toggle_argv(
 /// without a pool, and the system's pool folder may be empty: account pools have files of their own
 /// (`web_backend::fpm_config_test`). So the test adds a pool, which nothing starts. It is read from
 /// descriptor 3, since php-fpm closes its standard input before it reads its configuration.
-fn fpm_test_step(id: &str, profile: &XpanelOsProfile, version: &str) -> Result<JobStep> {
+pub(crate) fn fpm_test_step(id: &str, profile: &XpanelOsProfile, version: &str) -> Result<JobStep> {
     let pools = profile.php_fpm_pool_dir(version)?;
     let main = Path::new(&pools).with_file_name("php-fpm.conf");
     let config = format!(
@@ -1740,26 +1751,24 @@ fn fpm_test_step(id: &str, profile: &XpanelOsProfile, version: &str) -> Result<J
     .with_stdin(config.into_bytes()))
 }
 
-/// Every account pool on one PHP version, reloaded after a passing `php-fpm -t`.
-fn pool_reload_argv(version: &str) -> Vec<String> {
-    owned(&[
-        "/usr/bin/systemctl",
-        "try-reload-or-restart",
-        "--",
-        &format!("xpanel-php-fpm-*-{version}.service"),
-    ])
-}
-
-fn pool_reload_step(version: &str) -> JobStep {
+/// Reloads the running pools among `units` after a passing `php-fpm -t`: each ends its pages first.
+pub(crate) fn reload_pools_step(version: &str, units: impl IntoIterator<Item = String>) -> JobStep {
+    let mut argv = owned(&["/usr/bin/systemctl", "try-reload-or-restart", "--"]);
+    argv.extend(units);
     JobStep::new(
         "reload-pools",
         StoredMessage::new(
             "Reload the account pools on PHP {version}",
             json!({ "version": version }),
         ),
-        pool_reload_argv(version),
+        argv,
         300,
     )
+}
+
+/// Every account pool on one PHP version.
+fn pool_reload_step(version: &str) -> JobStep {
+    reload_pools_step(version, [format!("xpanel-php-fpm-*-{version}.service")])
 }
 
 /// `GET /host/php-installed`: the versions this host has a PHP-FPM binary for, oldest first.
@@ -1871,6 +1880,10 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
                       "revision": revision, "steps": [], "packages": Value::Null, "reloads": Value::Null }),
         plan: None,
     };
+    let own_packages = |row: &Value| -> Vec<String> {
+        let names = row["packages"].as_array().into_iter().flatten();
+        names.filter_map(Value::as_str).map(str::to_owned).collect()
+    };
     let (names, install) = match operation {
         "install-version" => {
             if row.as_ref().is_some_and(|r| r["fpmInstalled"] == true) {
@@ -1904,31 +1917,18 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
             if default {
                 return Ok(blocked("default-version"));
             }
-            let names: Vec<String> = row["packages"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            (names, false)
+            (own_packages(&row), false)
         }
-        "set-extension" => {
+        "set-extension" | "install-extensions" => {
             let Some(row) = row.filter(|r| r["fpmInstalled"] == true) else {
                 return Ok(blocked("fpm-not-installed"));
             };
-            let packages: Vec<String> = row["packages"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            return extension_change(state, body, &version, revision, &packages).await;
+            let packages = own_packages(&row);
+            return if operation == "set-extension" {
+                extension_change(state, body, &version, revision, &packages).await
+            } else {
+                extensions_install(state, body, &version, revision, packages).await
+            };
         }
         "set-ini" => {
             return Err(host_gated(
@@ -1938,7 +1938,7 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
         _ => {
             return Err(xpanel_err(
                 ErrorCode::Validation,
-                "operation must be install-version, remove-version or set-extension",
+                "operation must be install-version, remove-version, set-extension or install-extensions",
             ));
         }
     };
@@ -2014,6 +2014,143 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
                     Err(format!("{binary} is missing after the install"))
                 } else {
                     Err(format!("{binary} is still present after the removal"))
+                }
+            })
+        })),
+    };
+    Ok(PhpChange {
+        view,
+        plan: Some(plan),
+    })
+}
+
+/// `install-extensions`: the packages of the modules in `extensions` that this version lacks, then
+/// `php-fpm -t` and a reload of the account pools. A module that is installed and switched off stays
+/// off. `missing` of the answer names the modules that no package source of this server offers.
+async fn extensions_install(
+    state: &AgentAppState,
+    body: &Value,
+    version: &str,
+    revision: &str,
+    packages: Vec<String>,
+) -> Result<PhpChange> {
+    let wanted: Option<BTreeSet<&str>> = body["extensions"]
+        .as_array()
+        .filter(|list| (1..=200).contains(&list.len()))
+        .and_then(|list| {
+            let names = list.iter();
+            names
+                .map(|m| m.as_str().filter(|m| is_module_name(m)))
+                .collect()
+        });
+    let wanted = wanted.ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::Validation,
+            "extensions must name 1 to 200 PHP extensions",
+        )
+    })?;
+    let family = state.os.family;
+    let profile = profile(state)?;
+    let ini_file = profile.php_ini_file(version)?;
+    let rows = read_extensions(family, version, &ini_file, &packages);
+    let lacking: Vec<(String, Vec<String>)> = wanted
+        .into_iter()
+        .filter(|m| !xpanel_os::validate::php_module_standard(version, m))
+        .filter(|m| !rows.iter().any(|r| r.module == *m && r.installed))
+        .map(|m| (m.to_owned(), extension_packages(family, version, m)))
+        .collect();
+    let view = |state: &str, reason: Value, missing: &[String]| {
+        json!({ "state": state, "reason": reason, "operation": "install-extensions",
+                "version": version, "revision": revision, "steps": [], "missing": missing,
+                "packages": Value::Null, "reloads": Value::Null })
+    };
+    let blocked = |reason: &str, missing: &[String]| PhpChange {
+        view: view("blocked", json!(reason), missing),
+        plan: None,
+    };
+    let all: Vec<String> = lacking.iter().flat_map(|(_, p)| p.clone()).collect();
+    let offered = if all.is_empty() {
+        BTreeSet::new()
+    } else {
+        match offered(family, &all).await {
+            Ok(offered) => offered,
+            Err(why) => return Ok(blocked(&why, &[])),
+        }
+    };
+    let (mut names, mut modules, mut missing) = (BTreeSet::new(), Vec::new(), Vec::new());
+    for (module, packages) in lacking {
+        match packages.into_iter().find(|p| offered.contains(p)) {
+            Some(package) => {
+                names.insert(package);
+                modules.push(module);
+            }
+            None => missing.push(module),
+        }
+    }
+    if names.is_empty() {
+        return Ok(blocked("nothing-to-do", &missing));
+    }
+    let names: Vec<String> = names.into_iter().collect();
+    let sim = match simulate(&state.executor, family, true, &names).await {
+        Ok(sim) => sim,
+        Err(why) => return Ok(blocked(&why, &missing)),
+    };
+    let installed = installed_packages(&state.executor, family).await?;
+    let said = StoredMessage::new("Install {name}", json!({ "name": names.join(", ") }));
+    let steps = vec![
+        JobStep::new(
+            "install-extension",
+            said.clone(),
+            install_argv(family, &names),
+            1800,
+        )
+        .with_env(PACKAGE_ENV),
+        fpm_test_step("test-config", &profile, version)?,
+        pool_reload_step(version),
+    ];
+    // Remi names the new module files only once they are installed, so their undo is left for review.
+    let on_failure = if family == OsFamily::Debian {
+        let mut undo = owned(&[PHPDISMOD, "-v", version, "-s", "fpm"]);
+        undo.extend(modules.iter().cloned());
+        let text = StoredMessage::new(
+            "Restore {module} for PHP {version}",
+            json!({ "module": modules.join(", "), "version": version }),
+        );
+        vec![
+            JobStep::new("undo-extension", text, undo, 60),
+            fpm_test_step("retest-config", &profile, version)?,
+        ]
+    } else {
+        Vec::new()
+    };
+    let reloads = format!("xpanel-php-fpm-*-{version}.service");
+    let mut view = view("ready", Value::Null, &missing);
+    view["steps"] = steps.iter().map(|s| json!({ "id": s.id })).collect();
+    view["reloads"] = json!(reloads);
+    view["packages"] = json!({
+        "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed),
+        "remove": sim.remove.iter().map(|n| json!({ "name": n, "from": installed.get(n), "to": Value::Null })).collect::<Vec<_>>(),
+    });
+    let v = version.to_owned();
+    let plan = JobPlan {
+        kind: "php.install-extensions".to_owned(),
+        summary: said,
+        account_id: None,
+        detail: json!({ "family": family_name(family), "version": version, "packages": names, "reloads": reloads }),
+        steps,
+        on_failure,
+        verify: Some(Box::new(move || {
+            Box::pin(async move {
+                let now = read_extensions(family, &v, &ini_file, &packages);
+                let off: Vec<&str> = modules
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|m| !now.iter().any(|r| r.module == *m && r.enabled))
+                    .collect();
+                if off.is_empty() {
+                    Ok(json!({ "extensions": modules, "version": v }))
+                } else {
+                    Err(format!("{} is still off for PHP {v}", off.join(", ")))
                 }
             })
         })),
@@ -2630,6 +2767,28 @@ mod tests {
     }
 
     #[test]
+    fn an_extension_of_another_server_is_looked_for_under_each_name_its_package_may_have() {
+        let of = |family, version, module| extension_packages(family, version, module);
+        assert_eq!(
+            of(OsFamily::Debian, "5.6", "mcrypt"),
+            names(&["php5.6-mcrypt"])
+        );
+        assert_eq!(
+            of(OsFamily::Debian, "7.4", "pdo_dblib"),
+            names(&["php7.4-sybase"])
+        );
+        assert_eq!(
+            of(OsFamily::Debian, "8.3", "apcu_bc"),
+            names(&["php8.3-apcu-bc"])
+        );
+        let remi = of(OsFamily::Rhel, "8.3", "mcrypt");
+        assert!(remi.contains(&"php83-php-pecl-mcrypt".to_owned()));
+        assert_eq!(remi[0], "php83-php-mcrypt");
+        let redis = of(OsFamily::Rhel, "5.6", "redis");
+        assert!(redis.contains(&"php56-php-pecl-redis4".to_owned()));
+    }
+
+    #[test]
     fn remi_extensions_rename_their_own_php_d_file() {
         let conf = "/etc/opt/remi/php83/php.d";
         let rows = extension_rows(
@@ -2679,7 +2838,7 @@ mod tests {
             "php83-php-pecl-redis5"
         );
         assert_eq!(
-            pool_reload_argv("8.3"),
+            pool_reload_step("8.3").argv,
             names(&[
                 "/usr/bin/systemctl",
                 "try-reload-or-restart",

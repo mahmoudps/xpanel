@@ -351,13 +351,15 @@ fn push(
     h.versions.drain(..excess);
 }
 
-/// Writes `replacement` (None removes the file) after both checks, then proves the site still answers.
+/// Writes `replacement` (None removes the file) after both checks of `checked`, its new part, then
+/// proves the site still answers.
 async fn apply<H: EditorHost>(
     host: &H,
     t: &Target,
     actor: &str,
     expected: &str,
     replacement: Option<String>,
+    checked: &str,
     op: &str,
 ) -> Result<Value> {
     let _guard = SAVE_LOCK.lock().await;
@@ -376,7 +378,7 @@ async fn apply<H: EditorHost>(
             "a previous .htaccess operation requires inspection",
         ));
     }
-    let validation = validate_candidate(host, t, replacement.as_deref().unwrap_or("")).await?;
+    let validation = validate_candidate(host, t, checked).await?;
     if validation["valid"] != true {
         return view(
             host,
@@ -589,6 +591,7 @@ pub(crate) async fn run<H: EditorHost>(
                 actor,
                 expected_revision(body)?,
                 Some(content.to_owned()),
+                content,
                 "save",
             )
             .await
@@ -603,7 +606,17 @@ pub(crate) async fn run<H: EditorHost>(
                 .into_iter()
                 .find(|v| Some(v.id.as_str()) == id && v.state != "failed")
                 .ok_or_else(|| fail(ErrorCode::NotFound, "restorable kept version not found"))?;
-            apply(host, t, actor, expected, version.content, "restore").await
+            let content = version.content.clone().unwrap_or_default();
+            apply(
+                host,
+                t,
+                actor,
+                expected,
+                version.content,
+                &content,
+                "restore",
+            )
+            .await
         }
         "plan-php" => {
             let (content, expected) = (content_param(body)?, expected_revision(body)?);
@@ -655,8 +668,8 @@ pub(crate) async fn run<H: EditorHost>(
                 .tap_detail("conflict", projected["conflict"].clone()));
             }
             let before = f.as_ref().map_or("", |f| f.content.as_str());
-            let content =
-                Htaccess::parse(before).with_block(feature, &web_directives::render(&model));
+            let lines = web_directives::render(&model);
+            let content = Htaccess::parse(before).with_block(feature, &lines);
             if content == before {
                 return Err(
                     fail(ErrorCode::Validation, "there is no managed change to save")
@@ -671,7 +684,9 @@ pub(crate) async fn run<H: EditorHost>(
                 .tap_detail("fields", json!([{ "field": "model", "code": "too_large" }])));
             }
             let replacement = (!content.is_empty()).then_some(content);
-            let saved = apply(host, t, actor, expected, replacement, "save").await?;
+            // The other lines are the account's own, which the site runs on already.
+            let block = Htaccess::parse("").with_block(feature, &lines);
+            let saved = apply(host, t, actor, expected, replacement, &block, "save").await?;
             Ok(project(feature, t, &saved))
         }
     }
@@ -1084,14 +1099,15 @@ mod tests {
     }
 
     #[test]
-    fn a_web_directive_save_merges_only_its_block() {
+    fn a_web_directive_save_merges_only_its_block_beside_lines_the_editor_refuses() {
+        const OWN: &str = "Options +FollowSymLinks\n<IfModule lsapi_module>\nphp_value memory_limit 300M\n</IfModule>\n";
         let host = Mem {
             apache_ok: true,
             ..Default::default()
         };
         host.files
             .borrow_mut()
-            .insert("public_html/.htaccess".into(), "Header set X 1\n".into());
+            .insert("public_html/.htaccess".into(), OWN.into());
         *host.probes.borrow_mut() = [200, 200].into();
         let t = target();
         block_on(async {
@@ -1116,7 +1132,9 @@ mod tests {
             assert_eq!(saved["application"]["status"], "saved");
             assert_eq!(
                 host.files.borrow()["public_html/.htaccess"],
-                "# BEGIN xPanel redirects\nRedirect 301 /old https://example.net/new\n# END xPanel redirects\nHeader set X 1\n"
+                format!(
+                    "# BEGIN xPanel redirects\nRedirect 301 /old https://example.net/new\n# END xPanel redirects\n{OWN}"
+                )
             );
             let cgi = json!({ "entries": [{ "handler": "cgi-script", "extensions": [".pl"] }] });
             let err = run(&host, &t, "alice", &json!({ "op": "directive", "feature": "handlers", "model": cgi, "expectedRevision": saved["document"]["revision"] })).await.unwrap_err();

@@ -466,6 +466,17 @@ fn encode_uri_component(input: &str) -> String {
     out
 }
 
+/// The segments of a value for `{*name}`, which takes the rest of the address with its slashes.
+fn encode_rest_of_path(name: &str, value: &str) -> Result<String, CliUsageError> {
+    if value.split('/').any(|seg| matches!(seg, "" | "." | "..")) {
+        return Err(CliUsageError::new(format!(
+            "{name} is the rest of the address, such as {name}=first/second"
+        )));
+    }
+    let segments: Vec<String> = value.split('/').map(encode_uri_component).collect();
+    Ok(segments.join("/"))
+}
+
 /// Encodes a query key or value identically to WHATWG `URLSearchParams`.
 fn encode_query_component(input: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -498,6 +509,9 @@ fn substitute_path_placeholders(
         let after_open = &rest[open_idx + 1..];
         if let Some(close_idx) = after_open.find('}') {
             let name = &after_open[..close_idx];
+            let (rest_of_path, name) = name
+                .strip_prefix('*')
+                .map_or((false, name), |name| (true, name));
             if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
                 let mut value = params.take(name);
                 if value.is_none()
@@ -512,7 +526,11 @@ fn substitute_path_placeholders(
                 }
                 match value {
                     Some(Value::String(s)) if !s.is_empty() => {
-                        out.push_str(&encode_uri_component(&s));
+                        out.push_str(&if rest_of_path {
+                            encode_rest_of_path(name, &s)?
+                        } else {
+                            encode_uri_component(&s)
+                        });
                     }
                     _ => {
                         return Err(CliUsageError::new(format!("{name}=<value> is required")));
@@ -931,6 +949,17 @@ where
                     if !params.has(key) {
                         params.insert(key.clone(), value.clone());
                     }
+                }
+            }
+            Take::Password => {
+                let given = |(key, value): &(String, Value)| {
+                    key == "password" && value.as_str().is_some_and(|v| !v.is_empty())
+                };
+                if !params.entries.iter().any(given) {
+                    return Err(CliUsageError::new(
+                        "give the new password on standard input: password=@-",
+                    )
+                    .into());
                 }
             }
             Take::HostKey => host_key::confirm(&call, &mut params, io, transport).await?,
@@ -1942,6 +1971,32 @@ pub(crate) mod tests {
         assert_eq!(sent[0].0, "GET /api/databases?accountId=alice");
         assert_eq!(sent[1].0, "DELETE /api/databases/d1");
 
+        let logins = || {
+            let rows = json!([{ "id": "s1", "login": "info@alice.test" }, { "id": "s2", "login": "up@alice.test" }]);
+            (200, json!({ "serviceUsers": rows }))
+        };
+        for (noun, login, path) in [
+            ("mailbox", "info@alice.test", "PATCH /api/service-users/s1"),
+            ("ftp-login", "up@alice.test", "PATCH /api/service-users/s2"),
+        ] {
+            let argv = [noun, "set-password", login, "password=@-"];
+            let (exit, io, sent) = run(&argv, Some("New-pass-1\n"), vec![logins(), ok()]).await;
+            assert_eq!(exit, EXIT_OK);
+            let body = json!({ "password": "New-pass-1" });
+            assert_eq!(sent[1], (path.to_string(), Some(body)));
+            assert!(!format!("{}{}", io.stdout_str(), io.stderr).contains("New-pass-1"));
+            // Without a password, or with an empty one, the API would change nothing and answer well.
+            for (argv, stdin) in [(&argv[..3], None), (&argv[..], Some("\n"))] {
+                let (exit, io, sent) = run(argv, stdin, vec![]).await;
+                assert_eq!((exit, sent.len()), (EXIT_USAGE, 0));
+                assert!(io.stderr.contains("password=@-"), "{}", io.stderr);
+            }
+            let typed = [noun, "set-password", login, "password=New-pass-1"];
+            let (exit, io, sent) = run(&typed, None, vec![]).await;
+            assert_eq!((exit, sent.len()), (EXIT_USAGE, 0));
+            assert!(!io.stderr.contains("New-pass-1"), "{}", io.stderr);
+        }
+
         let imports = (
             200,
             json!({ "cpanelImports": [{ "id": "i1", "revision": 3, "filename": "a.tar.gz",
@@ -2106,8 +2161,8 @@ pub(crate) mod tests {
 
     #[test]
     fn catalog_has_complete_unique_entries() {
-        assert_eq!(XUAPI_FUNCTIONS.len(), 349);
-        assert_eq!(XWHMAPI_FUNCTIONS.len(), 872);
+        assert_eq!(XUAPI_FUNCTIONS.len(), 335);
+        assert_eq!(XWHMAPI_FUNCTIONS.len(), 861);
         for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
             let list = functions_for(cmd);
             let mut names = HashSet::new();
@@ -2147,6 +2202,56 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// Every address in the lists and commands takes its values and is one that its route answers.
+    #[test]
+    fn the_address_of_every_function_is_built_from_its_parameters() {
+        for command in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
+            for f in functions_for(command) {
+                let mut argv = s(&[f.module, f.fn_name]);
+                let mut expected = Vec::new();
+                for segment in f.path.split('/') {
+                    let Some(name) = segment.strip_prefix('{').and_then(|n| n.strip_suffix('}'))
+                    else {
+                        expected.push(segment);
+                        continue;
+                    };
+                    match name.strip_prefix('*') {
+                        Some(name) => {
+                            argv.push(format!("{name}=first/a second"));
+                            expected.extend(["first", "a%20second"]);
+                        }
+                        None => {
+                            argv.push(format!("{name}=one/value"));
+                            expected.push("one%2Fvalue");
+                        }
+                    }
+                }
+                let built = parse_cli_args(command, &argv, &mut MockIo::new(None, None));
+                let Ok(CliInvocation::Call(call)) = built else {
+                    panic!("{} {}: {built:?}", f.module, f.fn_name);
+                };
+                assert_eq!(call.path, expected.join("/"), "{} {}", f.module, f.fn_name);
+                assert_eq!(call.method, f.method, "{} {}", f.module, f.fn_name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_rest_of_an_address_stays_below_its_function() {
+        let call = |rest: &str| {
+            let argv = s(&["server", "php_get", &format!("rest={rest}")]);
+            parse_cli_args(CliApiCommand::Xwhmapi, &argv, &mut MockIo::new(None, None))
+        };
+        for outside in ["../settings", "8.3/../../settings", "/8.3", "8.3//ini", "."] {
+            let err = call(outside).unwrap_err().to_string();
+            assert!(err.contains("rest=first/second"), "{outside}: {err}");
+        }
+        assert_eq!(
+            call("").unwrap_err().to_string(),
+            "rest=<value> is required"
+        );
     }
 
     #[test]

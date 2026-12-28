@@ -1,6 +1,9 @@
 //! Which of the account's domains keep their mail on another server. cPanel saves a choice only
 //! where somebody made one; otherwise the server detects it from the MX records and keeps the
-//! answer in `/etc/remotedomains` and `/etc/secondarymx`.
+//! answer in `/etc/remotedomains` and `/etc/secondarymx`. A domain that nothing at the source
+//! tells about is asked of the DNS.
+
+use std::time::Duration;
 
 use super::*;
 
@@ -20,6 +23,143 @@ pub(crate) fn routes(remote: &[String], backup: &[String]) -> Value {
         out.extend(domains.iter().map(|d| (d.clone(), json!(mode))));
     }
     Value::Object(out)
+}
+
+/// Asks the DNS for each name and record type; an answer is as `network_tools::parse_dig` reads it.
+pub type Ask<'a> = dyn Fn(&[(String, &'static str)]) -> Vec<Value> + 'a;
+
+/// How long the domains of one account are asked for, each of the two times.
+pub(crate) const LIMIT: Duration = Duration::from_secs(10);
+
+/// The domains of the plan that wait for [`look_up`].
+const UNSAID: &str = "mailUnsaid";
+
+/// Leaves to the DNS the domains whose mail nothing at the source tells about: `listed` has no
+/// answer for them, and the plan holds no zone, mailbox or forwarder of them.
+pub(super) fn leave_to_dns(plan: &mut Value, listed: impl Fn(&str) -> bool) {
+    let rows = |key: &str| plan[key].as_array().into_iter().flatten();
+    let zoned = |name: &str| {
+        rows("dnsZones")
+            .filter_map(|z| name.strip_suffix(z["zone"].as_str()?))
+            .any(|label| label.is_empty() || label.ends_with('.'))
+    };
+    let names: Vec<&str> = rows("domains")
+        .filter_map(|d| d["name"].as_str())
+        .filter(|name| !name.starts_with('*') && !listed(name) && !zoned(name))
+        .filter(|name| !kept_here(plan, name) && !rows("mail").any(|m| m["domain"] == **name))
+        .collect();
+    plan[UNSAID] = json!(names);
+}
+
+/// Asks the DNS where the mail of the domains goes that nothing at the source tells about. One
+/// whose first MX record names another server than the source keeps its mail there; `own` are the
+/// addresses of this server, where the domain can lead already. Names what was not answered.
+pub(crate) fn look_up(read: &mut ReadResult, own: &BTreeSet<String>, ask: &Ask<'_>) {
+    let unsaid = read.plan.as_object_mut().and_then(|p| p.remove(UNSAID));
+    let names: Vec<String> = unsaid
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str().map(str::to_owned))
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let answers = |questions: &[(String, &'static str)]| {
+        let silent = std::iter::repeat(Value::Null);
+        ask(questions)
+            .into_iter()
+            .chain(silent)
+            .take(questions.len())
+    };
+    let questions: Vec<_> = names.into_iter().map(|name| (name, "MX")).collect();
+    let mut unsure = Vec::new();
+    let mut hosts = Vec::new();
+    for ((name, _), said) in questions.iter().zip(answers(&questions)) {
+        match records(&said).map(|mx| first_host(&mx)) {
+            // Without an MX record, or with the one that says so, the domain gets no mail.
+            Some(None) => {}
+            // The name comes from the domain's own DNS: only one that is a name is asked for.
+            Some(Some(host)) if crate::mail_quality::is_name(&host) && !host.starts_with('-') => {
+                hosts.push((name, host));
+            }
+            _ => unsure.push(name.as_str()),
+        }
+    }
+    let questions: Vec<_> = hosts
+        .iter()
+        .flat_map(|(name, host)| [(host.clone(), "A"), ((*name).clone(), "A")])
+        .collect();
+    let said: Vec<Value> = answers(&questions).collect();
+    let mut elsewhere = Vec::new();
+    for ((name, host), said) in hosts.iter().zip(said.chunks(2)) {
+        let (Some(host_at), Some(site_at)) = (records(&said[0]), records(&said[1])) else {
+            unsure.push(name);
+            continue;
+        };
+        let source = &read.plan["account"]["sourceIps"];
+        // The source can sit behind an address that it does not know: its website is there too.
+        let here = |ip: &String| {
+            own.contains(ip)
+                || site_at.contains(ip)
+                || source
+                    .as_array()
+                    .is_some_and(|ips| ips.iter().any(|x| x == ip))
+        };
+        if !host_at.iter().any(here) {
+            elsewhere.push((name.as_str(), host.as_str()));
+        }
+    }
+    if !elsewhere.is_empty() {
+        let rows = elsewhere
+            .iter()
+            .map(|(name, _)| json!({ "domain": name, "mode": REMOTE }));
+        match read.plan["mailRoutes"].as_array_mut() {
+            Some(routes) => routes.extend(rows),
+            None => read.plan["mailRoutes"] = rows.collect(),
+        }
+        let named: Vec<String> = elsewhere
+            .iter()
+            .map(|(name, host)| format!("{name} ({host})"))
+            .collect();
+        read.note(
+            "review",
+            "mail-elsewhere",
+            format!(
+                "the old server does not say where the mail of these domains is, and their MX records name another mail server, so this server passes their mail on to it; change Mail Routing of each whose mail comes here: {}",
+                clip(&named.join(", "), 1000)
+            ),
+        );
+    }
+    if !unsure.is_empty() {
+        read.note(
+            "review",
+            "mail-routing-unsure",
+            format!(
+                "the old server does not say where the mail of these domains is, and the DNS gave no answer, so this server takes their mail itself; check Mail Routing of each: {}",
+                clip(&unsure.join(", "), 1000)
+            ),
+        );
+    }
+}
+
+/// The records of an answer, none where the name has none, or `None` without an answer.
+fn records(said: &Value) -> Option<Vec<String>> {
+    match said["status"].as_str()? {
+        "answer" => serde_json::from_value(said["records"].clone()).ok(),
+        "nodata" | "nxdomain" => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+/// The host that gets the mail first, of MX records written `<priority> <host>`.
+fn first_host(mx: &[String]) -> Option<String> {
+    mx.iter()
+        .filter_map(|r| r.split_once(' '))
+        .min_by_key(|(priority, _)| priority.parse().unwrap_or(u16::MAX))
+        .map(|(_, host)| host.to_ascii_lowercase())
+        .filter(|host| !host.is_empty())
 }
 
 /// Names in the plan the domains whose mail the source passed on. `server` is [`routes`] of the
@@ -62,6 +202,9 @@ pub(super) fn settle(read: &mut ReadResult, server: &Value) {
         ));
     }
     read.plan["mailRoutes"] = json!(rows);
+    if server.is_null() {
+        leave_to_dns(&mut read.plan, |name| chosen[name].is_string());
+    }
 }
 
 /// The choice the owner made for `domain` in the account's record; cPanel writes `0` and `1` for
@@ -116,6 +259,22 @@ pub(super) fn other_exchanger(plan: &Value, domain: &str) -> Option<String> {
     // `mail` is an address of its own or another name of the domain.
     let here = records("A", owner).iter().any(own) || !records("CNAME", owner).is_empty();
     (!here).then(|| host.to_owned())
+}
+
+/// Names in the plan the routes of a panel whose mail server keeps a list of the domains it takes
+/// mail for: mail of the domains not on it goes to the server their MX records name.
+pub(super) fn off_the_list(
+    plan: &mut Value,
+    own: &BTreeSet<String>,
+    listed: impl Fn(&str) -> bool,
+) {
+    let routes: Value = own
+        .iter()
+        .filter(|d| !listed(d) && other_exchanger(plan, d).is_some())
+        .map(|d| json!({ "domain": d, "mode": REMOTE }))
+        .collect();
+    plan["mailRoutes"] = routes;
+    leave_to_dns(plan, listed);
 }
 
 #[cfg(test)]
@@ -175,5 +334,80 @@ mod tests {
         let mut chosen = read(json!({ "a.example": "local" }), "mx.other.example.");
         settle(&mut chosen, &Value::Null);
         assert!(chosen.unmapped.is_empty());
+    }
+
+    #[test]
+    fn the_dns_is_asked_only_for_a_domain_the_source_says_nothing_of() {
+        let asked = |mut plan: Value, listed: &str| {
+            leave_to_dns(&mut plan, |name| name == listed);
+            plan[UNSAID].clone()
+        };
+        let plan = json!({
+            "domains": [
+                { "name": "zone.example" }, { "name": "shop.zone.example" }, { "name": "other-zone.example" },
+                { "name": "box.example" }, { "name": "forward.example" }, { "name": "listed.example" },
+                { "name": "*.star.example" },
+            ],
+            "dnsZones": [{ "zone": "zone.example", "records": [] }],
+            "mailboxes": [{ "address": "info@box.example" }],
+            "mail": [{ "domain": "forward.example", "forwarders": [{ "local": "a", "to": ["a@far.example"] }] }],
+        });
+        assert_eq!(asked(plan, "listed.example"), json!(["other-zone.example"]));
+    }
+
+    #[test]
+    fn mail_stays_at_the_server_the_first_mx_record_names() {
+        let answer = |records: &[&str]| json!({ "status": "answer", "records": records });
+        let none = || json!({ "status": "nodata", "records": [] });
+        let ask = |questions: &[(String, &'static str)]| -> Vec<Value> {
+            let one = |(name, kind): &(String, &'static str)| match (name.as_str(), *kind) {
+                ("far.example", "MX") => answer(&["20 mail.far.example", "10 MX.post.example"]),
+                ("here.example" | "moved.example" | "mapped.example", "MX") => {
+                    answer(&[format!("0 mail.{name}").as_str()])
+                }
+                ("closed.example", "MX") => answer(&["0 "]),
+                ("odd.example", "MX") => answer(&["0 @192.0.2.66"]),
+                ("lost.example", "MX") => answer(&["0 mx.lost.example"]),
+                ("dark.example", "MX") => json!({ "status": "timeout", "records": [] }),
+                ("mx.post.example", "A") => answer(&["198.51.100.7"]),
+                ("mail.here.example", "A") => answer(&["192.0.2.1"]),
+                ("mail.moved.example", "A") => answer(&["203.0.113.5"]),
+                ("mail.mapped.example" | "mapped.example", "A") => answer(&["198.51.100.9"]),
+                ("mx.lost.example", "A") => json!({ "status": "servfail", "records": [] }),
+                (name, _) if name.starts_with('@') => panic!("{name} was asked for"),
+                _ => none(),
+            };
+            questions.iter().map(one).collect()
+        };
+        let names = [
+            "far", "here", "moved", "mapped", "closed", "odd", "lost", "dark", "bare",
+        ];
+        let names: Vec<String> = names.iter().map(|n| format!("{n}.example")).collect();
+        let mut r = read(json!({}), "mail.a.example.");
+        r.plan[UNSAID] = json!(names);
+        let own = BTreeSet::from(["203.0.113.5".to_owned()]);
+        look_up(&mut r, &own, &ask);
+        let far = json!([{ "domain": "far.example", "mode": "remote" }]);
+        assert_eq!(r.plan["mailRoutes"], far);
+        assert!(r.plan.get(UNSAID).is_none());
+        let said: Vec<&str> = r
+            .unmapped
+            .iter()
+            .filter_map(|n| n["message"].as_str()?.rsplit(": ").next())
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "far.example (mx.post.example)",
+                "odd.example, dark.example, lost.example"
+            ]
+        );
+        // A second route joins the ones the source gave, and no answer at all is named too.
+        r.plan[UNSAID] = json!(["far.example"]);
+        look_up(&mut r, &own, &ask);
+        assert_eq!(r.plan["mailRoutes"].as_array().unwrap().len(), 2);
+        r.plan[UNSAID] = json!(["far.example"]);
+        look_up(&mut r, &own, &|_| Vec::new());
+        assert_eq!(r.unmapped.last().unwrap()["code"], "mail-routing-unsure");
     }
 }

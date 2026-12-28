@@ -879,6 +879,10 @@ fn build(
                         .ok()
                         .flatten(),
                 ),
+                path_quota_mb: serde_json::from_value(p["pathQuotaMb"].clone()).ok(),
+                proxy: Some(serde_json::from_value(p["proxy"].clone()).ok().flatten()),
+                force_https: Some(p["forceHttps"].as_bool()),
+                site: Some(serde_json::from_value(p["site"].clone()).ok().flatten()),
                 ..DomainPatch::default()
             },
             &opts,
@@ -1574,31 +1578,93 @@ async fn host_task_watched(
     }
 }
 
-/// What became of one wanted PHP version: the line for the caller's log, and why a version this
-/// system builds is still missing (its install failed, or the host could not be read).
+/// What became of one wanted PHP version, or of the extensions a version had at the source: the line
+/// for the caller's log, and why something this system could have is still missing.
 pub(crate) struct PhpInstall {
+    /// The review's code for it: [`PHP_VERSION`] or [`PHP_EXTENSIONS`].
+    pub(crate) code: &'static str,
+    /// `None` where the host could not be read, which holds for every version.
+    pub(crate) version: Option<String>,
     pub(crate) line: String,
     pub(crate) missing: Option<String>,
 }
 
+pub(crate) const PHP_VERSION: &str = "php-version-installable";
+pub(crate) const PHP_EXTENSIONS: &str = "php-extensions-lacking";
+
+/// Applies a change of the Software, PHP page and waits for its job, which joins the log of the
+/// import record `import`.
+async fn php_job(
+    state: &AppState,
+    caller: &CallerContext,
+    change: &Value,
+    import: Option<&str>,
+) -> std::result::Result<(), ApiError> {
+    let started = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/host/php/manage/apply",
+            Some(change.clone()),
+        )
+        .await?;
+    let id = started["job"]["id"]
+        .as_str()
+        .ok_or_else(|| api(precondition("the host did not return an install job")))?
+        .to_owned();
+    if let Some(import) = import {
+        crate::cpanel_imports::add_job(state, import, json!(id)).await;
+    }
+    let deadline = tokio::time::Instant::now() + PHP_INSTALL_TIMEOUT;
+    loop {
+        let read = state
+            .db_op(Some(caller), "jobs.get", json!({ "id": id }))
+            .await?;
+        match read["job"]["status"].as_str() {
+            Some("succeeded") => return Ok(()),
+            Some("failed" | "cancelled") => {
+                return Err(api(precondition(format!("install job {id} failed"))));
+            }
+            _ if tokio::time::Instant::now() > deadline => {
+                return Err(api(precondition(format!(
+                    "install job {id} did not finish in time"
+                ))));
+            }
+            _ => tokio::time::sleep(POLL).await,
+        }
+    }
+}
+
 /// Installs each wanted PHP version this host lacks and this system builds, through the change
-/// the Software, PHP page applies, and returns one outcome per version it did not find
-/// installed. No outcome here is an error: a site whose version did not arrive runs on the
-/// nearest installed one, and the line says so.
+/// the Software, PHP page applies, and then the extensions each version had at the source
+/// (`plan.phpExtensions` of an import) for the version its sites run on here. It returns one outcome
+/// per version it did not find installed and per version whose extensions are not all here. No
+/// outcome is an error: a site whose version did not arrive runs on the nearest installed one, and
+/// the line says so. The install jobs join the log of the import record `import`. One caller
+/// installs at a time, so accounts moved side by side that want one version install it once.
 pub(crate) async fn install_php_versions(
     state: &AppState,
     caller: &CallerContext,
     wanted: &BTreeSet<String>,
+    extensions: &Value,
+    import: Option<&str>,
 ) -> Vec<PhpInstall> {
+    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = INSTALLING.lock().await;
     let mut lines = Vec::new();
-    for version in wanted {
-        // Read again for each version: an install changes the revision the next one is bound to.
-        let observed = state
+    // Read again for each change: an install changes the revision the next one is bound to.
+    let observe = || async {
+        state
             .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
             .await
-            .unwrap_or(Value::Null);
+            .unwrap_or(Value::Null)
+    };
+    for version in wanted {
+        let observed = observe().await;
         if observed["state"] != "read" {
             lines.push(PhpInstall {
+                code: PHP_VERSION,
+                version: None,
                 line: "the installed PHP versions could not be read, so none was installed; each site runs on the nearest installed version".to_owned(),
                 missing: Some("the installed PHP versions could not be read".to_owned()),
             });
@@ -1610,6 +1676,8 @@ pub(crate) async fn install_php_versions(
         let on = crate::server_php::runs_on(&observed, version);
         if !crate::server_php::installable(&observed, version) {
             lines.push(PhpInstall {
+                code: PHP_VERSION,
+                version: Some(version.clone()),
                 line: match on {
                     Some(on) => format!(
                         "PHP {version} is not built for this system; its sites run on PHP {on}"
@@ -1622,51 +1690,24 @@ pub(crate) async fn install_php_versions(
             });
             continue;
         }
-        let installed = async {
-            let started = state
-                .forward_agent_json(
-                    Some(caller),
-                    Method::POST,
-                    "/host/php/manage/apply",
-                    Some(json!({
-                        "expectedRevision": observed["revision"],
-                        "version": version,
-                        "operation": "install-version",
-                    })),
-                )
-                .await?;
-            let id = started["job"]["id"]
-                .as_str()
-                .ok_or_else(|| api(precondition("the host did not return an install job")))?
-                .to_owned();
-            let deadline = tokio::time::Instant::now() + PHP_INSTALL_TIMEOUT;
-            loop {
-                let read = state
-                    .db_op(Some(caller), "jobs.get", json!({ "id": id }))
-                    .await?;
-                match read["job"]["status"].as_str() {
-                    Some("succeeded") => return Ok(()),
-                    Some("failed" | "cancelled") => {
-                        return Err(api(precondition(format!("install job {id} failed"))));
-                    }
-                    _ if tokio::time::Instant::now() > deadline => {
-                        return Err(api(precondition(format!(
-                            "install job {id} did not finish in time"
-                        ))));
-                    }
-                    _ => tokio::time::sleep(POLL).await,
-                }
-            }
-        }
-        .await;
+        let change = json!({
+            "expectedRevision": observed["revision"],
+            "version": version,
+            "operation": "install-version",
+        });
+        let installed = php_job(state, caller, &change, import).await;
         lines.push(match (installed, on) {
             (Ok(()), _) => PhpInstall {
+                code: PHP_VERSION,
+                version: Some(version.clone()),
                 line: format!("PHP {version} was installed for the sites that use it"),
                 missing: None,
             },
             (Err(e), on) => {
                 let why: String = e.message.chars().take(200).collect();
                 PhpInstall {
+                    code: PHP_VERSION,
+                    version: Some(version.clone()),
                     line: match on {
                         Some(on) => format!(
                             "PHP {version} could not be installed ({why}); its sites run on PHP {on}"
@@ -1678,6 +1719,61 @@ pub(crate) async fn install_php_versions(
                     missing: Some(format!("PHP {version} could not be installed ({why})")),
                 }
             }
+        });
+    }
+    for (version, modules) in extensions.as_object().into_iter().flatten() {
+        let observed = observe().await;
+        let Some(on) = crate::server_php::runs_on(&observed, version) else {
+            continue; // the version's own line says that no PHP is here or was read
+        };
+        let change = json!({
+            "expectedRevision": observed["revision"],
+            "version": on,
+            "operation": "install-extensions",
+            "extensions": modules,
+        });
+        let preview = state
+            .forward_agent_json(
+                Some(caller),
+                Method::POST,
+                "/host/php/manage/preview",
+                Some(change.clone()),
+            )
+            .await
+            .map(|answer| answer["preview"].clone())
+            .map_err(|e| e.message);
+        let done = match &preview {
+            Ok(view) if view["state"] == "ready" => php_job(state, caller, &change, import)
+                .await
+                .map_err(|e| e.message),
+            Ok(view) if view["reason"] == "nothing-to-do" => Ok(()),
+            Ok(view) => Err(view["reason"].as_str().unwrap_or_default().to_owned()),
+            Err(why) => Err(why.clone()),
+        };
+        let names = |list: &Value| {
+            let names = list.as_array().into_iter().flatten();
+            names
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let lacking = preview.map(|v| names(&v["missing"])).unwrap_or_default();
+        let line = match done {
+            Ok(()) if lacking.is_empty() => continue,
+            Ok(()) => format!(
+                "PHP {version} of the old server has the extensions {lacking}, and no package source of this server offers them for PHP {on}: a page that needs one of them fails here"
+            ),
+            Err(why) => format!(
+                "PHP {version} of the old server has extensions that could not be installed here for PHP {on} ({}): {}",
+                why.chars().take(200).collect::<String>(),
+                names(modules)
+            ),
+        };
+        lines.push(PhpInstall {
+            code: PHP_EXTENSIONS,
+            version: Some(version.clone()),
+            line: line.clone(),
+            missing: Some(line),
         });
     }
     lines
@@ -1873,7 +1969,7 @@ async fn run(state: &AppState, caller: &CallerContext, id: &str) {
             })
             .flat_map(|a| a.php_versions.iter().cloned())
             .collect();
-        for outcome in install_php_versions(state, caller, &wanted).await {
+        for outcome in install_php_versions(state, caller, &wanted, &Value::Null, None).await {
             let _ = change(store, id, |s| {
                 log(s, "php", outcome.line);
                 Ok(())
@@ -2035,14 +2131,19 @@ async fn run_account(
                 ))));
             }
             // What an interrupted move left of this account goes before it is moved again.
-            crate::routes::xwhm::terminate_account(state, caller, &Account::from(&existing))
-                .await
-                .map_err(|_| {
-                    api(precondition(format!(
-                        "what the stopped move left of {} could not be removed; review it before retrying",
-                        account.target
-                    )))
-                })?;
+            crate::routes::xwhm::take_back_account(
+                state,
+                caller,
+                &Account::from(&existing),
+                json!({}),
+            )
+            .await
+            .map_err(|_| {
+                api(precondition(format!(
+                    "what the stopped move left of {} could not be removed; review it before retrying",
+                    account.target
+                )))
+            })?;
         }
         let node = match review.live {
             true => Some(crate::live_transfer::source_node(store, &src.url).map_err(api)?),
@@ -2300,8 +2401,13 @@ async fn run_account(
                     false,
                 ),
                 Some(acc) => {
-                    match crate::routes::xwhm::terminate_account(state, caller, &Account::from(acc))
-                        .await
+                    match crate::routes::xwhm::take_back_account(
+                        state,
+                        caller,
+                        &Account::from(acc),
+                        json!({}),
+                    )
+                    .await
                     {
                         Ok(_) => (
                             format!(
@@ -2837,7 +2943,8 @@ mod tests {
                     "plan": source_plan(),
                     "domains": [
                         { "name": "shop.example.test", "docRoot": "/home/shop/public_html", "kind": "primary",
-                          "wildcard": true, "wildcardDocRoot": "/home/shop/wild" },
+                          "wildcard": true, "wildcardDocRoot": "/home/shop/wild", "forceHttps": true,
+                          "pathQuotaMb": 500, "site": { "runDirectory": "public", "docRootSlash": true } },
                         { "name": "more.example.test", "docRoot": "/home/shop/more", "kind": "addon", "siteType": "php",
                           "wildcard": false, "pathQuotaMb": xpanel_core::Limit::Unlimited },
                     ],
@@ -2938,6 +3045,11 @@ mod tests {
         let site = new.get_domain("shop.example.test").unwrap().unwrap();
         let wild = site.wildcard_doc_root.as_deref();
         assert_eq!(wild, Some("/home/shop2/wild"));
+        let kept = json!([site.force_https, site.path_quota_mb, site.site]);
+        assert_eq!(
+            kept,
+            json!([true, 500, { "runDirectory": "public", "docRootSlash": true }])
+        );
         assert_eq!(json!(here.limits), json!({ "caps": { "addonDomains": 2 } }));
         let routing = new.get_mail_routing().unwrap().unwrap();
         assert_eq!(routing.forwarders.len(), 1);

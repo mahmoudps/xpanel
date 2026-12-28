@@ -107,6 +107,7 @@ pub const DANGEROUS_FUNCTIONS: &[&str] = &[
     "apache_setenv",
 ];
 
+/// The functions of [`DANGEROUS_FUNCTIONS`] an administrator may free, for the server or an account.
 pub const PHP_EXCEPTION_FUNCTIONS: &[&str] = &[
     "exec",
     "shell_exec",
@@ -114,7 +115,23 @@ pub const PHP_EXCEPTION_FUNCTIONS: &[&str] = &[
     "passthru",
     "proc_open",
     "popen",
+    "putenv",
+    "symlink",
+    "link",
 ];
+
+/// The function whose switch frees `name`: itself, or `proc_open` for those that watch, end and
+/// close the process it started, which a library that starts one calls too. `None`: nothing does.
+pub fn php_function_switch(name: &str) -> Option<&'static str> {
+    let switch = match name {
+        "proc_close" | "proc_get_status" | "proc_nice" | "proc_terminate" => "proc_open",
+        own => own,
+    };
+    PHP_EXCEPTION_FUNCTIONS
+        .iter()
+        .copied()
+        .find(|f| *f == switch)
+}
 
 pub const FORBIDDEN_PHP_DIRECTIVES: &[&str] = &[
     "disable_functions",
@@ -732,98 +749,6 @@ pub fn validate_username(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-fn punycode_digit(b: u8) -> Option<u32> {
-    match b {
-        b'0'..=b'9' => Some((b - b'0' + 26) as u32),
-        b'a'..=b'z' => Some((b - b'a') as u32),
-        _ => None,
-    }
-}
-
-fn punycode_adapt(delta: u32, points: u32, first: bool) -> u32 {
-    let mut d = if first { delta / 700 } else { delta >> 1 };
-    d += d / points;
-    let mut k = 0u32;
-    while d > ((36 - 1) * 26) >> 1 {
-        d /= 36 - 1;
-        k += 36;
-    }
-    k + ((36 - 1 + 1) * d) / (d + 38)
-}
-
-/// Decodes RFC 3492 punycode (part after `xn--`). Returns None if invalid.
-pub fn decode_punycode(input: &str) -> Option<String> {
-    if !input.is_ascii() || input.is_empty() {
-        return None;
-    }
-    let bytes = input.as_bytes();
-    let basic = bytes.iter().rposition(|&b| b == b'-').unwrap_or(0);
-    let mut out: Vec<u32> = Vec::new();
-    for &b in &bytes[..basic] {
-        if b >= 0x80 {
-            return None;
-        }
-        out.push(b as u32);
-    }
-    let mut n: u32 = 128;
-    let mut i: u32 = 0;
-    let mut bias: u32 = 72;
-    let mut idx = if basic > 0 { basic + 1 } else { 0 };
-    if basic > 0 && idx >= bytes.len() {
-        return None;
-    }
-    let mut non_basic_seen = false;
-    while idx < bytes.len() {
-        non_basic_seen = true;
-        let oldi = i;
-        let mut w: u32 = 1;
-        let mut k: u32 = 36;
-        loop {
-            if idx >= bytes.len() {
-                return None;
-            }
-            let digit = punycode_digit(bytes[idx])?;
-            idx += 1;
-            if digit > (i32::MAX as u32 - i) / w {
-                return None;
-            }
-            i += digit * w;
-            let t = if k <= bias {
-                1
-            } else if k >= bias + 26 {
-                26
-            } else {
-                k - bias
-            };
-            if digit < t {
-                break;
-            }
-            if w > (i32::MAX as u32) / (36 - t) {
-                return None;
-            }
-            w *= 36 - t;
-            k += 36;
-        }
-        let len = (out.len() + 1) as u32;
-        bias = punycode_adapt(i - oldi, len, oldi == 0);
-        n = n.checked_add(i / len)?;
-        if n > 0x10_ffff || (0xd800..=0xdfff).contains(&n) {
-            return None;
-        }
-        i %= len;
-        out.insert(i as usize, n);
-        i += 1;
-    }
-    if !non_basic_seen {
-        return None;
-    }
-    let mut s = String::with_capacity(out.len());
-    for cp in out {
-        s.push(char::from_u32(cp)?);
-    }
-    Some(s)
-}
-
 fn validate_domain_labels(labels: &[&str]) -> Result<()> {
     for &label in labels {
         if label.is_empty() {
@@ -849,7 +774,7 @@ fn validate_domain_labels(labels: &[&str]) -> Result<()> {
             ));
         }
         if let Some(rest) = label.strip_prefix("xn--")
-            && decode_punycode(rest).is_none()
+            && xpanel_core::validation::decode_punycode(rest).is_none()
         {
             return Err(validation_err("domain contains an invalid punycode label"));
         }
@@ -1167,9 +1092,12 @@ pub fn normalize_email(v: &str, what: &str) -> Result<EmailParts> {
 
 const MARIADB_SYSTEM_SCHEMAS: &[&str] =
     &["mysql", "information_schema", "performance_schema", "sys"];
-/// `root` and `mysql` sign in over the socket and `PUBLIC` is the role of everyone. No name the
-/// panel holds is one of them (`mariadb.sys` has a dot, so it is no name here at all).
-const MARIADB_ACCOUNTS: &[&str] = &["root", "mysql", "public"];
+/// `root` and `mysql` sign in over the socket, `PUBLIC` is the role of everyone and Debian's
+/// packages sign in as the last one. No name the panel holds is one of them.
+const MARIADB_ACCOUNTS: &[&str] = &["root", "mysql", "public", "debian-sys-maint"];
+/// The heads of the users MariaDB and MySQL make for themselves (`mariadb.sys`) and of the panel's
+/// sign-ons to phpMyAdmin. A name that ends in `.definer` runs the views of a database.
+const MARIADB_ACCOUNT_HEADS: &[&str] = &["mariadb.", "mysql.", "xpsso-"];
 /// No new user takes this name; one saved before that rule stays readable.
 const MARIADB_EVENT_SCHEDULER: &str = "event_scheduler";
 
@@ -1195,7 +1123,7 @@ fn assert_db_name_fits(name: &str) -> Result<()> {
 }
 
 /// A MariaDB user name the panel can hold: a database name's letters within the user length,
-/// and none of MariaDB's own accounts.
+/// and none of the accounts MariaDB and the panel make for themselves.
 pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
     db_grant_pattern(name)?;
     if name.len() > DB_USER_MAX {
@@ -1203,9 +1131,10 @@ pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
             "database user name exceeds {DB_USER_MAX} characters"
         )));
     }
-    if MARIADB_ACCOUNTS
-        .iter()
-        .any(|u| u.eq_ignore_ascii_case(name))
+    let low = name.to_ascii_lowercase();
+    if MARIADB_ACCOUNTS.contains(&low.as_str())
+        || MARIADB_ACCOUNT_HEADS.iter().any(|h| low.starts_with(h))
+        || low.ends_with(".definer")
     {
         return Err(validation_err(format!(
             "{name} is an account of MariaDB itself"
@@ -1271,17 +1200,22 @@ pub fn assert_db_name_owned(username: &str, name: &str) -> Result<String> {
 }
 
 /// The GRANT pattern of one database, each `_` escaped. The name is one the panel can hold:
-/// letters, digits and `_` after a letter or digit, and no system schema. Whose it is comes
-/// from the saved state: a name made in the panel carries its account's prefix
-/// (`assert_db_name_owned`), a name that came with an import or a transfer is as it was written.
+/// letters, digits, `_`, `-` and `.` after a letter or digit, and no system schema. It names files
+/// too, so no two dots stand together and none ends it. Whose it is comes from the saved state: a
+/// name made in the panel carries its account's prefix (`assert_db_name_owned`), a name that came
+/// with an import or a transfer is as it was written.
 pub fn db_grant_pattern(name: &str) -> Result<String> {
     let b = name.as_bytes();
     if b.is_empty()
         || !b[0].is_ascii_alphanumeric()
-        || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        || !b
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        || name.contains("..")
+        || name.ends_with('.')
     {
         return Err(validation_err(
-            "database name may contain only letters, digits and _, starting with a letter or digit",
+            "database name may contain only letters, digits, _, - and single dots, starting with a letter or digit",
         ));
     }
     assert_db_name_fits(name)?;
@@ -2360,6 +2294,73 @@ pub fn php_module_built_in(version: &str, module: &str) -> bool {
     }
 }
 
+/// Whether every server with PHP `version` has `module`, named as `php -m` prints it in lower case:
+/// it is part of PHP, or of the packages each version is installed with.
+pub fn php_module_standard(version: &str, module: &str) -> bool {
+    let number = php_version_number(version).unwrap_or_default();
+    match module {
+        "ereg" | "mysql" => number < (7, 0),
+        "wddx" => number < (7, 4),
+        "sodium" => number >= (7, 2),
+        _ => [
+            "bcmath",
+            "calendar",
+            "core",
+            "ctype",
+            "curl",
+            "date",
+            "dom",
+            "exif",
+            "fileinfo",
+            "filter",
+            "ftp",
+            "gd",
+            "gettext",
+            "hash",
+            "iconv",
+            "intl",
+            "json",
+            "lexbor",
+            "libxml",
+            "mbstring",
+            "mhash",
+            "mysqli",
+            "mysqlnd",
+            "openssl",
+            "pcntl",
+            "pcre",
+            "pdo",
+            "pdo_mysql",
+            "pdo_sqlite",
+            "phar",
+            "posix",
+            "random",
+            "readline",
+            "reflection",
+            "session",
+            "shmop",
+            "simplexml",
+            "soap",
+            "sockets",
+            "spl",
+            "sqlite3",
+            "standard",
+            "sysvmsg",
+            "sysvsem",
+            "sysvshm",
+            "tokenizer",
+            "uri",
+            "xml",
+            "xmlreader",
+            "xmlwriter",
+            "xsl",
+            "zip",
+            "zlib",
+        ]
+        .contains(&module),
+    }
+}
+
 /// Remi's package suffix of the zip module: a PECL build below PHP 8.6, part of PHP from 8.6.
 pub fn remi_zip_module(version: &str) -> &'static str {
     if php_version_number(version).unwrap_or_default() >= (8, 6) {
@@ -2513,11 +2514,7 @@ pub fn assert_handler_available(
                 ));
             }
             match handler {
-                PhpHandler::Fpm | PhpHandler::Cgi => Ok(()),
-                PhpHandler::Suphp => Err(XpanelError::new(
-                    ErrorCode::EngineUnavailable,
-                    "suPHP needs the shared-identity prefork MPM; xPanel serves accounts only with mpm_itk, so suPHP cannot run",
-                )),
+                PhpHandler::Fpm => Ok(()),
                 PhpHandler::Lsphp => Err(XpanelError::new(
                     ErrorCode::EngineUnavailable,
                     "lsphp requires the OpenLiteSpeed engine",
@@ -2527,24 +2524,17 @@ pub fn assert_handler_available(
     }
 }
 
-pub fn disabled_functions(exceptions: &[String]) -> Result<Vec<&'static str>> {
-    static FN_RE: OnceLock<Regex> = OnceLock::new();
-    let re = FN_RE.get_or_init(|| Regex::new(r"^[a-z_][a-z0-9_]{0,63}$").unwrap());
-    for f in exceptions {
-        if !re.is_match(f) {
-            return Err(validation_err(format!("invalid function name: {f}")));
-        }
-        if !DANGEROUS_FUNCTIONS.contains(&f.as_str()) {
-            return Err(validation_err(format!(
-                "\"{f}\" is not a disabled function"
-            )));
-        }
-    }
-    Ok(DANGEROUS_FUNCTIONS
+/// Refuses a name that is none of [`DANGEROUS_FUNCTIONS`].
+pub fn assert_disabled_functions(names: &[String]) -> Result<()> {
+    match names
         .iter()
-        .copied()
-        .filter(|fn_name| !exceptions.iter().any(|e| e == fn_name))
-        .collect())
+        .find(|n| !DANGEROUS_FUNCTIONS.contains(&n.as_str()))
+    {
+        Some(n) => Err(validation_err(format!(
+            "\"{n}\" is not a disabled function"
+        ))),
+        None => Ok(()),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2739,7 +2729,9 @@ pub fn sanitize_php_ini(
             errors.push(format!("{shown} is not an allowed directive"));
             continue;
         }
-        if raw.is_empty() || raw.len() > 256 || has_ascii_control(raw) {
+        // Without a character set of its own PHP names none, and the browser takes the page's.
+        let may_be_empty = name == "default_charset";
+        if (raw.is_empty() && !may_be_empty) || raw.len() > 256 || has_ascii_control(raw) {
             errors.push(format!("{name} needs a valid value"));
             continue;
         }
@@ -2800,7 +2792,7 @@ pub fn sanitize_php_ini(
             "default_charset" => {
                 static CS_RE: OnceLock<Regex> = OnceLock::new();
                 if CS_RE
-                    .get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,31}$").unwrap())
+                    .get_or_init(|| Regex::new(r"^(?:[A-Za-z0-9][A-Za-z0-9_.:-]{0,31})?$").unwrap())
                     .is_match(trimmed)
                 {
                     Some(trimmed.to_string())
@@ -3480,6 +3472,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_site_may_send_its_pages_without_a_character_set() {
+        let ini = |key: &str| BTreeMap::from([(key.to_owned(), String::new())]);
+        let clean = sanitize_php_ini(&ini("default_charset"), None).unwrap();
+        assert_eq!(clean["default_charset"], "");
+        assert_eq!(
+            ini_value("", "PHP setting default_charset").unwrap(),
+            "\"\""
+        );
+        assert!(sanitize_php_ini(&ini("date.timezone"), None).is_err());
+    }
+
+    #[test]
+    fn a_punycode_label_may_hold_a_hyphen() {
+        for name in [
+            "xn----1mc0a4ab5cuyy.test",
+            "xn-----dtdec5ccg8d1drl8bzb.test",
+            "xn--bcher-laden-thb.test",
+            "xn--bcher-kva.test",
+        ] {
+            assert!(is_domain_name(name), "{name}");
+        }
+        for bad in ["xn--shop-", "xn--99999", "-shop", "shop-"] {
+            assert!(!is_domain_name(&format!("{bad}.test")), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_site_uploads_within_the_servers_limit_and_never_a_file_above_its_request() {
         let sized = |own: &[(&str, &str)]| {
             let mut ini: BTreeMap<String, String> = own
@@ -3536,8 +3555,11 @@ mod tests {
             " wordpress",
             "wordpress ",
             "_x",
-            "shop-db",
-            "a.b",
+            "-shop",
+            ".shop",
+            "shop.",
+            "shop..db",
+            "a/b",
             "a`b",
             "MySQL",
             "sys",
@@ -3551,6 +3573,8 @@ mod tests {
             "psrc1_shop",
             "WP_Main",
             "9lives",
+            "my-shop",
+            "Stock-Cap.v2",
             "test_shop",
             "event_scheduler",
         ] {
@@ -3560,7 +3584,18 @@ mod tests {
         assert!(db_grant_pattern(&format!("a_{}", "b".repeat(61))).is_ok());
         assert!(db_grant_pattern(&format!("a_{}", "b".repeat(62))).is_err());
         assert!(assert_mariadb_user_name(&"a".repeat(32)).is_ok());
-        for bad in ["root", "Mysql", "PUBLIC", &"a".repeat(33), &"a".repeat(40)] {
+        for bad in [
+            "root",
+            "Mysql",
+            "PUBLIC",
+            "debian-sys-maint",
+            "mariadb.sys",
+            "mysql.session",
+            "xpsso-1-ab",
+            "my-shop.definer",
+            &"a".repeat(33),
+            &"a".repeat(40),
+        ] {
             assert!(assert_mariadb_user_name(bad).is_err(), "{bad}");
         }
         for kept in [
@@ -3569,6 +3604,8 @@ mod tests {
             "WP_Main",
             "testimonials",
             "eventscheduler",
+            "my-shop",
+            "Stock-Cap.v2",
         ] {
             assert!(mariadb_name_keeps(kept), "{kept}");
         }

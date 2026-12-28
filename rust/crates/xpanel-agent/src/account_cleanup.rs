@@ -141,10 +141,13 @@ fn account_leftovers<'a>(
     (statements, users)
 }
 
-/// The log folders the host keeps per account name, outside its home: the account's log folder
-/// (site and PHP-FPM logs, held archives) and its archive staging.
-fn account_log_dirs(username: &str) -> [(&'static str, String); 2] {
+/// What the host keeps per account name, outside its home: the mail file the system made with the
+/// user, the account's log folder (site and PHP-FPM logs, held archives) and its archive staging.
+fn account_leavings(username: &str) -> [(&'static str, String); 3] {
+    // The system's name for it leads through a link on Enterprise Linux.
+    let spool = std::fs::canonicalize("/var/mail").unwrap_or_else(|_| "/var/mail".into());
     [
+        ("system mail", spool.join(username).display().to_string()),
         ("logs", xpanel_os::account_logs::account_dir(username)),
         (
             "staged site log archives",
@@ -186,6 +189,11 @@ async fn remove_old_homes(state: &AgentAppState, base: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `setquota` answered that the filesystem has no quotas, and so no limit to remove.
+fn holds_no_quota(stderr: &str) -> bool {
+    stderr.contains("has no quota enabled")
 }
 
 /// Frees the account's names: stops its units, drops its databases and removes its system user,
@@ -276,7 +284,7 @@ async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String>
     let mut run_step = async |label: &str, argv: &[&str]| {
         let argv: Vec<String> = argv.iter().map(|a| (*a).to_owned()).collect();
         match state.executor.run_command(&argv).await {
-            Ok(res) if res.ok => {}
+            Ok(res) if res.ok || holds_no_quota(&res.stderr) => {}
             Ok(res) => failures.push(format!("{label}: {}", res.stderr.trim())),
             Err(e) => failures.push(format!("{label}: {}", e.message)),
         }
@@ -315,8 +323,8 @@ async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String>
     {
         failures.push(format!("home directory: {}", e.message));
     }
-    // A later account that reuses the name or uid must not inherit this one's logs.
-    for (label, dir) in account_log_dirs(username) {
+    // A later account that reuses the name or uid must not inherit this one's logs and mail.
+    for (label, dir) in account_leavings(username) {
         if let Err(e) = state.executor.remove_path(&dir).await {
             failures.push(format!("{label}: {}", e.message));
         }
@@ -393,6 +401,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_filesystem_without_quotas_has_no_limit_to_remove() {
+        assert!(holds_no_quota(
+            "setquota: Mountpoint (or device) / not found or has no quota enabled.\n\
+             setquota: Not all specified mountpoints are using quota.\n"
+        ));
+        assert!(!holds_no_quota("setquota: user bob does not exist.\n"));
+    }
+
+    #[test]
     fn a_home_set_aside_frees_its_name_and_keeps_its_files_until_they_are_removed() {
         let base = crate::test_dir::TestDir::new("xpanel-home-aside");
         let home = base.join("alice");
@@ -413,7 +430,7 @@ mod tests {
     #[test]
     fn a_removed_account_leaves_the_names_its_state_held_whatever_their_prefix() {
         let listed = serde_json::json!({
-            "databases": ["psrc1_shop", "alice_wp", "wordpress", "mysql", "bad-name"],
+            "databases": ["psrc1_shop", "alice_wp", "wordpress", "mysql", "bad..name"],
             "dbUsers": ["psrc1_shopuser", "alice_wp", "shared", "root"],
         });
         // Another account's state holds `wordpress` and `shared`: they stay.
@@ -436,11 +453,10 @@ mod tests {
     }
 
     #[test]
-    fn account_cleanup_removes_the_logs_kept_under_the_account_name() {
-        let dirs: Vec<String> = account_log_dirs("charlie")
-            .into_iter()
-            .map(|(_, d)| d)
-            .collect();
+    fn account_cleanup_removes_what_is_kept_under_the_account_name() {
+        let [(_, mail), dirs @ ..] = account_leavings("charlie");
+        assert!(mail.ends_with("mail/charlie"), "{mail}");
+        let dirs: Vec<String> = dirs.into_iter().map(|(_, d)| d).collect();
         assert_eq!(
             dirs,
             [

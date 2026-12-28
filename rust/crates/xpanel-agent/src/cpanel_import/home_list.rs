@@ -245,9 +245,12 @@ fn flagged(name: &str) -> (&str, &str) {
 fn kept_apart(path: &str) -> bool {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let dovecot = name.starts_with("dovecot") || name == "maildirsize" || dir.ends_with("/tmp");
-    path.starts_with(".xpanel-import-")
-        || path.starts_with(".source-trash-")
-        || (path.starts_with("mail/") && dovecot)
+    set_aside(path) || (path.starts_with("mail/") && dovecot)
+}
+
+/// What a restore puts aside for the trash.
+fn set_aside(path: &str) -> bool {
+    path.starts_with(".xpanel-import-") || path.starts_with(".source-trash-")
 }
 
 /// Files the import writes in this server's form, and this server's own tools after it: a size or
@@ -314,6 +317,10 @@ pub(crate) struct Home {
     /// of their names.
     replaced: u64,
     replaced_names: Vec<String>,
+    /// The `.htaccess` and `.user.ini` files written here since the last copy, and of those the
+    /// source's take the place of, the account's own text: the panel writes its blocks there too.
+    written: HashSet<String>,
+    own_text: BTreeMap<String, Option<String>>,
     sizes: Sizes,
     reader: ReadState,
     sink: Sink,
@@ -366,15 +373,16 @@ impl Home {
             ""
         };
         let acc = &account.account;
-        let mut home = Self::empty(&acc.username, &acc.home, since, below, inbox, cleanup)?;
+        let place = (PathBuf::from(&acc.home), acc.uid);
+        let mut home = Self::empty(&acc.username, place, since, below, inbox, cleanup)?;
         home.fill(executor).await?;
         Ok(home)
     }
 
     #[cfg(test)]
     pub(crate) async fn of_folder(path: &Path, since: u64) -> Self {
-        let path = path.to_str().expect("path");
-        let mut home = Self::empty("bob", path, since, "", None, &[]).expect("home");
+        let place = (path.to_owned(), nix::unistd::getuid().as_raw());
+        let mut home = Self::empty("bob", place, since, "", None, &[]).expect("home");
         home.fill(&LinuxHostExecutor::default())
             .await
             .expect("list");
@@ -388,7 +396,7 @@ impl Home {
 
     fn empty(
         user: &str,
-        path: &str,
+        place: (PathBuf, u32),
         since: u64,
         below: &'static str,
         inbox: Option<inbox::Inbox>,
@@ -403,11 +411,13 @@ impl Home {
         sink.cleanup = cleanup::Selection::parse(cleanup, true)?;
         // The list has every name: the reader says which files it adds to them itself.
         sink.cleanup.delta = false;
+        let path = place.0.to_string_lossy().into_owned();
+        sink.home_here = Some(place);
         let folder = inbox.as_ref().map(|i| i.path().to_owned());
         sink.inbox = inbox;
         Ok(Self {
             user: user.to_owned(),
-            path: path.to_owned(),
+            path,
             since,
             below,
             inbox: folder,
@@ -418,6 +428,8 @@ impl Home {
             renamed: Vec::new(),
             replaced: 0,
             replaced_names: Vec::new(),
+            written: HashSet::new(),
+            own_text: BTreeMap::new(),
             sizes: Sizes::default(),
             reader: ReadState::default(),
             sink,
@@ -447,6 +459,9 @@ impl Home {
         }
         let size = sizes.of(item);
         let key = self.key(&path, size, item.mtime);
+        if item.mtime > self.since && pair_of(&path).is_some() {
+            self.written.insert(path.clone());
+        }
         self.here.entry(key).or_default().push(Local {
             kind: item.kind,
             size,
@@ -458,11 +473,12 @@ impl Home {
 
     /// Whether the source must send `item`, which has its place here at `dest`.
     fn wants(&mut self, item: &Listed, dest: &str, link: Option<&str>) -> Result<bool> {
+        // The folders of what is put aside lie here since the first copy.
         if item.kind == Kind::Dir {
-            return Ok(true);
+            return Ok(!set_aside(dest));
         }
         let size = self.sizes.of(item);
-        if kept_apart(dest) || self.sink.cleanup.includes(dest) {
+        if kept_apart(dest) || self.sink.cleanup.item_of(dest).is_some() {
             return Ok(item.mtime > self.since);
         }
         let key = self.key(dest, size, item.mtime);
@@ -497,12 +513,11 @@ impl Home {
                 }
             };
         // Written here since the last copy, and the source's takes its place. A file the import
-        // writes again itself is no one's work.
-        if differs && local.mtime > self.since && local.path.is_none() && !rewritten(dest) {
-            self.replaced += 1;
-            if self.replaced_names.len() < NAMED {
-                self.replaced_names.push(names::shown(dest));
-            }
+        // writes again itself is told from its text, and one of a store Dovecot read here is no
+        // one's work.
+        let ours = rewritten(dest) || mail_store::mailbox_of(dest).is_some();
+        if differs && local.mtime > self.since && local.path.is_none() && !ours {
+            self.name_replaced(dest);
         }
         if let (Some(path), Some((folder, name))) = (local.path, message(dest)) {
             let alone = first && self.here.get(&key).is_none_or(Vec::is_empty);
@@ -523,14 +538,47 @@ impl Home {
         Ok(differs)
     }
 
+    fn name_replaced(&mut self, path: &str) {
+        self.replaced += 1;
+        if self.replaced_names.len() < NAMED {
+            self.replaced_names.push(names::shown(path));
+        }
+    }
+
+    /// The account's own text of a `.htaccess` or `.user.ini` here, `None` when it is too large or
+    /// no file of the account.
+    fn text_here(&self, path: &str) -> Option<String> {
+        let (home, uid) = self.sink.home_here.as_ref()?;
+        let (file, _) = crate::share_links::open_below(home, &names::on_disk(path), *uid).ok()?;
+        let mut bytes = Vec::new();
+        file.take(formats::HTACCESS_MAX + 1)
+            .read_to_end(&mut bytes)
+            .ok()
+            .filter(|read| *read as u64 <= formats::HTACCESS_MAX)?;
+        let text = String::from_utf8_lossy(&bytes);
+        Some(crate::htaccess_blocks::Htaccess::parse(&text).own_text())
+    }
+
+    /// Keeps what was written here in `path`, whose place the source's file takes.
+    fn keep_text(&mut self, path: &str) {
+        if self.written.contains(path) {
+            let text = self.text_here(path);
+            self.own_text.insert(path.to_owned(), text);
+        }
+    }
+
     /// Whether an entry of a cPanel account's archive must stay in it. The account's reader says
     /// where it lies here; what the reader leaves out is not asked for.
     pub(crate) fn wants_entry(&mut self, item: &Listed) -> Result<bool> {
         let placed = self.place(std::slice::from_ref(item))?;
-        match placed.first() {
-            Some(at) => self.wants(item, &at.dest, at.link.as_deref()),
-            None => Ok(item.kind == Kind::Dir || item.mtime > self.since),
+        let Some(at) = placed.first() else {
+            return Ok(item.kind == Kind::Dir || item.mtime > self.since);
+        };
+        let wanted = self.wants(item, &at.dest, at.link.as_deref())?;
+        if wanted {
+            self.keep_text(&at.dest);
         }
+        Ok(wanted)
     }
 
     /// Where cPanel's reader puts the entries of `list`.
@@ -585,6 +633,9 @@ impl Home {
         for at in &placed {
             if let (Some((index, _)), Some(folder)) = (of(at), pair_of(&at.dest)) {
                 wanted[index] |= pairs.contains(folder);
+                if wanted[index] {
+                    self.keep_text(&at.dest);
+                }
             }
         }
         let mut names = Vec::new();
@@ -644,8 +695,19 @@ impl Home {
     }
 
     async fn compare(mut self, executor: &LinuxHostExecutor) -> Result<Vec<Value>> {
+        for (path, text) in std::mem::take(&mut self.own_text) {
+            if text.is_none() || self.text_here(&path) != text {
+                self.name_replaced(&path);
+            }
+        }
         let (mut here, mut extra, mut extra_names) = (0, 0u64, Vec::new());
         let mut sizes = Sizes::default();
+        // What Dovecot wrote from a store was never at the source under these names.
+        let from_stores: HashSet<String> = self
+            .expected
+            .keys()
+            .filter_map(|key| mail_store::mailbox_of(key))
+            .collect();
         let path = self.path.clone();
         list_here(executor, &path, &mut |item| {
             let path = names::text(&item.name);
@@ -657,7 +719,10 @@ impl Home {
             if let Some(n) = self.expected.get_mut(&key).filter(|n| **n > 0) {
                 *n -= 1;
                 here += 1;
-            } else if item.mtime <= self.since && self.came_from_the_source(&path) {
+            } else if item.mtime <= self.since
+                && self.came_from_the_source(&path)
+                && !from_stores.iter().any(|mailbox| path.starts_with(mailbox))
+            {
                 extra += 1;
                 if extra_names.len() < NAMED {
                     extra_names.push(names::shown(&path));
@@ -724,6 +789,7 @@ impl Home {
             && !path.ends_with("/.user.ini")
             && path != ".user.ini"
             && !(path.starts_with("mail/") && path.ends_with("/.dovecot.sieve"))
+            && mail_store::mailbox_of(path).is_none()
             && !self.made.contains(path)
     }
 }
@@ -812,8 +878,8 @@ mod tests {
     }
 
     async fn home(here: &Path, below: &'static str, inbox: Option<inbox::Inbox>) -> Home {
-        let path = here.to_str().expect("path");
-        let mut home = Home::empty("bob", path, SINCE, below, inbox, &[]).expect("home");
+        let place = (here.to_owned(), nix::unistd::getuid().as_raw());
+        let mut home = Home::empty("bob", place, SINCE, below, inbox, &[]).expect("home");
         home.fill(&LinuxHostExecutor::default())
             .await
             .expect("list");
@@ -1180,6 +1246,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn only_the_file_the_import_made_itself_is_not_named_as_gone_from_the_source() {
+        use super::super::formats::tests::{Item, gz, tar_of};
+        let dir = TestDir::new("xpanel-sync-made");
+        let settings = dir.join("settings.tgz");
+        let records = gz(&tar_of(&[
+            Item::File("./vhost.conf", b"docRoot $VH_ROOT/public_html\n"),
+            Item::File(
+                "./blog.shop.example.vhost.conf",
+                b"docRoot /home/shop.example/public_html/blog\n",
+            ),
+            Item::File("./meta.xml", cyberpanel::tests::META.as_bytes()),
+        ]));
+        std::fs::write(&settings, records).expect("settings");
+        let made = "# BEGIN xPanel site-rules\nRequire all granted\n# END xPanel site-rules\n";
+        for (text, extra) in [
+            (made.to_owned(), false),
+            (format!("{made}Options -Indexes\n"), true),
+        ] {
+            let here = dir.join("bob");
+            put(&here, "public_html/.htaccess", "Require all denied\n", OLD);
+            put(&here, "public_html/blog/.htaccess", &text, OLD);
+            let outer = Listed {
+                kind: Kind::File,
+                size: Some(19),
+                mtime: OLD,
+                name: b"public_html/public_html/.htaccess".to_vec(),
+                origin: b"home/shop.example/public_html/.htaccess".to_vec(),
+                link: Vec::new(),
+            };
+            let mut home = home(&here, "", None).await;
+            home.choose(Some(&settings), &[outer]).expect("names");
+            let rows = home.check(&LinuxHostExecutor::default()).await;
+            assert_eq!(row(&rows, "differs").is_some(), extra, "{rows:?}");
+        }
+    }
+
     /// The lines of the stream's script that choose and pack the files of `panel`, for a server
     /// whose disk begins at `$5` and whose panel gives the records of `$6`.
     fn step(panel: &str) -> String {
@@ -1229,6 +1332,115 @@ mod tests {
         assert_eq!(
             here.choose(None, &list).expect("names"),
             b"cur/2.M2.host:2,S\0new/3.M3.host\0"
+        );
+    }
+
+    #[tokio::test]
+    async fn mail_read_from_a_store_is_not_named_as_gone_from_the_source() {
+        let dir = TestDir::new("xpanel-sync-store");
+        let store = ".mail-stores/bob.example/info";
+        put(&dir, &format!("{store}/storage/m.1"), "mail", OLD);
+        put(&dir, &format!("{store}/dovecot.list.index.log"), "x", OLD);
+        let index = "mailboxes/INBOX/dbox-Mails/dovecot.index.log";
+        put(&dir, &format!("{store}/{index}"), "read here", SINCE + 5);
+        put(&dir, "mail/bob.example/info/cur/1.M1.here:2,S", "mail", OLD);
+        put(
+            &dir,
+            "mail/bob.example/other/cur/2.M2.host:2,S",
+            "gone",
+            OLD,
+        );
+        let mut here = home(&dir, "", None).await;
+        let of_store = |name: &str, size| Listed {
+            kind: Kind::File,
+            size: Some(size),
+            mtime: OLD,
+            name: format!("cpmove-bob/homedir/mail/bob.example/info/{name}").into_bytes(),
+            origin: name.as_bytes().to_vec(),
+            link: Vec::new(),
+        };
+        let list = [of_store("storage/m.1", 4), of_store(index, 5)];
+        // The index that was used here gets the source's content again, with the store's others.
+        let wanted = here.choose(None, &list).expect("names");
+        assert_eq!(wanted, format!("{index}\0").as_bytes());
+        let rows = here.check(&LinuxHostExecutor::default()).await;
+        assert_eq!((rows.len(), &rows[0]["state"]), (2, &json!("passed")));
+        let told = rows[1]["detail"].as_str().expect("detail");
+        assert!(
+            told.starts_with("1 files here are no longer at the source: mail/bob.example/other/"),
+            "{told}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_of_a_pair_that_was_changed_here_is_named_when_the_source_s_replaces_it() {
+        let dir = TestDir::new("xpanel-sync-pairs");
+        let block = "# BEGIN xPanel indexes\nOptions -Indexes\n# END xPanel indexes\n";
+        let rules = "RewriteEngine On\n";
+        let (before, now) = (OLD, SINCE + 5);
+        // What lies here, and what the source has: `a` was changed here and comes only with its
+        // other half, the panel alone wrote into `b`, and nobody here into `d`.
+        for (path, text, time) in [
+            ("a/.htaccess", "Require all denied\n".to_owned(), now),
+            ("a/.user.ini", "memory_limit = 64M\n".to_owned(), before),
+            ("b/.htaccess", format!("{block}{rules}"), now),
+            ("c/.user.ini", "memory_limit = 1G\n".to_owned(), now),
+            ("d/.htaccess", "Options +Indexes\n".to_owned(), before),
+        ] {
+            put(&dir, &format!("public_html/{path}"), &text, time);
+        }
+        let later = now + 5;
+        let there = [
+            ("a/.htaccess", rules, before),
+            ("a/.user.ini", "memory_limit = 128M\n", later),
+            ("b/.htaccess", rules, later),
+            ("c/.user.ini", "memory_limit = 256M\n", later),
+            ("d/.htaccess", rules, later),
+        ];
+        let list = there.map(|(path, text, mtime)| Listed {
+            kind: Kind::File,
+            size: Some(text.len() as u64),
+            mtime,
+            name: format!("cpmove-bob/homedir/public_html/{path}").into_bytes(),
+            origin: path.as_bytes().to_vec(),
+            link: Vec::new(),
+        });
+        let mut here = home(&dir, "", None).await;
+        let wanted = here.choose(None, &list).expect("names");
+        assert_eq!(wanted.iter().filter(|b| **b == 0).count(), there.len());
+        for (path, text, time) in there {
+            put(&dir, &format!("public_html/{path}"), text, time);
+        }
+        let rows = here.check(&LinuxHostExecutor::default()).await;
+        assert_eq!(
+            row(&rows, "differs").expect("changed here")["detail"],
+            "2 files changed here since the last copy have the source's content now: public_html/a/.htaccess, public_html/c/.user.ini"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sync_asks_for_a_leftover_of_the_old_panel_only_when_it_is_new() {
+        let dir = TestDir::new("xpanel-sync-leftover");
+        let leftovers = [json!({"kind":"file","target":".cpanel"})];
+        let place = (dir.to_path_buf(), nix::unistd::getuid().as_raw());
+        let mut here = Home::empty("bob", place, SINCE, "", None, &leftovers).expect("home");
+        let item = |name: &str, kind, mtime| Listed {
+            kind,
+            size: Some(1),
+            mtime,
+            name: format!("cpmove-bob/homedir/{name}").into_bytes(),
+            origin: name.as_bytes().to_vec(),
+            link: Vec::new(),
+        };
+        let list = [
+            item(".cpanel", Kind::Dir, SINCE + 5),
+            item(".cpanel/cache", Kind::File, OLD),
+            item(".cpanel/later", Kind::File, SINCE + 5),
+            item("public_html", Kind::Dir, OLD),
+        ];
+        assert_eq!(
+            here.choose(None, &list).expect("names"),
+            b".cpanel/later\0public_html\0"
         );
     }
 

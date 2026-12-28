@@ -42,6 +42,7 @@ fn path_params(path: &str) -> Vec<&str> {
     path.split('{')
         .skip(1)
         .filter_map(|p| p.split_once('}').map(|(name, _)| name))
+        .map(|name| name.strip_prefix('*').unwrap_or(name))
         .collect()
 }
 
@@ -84,6 +85,11 @@ fn build_call(f: &CliApiFunction, params: &Map<String, Value>) -> Result<Call, A
         let (name, next) = after
             .split_once('}')
             .ok_or_else(|| refused(ErrorCode::Validation, "the function path is invalid"))?;
+        // `{*name}` takes the rest of the path, its slashes included.
+        let (segments, name) = match name.strip_prefix('*') {
+            Some(name) => (usize::MAX, name),
+            None => (1, name),
+        };
         let value = rest
             .remove(name)
             .and_then(|v| v.as_str().map(str::to_owned))
@@ -93,14 +99,16 @@ fn build_call(f: &CliApiFunction, params: &Map<String, Value>) -> Result<Call, A
                     &format!("parameter {name} is required"),
                 )
             })?;
-        if matches!(value.as_str(), "" | "." | "..") {
+        let parts: Vec<&str> = value.splitn(segments, '/').collect();
+        if parts.iter().any(|part| matches!(*part, "" | "." | "..")) {
             return Err(refused(
                 ErrorCode::Validation,
                 &format!("parameter {name} is invalid"),
             ));
         }
         path.push_str(before);
-        path.push_str(&encode_segment(&value));
+        let encoded: Vec<String> = parts.into_iter().map(encode_segment).collect();
+        path.push_str(&encoded.join("/"));
         tail = next;
     }
     path.push_str(tail);
@@ -707,6 +715,7 @@ pub(crate) async fn read(
 mod tests {
     use super::*;
     use xpanel_cli::functions::CliApiMethod;
+    use xpanel_core::{EntryPoint, authz::entry_point_allows_api_route};
 
     #[test]
     fn path_parameters_stay_in_their_segment_and_the_rest_goes_to_query_or_body() {
@@ -733,6 +742,59 @@ mod tests {
         );
         assert!(build_call(&get, json!({ "username": ".." }).as_object().unwrap()).is_err());
         assert!(build_call(&get, &Map::new()).is_err());
+    }
+
+    #[test]
+    fn the_call_of_every_function_is_open_on_its_entrance() {
+        let mut closed = Vec::new();
+        for (command, entrance) in [
+            (CliApiCommand::Xuapi, EntryPoint::Xpanel),
+            (CliApiCommand::Xwhmapi, EntryPoint::Xwhm),
+        ] {
+            for f in functions_for(command) {
+                let params: Map<String, Value> = path_params(f.path)
+                    .into_iter()
+                    .map(|name| {
+                        let rest = f.path.contains(&format!("{{*{name}}}"));
+                        let value = match (rest, f.path) {
+                            (true, _) => "first/second",
+                            (_, "/api/account/email/connect-devices/{kind}") => {
+                                if f.method.as_str() == "GET" {
+                                    "autoconfig.xml"
+                                } else {
+                                    "send-instructions"
+                                }
+                            }
+                            _ => "0b8a3f4e-6c1d-4e2a-9f57-2d1c7b9e4a10",
+                        };
+                        (name.to_owned(), json!(value))
+                    })
+                    .collect();
+                let (method, path, query, body) = build_call(f, &params).unwrap();
+                assert!(!path.contains(['{', '*']), "{path}");
+                assert!(!f.path.contains("{*") || path.ends_with("/first/second"));
+                assert!(
+                    query.is_empty() && body.is_none(),
+                    "{path} left a parameter"
+                );
+                if !entry_point_allows_api_route(entrance, &path, method.as_str()) {
+                    closed.push(format!("{method} {path}"));
+                }
+            }
+        }
+        assert!(closed.is_empty(), "closed on their entrance: {closed:#?}");
+        let rest = find(CliApiCommand::Xwhmapi, "server", "php_get");
+        for outside in ["../settings", "8.3/..", "/8.3", ""] {
+            let params = json!({ "rest": outside });
+            assert!(build_call(rest, params.as_object().unwrap()).is_err());
+        }
+    }
+
+    fn find(command: CliApiCommand, module: &str, name: &str) -> &'static CliApiFunction {
+        functions_for(command)
+            .iter()
+            .find(|f| f.module == module && f.fn_name == name)
+            .unwrap()
     }
 
     #[test]

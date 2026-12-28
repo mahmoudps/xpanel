@@ -22,6 +22,7 @@ import {
   type DataTableColumn,
   type StatusTone,
 } from '../../../components/index.ts'
+import { phpFunctionMeaning } from '../../../lib/php-functions.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
@@ -719,26 +720,32 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
                 />
                 <CardBody>
                   <LiveFormNotice form={phpForm} className="mb-4" />
-                  <div className="flex flex-wrap gap-2">
+                  <ul className="grid gap-x-8 gap-y-4 md:grid-cols-2">
                     {(phpFuncsResp?.available ?? []).map((fnName) => {
                       const active = disabledPhpFuncs.includes(fnName)
                       return (
-                        <Button
-                          key={fnName}
-                          variant={active ? 'primary' : 'secondary'}
-                          size="sm"
-                          aria-pressed={active}
-                          onClick={() =>
-                            setDisabledPhpFuncs((prev) =>
-                              prev.includes(fnName) ? prev.filter((item) => item !== fnName) : [...prev, fnName],
-                            )
-                          }
-                        >
-                          <Bdi>{fnName}</Bdi>
-                        </Button>
+                        <li key={fnName} className="flex items-start gap-3">
+                          <Button
+                            variant={active ? 'primary' : 'secondary'}
+                            size="sm"
+                            className="w-28 shrink-0"
+                            aria-pressed={active}
+                            aria-describedby={`php-function-${fnName}`}
+                            onClick={() =>
+                              setDisabledPhpFuncs((prev) =>
+                                prev.includes(fnName) ? prev.filter((item) => item !== fnName) : [...prev, fnName],
+                              )
+                            }
+                          >
+                            <Bdi>{fnName}</Bdi>
+                          </Button>
+                          <p id={`php-function-${fnName}`} className="min-w-0 text-[13px] text-muted">
+                            {phpFunctionMeaning(locale, fnName)}
+                          </p>
+                        </li>
                       )
                     })}
-                  </div>
+                  </ul>
                   {phpFuncsResp && (
                     <p className="mt-4 text-[13px] text-text-2">
                       {t('xwhmSecurity.accountIsolation.alwaysDisabledEverySite')}{' '}

@@ -17,14 +17,53 @@ Run state lives in `extended/tls/autossl-state.json` with 30 days of results; th
 
 ## Outbound spam protection
 
-Counters come from the mail log, read once each minute (`/host/mail/log/outcomes`), not from a policy service in the
-mail path: a failed or slow counter can never delay or refuse mail, and no socket needs an SELinux rule. The price is
+Counters come from the mail log, which the agent reads once each minute, not from a policy service in the mail path: a failed or slow counter can never delay or refuse mail, and no socket needs an SELinux rule. The price is
 that detection follows the log by up to a minute. Recipients delivered to other servers count, including every BCC.
 Holding is `check_sender_access` with `HOLD` in `smtpd_data_restrictions`, which every smtpd service reads and master.cf
 does not override, plus a `header_checks` rule on the `Received: by ... from userid N` line pickup(8) adds, so a PHP
-`mail()` call is held by account UID, which a sender cannot choose. The tables are a mail policy section, so a hold goes
-through the tested apply path with its rollback. A release resets the counters of that sender, or it would hold again at
-once. Campaign mail is identified by its Message-ID and does not count: root chose to send it.
+`mail()` call is held by account UID, which a sender cannot choose. Mail from another server can carry the same line, so
+the rule belongs to a cleanup(8) service of its own, `xpanel-programs`, which `cleanup_service_name` gives to pickup(8)
+alone. The tables are a mail policy section, so a hold goes through the tested apply path with its rollback. A release
+resets the counters of that sender, or it would hold again at once. Campaign mail is identified by its Message-ID and the
+UID of root, and does not count: root chose to send it.
+
+The log is read by the fields journald sets itself, the unit of Postfix's daemons (`postfix.service`, or
+`postfix@-.service` where the package runs instances) and Postfix's own user, because a program chooses the identifier
+and facility of the lines it writes. The UID of a message stays in the usage record until the message leaves the queue,
+so mail that waited for hours still counts for its account; the record keeps 20,000 messages, and while it is full, mail
+whose sender it does not know counts for nobody. Each line since the last count is read, one at a time and none is
+kept. One run reads for at most 20 seconds or 500,000 lines; the next one goes on at the second where it stopped. After a
+stop of the agent, counting begins at most one hour back. The pages that show the mail log read its newest 20,000 lines,
+at most 16 MB, and say when older ones were left out.
+
+A release takes the messages out of the hold queue and asks the queue manager to look at the waiting queue, so they leave
+at once and not at its next look, up to five minutes later.
+
+## Mail of the accounts' programs
+
+A program that runs as an account (a site's PHP, a scheduled task, an application, the terminal) can gain no privileges,
+and Postfix's `sendmail` needs the group of the mail queue, so it cannot run there. `xpanel-sendmail` takes its place: PHP
+names it in `sendmail_path` of every pool, and in the other units it is mounted over `/usr/sbin/sendmail`. Both are so only
+on a server with Postfix: elsewhere `/usr/sbin/sendmail` can be a small relay client, which needs no group and goes on
+working. When root installs or removes Postfix, the agent renders the settings again within a minute. It hands the
+message to `xpanel-sendmail.service`, which its socket starts and which ends after 30 idle seconds. The service takes the
+caller's UID from the kernel, accepts only hosting accounts, becomes the account and runs the server's `sendmail`, so the
+`Received` line and the outbound hold see the same UID as before. Only the options of one message pass (`-t`, `-i`, `-f`,
+`-r`, `-F`, `-N`, `-V`, `-B`, `-oi` and recipients); any other ends with exit code 64, `-bs` too, so an application set
+to `sendmail -bs` is set to `sendmail -t`. A message above `message_size_limit` ends with 69, as does every message on a
+server without a mail server. Two messages of an account and eight in all are delivered at once; 256 of
+an account and 1024 in all wait, the accounts take turns, and one that waited 30 seconds ends with 75, "try again". The
+message waits in the account's own memory. An update of the Postfix package replaces `/usr/sbin/sendmail`, and the kernel
+then drops the mount in units that run: PHP and scheduled tasks are not affected, an application that calls
+`/usr/sbin/sendmail` itself needs one restart. A message sent in the very moment of that update can wait up to 30 seconds
+and end with "try again".
+
+Mail of an account's program counts against the outgoing limit of the account whose UID sent it and of no mailbox or
+domain, because the program can name any sender. The account's hold keeps what its programs give to `sendmail` and what is
+sent from its domains. Port 25 of the loopback address takes mail without a login, as applications moved from other panels
+expect; such a message has no UID, so it counts, and is held, by the domain of its sender. Releasing or deleting what a
+hold keeps finds the messages of programs by the UID in the `Received` line Postfix wrote, and leaves those of an account,
+domain or mailbox that another hold still names.
 
 ## Mail campaigns
 

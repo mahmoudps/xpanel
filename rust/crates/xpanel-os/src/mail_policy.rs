@@ -340,7 +340,7 @@ fn server_dovecot_valid(key: &str, v: &str) -> bool {
 }
 
 /// main.cf parameters other sections or the managed block own; the advanced editor never sets them.
-const OWNED_KEYS: [&str; 41] = [
+const OWNED_KEYS: [&str; 42] = [
     "relayhost",
     "smtp_sasl_auth_enable",
     "smtp_sasl_password_maps",
@@ -352,6 +352,7 @@ const OWNED_KEYS: [&str; 41] = [
     "sender_bcc_maps",
     "smtpd_data_restrictions",
     "header_checks",
+    "cleanup_service_name",
     "smtpd_client_message_rate_limit",
     "smtpd_client_recipient_rate_limit",
     "smtpd_recipient_limit",
@@ -888,10 +889,15 @@ pub struct PolicyFile {
     pub group: &'static str,
 }
 
+/// The cleanup(8) of the mail this server's own programs send.
+const PROGRAMS_CLEANUP: &str = "xpanel-programs";
+
 /// What the saved sections render. `settings` are merged into the managed main.cf block by key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolicyRender {
     pub settings: Vec<(&'static str, String, String)>,
+    /// Lines of the managed master.cf block.
+    pub master: Vec<String>,
     pub files: Vec<PolicyFile>,
     /// Certificate ids: `smtp` for every smtpd service, `submission` for the mail-client ports.
     pub smtp_certificate: Option<String>,
@@ -1166,14 +1172,20 @@ pub fn render(
         );
         set(
             "outbound",
-            "header_checks",
-            format!("regexp:{maps}/outbound_hold_local"),
+            "cleanup_service_name",
+            format!("${{{{$process_name}} == {{pickup}} ? {{{PROGRAMS_CLEANUP}}} : {{cleanup}}}}"),
         );
+        out.master.extend([
+            format!("{PROGRAMS_CLEANUP} unix n - n - 0 cleanup"),
+            format!("  -o header_checks=regexp:{maps}/outbound_hold_local"),
+        ]);
         let senders: Vec<String> = strs(&o["senders"])
             .into_iter()
             .map(|s| format!("{s} HOLD"))
             .collect();
-        // pickup(8) adds this Received line, so a script's mail is held by its account UID, which a sender cannot choose
+        // pickup(8) adds this Received line, so a script's mail is held by its account UID, which a
+        // sender cannot choose. Mail from another server can carry the same line: only what this
+        // server's programs send is checked.
         let uids: Vec<String> = o["uids"]
             .as_array()
             .into_iter()
@@ -1944,6 +1956,47 @@ mod tests {
             keys.len(),
             r.settings.len(),
             "every main.cf key is rendered once"
+        );
+    }
+
+    #[test]
+    fn a_held_account_is_known_by_its_user_only_in_what_this_servers_programs_send() {
+        let held = json!({ "senders": ["shop.example"], "uids": [20002] });
+        let p = policy(&[("outbound", held)]);
+        let out = render(&p, "/etc/postfix/x", None, None, &BTreeMap::new());
+        let settings: Vec<(&str, &str)> = out
+            .settings
+            .iter()
+            .map(|(_, k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            settings,
+            [
+                (
+                    "smtpd_data_restrictions",
+                    "check_sender_access texthash:/etc/postfix/x/outbound_hold"
+                ),
+                (
+                    "cleanup_service_name",
+                    "${{$process_name} == {pickup} ? {xpanel-programs} : {cleanup}}"
+                ),
+            ]
+        );
+        assert_eq!(
+            out.master,
+            [
+                "xpanel-programs unix n - n - 0 cleanup",
+                "  -o header_checks=regexp:/etc/postfix/x/outbound_hold_local",
+            ]
+        );
+        let table = |name: &str| {
+            let of = |f: &&PolicyFile| f.file.path.ends_with(name);
+            &out.files.iter().find(of).unwrap().file.content
+        };
+        assert!(table("/outbound_hold").ends_with("\nshop.example HOLD\n"));
+        assert!(
+            table("/outbound_hold_local")
+                .ends_with("\n/^Received: by [^ ]+ \\(Postfix, from userid 20002\\)/ HOLD\n")
         );
     }
 

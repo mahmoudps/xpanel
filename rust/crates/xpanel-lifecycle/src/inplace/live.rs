@@ -9,15 +9,21 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use xpanel_os::db::{
+    DATABASE_ADMIN, PANEL_SIGN_IN, TWEAK_DEFAULT_COLLATION, TWEAK_DEFAULT_MODE, default_options,
+};
+use xpanel_os::profiles;
 use xpanel_state::validate::{MAX_ACCOUNT_UID, MIN_ACCOUNT_UID};
 
+use super::built::SERVER_PROGRAM;
 use super::model::{
-    Account, Check, Detection, Host, Mapping, Notice, Panel, PanelFacts, Pass, Plan,
+    Account, Check, Detection, Host, Mapping, Notice, Panel, PanelFacts, Pass, Plan, ServerFacts,
 };
-use super::panels::{self, stack};
+use super::panels::{self, notice, stack};
 use super::parts::{Adoption, AdoptionJob, AdoptionList, Parts, RunCtx};
 use super::system::{
-    IDENTITY_FILES, Packager, exists, last_line, private_dir, run, run_ok, write_private,
+    IDENTITY_FILES, Packager, exists, last_line, private_dir, run, run_ok, valid_package,
+    write_private,
 };
 use super::{checks, snapshot};
 use crate::error::{LifecycleError, Result};
@@ -70,6 +76,36 @@ impl Live {
     }
 }
 
+/// The packages of the PHP versions the sites run on and of the extensions they had, by the names
+/// this system would give them. `php-pear` waits for the install: its programs have the names of
+/// the old panel's.
+fn php_ahead(host: &dyn Host, plan: &Plan) -> Result<Vec<String>> {
+    let file = Path::new("/etc/os-release");
+    let release = fs::read_to_string(host.path(file))
+        .map_err(|e| LifecycleError::io(format!("read {}", file.display()), e))?;
+    let profile = profiles::profile_for_raw(&release)
+        .map_err(|e| LifecycleError::prerequisite("INPLACE_UNKNOWN_SYSTEM", e.message))?;
+    let mut names = BTreeSet::new();
+    for a in &plan.inventory.accounts {
+        for version in a.domains.iter().filter_map(|d| d.php.as_deref()) {
+            // One that is not built here is named by the plan, and its sites get the nearest.
+            let Ok(packages) = profile.php_packages(version) else {
+                continue;
+            };
+            names.extend(packages.into_iter().filter(|n| n != "php-pear"));
+            for module in a.php_extensions.get(version).into_iter().flatten() {
+                names.extend(profiles::extension_packages(
+                    profile.family,
+                    version,
+                    module,
+                ));
+            }
+        }
+    }
+    names.retain(|n| valid_package(n).is_ok());
+    Ok(names.into_iter().collect())
+}
+
 /// The job of `account`: the reader run again into the account's work folder, the account's
 /// name and home here, the lowest number free as both its uid and gid, and what of its old uid
 /// lies outside the adopted trees.
@@ -97,8 +133,8 @@ fn new_job(host: &dyn Host, run: &RunCtx, plan: &Plan, account: &Account) -> Res
         .join(&user);
     let id = free_id(host, run, plan, account)?;
     // A dry run takes no snapshot, so it has no owner list to name the trees from.
-    let trees = match snapshot::account_uids(host, &[&account.user])?.first() {
-        Some(uid) if !run.dry_run => snapshot::owned_by(host, &run.snapshot, *uid)?,
+    let trees = match snapshot::account_users(host, &[&account.user])?.first() {
+        Some(own) if !run.dry_run => snapshot::owned_by(host, &run.snapshot, own.ids.0)?,
         _ => Vec::new(),
     };
     Ok(AdoptionJob {
@@ -117,8 +153,13 @@ fn new_job(host: &dyn Host, run: &RunCtx, plan: &Plan, account: &Account) -> Res
 }
 
 /// The name the reader knows `account` by: Plesk and CyberPanel name an account by its domain,
-/// the folder its home is.
+/// the folder its home is, and aaPanel by the domain itself.
 fn reader_id(panel: Panel, account: &Account) -> Result<String> {
+    if panel == Panel::Aapanel
+        && let Some(main) = account.domains.iter().find(|d| d.kind == "primary")
+    {
+        return Ok(main.name.clone());
+    }
     if !matches!(panel, Panel::Plesk | Panel::Cyberpanel) {
         return Ok(account.user.clone());
     }
@@ -316,6 +357,19 @@ impl Parts for Live {
         checks::mapping(host, plan)
     }
 
+    fn packages_ahead(
+        &self,
+        host: &dyn Host,
+        plan: &Plan,
+        installer_args: &[String],
+    ) -> Result<()> {
+        let list = format!("--packages-ahead={}", php_ahead(host, plan)?.join(","));
+        let installer = self.installer();
+        let mut argv = self.installer_argv(&installer, false, installer_args);
+        argv.push(&list);
+        run_ok(host, &argv).map(|_| ())
+    }
+
     fn install(
         &self,
         host: &dyn Host,
@@ -334,10 +388,12 @@ impl Parts for Live {
             write_private(&file, &sign_in)?;
         }
         let installer = self.installer();
-        let done = run_ok(
-            host,
-            &self.installer_argv(&installer, false, installer_args),
-        )?;
+        let mut argv = self.installer_argv(&installer, false, installer_args);
+        // `packages_ahead` read the package sources and fetched the packages.
+        if plan.detection.panel == Panel::Aapanel {
+            argv.push("--packages-fetched");
+        }
+        let done = run_ok(host, &argv)?;
         Ok(String::from_utf8_lossy(&done.stderr)
             .lines()
             .filter_map(|l| l.strip_prefix("WARNING: "))
@@ -452,7 +508,12 @@ impl Parts for Live {
         })
     }
 
-    fn settings(&self, host: &dyn Host, plan: &Plan, installer_args: &[String]) -> Result<()> {
+    fn settings(
+        &self,
+        host: &dyn Host,
+        plan: &Plan,
+        installer_args: &[String],
+    ) -> Result<Vec<Notice>> {
         save_settings(host, plan, installer_args)
     }
 
@@ -568,7 +629,11 @@ fn state_input(
 
 /// Saves xPanel's server settings through `xwhmapi` from the old panel's values the plan holds,
 /// the email on standard input, and marks the setup complete. xPanel's own tuning fills the rest.
-pub(crate) fn save_settings(host: &dyn Host, plan: &Plan, installer_args: &[String]) -> Result<()> {
+pub(crate) fn save_settings(
+    host: &dyn Host,
+    plan: &Plan,
+    installer_args: &[String],
+) -> Result<Vec<Notice>> {
     let s = &plan.server;
     let (Some(hostname), Some(nameservers), Some(email)) =
         (&s.hostname, &s.nameservers, &s.admin_email)
@@ -606,7 +671,64 @@ pub(crate) fn save_settings(host: &dyn Host, plan: &Plan, installer_args: &[Stri
                 "INPLACE_SETTINGS_REFUSED",
                 format!("xPanel refused the old panel's server settings: {why}"),
             )
-        })
+        })?;
+    keep_database_defaults(host, s)
+}
+
+/// Saves the old database server's defaults as xPanel's own setting before its first apply, so no
+/// site ever writes in others. One that the MariaDB here does not know is named and left out: the
+/// server would not start with it.
+fn keep_database_defaults(host: &dyn Host, old: &ServerFacts) -> Result<Vec<Notice>> {
+    const ROUTE: &str = "/api/server/tweak-settings";
+    let refused = |why: String| {
+        LifecycleError::attention(
+            "INPLACE_SETTINGS_REFUSED",
+            format!("xPanel refused the defaults of the old database server: {why}"),
+        )
+    };
+    let (mut kept, mut unknown) = (Vec::new(), Vec::new());
+    for (key, value) in [
+        (TWEAK_DEFAULT_COLLATION, old.database_collation.as_deref()),
+        (TWEAK_DEFAULT_MODE, old.database_mode.as_deref()),
+    ] {
+        let Some(value) = value.map(|v| if v.is_empty() { "0" } else { v }) else {
+            continue;
+        };
+        let options = default_options(key, value);
+        let options: Vec<String> = options.iter().map(|(o, v)| format!("--{o}={v}")).collect();
+        // It reads the options, prints its help and ends. Where the program lies elsewhere, xPanel
+        // writes none of its MariaDB settings.
+        let mut check = vec![SERVER_PROGRAM, "--no-defaults"];
+        check.extend(options.iter().map(String::as_str));
+        check.push("--help");
+        if host.run(&check, None).map_or(true, |o| o.ok()) {
+            kept.push((key, value));
+        } else {
+            unknown.push(notice(
+                "database-default-unknown",
+                format!(
+                    "the MariaDB of this server does not know the old server's default {value} and keeps its own; a site that names no character set or SQL mode may read or write otherwise than before"
+                ),
+                Some(value),
+            ));
+        }
+    }
+    if kept.is_empty() {
+        return Ok(unknown);
+    }
+    let view = xwhmapi(host, &[checks::XWHMAPI, "GET", ROUTE], None)?.map_err(refused)?;
+    let mut values = view["values"].clone();
+    for (key, value) in kept {
+        values[key] = json!(value);
+    }
+    let values = format!("values:={values}");
+    let revision = format!(
+        "expectedRevision={}",
+        view["revision"].as_str().unwrap_or_default()
+    );
+    let argv = [checks::XWHMAPI, "PUT", ROUTE, &values, &revision];
+    xwhmapi(host, &argv, None)?.map_err(refused)?;
+    Ok(unknown)
 }
 
 /// The route that puts the adopted `user` of the run into xPanel's state and takes it out again.
@@ -668,10 +790,6 @@ fn import_rows(data: &Value, account: &str) -> Result<Vec<Mapping>> {
     Ok(rows)
 }
 
-/// xPanel's administrator sign-in to its database server, as its installer reads it. The
-/// rollback removes it with the rest of `/etc/xpanel`.
-const DATABASE_ADMIN: &str = "/etc/xpanel/mariadb-admin.cnf";
-
 /// Client files that may sign root in to a kept database server: root's own, which cPanel,
 /// CyberPanel and HestiaCP write, then DirectAdmin's.
 const DATABASE_CLIENT_FILES: [&str; 2] = ["/root/.my.cnf", "/usr/local/directadmin/conf/my.cnf"];
@@ -681,13 +799,24 @@ const DATABASE_CLIENT_FILES: [&str; 2] = ["/root/.my.cnf", "/usr/local/directadm
 /// Otherwise the sign-in of the first client file that signs root in over the socket, which the
 /// install writes as xPanel's before the installer runs. Nothing on the database server changes.
 fn database_admin(host: &dyn Host, plan: &Plan) -> Result<Option<Vec<u8>>> {
-    if plan.detection.database.is_none() {
-        return Ok(None);
-    }
     let socket = match Packager::of(&plan.detection.os.id)? {
         Packager::Apt => "/run/mysqld/mysqld.sock",
         Packager::Dnf => "/var/lib/mysql/mysql.sock",
     };
+    // The data of a server the panel built keep its root user: the same sign-in at the new socket.
+    if plan.detection.built_database.is_some() {
+        let old = fs::read_to_string(host.path(Path::new(PANEL_SIGN_IN)))
+            .map_err(LifecycleError::io_with(format!("read {PANEL_SIGN_IN}")))?;
+        let mut text: String = (old.lines())
+            .filter(|l| !l.starts_with("socket="))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        text.push_str(&format!("protocol=SOCKET\nsocket={socket}\n"));
+        return Ok(Some(text.into_bytes()));
+    }
+    if plan.detection.database.is_none() {
+        return Ok(None);
+    }
     let client = if exists(host, Path::new("/usr/bin/mariadb")) {
         "mariadb"
     } else {
@@ -704,8 +833,12 @@ fn database_admin(host: &dyn Host, plan: &Plan) -> Result<Option<Vec<u8>>> {
             "--skip-column-names",
             "--execute=SELECT @@socket",
         ];
-        run(host, &argv)
-            .is_ok_and(|o| o.ok() && String::from_utf8_lossy(&o.stdout).trim() == socket)
+        // Older settings name the folder by its other path, `/var/run`.
+        run(host, &argv).is_ok_and(|o| {
+            let told = String::from_utf8_lossy(&o.stdout);
+            let told = told.trim();
+            o.ok() && (told == socket || told.strip_prefix("/var") == Some(socket))
+        })
     };
     if answers("--no-defaults") {
         return Ok(None);
@@ -788,6 +921,55 @@ mod tests {
             stdout: stdout.as_bytes().to_vec(),
             stderr: stderr.as_bytes().to_vec(),
         }
+    }
+
+    #[test]
+    fn the_php_of_the_sites_comes_ahead_and_the_install_fetches_nothing_again() {
+        let mut fx = Fixture::new();
+        fx.answer(&["bash"], "");
+        fx.file(
+            "/etc/os-release",
+            "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n",
+        );
+        let mut plan = plan("ubuntu", &[]);
+        plan.detection.panel = Panel::Aapanel;
+        let mut bob = crate::inplace::panels::fixture::account("bob");
+        let on = |name: &str, php: Option<&str>| {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "kind": "addon", "parent": null, "docRoot": null,
+                "wildcard": false, "php": php, "dkimSelector": null
+            }))
+            .expect("domain")
+        };
+        bob.domains = vec![
+            on("a.example", Some("5.6")),
+            on("b.example", Some("4.4")),
+            on("c.example", None),
+        ];
+        bob.php_extensions = [(
+            "5.6".to_owned(),
+            vec!["mcrypt".to_owned(), "pdo_mysql".to_owned()],
+        )]
+        .into();
+        plan.inventory.accounts = vec![bob];
+        let live = Live::new("/opt/xpanel/releases/1.0.0".into());
+        let args = vec!["--with-mail".to_owned()];
+        live.packages_ahead(&fx, &plan, &args).unwrap();
+        live.install(&fx, &ctx(), &plan, &args).unwrap();
+        let calls = fx.calls();
+        let list = calls[0]
+            .last()
+            .unwrap()
+            .strip_prefix("--packages-ahead=")
+            .unwrap();
+        let names: Vec<&str> = list.split(',').collect();
+        assert!(
+            names.contains(&"php5.6-fpm") && names.contains(&"php5.6-mcrypt"),
+            "{list}"
+        );
+        assert!(names.iter().all(|n| n.starts_with("php5.6-")), "{list}");
+        assert!(calls[0].contains(&"--with-mail".to_owned()));
+        assert_eq!(calls[1].last().unwrap(), "--packages-fetched");
     }
 
     #[test]
@@ -1143,6 +1325,37 @@ mod tests {
     }
 
     #[test]
+    fn a_default_the_new_mariadb_does_not_know_is_named_and_not_saved() {
+        let mut fx = Fixture::new();
+        fx.answer_with(&["mariadbd", "--no-defaults"], |call, _| {
+            let known = !call.iter().any(|a| a.contains("0900"));
+            reply(i32::from(!known), "", "Unknown collation")
+        })
+        .answer_with(&["xwhmapi"], |_, _| {
+            reply(0, r#"{"data":{"revision":"r1","values":{}}}"#, "")
+        });
+        let old = |collation: &str, mode: &str| ServerFacts {
+            database_collation: Some(collation.to_owned()),
+            database_mode: Some(mode.to_owned()),
+            ..ServerFacts::default()
+        };
+        let said = keep_database_defaults(&fx, &old("utf8mb4_0900_ai_ci", "ANSI")).expect("saved");
+        let codes: Vec<_> = said.iter().map(|n| n.code.as_str()).collect();
+        assert_eq!(codes, ["database-default-unknown"]);
+        assert_eq!(said[0].subject.as_deref(), Some("utf8mb4_0900_ai_ci"));
+        let put = fx.calls().into_iter().find(|c| c.contains(&"PUT".into()));
+        assert_eq!(
+            put.expect("saved")[3],
+            r#"values:={"sql.defaultMode":"ANSI"}"#
+        );
+
+        let said = keep_database_defaults(&fx, &old("latin1_swedish_ci", "")).expect("saved");
+        assert!(said.is_empty(), "{said:?}");
+        let none = keep_database_defaults(&Fixture::new(), &ServerFacts::default());
+        assert!(none.expect("nothing to save").is_empty());
+    }
+
+    #[test]
     fn a_plan_the_import_would_refuse_stops_the_run_while_the_old_panel_serves() {
         let mut fx = Fixture::new();
         let job = state_job(&fx);
@@ -1334,6 +1547,12 @@ mod tests {
         );
         assert_eq!(
             database_admin(&fx, &plan("rocky", &[])).expect("no server"),
+            None
+        );
+        let mut fx = Fixture::new();
+        database(&mut fx, "/var/run/mysqld/mysqld.sock", &["--no-defaults"]);
+        assert_eq!(
+            database_admin(&fx, &kept_database("ubuntu")).expect("the other path of /run"),
             None
         );
 

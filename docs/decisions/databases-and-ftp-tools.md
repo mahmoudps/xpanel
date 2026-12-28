@@ -56,7 +56,13 @@ for native qualification. The script's protocol output, the wrapper, the view an
   verifier computed by the API; `/root/.pgpass` follows the same rule. Passwords reach the server on stdin only.
 - **Tweak Settings: SQL.** Only keys with a consumer ship. `open_files_limit` 16384 and `max_allowed_packet` 256M are
   ceilings that cost no memory until used. The buffer pool is a quarter of memory in whole 128 MiB chunks, off by
-  default because a 1 GB host needs the memory elsewhere.
+  default because a 1 GB host needs the memory elsewhere. `sql.defaultCollation` (its first word is the character set)
+  and `sql.defaultMode` are the defaults of every connection that names none, empty for MariaDB's own. PHP's
+  `mysql_connect`, `mysqli` and PDO take the server's character set unless the program names one, so on a latin1 table a
+  change to utf8mb4 refuses an INSERT of windows-1256 bytes and shows the stored letters wrong. A server that takes over
+  another one keeps that server's values here. A value MariaDB does not know fails its own check before the restart, and
+  the change is not saved. Nothing of xPanel depends on them: the agent's statements run in a mode of their own, a
+  database made here names utf8mb4, and xPanel, xMail and the webmail keep no data in MariaDB.
 - **Configure PostgreSQL.** Every role carries the account prefix, so the role cPanel names after the account is
   `<account>_owner`. It has a random password nobody knows until the owner sets one.
 - **phpPgAdmin.** Sign-on follows phpMyAdmin: a single-use ticket, a reviewed bridge and a short-lived login. phpPgAdmin

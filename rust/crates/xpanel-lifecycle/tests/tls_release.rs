@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::SigningKey;
@@ -16,8 +16,9 @@ use uuid::Uuid;
 use xpanel_lifecycle::release::{
     APACHE_MODULE, DEFAULT_HMAC_KEY_ID, DEFAULT_PUBLISHER_KEY_ID, INSTALLER_SCRIPTS,
     PackageReleaseOptions, PreparedFact, REQUIRED_RUST_BINARIES, RetentionFacts, RetentionHost,
-    SETUP_FILES, StagingFact, TransitionFact, extract_authenticated_release, package_release,
-    plan_release_retention, prune_releases_with_host, verify_release_archive,
+    SETUP_FILES, SITE_SENDMAIL, StagingFact, TransitionFact, extract_authenticated_release,
+    package_release, place_release, plan_release_retention, prune_releases_with_host,
+    verify_release_archive,
 };
 use xpanel_lifecycle::tls::{
     ManagementAccess, ManagementAccessHosts, ManagementAccessPorts, ManagementTlsConfig,
@@ -98,9 +99,10 @@ fn make_keys(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
 
 fn populate_clean_rust_source(root: &Path) {
     let elf_stub = b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00rust-bin-stub";
-    for bin in REQUIRED_RUST_BINARIES
-        .iter()
-        .chain([&APACHE_MODULE, &SETUP_FILES[0]])
+    for bin in
+        REQUIRED_RUST_BINARIES
+            .iter()
+            .chain([&APACHE_MODULE, &SITE_SENDMAIL, &SETUP_FILES[0]])
     {
         write_file(&root.join(bin), elf_stub, 0o755);
     }
@@ -245,6 +247,26 @@ fn package_verify_and_extract_rust_native_release() {
         .mode()
         & 0o777;
     assert_eq!(api_mode, 0o755);
+
+    // The same release again is found there; another content of the same version changes nothing.
+    assert!(!place_release(&verified, &dest, &hmac_key).unwrap());
+    let api = dest.join("rust/bin/xpanel-api");
+    let (packed, inode) = (fs::read(&api).unwrap(), fs::metadata(&api).unwrap().ino());
+    fs::write(&api, b"another program").unwrap();
+    let refused = place_release(&verified, &dest, &hmac_key).unwrap_err();
+    assert_eq!(refused.code(), "RELEASE_FOLDER_DIFFERS");
+    assert!(refused.message().contains("0.1.83"), "{refused}");
+    assert!(
+        refused.message().ends_with("rust/bin/xpanel-api"),
+        "{refused}"
+    );
+    assert_eq!(fs::read(&api).unwrap(), b"another program");
+    fs::write(&api, packed).unwrap();
+    assert!(!place_release(&verified, &dest, &hmac_key).unwrap());
+    assert_eq!(fs::metadata(&api).unwrap().ino(), inode);
+    let elsewhere = tmp.path().join("empty");
+    fs::create_dir(&elsewhere).unwrap();
+    assert!(place_release(&verified, &elsewhere, &hmac_key).unwrap());
 
     let paths = xpanel_lifecycle::transition::LifecyclePaths {
         etc_dir: keys_dir,
@@ -1108,7 +1130,14 @@ fn a_rollback_serves_the_pages_of_the_release_it_returns_to() {
         br#"{"name":"example.test","wildcardDocRoot":"any"}"#,
         0o640,
     );
-    // Both releases know the setting: each carries the names it knows.
+    write_file(
+        &paths
+            .state_dir
+            .join("accounts/alice/databases/mariadb/my-shop.json"),
+        br#"{"name":"my-shop"}"#,
+        0o600,
+    );
+    // Both releases know the setting and take the name: each carries the list of what it knows.
     let plan = rollback(&paths, "0.1.9", false).unwrap();
     assert_eq!(plan.details["settingsDropped"], json!([]));
     assert_runs(&paths, "0.1.10");

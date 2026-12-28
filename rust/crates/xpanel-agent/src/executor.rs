@@ -45,6 +45,8 @@ const UNIT_JOB_TIMEOUT: Duration =
 const HOME_STEP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a change waits for the SELinux types of a folder's contents before they go on alone.
 const RELABEL_WAIT: Duration = Duration::from_secs(20);
+/// How long a reload waits for nginx to serve the new configuration, which it first reads whole.
+const NGINX_TAKES_OVER: Duration = Duration::from_secs(10);
 /// The names of about two million files.
 pub const MAX_FILE_LISTING_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -522,6 +524,8 @@ impl LinuxHostExecutor {
                 "--batch",
                 "--raw",
                 "--skip-column-names",
+                // A server that keeps an old server's default mode reads these statements as any other.
+                "--init-command=SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'",
             ]
             .map(str::to_string),
         );
@@ -663,11 +667,12 @@ impl LinuxHostExecutor {
         let stderr_of = |child: &mut tokio::process::Child| {
             let pipe = child.stderr.take();
             async move {
-                let mut out = Vec::new();
-                if let Some(p) = pipe {
-                    let _ = p.take(max as u64).read_to_end(&mut out).await;
+                match pipe {
+                    Some(p) => String::from_utf8_lossy(&read_tail(p, max).await)
+                        .trim()
+                        .to_owned(),
+                    None => String::new(),
                 }
-                String::from_utf8_lossy(&out).trim().to_owned()
             }
         };
         let (err1, err2) = (stderr_of(&mut first), stderr_of(&mut second));
@@ -681,23 +686,27 @@ impl LinuxHostExecutor {
                 ),
             )
         })?;
-        let ok = |s: std::io::Result<std::process::ExitStatus>| s.is_ok_and(|s| s.success());
-        let (code, signal) = s1.map_or((None, None), |s| (s.code(), s.signal()));
+        // A program that was killed, as when memory ran out, said nothing: how it ended is the reason.
+        let why = |said: &str, status: &std::io::Result<std::process::ExitStatus>| match status {
+            Ok(s) if said.is_empty() => s.to_string(),
+            _ => said.to_owned(),
+        };
+        let (code, signal) = (s1.as_ref()).map_or((None, None), |s| (s.code(), s.signal()));
         // A writer that stops first ends its reader too; the writer's own error says why.
-        let written = ok(s2);
+        let written = s2.as_ref().is_ok_and(|s| s.success());
         let cut_off =
             !written && (signal == Some(libc::SIGPIPE) || code == Some(128 + libc::SIGPIPE));
         if !cut_off && !code.is_some_and(|c| reader_codes.contains(&c)) {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
-                format!("reading failed: {e1}"),
+                format!("reading failed: {}", why(&e1, &s1)),
             ));
         }
         let said = if code == Some(0) { String::new() } else { e1 };
         if !written {
             return Err(xpanel_err(
                 ErrorCode::PreconditionFailed,
-                format!("loading failed: {e2}"),
+                format!("loading failed: {}", why(&e2, &s2)),
             ));
         }
         match printed.map_err(spawn_err)? {
@@ -1135,6 +1144,8 @@ impl LinuxHostExecutor {
                         format!("unsupported systemd verb: {verb}"),
                     ));
                 }
+                let nginx = verb.contains("reload") && unit.trim_end_matches(".service") == "nginx";
+                let earlier = if nginx { nginx_workers() } else { Vec::new() };
                 let res = self
                     .for_unit(unit)
                     .run_command(&[
@@ -1150,6 +1161,7 @@ impl LinuxHostExecutor {
                         format!("systemctl {verb} {unit} failed: {}", res.stderr.trim()),
                     ));
                 }
+                nginx_takes_over(&earlier).await;
                 Ok(())
             }
             HostAction::RestartOnChange { unit, .. } => {
@@ -1664,6 +1676,19 @@ pub(crate) const MARIADB_STOPPED: &str =
 
 const MARIADB_SILENT: &str = "MariaDB runs on this server but does not answer. The administrator restarts it on the Services page.";
 
+/// The last `max` bytes of what a program says. It says why it failed at the end, and a database
+/// client repeats the whole statement before that.
+async fn read_tail(mut pipe: impl tokio::io::AsyncRead + Unpin, max: usize) -> Vec<u8> {
+    let (mut out, mut chunk) = (Vec::new(), [0; 8192]);
+    while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
+        out.extend_from_slice(&chunk[..n]);
+        if out.len() > 2 * max {
+            out.drain(..out.len() - max);
+        }
+    }
+    out.split_off(out.len().saturating_sub(max))
+}
+
 /// Why the client failed. A client that found no server to talk to answers 2002, and one whose
 /// server took the connection and sent no greeting names the first packet.
 fn mariadb_failure(stderr: &str) -> XpanelError {
@@ -1921,9 +1946,88 @@ fn read_regular_file(path: &Path) -> Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
+/// The command line of a process, which nginx writes its state into; empty once it ended.
+fn title(pid: u32) -> Vec<u8> {
+    fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default()
+}
+
+/// Whether the process of this command line is an nginx worker that was not told to end.
+fn takes_connections(cmdline: &[u8]) -> bool {
+    cmdline.split(|b| *b == 0).next() == Some(b"nginx: worker process".as_slice())
+}
+
+/// Waits until the `earlier` workers take no more connections. A reload only sends nginx a signal:
+/// until its master has read the files, they answer with the configuration that was replaced. One
+/// that lives on to end a long answer is not waited for.
+async fn nginx_takes_over(earlier: &[u32]) {
+    let limit = tokio::time::Instant::now() + NGINX_TAKES_OVER;
+    while earlier.iter().any(|pid| takes_connections(&title(*pid))) {
+        if tokio::time::Instant::now() >= limit {
+            tracing::warn!("nginx was reloaded and still answers with its earlier configuration");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The workers of the running nginx, by the process file its configuration names.
+fn nginx_workers() -> Vec<u32> {
+    let children = fs::read_to_string("/run/nginx.pid").and_then(|master| {
+        let master = master.trim();
+        fs::read_to_string(format!("/proc/{master}/task/{master}/children"))
+    });
+    children
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .filter_map(|pid| pid.parse().ok())
+        .filter(|pid| takes_connections(&title(*pid)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{LinuxHostExecutor, mariadb_failure};
+    use super::{LinuxHostExecutor, mariadb_failure, takes_connections};
+
+    #[test]
+    fn a_reload_of_nginx_waits_for_the_workers_that_still_take_connections() {
+        assert!(takes_connections(b"nginx: worker process\0\0\0"));
+        assert!(takes_connections(b"nginx: worker process"));
+        for done in [
+            "",
+            "nginx: worker process is shutting down\0",
+            "nginx: cache manager process\0",
+            "/usr/bin/nginx: worker process\0",
+        ] {
+            assert!(!takes_connections(done.as_bytes()), "{done}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reload_that_brings_no_new_workers_is_waited_for_only_so_long() {
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+        let mut worker = std::process::Command::new("/bin/sh")
+            .arg0("nginx: worker process")
+            .args(["-c", "echo; read -r line"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The kernel can still show an empty command line when `spawn` returns, so the child says it runs.
+        let said = worker.stdout.as_mut().unwrap().read_exact(&mut [0]);
+        said.unwrap();
+        let began = tokio::time::Instant::now();
+        super::nginx_takes_over(&[]).await;
+        assert!(began.elapsed().is_zero());
+        super::nginx_takes_over(&[worker.id()]).await;
+        let waited = began.elapsed();
+        worker.kill().unwrap();
+        worker.wait().unwrap();
+        assert!(waited >= super::NGINX_TAKES_OVER, "{waited:?}");
+        let began = tokio::time::Instant::now();
+        super::nginx_takes_over(&[worker.id()]).await;
+        assert!(began.elapsed().is_zero());
+    }
 
     #[test]
     fn a_stopped_database_server_is_named_with_the_next_step() {
@@ -2361,10 +2465,24 @@ mod tests {
             assert_eq!(e.message, "loading failed: ERROR 1062", "{reader}");
         }
         let e = exec
+            .run_pipeline(&sh("exec yes"), None, &sh("kill -KILL $$"), None, t)
+            .await
+            .unwrap_err();
+        assert_eq!(e.message, "loading failed: signal: 9 (SIGKILL)");
+        let e = exec
             .run_pipeline(&sh("echo gone >&2; exit 2"), None, &writer, None, t)
             .await
             .unwrap_err();
         assert_eq!(e.message, "reading failed: gone");
+        // The client repeats a long statement before it says what was wrong with it.
+        let exec = LinuxHostExecutor::with_limits(10_000, 64);
+        let long = sh("head -c 300000 /dev/zero | tr '\\0' x >&2; echo ' ERROR 1153' >&2; exit 1");
+        let e = exec
+            .run_pipeline(&sh("echo a"), None, &long, None, t)
+            .await
+            .unwrap_err();
+        assert!(e.message.ends_with("x ERROR 1153"), "{}", e.message);
+        assert!(e.message.len() < 100, "{}", e.message.len());
     }
 
     #[tokio::test]
@@ -2400,7 +2518,6 @@ mod tests {
                 for bin in [
                     os.php_binary(php),
                     os.php_fpm_binary(php),
-                    os.php_cgi_binary(php),
                     os.lsphp_binary(php),
                 ] {
                     let bin = bin.unwrap();

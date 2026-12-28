@@ -22,6 +22,8 @@ xWHM → Transfers, which needs no room on the old server and keeps it serving u
 > both refuse. On a test machine you can lose, `XPANEL_CONVERSION_TRIAL=1` in the environment opens the real run
 > (`sudo` drops it: set it in root's own shell). To move accounts today, install xPanel on another server and
 > transfer them from xWHM → Transfers.
+>
+> aaPanel is the exception: its conversion is open, with another program and a way back ([section 8](#8-aapanel)).
 
 ## 1. Before you start
 
@@ -55,6 +57,11 @@ xWHM → Transfers, which needs no room on the old server and keeps it serving u
 
   Give the conversion one of the three other options, and it requires all four, checked as `xpanel-ctl tls plan`
   checks them: a public name and a public address.
+- Mail programs on customers' computers and phones can send only once a trusted certificate covers the server's host
+  name: until then ports 587 and 465 stay closed to them, while they still read mail. The certificate above does it when
+  NAME, `whm.NAME` or `mail.NAME` is that host name, so give all four options and choose NAME so. The plan warns with
+  `mail-programs-cannot-send` when it will not be so, and the check `submission` after the conversion says it again,
+  each with the step that ends it.
 - The old panel's server settings become xPanel's before the first compile: its host name, nameservers and
   administrator's email (HestiaCP's administrator, cPanel's `/etc/wwwacct.conf`, DirectAdmin's `directadmin.conf`,
   Plesk's administrator and the NS records of its DNS template, CyberPanel's administrator and default nameservers), and
@@ -82,17 +89,33 @@ xWHM → Transfers, which needs no room on the old server and keeps it serving u
 - A rollback deletes nothing it finds where an original goes back: it moves it to the run's quarantine folder
   `<run>.replaced`, and `xpanel-ctl inplace status <run>` lists each path. It sets all of `/etc` back to what it was
   before the run, so a setting you changed there after the conversion is in that folder too. Mail and files that
-  arrived meanwhile stay in the homes. Disk quotas xPanel turned on and kernel
-  settings it changed are set back at once, without a restart.
+  arrived meanwhile stay in the homes. The last line of the rollback gives the folder, its size and the command that
+  removes it. Where it also holds anything that is not known to be xPanel's or a package's, such as a site's file, mail,
+  an account's crontab or a database, that line gives the number of these files and the first path instead of the
+  command. It names the place of backups made after the conversion, which the old panel does not know. The
+  cleanup of a later run removes the folders without such files; it keeps and names each other one, and the letters an
+  old mail service had not sent. A file gets its set-user-ID and set-group-ID bits back only where the account
+  itself owned it. Disk quotas xPanel turned on and kernel settings it changed are set back at once, without a restart.
 - A rollback on Ubuntu or Debian gives each package the version it had, or the one the server's own sources offer now
   when that one is gone. It also installs again the packages a system update removed after the conversion. An old kernel
   no source offers any more, which the server does not run, stays away; any other missing package ends the run as
   `rollback-failed`, which names it.
+- A site that does not answer as before also ends a rollback as `rollback-failed`, although every step is taken back.
+  The message names it; put it right and run the rollback again, which closes the run.
+- A service you wrote in `/etc/systemd/system` for an account's own program stops while the account's files change. It
+  runs again after the conversion where its file still fits. One that names a login or a home folder the account has no
+  more is switched off, and the plan names the file and what to write in it. A rollback starts every one that ran.
 - CyberPanel's watchdogs, which start its web server and MariaDB again each minute, stop with its services. A rollback
   starts those that ran. The cleanup takes their two lines out of `/etc/rc.local` and leaves every other line there.
 - What the accounts used at the old panel and xPanel does not give them by itself is named in the plan. After HestiaCP
   that is SFTP into the account's folder (xPanel gives FTP over TLS, Web Disk and the file manager) and HestiaCP's own
   phpMyAdmin (install phpMyAdmin from xWHM).
+- An FTP login keeps its folder and its password. A login here ends in a domain of the account, so one without
+  (`bob_docs`) gets it (`docs@example.test`); the plan and the report have both names.
+- A database user signs in from this server. An address outside that every database user of the account could use goes on
+  the account's Remote Database Access list; any other is named in the plan and left out.
+- What another user owns in a home stays that user's. A link that root made to something of the account becomes the
+  account's: the web server follows a site's link only when the link and what it names have one owner.
 - A cPanel or Plesk wildcard (`*.<domain>`) that had a folder of its own keeps it. The plan names the two exceptions: a
   folder outside the account's home, where the wildcard serves its domain's folder (`wildcard-docroot`), and a wildcard
   that ran another PHP version than its domain, whose version it gets (`wildcard-php-version`).
@@ -312,7 +335,7 @@ server of each panel. A panel version or system that lays its files out differen
 | cPanel & WHM | 11.138 on AlmaLinux 9.9 | `/var/cpanel/users` (no licence or API needed) | `scripts/pkgacct` |
 | Plesk | Obsidian 18.0.83 on Ubuntu 24.04 | `plesk bin subscription --list` and the `psa` database | the transfer's export; settings by `pleskbackup -c` |
 | HestiaCP | 1.10.11 on Ubuntu 22.04 | `/usr/local/hestia/data/users` | the transfer's export; settings from the account's records |
-| CyberPanel | 3.0 build 22 on Ubuntu 22.04 | the `cyberpanel` database | the transfer's export; settings by CyberPanel's own backup description |
+| CyberPanel | 3.0 build 22 on Ubuntu 22.04 | the `cyberpanel` database | the transfer's export; settings from the panel's records |
 
 DirectAdmin has no row: the conversion does not read it. The script recognises it and refuses.
 
@@ -327,3 +350,86 @@ Panel-specific steps:
 - **CyberPanel.** `firewalld` is removed with the panel, and packages it holds back are released.
 - **HestiaCP.** Neither its backup limit nor a suspension stops a capture, and its own backups in `/backup` are not
   rotated: the export does not use `v-backup-user`.
+
+## 8. aaPanel
+
+A server with aaPanel is converted where it lies: the files, the databases and the logins stay on their disk, nothing is
+copied, and until the clean-up a return brings aaPanel back. It is open for the shape that was tried: aaPanel 8 on
+Ubuntu 24.04, Apache as the only web server, aaPanel's own MariaDB of the series the system offers, one PHP site with
+its names and at most one database.
+
+The plan refuses every other server before anything changes, and says why: another system or another version of the
+panel; nginx or OpenLiteSpeed; more than one site, a project of another language than PHP, or folders with a site or a
+name of their own; the mail plugin; FTP logins; Redis, Memcached, MongoDB or PostgreSQL of its app store; a name server,
+Dovecot, Exim or another FTP server beside it; country rules, port forwards or rules for domain names in its firewall,
+or its own firewall service (`BT-FirewallServices`); records without a table the check needs. Such a server moves to
+another xPanel server from xWHM → Transfers.
+
+Take a snapshot of the machine before you start. The return brings aaPanel back without it, but once the clean-up has
+run the snapshot is the only way back.
+
+The site is down for some minutes in the middle. In the lab (2 cores, 3 GB of memory, a site of 397,600 files and a
+database of 6.5 million rows) it gave no right answer for 103 to 135 seconds in a conversion and for 93 to 118 seconds
+in a return, and the whole conversion took 7 to 10 minutes.
+
+The commands, for a root shell. Put in the newest version, this server's address and the name the panel gets:
+
+```sh
+VERSION=X.Y.Z ADDRESS=192.0.2.5 NAME=panel.example.com
+curl --proto '=https' --tlsv1.2 -fsSL -o /root/xpanel-install.sh \
+  https://github.com/mahmoudps/xpanel/releases/download/v$VERSION/xpanel-install.sh
+CONVERT="/bin/bash /root/xpanel-install.sh --version=$VERSION --migrate-in-place --with-mail --with-dns \
+  --dns-address=$ADDRESS --with-ftp --with-mariadb --management-hostname=$NAME"
+CTL=/root/xpanel-release/$VERSION/source/rust/bin/xpanel-ctl
+```
+
+The script fetches the release into `/root/xpanel-release` and checks its signature first, as an installation does. Leave
+that folder there until the clean-up is done: every later command comes from it. In a new shell, set the lines again.
+
+1. **Look.** `$CONVERT --dry-run` changes nothing. It prints either what is critical, or every step and the warnings. Read
+   the warnings: they name what is set aside, what gets a default and what stays untouched.
+2. **Convert**, in a unit of its own, so that a dropped connection does not end it:
+
+   ```sh
+   systemd-run --unit=convert --collect -p StandardOutput=append:/root/convert.log \
+     -p StandardError=append:/root/convert.log $CONVERT
+   tail -F /root/convert.log
+   ```
+
+   The log gets a line as each step starts. The packages are fetched first, while the old site serves. A check that fails
+   brings aaPanel back by itself. The log ends with `xPanel serves this server and every critical check passed` and the
+   two commands for what can come next, the return and the clean-up, with the id of the run; or with the reason and `the
+   server is as it was`.
+
+   The checks open the first page of every name, look for every table, look at the services and write a file as each
+   account. They do not open the other pages: open some of them in a browser before the conversion and again after it,
+   with a form and a page behind a sign-in among them.
+3. **When it was cut**: a killed program or a restart of the server in the middle leaves the site down, and nothing goes on
+   by itself. Root's next sign-in on a terminal says so. `$CTL inplace status` shows where the run stands and prints both
+   commands with their full path, to copy: `inplace apply --run-id=<id>` goes on, `inplace rollback <id>` goes back. After a
+   restart while packages were being installed it prints the way back alone, since files written last may be empty: go
+   back, then start the conversion again.
+4. **Check again**: `$CTL inplace verify <id>`.
+5. **Go back to aaPanel**, as long as the clean-up has not run:
+
+   ```sh
+   systemd-run --unit=convert-back --collect -p StandardOutput=append:/root/convert-back.log \
+     -p StandardError=append:/root/convert-back.log $CTL inplace rollback <id>
+   tail -F /root/convert-back.log
+   ```
+
+   Files and rows written since the conversion stay. It ends with `the run was rolled back and the server is as it
+   was`; its exit code is then 5, since the conversion did not last. The last line names the folder with what the return
+   moved aside: it gives the command that removes it, or says how many files in it are not xPanel's own and where the
+   backups made after the conversion are, which aaPanel does not know. The addresses you blocked in aaPanel are blocked
+   again some minutes later, when aaPanel's own task has filled its lists.
+6. **What is different now.** The files of the site lie in `/home/<account>`, no longer in `/www/wwwroot`, and the
+   databases in `/var/lib/mysql`: give a backup program these two folders. Tasks that ran as root run as the account. ufw
+   keeps the ports of aaPanel and of its phpMyAdmin open, and nothing answers there: the plan prints the commands that
+   shut them. Addresses blocked for good in aaPanel stay blocked, in ufw; those it blocked for a time are free after the
+   next restart. aaPanel sets a site no limits, so the account has none; `xwhmapi account set-limits` gives it some. Rules
+   that stood in Apache's own configuration are in the `.htaccess` of the site.
+7. **Remove the old panel**, once you are content: `$CTL inplace cleanup <id> --dry-run` lists what goes and what stays,
+   and the same command without `--dry-run` removes it and ends with `the old panel is removed and the final checks
+   passed`. `/www/backup` stays, and so does each folder of an earlier return that holds a file which is not xPanel's own.
+   After that a return is refused, and the machine's snapshot is the only way back.

@@ -320,7 +320,6 @@
   "nfs_observation_unverified": "The NFS exports could not be checked",
   "nfs_server_unavailable": "The NFS server is not installed or not running",
   "nginx_modsecurity_module_missing": "The ModSecurity module for NGINX is not installed",
-  "output_limit": "Too much data to show at once",
   "package_missing": "The package is not installed",
   "php_not_installed": "PHP is not installed",
   "provider_file_unreadable": "The saved provider settings could not be read",

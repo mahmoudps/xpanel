@@ -400,7 +400,8 @@ pub async fn dispatch_mailbox_op(
         }
         "webmail.boxtrapper.queue" => handle_boxtrapper_queue(executor, &ctx, payload).await,
         "webmail.track_delivery" => {
-            crate::mail_policy::mailbox_log(executor, &ctx.email, &payload["query"]).await
+            let journal = crate::journal::Journal::new(executor);
+            crate::mail_policy::mailbox_log(&journal, &ctx.email, &payload["query"]).await
         }
         "webmail.attachments.list" | "webmail.attachment_workspace" => {
             handle_attachments(&ctx, payload)

@@ -2,6 +2,7 @@
 //! the phases of a run and the checks that decide whether it stands. Serialized in camelCase for
 //! the journal, `--json` and the API.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -16,17 +17,19 @@ pub enum Panel {
     /// HestiaCP, and VestaCP, which keeps the same records below `/usr/local/vesta`.
     Hestia,
     Cyberpanel,
+    Aapanel,
     /// No panel: web server sites, Linux users, databases and certificates as they are.
     Generic,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::Cpanel,
         Panel::Directadmin,
         Panel::Plesk,
         Panel::Hestia,
         Panel::Cyberpanel,
+        Panel::Aapanel,
         Panel::Generic,
     ];
 
@@ -37,6 +40,7 @@ impl Panel {
             Panel::Plesk => "Plesk",
             Panel::Hestia => "HestiaCP",
             Panel::Cyberpanel => "CyberPanel",
+            Panel::Aapanel => "aaPanel",
             Panel::Generic => "no control panel",
         }
     }
@@ -60,6 +64,10 @@ pub struct Detection {
     /// The database server's package, kept with its package source: xPanel uses it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<DatabaseServer>,
+    /// The database server the panel built itself, in no package: the system's own MariaDB takes
+    /// its place and its data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_database: Option<BuiltDatabase>,
 }
 
 /// The installed database server. Often newer than the system's own package; never retired.
@@ -74,6 +82,26 @@ pub struct DatabaseServer {
     pub package: String,
     /// The package source file that offers it; None when it is the system's own.
     pub source: Option<PathBuf>,
+}
+
+/// A running database server that no package installed, as it describes itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltDatabase {
+    /// `@@version`: `10.11.19-MariaDB-log`.
+    pub version: String,
+    /// The folder its programs lie below.
+    pub base: PathBuf,
+    /// Its data folder, renamed to the one of the system's MariaDB.
+    pub data: PathBuf,
+    /// The socket its programs and the sites' code connect to.
+    pub socket: PathBuf,
+    /// The settings its data and the sites depend on, which the system's MariaDB gets too.
+    pub settings: BTreeMap<String, String>,
+    /// Those of them that asked for more memory than this server has beside xPanel, as they were.
+    pub limited: BTreeMap<String, String>,
+    /// The other settings its file gave it, by name: they stay behind.
+    pub left: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,7 +190,10 @@ pub struct Account {
     pub database_users: Vec<DatabaseUser>,
     pub zones: Vec<String>,
     pub certificates: Vec<Certificate>,
-    pub cron_jobs: Vec<String>,
+    pub cron_jobs: Vec<CronJob>,
+    /// The PHP extensions its sites had beyond every PHP, by PHP version.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub php_extensions: BTreeMap<String, Vec<String>>,
     pub ftp_users: Vec<FtpUser>,
     /// The account's backup archives, in its home or in the panel's backup folders, never
     /// removed. One outside the home is renamed into `~/backups/<panel>/` when it lies on the
@@ -196,6 +227,9 @@ pub struct Domain {
     /// Switched off on its own at the source, and here.
     #[serde(default)]
     pub suspended: bool,
+    /// The old panel had mail or a zone for the name and no website.
+    #[serde(default)]
+    pub without_site: bool,
     pub php: Option<String>,
     /// DKIM selector when the domain signs its mail.
     pub dkim_selector: Option<String>,
@@ -242,6 +276,9 @@ pub struct DatabaseUser {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xpanel_name: Option<String>,
     pub host: String,
+    /// The host it signs in from here; None when it keeps `host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xpanel_host: Option<String>,
     /// `mysql_native_password`, `caching_sha2_password`, `ed25519`, `scram-sha-256`.
     pub plugin: String,
     pub grants: Vec<Grant>,
@@ -276,6 +313,17 @@ pub struct Feature {
     pub xpanel_name: Option<String>,
 }
 
+/// A scheduled task the way it is here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CronJob {
+    /// `<schedule> <command>`.
+    pub line: String,
+    /// The notice that says why it stays paused; without one it runs again after the verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Certificate {
@@ -289,7 +337,11 @@ pub struct Certificate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FtpUser {
+    /// The login at the source.
     pub name: String,
+    /// The login here; None when it keeps `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xpanel_name: Option<String>,
     pub home: PathBuf,
     pub password: Option<HashScheme>,
 }
@@ -321,6 +373,11 @@ impl HashScheme {
             self,
             HashScheme::Sha512Crypt | HashScheme::Bcrypt | HashScheme::Yescrypt
         )
+    }
+
+    /// As [`HashScheme::kept`], for a mailbox: Dovecot checks an MD5-crypt hash itself.
+    pub fn kept_for_mail(self) -> bool {
+        self.kept() || self == HashScheme::Md5Crypt
     }
 
     /// The scheme of a crypt(3) hash by its prefix; None for an empty or locked one.
@@ -370,9 +427,21 @@ pub struct Plan {
     /// lists them.
     #[serde(default)]
     pub backups: Vec<PathBuf>,
+    /// Stopped while the accounts' files and logins change.
+    #[serde(default)]
+    pub services: Vec<AccountService>,
     /// What the old panel set for the server, which xPanel's server settings take at
     /// `start-units`.
     pub server: ServerFacts,
+}
+
+/// A service the administrator wrote for an account: it runs as the account or from its home.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountService {
+    pub unit: String,
+    /// Its file names a login or a home the account has no more, so it stays off.
+    pub outdated: bool,
 }
 
 /// The server settings the old panel gave while it served. A value it did not give is a refusal
@@ -386,6 +455,10 @@ pub struct ServerFacts {
     /// The largest upload, in MiB, the old web servers or their PHP allowed anywhere, so that no
     /// site takes less than before.
     pub upload_mb: Option<u64>,
+    /// The default collation and SQL mode of the old MariaDB: a program that names none writes and
+    /// reads its letters by them.
+    pub database_collation: Option<String>,
+    pub database_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,6 +587,12 @@ pub enum Undo {
     Owners { paths: Vec<PathBuf> },
     /// Stop and disable xPanel's units and remove what its installer put in place.
     Install,
+    /// Remove the packages that came while the old panel still served, and put back its links
+    /// (each with its target) in the place of the programs those packages bring.
+    PackagesAhead { links: Vec<(PathBuf, PathBuf)> },
+    /// Rename the data folder of the panel's own database server back from `to` to `from`, once
+    /// the system's MariaDB stands.
+    DatabaseData { from: PathBuf, to: PathBuf },
     /// Put back one change the adoption of an account made that is not a rename or an owner
     /// change (a database renamed in place, a file the readers edited): the adoption undoes it.
     Adoption { account: String, change: String },
@@ -616,8 +695,8 @@ impl Pass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
-    /// `portal`, `site`, `certificate`, `tls`, `database`, `grant`, `dns`, `smtp`, `imap`,
-    /// `mailbox`, `mail-user`, `mail-accepted`, `webmail`, `dav`, `backup`, `cleanup`.
+    /// `portal`, `site`, `certificate`, `tls`, `database`, `grant`, `dns`, `smtp`, `submission`,
+    /// `imap`, `mailbox`, `mail-user`, `mail-accepted`, `webmail`, `dav`, `backup`, `cleanup`.
     pub kind: String,
     pub subject: String,
     pub state: CheckState,
@@ -770,6 +849,8 @@ mod tests {
         ] {
             assert_eq!(HashScheme::of(hash), scheme, "{hash}");
             assert_eq!(scheme.unwrap().kept(), kept, "{hash}");
+            let md5 = scheme == Some(HashScheme::Md5Crypt);
+            assert_eq!(scheme.unwrap().kept_for_mail(), kept || md5, "{hash}");
         }
         for locked in ["", "!", "!$6$x", "*"] {
             assert_eq!(HashScheme::of(locked), None, "{locked}");

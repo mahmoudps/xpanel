@@ -37,7 +37,7 @@ pub struct Target {
     pub local: Vec<IpAddr>,
 }
 
-fn is_name(v: &str) -> bool {
+pub(crate) fn is_name(v: &str) -> bool {
     !v.is_empty()
         && v.len() <= 253
         && !v.contains("..")

@@ -2516,6 +2516,13 @@ impl AppState {
                         format!("server/{}", server_databases::PMA_FILE),
                     )?))
                 }
+                // MariaDB refuses a default collation or SQL mode it does not know.
+                _ if op_owned == "server.tweak_settings.put" => {
+                    Some(StateUndo::Record(proxy_projects::Undo::before(
+                        &store,
+                        format!("server/{}", tweak_settings::FILE),
+                    )?))
+                }
                 _ if op_owned == "server.settings.put"
                     || op_owned == "transfers.cpanel_settings.apply" =>
                 {
@@ -2523,7 +2530,8 @@ impl AppState {
                         server_settings::Undo::before(&store)?,
                     )))
                 }
-                _ => None,
+                _ => server_php::VersionUndo::before(&store, &op_owned, &prepared)?
+                    .map(StateUndo::PhpVersion),
             };
             let res = dispatch_store_mutate(&store, &caller_c, &op_owned, &prepared)?;
             Ok((res, undo.map(|u| u.saved(&store)).transpose()?))
@@ -2686,6 +2694,15 @@ impl AppState {
                     None => false,
                 };
                 if restored {
+                    // Its health names a refused change until it took what is saved now.
+                    let _ = self
+                        .forward_agent_json(
+                            Some(caller),
+                            Method::POST,
+                            "/state/apply",
+                            Some(json!({})),
+                        )
+                        .await;
                     err.message = format!(
                         "Applying the change to the server failed, so it was not saved: {}",
                         err.message
@@ -2786,6 +2803,9 @@ impl AppState {
             .get("body")
             .cloned()
             .unwrap_or_else(|| params.clone());
+        if matches!(op, "accounts.create" | "domains.create" | "domains.update") {
+            crate::server_php::refuse_gone_handler(&body)?;
+        }
         // A request that names a site's PHP version is checked against what this host runs.
         if matches!(op, "accounts.create" | "domains.create" | "domains.update")
             && body.get("php").is_some_and(|p| p.get("version").is_some())
@@ -3019,10 +3039,7 @@ impl AppState {
                 let hashed = hash_password_argon2id(&crate::auth::random_token_b64url(32)).await?;
                 // A site whose PHP version this host lacks runs on the nearest installed one;
                 // with the host unread each site keeps the version its source ran.
-                let observed = self
-                    .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
-                    .await
-                    .unwrap_or(Value::Null);
+                let observed = server_php::versions_now(self).await.unwrap_or(Value::Null);
                 let held = self.mariadb_names(caller).await;
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert("_initialPasswordHash".to_owned(), Value::String(hashed));
@@ -3043,9 +3060,7 @@ impl AppState {
                     obj.insert("_initialPasswordHash".to_owned(), Value::String(hashed));
                 }
                 // Each domain keeps its PHP version when this host runs PHP-FPM for it.
-                let observed = self
-                    .forward_agent_json(Some(caller), Method::GET, "/host/php/manage", None)
-                    .await?;
+                let observed = server_php::versions_now(self).await?;
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert("_observedPhp".to_owned(), observed);
                 }
@@ -4223,6 +4238,32 @@ fn reseller_owner_filter(caller: Option<&CallerContext>) -> Option<String> {
     })
 }
 
+/// The accounts a list without an account shows: a reseller's own, and `None` for the server's
+/// administrator, who sees all. With an account the caller was checked for it, and the list has only
+/// that one.
+fn accounts_in_scope(
+    store: &StateStore,
+    account_id: Option<&str>,
+    caller: Option<&CallerContext>,
+) -> Result<Option<HashSet<String>>, XpanelError> {
+    match caller.map(|c| &c.principal) {
+        _ if account_id.is_some() => Ok(None),
+        Some(Principal::Root { .. }) => Ok(None),
+        Some(Principal::Reseller { id, .. }) => Ok(Some(
+            store
+                .list_stored_accounts(None)?
+                .into_iter()
+                .filter(|a| a.owner_id.as_deref() == Some(id.as_str()))
+                .map(|a| a.id)
+                .collect(),
+        )),
+        _ => Err(XpanelError::new(
+            ErrorCode::Validation,
+            "accountId is required",
+        )),
+    }
+}
+
 /// The job as the jobs pages read it: the stored record plus the step states, log size,
 /// failure class and verification the host job runner keeps in its detail.
 /// A job as its reader sees it, its summary in the reader's language.
@@ -5164,46 +5205,23 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
             })
         }
         "account.databases" | "databases.list_scoped" => {
-            let aid = aid_param
-                .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "accountId is required"))?;
+            let owned = accounts_in_scope(store, aid_param, caller.as_ref())?;
+            let shown = |account_id: &String| owned.as_ref().is_none_or(|o| o.contains(account_id));
             let include_trashed = params
                 .get("includeTrashed")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let mut databases = store.list_databases(Some(aid))?;
-            if !include_trashed {
-                databases.retain(|d| d.trashed_at.is_none());
-            }
-            let database_users = store.list_database_users(Some(aid))?;
+            let mut databases = store.list_databases(aid_param)?;
+            databases
+                .retain(|d| shown(&d.account_id) && (include_trashed || d.trashed_at.is_none()));
+            let mut database_users = store.list_database_users(aid_param)?;
+            database_users.retain(|u| shown(&u.account_id));
             json!({ "databases": databases, "databaseUsers": database_users })
         }
         "database_users.list" => {
-            let users = if let Some(aid) = aid_param {
-                store.list_database_users(Some(aid))?
-            } else {
-                match caller.as_ref().map(|c| &c.principal) {
-                    Some(Principal::Root { .. }) => store.list_database_users(None)?,
-                    Some(Principal::Reseller { id: rid, .. }) => {
-                        let owned_ids: HashSet<String> = store
-                            .list_stored_accounts(None)?
-                            .into_iter()
-                            .filter(|a| a.owner_id.as_deref() == Some(rid.as_str()))
-                            .map(|a| a.id)
-                            .collect();
-                        store
-                            .list_database_users(None)?
-                            .into_iter()
-                            .filter(|u| owned_ids.contains(&u.account_id))
-                            .collect()
-                    }
-                    _ => {
-                        return Err(XpanelError::new(
-                            ErrorCode::Validation,
-                            "accountId is required",
-                        ));
-                    }
-                }
-            };
+            let owned = accounts_in_scope(store, aid_param, caller.as_ref())?;
+            let mut users = store.list_database_users(aid_param)?;
+            users.retain(|u| owned.as_ref().is_none_or(|o| o.contains(&u.account_id)));
             json!({ "users": users, "databaseUsers": users })
         }
         "databases.remote_hosts.get" | "account.db_remote_access.get" => {
@@ -6245,25 +6263,6 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
                 }
             }
         }
-        "server.panel.dispatch" => {
-            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
-            match path {
-                "settings" => {
-                    serde_json::to_value(store.get_panel_settings()?).unwrap_or(Value::Null)
-                }
-                "branding" => {
-                    serde_json::to_value(store.get_panel_branding()?).unwrap_or(Value::Null)
-                }
-                "languages" => panel_languages::view(store)?,
-                "whmcs" => build_whmcs_response(store, None)?,
-                _ => {
-                    return Err(XpanelError::new(
-                        ErrorCode::NotFound,
-                        "panel section not found",
-                    ));
-                }
-            }
-        }
         "server.databases.access_hosts.get" => server_databases::access_hosts_get(store)?,
         "server.databases.settings.get" => server_databases::settings_get(store)?,
         "server.databases.phpmyadmin_access.get" => {
@@ -6545,6 +6544,7 @@ fn ui_preferences_view(store: &StateStore, raw: Option<&Value>) -> xpanel_core::
 enum StateUndo {
     Record(proxy_projects::Undo),
     Settings(Box<server_settings::Undo>),
+    PhpVersion(server_php::VersionUndo),
 }
 
 impl StateUndo {
@@ -6552,6 +6552,7 @@ impl StateUndo {
         Ok(match self {
             Self::Record(u) => Self::Record(u.saved(store)?),
             Self::Settings(u) => Self::Settings(Box::new(u.saved(store)?)),
+            Self::PhpVersion(u) => Self::PhpVersion(u.saved(store)?),
         })
     }
 
@@ -6559,6 +6560,7 @@ impl StateUndo {
         match self {
             Self::Record(u) => u.restore(store),
             Self::Settings(u) => u.restore(store),
+            Self::PhpVersion(u) => u.restore(store),
         }
     }
 }
@@ -7236,9 +7238,15 @@ fn dispatch_store_mutate(
                     "account is in the trash",
                 ));
             }
-            assert_no_reseller_access(store, aid)?;
+            let made = params.get("takeBack");
+            if made.is_none() {
+                assert_no_reseller_access(store, aid)?;
+            }
             live_transfer::forget(store, aid)?;
             store.delete_account(aid, &opts)?;
+            if let Some(made) = made {
+                cpanel_imports::Made::take_back(store, made);
+            }
             Ok(json!({ "ok": true, "accountId": aid }))
         }
         "accounts.suspend" => {
@@ -7892,7 +7900,7 @@ fn dispatch_store_mutate(
             let patch = if caller.is_user() {
                 domain_ops::owner_domain_patch(&current, body)?
             } else {
-                domain_ops::domain_patch(body)?
+                domain_ops::domain_patch(&current, body)?
             };
             if let Some(Some(u)) = &patch.upstream {
                 domain_ops::check_site_upstream(store, &current.account_id, u)?;
@@ -9104,39 +9112,10 @@ fn dispatch_store_mutate(
         "server.ssl.service_certificate" => {
             let saved =
                 save_uploaded_certificate(store, None, params, false, &MutationOptions::default())?;
-            let hostname = store.get_server_settings()?.map(|s| s.settings.hostname);
-            let certs: Vec<xpanel_os::types::Certificate> = store
-                .list_certificates(None)?
-                .into_iter()
-                .map(|c| xpanel_os::types::Certificate {
-                    id: c.id,
-                    account_id: c.account_id,
-                    names: c.names,
-                    source: match c.source {
-                        CertificateSource::Acme => xpanel_os::types::CertificateSource::Acme,
-                        CertificateSource::Upload => xpanel_os::types::CertificateSource::Upload,
-                        CertificateSource::SelfSigned => {
-                            xpanel_os::types::CertificateSource::SelfSigned
-                        }
-                    },
-                    challenge: None,
-                    not_after: c.not_after,
-                    auto_renew: c.auto_renew,
-                })
-                .collect();
-            let mail_uses = hostname
-                .and_then(|h| {
-                    xpanel_os::web::mail_hostname_certificate(
-                        &h,
-                        &certs,
-                        xpanel_os::time_util::now_epoch_millis(),
-                    )
-                })
-                .is_some_and(|c| c.id == saved.id);
             Ok(json!({
                 "certificate": { "id": saved.id, "names": saved.names, "notAfter": saved.not_after },
                 "service": "mail",
-                "mailUses": mail_uses,
+                "mailUses": params["mailUses"],
                 "application": { "scope": "stored_configuration", "servedTlsVerified": false },
             }))
         }
@@ -10899,52 +10878,6 @@ fn dispatch_store_mutate(
                         "PHP settings path not found",
                     )),
                 },
-            }
-        }
-        "server.panel.dispatch" => {
-            let path = params.get("path").and_then(Value::as_str).unwrap_or("");
-            match path {
-                "settings" => {
-                    let cur = store.get_panel_settings()?;
-                    check_cas_hex(
-                        params,
-                        &cur.revision,
-                        "panel settings changed; reload before saving",
-                    )?;
-                    let fields: PanelSettingsFields = serde_json::from_value(body.clone())
-                        .map_err(|e| {
-                            XpanelError::new(
-                                ErrorCode::Validation,
-                                format!("invalid panel settings payload: {e}"),
-                            )
-                        })?;
-                    let saved = store.save_panel_settings(&fields)?;
-                    Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
-                }
-                "branding" => {
-                    let cur = store.get_panel_branding()?;
-                    check_cas_hex(
-                        params,
-                        &cur.revision,
-                        "branding changed; reload before saving",
-                    )?;
-                    let fields: PanelBrandingFields = serde_json::from_value(body.clone())
-                        .map_err(|e| {
-                            XpanelError::new(
-                                ErrorCode::Validation,
-                                format!("invalid branding payload: {e}"),
-                            )
-                        })?;
-                    let existing_logo = cur.branding.as_ref().and_then(|b| b.logo.clone());
-                    let existing_favicon = cur.branding.as_ref().and_then(|b| b.favicon.clone());
-                    let saved =
-                        store.save_panel_branding(&fields, existing_logo, existing_favicon)?;
-                    Ok(serde_json::to_value(saved).unwrap_or(Value::Null))
-                }
-                _ => Err(XpanelError::new(
-                    ErrorCode::NotFound,
-                    "panel section not found",
-                )),
             }
         }
         "server.databases.access_hosts.put" => server_databases::access_hosts_put(store, body),

@@ -77,7 +77,7 @@ Each portal is served on its own HTTPS origin and host name. Sessions are bound 
 | **Live transfer with a short cut-over** | Between linked xPanel servers, an account is copied first while the source keeps serving. The source is then frozen briefly, only the changes since the first copy are sent, and the cut-over points the account's DNS records, sites and mail at the destination. If the cut-over fails, the source is asked to revert. |
 
 > [!IMPORTANT]
-> **In-place conversion.** xPanel includes a converter (`scripts/convert-server.sh` and `scripts/install.sh --migrate-in-place`) that turns a server running cPanel & WHM, Plesk, HestiaCP or CyberPanel into an xPanel server on the same machine, with rollback. It has passed lab-server rounds, but in release 0.1.277 it only plans a conversion: `--dry-run` shows what would happen and changes nothing, and the conversion itself is refused. Until it is enabled, move accounts by installing xPanel on another server and transferring them from xWHM → Transfers. See [docs/CONVERT.md](docs/CONVERT.md).
+> **In-place conversion.** xPanel includes a converter (`scripts/convert-server.sh` and `scripts/install.sh --migrate-in-place`) that turns a server running another panel into an xPanel server on the same machine, with rollback. Release 0.1.278 carries it out for one shape of server: [aaPanel 8 on Ubuntu 24.04 with Apache, one PHP site and at most one database](docs/CONVERT.md#8-aapanel). It has passed rounds on lab servers of that shape. For cPanel & WHM, Plesk, HestiaCP and CyberPanel it only plans a conversion: `--dry-run` shows what would happen and changes nothing, and the conversion itself is refused. Move such accounts by installing xPanel on another server and transferring them from xWHM → Transfers. See [docs/CONVERT.md](docs/CONVERT.md).
 
 <details>
 <summary><b>Migration matrix: sources, methods and what moves</b></summary>
@@ -93,7 +93,8 @@ Each portal is served on its own HTTPS origin and host name. Sessions are bound 
 | Linux server without a panel | SSH stream | Settings of its web servers, PHP, databases and cron |
 | Another xPanel server | Linked servers with a time-limited migration permission | One account, several, or up to 5,000 accounts per session; verified after the move |
 | Another xPanel server (live) | Linked servers | First copy, freeze, final sync, cut-over, source asked to revert on failure |
-| Server running cPanel, Plesk, HestiaCP or CyberPanel, in place | `scripts/convert-server.sh` | Plan only in release 0.1.277 (`--dry-run`) |
+| Server running aaPanel 8, in place | `xpanel-install.sh --migrate-in-place` | Ubuntu 24.04 with Apache, one PHP site and at most one database; the plan refuses every other shape before it changes anything |
+| Server running cPanel, Plesk, HestiaCP or CyberPanel, in place | `scripts/convert-server.sh` | Plan only in release 0.1.278 (`--dry-run`) |
 
 </details>
 
@@ -122,7 +123,7 @@ Each row states facts that can be checked: xPanel facts against this repository,
 | **License and price** | Free and open source under AGPL-3.0-only, with no account limit set by a license; a commercial license is available from Atyaf | Proprietary commercial license, sold in tiers by number of accounts (Solo: 1 account; Admin: up to 5; Pro: up to 30; Premier: up to 100, then a fee per additional account) |
 | **Source code** | Public on GitHub; hosting configuration is kept in plain state files that can be read and rebuilt | Proprietary |
 | **Implementation** | Compiled Rust binaries with bundled SQLite and a static React interface; Node.js is not needed on production servers | Written in Perl, PHP, C/C++ and JavaScript |
-| **Migration sources** | cPanel by uploaded backup, over SSH, or with the account's own sign-in, including cPanel packages as plans and reviewed WHM server settings; DirectAdmin, Plesk, HestiaCP, CyberPanel and aaPanel; Linux servers without a panel; transfers between linked xPanel servers; an in-place converter for cPanel, Plesk, HestiaCP and CyberPanel servers, plan-only in release 0.1.277 | Built-in Transfer Tool and self-guided migration tools |
+| **Migration sources** | cPanel by uploaded backup, over SSH, or with the account's own sign-in, including cPanel packages as plans and reviewed WHM server settings; DirectAdmin, Plesk, HestiaCP, CyberPanel and aaPanel; Linux servers without a panel; transfers between linked xPanel servers; an in-place converter, in release 0.1.278 for one shape of aaPanel server and plan-only for cPanel, Plesk, HestiaCP and CyberPanel servers | Built-in Transfer Tool and self-guided migration tools |
 | **Passwords and DKIM on import** | Carries over account, mailbox, FTP and database-user password hashes that this server can check, including bcrypt and yescrypt, and the domain's DKIM key | Migrates accounts with its built-in Transfer Tool |
 | **Live transfer** | Between linked xPanel servers: first copy while the source keeps serving, short freeze, final sync, cut-over, and revert if the cut-over fails | Built-in Transfer Tool for moving accounts between servers |
 | **Portals and ports** | xPanel `2083`, xWHM `2087`, xMail `2096` | cPanel `2083`, WHM `2087`, Webmail `2096` |

@@ -70,7 +70,7 @@ Rules and defaults the sizing uses:
 | Apache workers (mpm-itk) | `ServerSettings.apache`; `validate_apache_workers` | same as nginx |
 | PHP-FPM pool defaults | `ServerSettings.php_pool_defaults`; `validate_fpm` | `PUT /api/server/php/pool-defaults` with `expectedRevision` (`php-pool-defaults`) → `store_mutate("server.php.dispatch")` → `/state/apply` |
 | MariaDB tuning | Agent drop-in `95-xpanel-tuning.cnf` (`db_tuning.rs`, bounded keys) | `POST /host/databases/tuning/apply` with the drop-in revision: write, restart, read back the effective values, restore on failure; one rollback copy (`tuning/rollback`) |
-| Tweak Settings » SQL | `server/tweak-settings.json` (`sql.autotuneLimits`, `sql.innodbBufferPoolByRam` = a quarter of memory) rendered into `90-xpanel.cnf` | The `95-` drop-in wins over it |
+| Tweak Settings » SQL | `server/tweak-settings.json` (`sql.autotuneLimits`, `sql.innodbBufferPoolByRam` = a quarter of memory, `sql.defaultCollation`, `sql.defaultMode`) rendered into `90-xpanel.cnf` | The `95-` drop-in wins over it |
 | Host facts | `/host/info` (memory, cores, kernel, OS, disks), `server_health` (swap) | — |
 | Firewall, SSH auto-ban, backups | `firewall` state (`enabled`), `security-tools/ssh-autoban.json`, `BackupSchedule` | Their own pages |
 | Kernel, journald and OPcache | `ServerSettings.host_tuning` in `server.json` (`swappiness`, `somaxconn`, `fileMax`, `journalMaxUseMib`, `opcacheMemoryMib`, `opcacheFiles`), bounded by the state validator | same as nginx; `xpanel_os::host_tuning` renders `/etc/sysctl.d/99-xpanel-tuning.conf` (loaded with `sysctl -p`), `/etc/systemd/journald.conf.d/99-xpanel-tuning.conf`, and `-d` options on each account's PHP-FPM unit, since OPcache sizes its memory when the master starts |

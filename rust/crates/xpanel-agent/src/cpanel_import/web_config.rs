@@ -12,7 +12,9 @@ use regex::Regex;
 use xpanel_core::Result;
 
 use super::formats::{Walk, join, php_of, under};
-use super::{PlanDomain, clip, re};
+use super::{PhpPool, PlanDomain, clip, listed, re};
+use crate::directory_privacy as privacy;
+use crate::htaccess_blocks::{Htaccess, SITE_RULES, site_rules};
 
 /// How deep blocks and included files may lie in one another.
 const DEPTH: usize = 16;
@@ -44,6 +46,15 @@ impl Directive {
 
     fn arg(&self, at: usize) -> &str {
         self.args.get(at).map_or("", String::as_str)
+    }
+
+    /// Whether `line` of a review stands in this section, or in one that this section holds.
+    pub(super) fn heads(&self, line: &str) -> bool {
+        let inside = |all: &[Self]| all.iter().any(|d| d.heads(line));
+        match transparent(self) || self.name == "http" {
+            true => inside(self.block()),
+            false => self.inner.is_some() && line.starts_with(&self.shown()),
+        }
     }
 
     /// The directive as one line, for the review.
@@ -158,6 +169,9 @@ pub(super) struct Site {
     /// not say.
     pub(super) secure: Option<bool>,
     pub(super) root: Option<String>,
+    /// Apache gives PHP its document root as it is written, here with `/` at the end. nginx takes
+    /// that one away.
+    pub(super) root_slash: bool,
     pub(super) php: Option<String>,
     pub(super) cert: Option<String>,
     pub(super) key: Option<String>,
@@ -168,6 +182,7 @@ pub(super) struct Site {
     pub(super) index: Vec<String>,
     /// PHP settings the configuration gives this site alone.
     pub(super) php_values: Vec<(String, String)>,
+    pub(super) php_pool: PhpPool,
     pub(super) rules: Vec<Rules>,
     /// Other lines an `.htaccess` holds.
     pub(super) lines: Vec<String>,
@@ -296,21 +311,29 @@ fn nginx_at(text: &str, source: &Source<'_>, depth: usize, left: &mut usize) -> 
     tree.finish()
 }
 
-/// The sites of an nginx configuration: its `server` blocks, wherever they lie.
-pub(super) fn nginx_sites(text: &str, source: &Source<'_>) -> Vec<Site> {
-    fn servers<'a>(all: &'a [Directive], out: &mut Vec<&'a [Directive]>) {
-        for d in all {
-            match d.name.as_str() {
-                "server" if d.inner.is_some() => out.push(d.block()),
-                "http" => servers(d.block(), out),
-                _ => {}
+/// The `server` blocks of nginx or the `VirtualHost` sections of Apache, wherever they lie.
+pub(super) fn hosts(all: &[Directive]) -> Vec<&Directive> {
+    let mut out = Vec::new();
+    for d in all {
+        match d.name.as_str() {
+            "server" if d.inner.is_some() => out.push(d),
+            "virtualhost" => out.push(d),
+            "http" | "ifmodule" | "ifdefine" | "ifversion" | "iffile" => {
+                out.extend(hosts(d.block()));
             }
+            _ => {}
         }
     }
+    out
+}
+
+/// The sites of an nginx configuration.
+pub(super) fn nginx_sites(text: &str, source: &Source<'_>) -> Vec<Site> {
     let all = nginx(text, source);
-    let mut blocks = Vec::new();
-    servers(&all, &mut blocks);
-    blocks.into_iter().map(|b| nginx_site(b, source)).collect()
+    hosts(&all)
+        .into_iter()
+        .map(|h| one_host(h, source))
+        .collect()
 }
 
 /// A condition or a target of nginx as `mod_rewrite` words it, or None for a variable it has no
@@ -924,6 +947,15 @@ fn header_of_nginx(d: &Directive) -> bool {
                 && !["no-store", "private"].iter().any(|w| value.contains(w)))
 }
 
+/// A header of every answer as a line of an `.htaccess`, or None where a word would not stay one.
+fn header_line(name: &str, value: &str) -> Option<String> {
+    let token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let plain = !name.is_empty()
+        && name.chars().all(token)
+        && !value.contains(|c: char| matches!(c, '"' | '%' | '\\' | '$') || c.is_control());
+    plain.then(|| format!("Header always set {name} \"{value}\""))
+}
+
 /// Whether the `listen` lines of a block name HTTPS alone or plain HTTP alone.
 fn listens(block: &[Directive]) -> Option<bool> {
     let mut found = block.iter().filter(|d| d.name == "listen").map(|d| {
@@ -1333,20 +1365,12 @@ impl<'a> Nginx<'a> {
     }
 
     fn header(&mut self, d: &Directive, at: &At<'_>) {
-        let (name, value) = (d.arg(0), d.arg(1));
         if header_of_nginx(d) {
             return;
         }
-        let token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        let plain = !name.is_empty()
-            && name.chars().all(token)
-            && !value.contains(|c: char| matches!(c, '"' | '%' | '\\' | '$') || c.is_control());
-        if at.said.is_empty() && plain {
-            self.site
-                .lines
-                .push(format!("Header always set {name} \"{value}\""));
-        } else {
-            self.rest(at, &d.shown());
+        match header_line(d.arg(0), d.arg(1)).filter(|_| at.said.is_empty()) {
+            Some(line) => self.site.lines.push(line),
+            None => self.rest(at, &d.shown()),
         }
     }
 
@@ -1705,7 +1729,27 @@ fn address_pattern(who: &str) -> Option<String> {
 /// The files a folder answers with here, in order.
 const USUAL: [&str; 3] = ["index.php", "index.html", "index.htm"];
 
+/// The line above what an import puts into a site's `.htaccess`.
+pub(super) const HEAD: &str = "# From the configuration of the old web server\n";
+
 impl Site {
+    /// Says that the rules were for the visitors of one scheme of a site that answers both.
+    pub(super) fn set_secure(&mut self, secure: bool) {
+        for r in &mut self.rules {
+            r.secure = Some(secure);
+        }
+    }
+
+    /// The lines of [`Site::htaccess`], which are then no longer left behind in [`Site::named`].
+    pub(super) fn take_htaccess(&mut self) -> Vec<String> {
+        let lines = self.htaccess();
+        self.rules.clear();
+        self.index.clear();
+        self.lines.clear();
+        self.php_values.clear();
+        lines
+    }
+
     /// Adds what another part of the configuration says of the same site: its HTTP side beside
     /// its HTTPS side, or nginx in front of Apache. What was said first stays.
     pub(super) fn add(&mut self, other: Site) {
@@ -1726,6 +1770,7 @@ impl Site {
         self.cert = self.cert.take().or(other.cert);
         self.key = self.key.take().or(other.key);
         self.force_https |= other.force_https;
+        self.root_slash |= other.root_slash;
         for g in other.guarded {
             if !self
                 .guarded
@@ -1934,6 +1979,9 @@ pub(super) fn carry(
     places: &[(String, String)],
     passwords: &dyn Fn(&str) -> Option<String>,
 ) -> Result<()> {
+    if site.php_pool != PhpPool::default() {
+        w.s.php_pools.insert(name.to_owned(), site.php_pool);
+    }
     let mut rest = site.rest.clone();
     let within = |outer: &str| -> Vec<&str> {
         let inner = places.iter().filter(|(_, own)| {
@@ -1942,7 +1990,7 @@ pub(super) fn carry(
         inner.map(|(name, _)| name.as_str()).collect()
     };
     let inner = within(folder);
-    let mut lines: Vec<String> = site
+    let lines: Vec<String> = site
         .htaccess()
         .into_iter()
         .filter(|line| {
@@ -1953,20 +2001,16 @@ pub(super) fn carry(
             page.is_none_or(|(_, page)| w.holds(&join(folder, page)))
         })
         .collect();
-    let rules = lines.iter().filter(|l| l.starts_with("RewriteRule "));
-    if !inner.is_empty()
-        && let count @ 1.. = rules.count()
-        && let Some(at) = lines.iter().position(|l| l == "RewriteEngine On")
-    {
-        lines.splice(at + 1..at + 1, pass_by(&inner, count));
-    }
+    let lines = lead_past(lines, &inner);
     let mut spread: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for inner in &inner {
-        let all = told_lines(&lines).filter(|l| !l.starts_with("Rewrite"));
+        // A sign-in passed on to PHP is no rule of the site.
+        let all = told_lines(&lines)
+            .filter(|l| !l.starts_with("Rewrite") && l != "SetEnvIf Authorization");
         spread.entry(inner).or_default().extend(all);
     }
     if !lines.is_empty() {
-        let mut own = String::from("# From the configuration of the old web server\n");
+        let mut own = String::from(HEAD);
         for line in &lines {
             own.push_str(line);
             own.push('\n');
@@ -1978,6 +2022,35 @@ pub(super) fn carry(
         if !done {
             rest.extend(told_lines(&lines));
             spread.clear();
+        } else if lines.iter().any(|l| l.starts_with("RewriteRule ")) {
+            let notice = format!(
+                "the rules of {name} in the old web server's own configuration are kept in the .htaccess of its folder {folder}"
+            );
+            w.s.warn("web-config-kept", notice, None);
+        }
+    }
+    if lines.iter().any(|l| l.starts_with("RewriteRule ")) {
+        let of_inner = |f: &str| {
+            places.iter().any(|(_, own)| {
+                own != folder
+                    && under(own, folder).is_some()
+                    && (f == own || under(f, own).is_some())
+            })
+        };
+        let apart =
+            w.s.own_rewrites
+                .iter()
+                .filter(|f| *f != folder && under(f, folder).is_some() && !of_inner(f));
+        let apart: Vec<&str> = apart.map(String::as_str).collect();
+        if !apart.is_empty() {
+            let rules: Vec<String> = told_lines(&lines)
+                .filter(|l| l.starts_with("Rewrite"))
+                .collect();
+            w.s.warn(
+                "web-config-not-everywhere",
+                apart_notice(name, &apart, &rules),
+                None,
+            );
         }
     }
     if !site.open.is_empty() {
@@ -2028,15 +2101,94 @@ pub(super) fn carry(
     for (lines, inner) in said {
         w.s.warn(
             "web-config-not-imported",
-            format!(
-                "the folder of {} lies in the folder of {name}, so these settings of that site now count for it too: {}; move it beside that folder if it should not have them",
-                clip(&inner.join(", "), 300),
-                clip(&lines.join("; "), 1000)
-            ),
+            spread_notice(name, &inner, &lines),
             None,
         );
     }
     Ok(())
+}
+
+/// The lines of a site for the `.htaccess` of its folder: the visitors of the sites `inner`, which
+/// lie in that folder, pass its rules by.
+pub(super) fn lead_past(mut lines: Vec<String>, inner: &[&str]) -> Vec<String> {
+    let rules = lines.iter().filter(|l| l.starts_with("RewriteRule "));
+    if !inner.is_empty()
+        && let count @ 1.. = rules.count()
+        && let Some(at) = lines.iter().position(|l| l == "RewriteEngine On")
+    {
+        lines.splice(at + 1..at + 1, pass_by(inner, count));
+    }
+    lines
+}
+
+/// The notice for the sites `inner` that lie in the folder of `name` and get its `lines` as well.
+pub(super) fn spread(
+    name: &str,
+    inner: &[&str],
+    lines: &[String],
+) -> Option<(&'static str, String)> {
+    let all: Vec<String> = told_lines(lines)
+        .filter(|l| !l.starts_with("Rewrite"))
+        .collect();
+    let any = !inner.is_empty() && !all.is_empty();
+    any.then(|| ("web-config-not-imported", spread_notice(name, inner, &all)))
+}
+
+fn spread_notice(name: &str, inner: &[&str], lines: &[String]) -> String {
+    format!(
+        "the folder of {} lies in the folder of {name}, so these settings of that site now count for it too: {}; move it beside that folder if it should not have them",
+        clip(&inner.join(", "), 300),
+        clip(&lines.join("; "), 1000)
+    )
+}
+
+/// The notice for the folders `apart` of a site whose `.htaccess` has rewrite rules of its own:
+/// there Apache passes by the `rules` that came from the server's configuration.
+fn apart_notice(name: &str, apart: &[&str], rules: &[String]) -> String {
+    format!(
+        "these rules of {name} stood in the old web server's own configuration and now stand in the .htaccess of its folder, which does not count in these folders with rewrite rules of their own: {}; write them into the .htaccess of each folder that needs them: {}",
+        clip(&apart.join(", "), 500),
+        clip(&rules.join("; "), 1000)
+    )
+}
+
+/// The folders whose `.htaccess` Apache reads for a site in `folder` before its own.
+pub(super) fn outer_folders(folder: &str) -> impl Iterator<Item = &str> {
+    let inside = folder.match_indices('/').map(|(at, _)| &folder[..at]);
+    std::iter::once("")
+        .chain(inside)
+        .filter(move |f| *f != folder)
+}
+
+/// OpenLiteSpeed reads no `.htaccess` above the folder of a site, and Apache does: a site in
+/// `folder` starts its own rules, and is open to everyone, where an outer folder of the source has
+/// rules or lets in only some, so that those do not count for it. The reader held the files of all
+/// these folders; a sync that brings only some of them reads the others in the home here.
+pub(super) fn own_rules(w: &mut Walk<'_>, folder: &str) {
+    for f in outer_folders(folder).chain([folder]) {
+        w.htaccess_from_home(f);
+    }
+    let says = |text: &str, word: &str| {
+        let starts = |l: &str| l.trim_start().to_ascii_lowercase().starts_with(word);
+        text.lines().any(starts)
+    };
+    // The protection of a folder that the import adds is named where it reaches another site.
+    let own = |f: &str| {
+        w.htaccess(f)
+            .map_or(String::new(), |t| Htaccess::parse(t).own_text())
+    };
+    let outer: Vec<String> = outer_folders(folder).map(own).collect();
+    let inner = own(folder);
+    let starts = |word: &str| outer.iter().any(|t| says(t, word)) && !says(&inner, word);
+    let (rewrite, access) = (starts("rewrite"), starts("require "));
+    if w.htaccess(folder).is_none() && !rewrite && !access {
+        return;
+    }
+    w.edit_htaccess(folder, |text| {
+        let doc = Htaccess::parse(text);
+        let protection = doc.block_lines(privacy::BLOCK).is_some();
+        doc.with_block(SITE_RULES, &site_rules(rewrite, access, protection))
+    });
 }
 
 /// The names of the account's `domains` with the folder each is served from.
@@ -2094,7 +2246,7 @@ fn rest_notice(name: &str, rest: &[String]) -> String {
     let named: Vec<String> = rest.iter().map(|r| clip(r, 160)).collect();
     format!(
         "{name} had rules in the old web server's own configuration that are not imported: {}; set up here what the site needs of them",
-        clip(&named.join("; "), 1500)
+        listed(&named, "; ", 1500)
     )
 }
 
@@ -2174,20 +2326,13 @@ fn apache_at(text: &str, source: &Source<'_>, depth: usize, left: &mut usize) ->
     tree.finish()
 }
 
-/// The sites of an Apache configuration: its `VirtualHost` sections.
+/// The sites of an Apache configuration.
 pub(super) fn apache_sites(text: &str, source: &Source<'_>) -> Vec<Site> {
-    fn hosts(all: &[Directive], source: &Source<'_>, out: &mut Vec<Site>) {
-        for d in all {
-            match d.name.as_str() {
-                "virtualhost" => out.push(one_host(d, source)),
-                "ifmodule" | "ifdefine" | "ifversion" | "iffile" => hosts(d.block(), source, out),
-                _ => {}
-            }
-        }
-    }
-    let mut out = Vec::new();
-    hosts(&apache(text, source), source, &mut out);
-    out
+    let all = apache(text, source);
+    hosts(&all)
+        .into_iter()
+        .map(|h| one_host(h, source))
+        .collect()
 }
 
 /// What lines of a site say, as a panel's custom part of its `VirtualHost` holds them. `names`
@@ -2203,8 +2348,10 @@ pub(super) fn apache_site(block: &[Directive], names: &[String], source: &Source
 
 fn apache_lines(site: &mut Site, block: &[Directive], source: &Source<'_>, reads: Reads) {
     site.root = root_of(block);
+    site.root_slash = site.root.as_ref().is_some_and(|r| r.ends_with('/'));
     let spot = Spot {
         folder: Some("/"),
+        paths: None,
         said: "",
         reads: reads.of(block),
         depth: 0,
@@ -2249,6 +2396,8 @@ impl Reads {
 struct Spot<'a> {
     /// The path of the site they count for; None where no single one can be named.
     folder: Option<&'a str>,
+    /// The expression over the paths they count for, of a `LocationMatch`.
+    paths: Option<&'a str>,
     /// The section around them as the configuration words it, empty for the whole site.
     said: &'a str,
     reads: Reads,
@@ -2410,7 +2559,7 @@ fn apache_block(site: &mut Site, block: &[Directive], source: &Source<'_>, spot:
             file: file.arg(0).to_owned(),
         });
     }
-    apache_access(site, block, folder, &rest);
+    apache_access(site, block, spot, &rest);
     let mut conditions: Vec<String> = Vec::new();
     for d in block {
         match d.name.as_str() {
@@ -2430,6 +2579,7 @@ fn apache_block(site: &mut Site, block: &[Directive], source: &Source<'_>, spot:
             | "limitexcept" => {
                 let own = Spot {
                     folder: None,
+                    paths: None,
                     said: &spot.words(&d.shown()),
                     ..below
                 };
@@ -2440,6 +2590,8 @@ fn apache_block(site: &mut Site, block: &[Directive], source: &Source<'_>, spot:
                     continue;
                 }
                 let path = d.args.last().map_or("", String::as_str);
+                let paths = (d.name == "locationmatch" || d.name == "location" && d.arg(0) == "~")
+                    .then_some(path);
                 let reads = Reads::Folder.of(d.block());
                 let place = match (d.name.as_str(), &site.root) {
                     ("location", _) if d.args.len() == 1 => Some(path.to_owned()),
@@ -2480,6 +2632,7 @@ fn apache_block(site: &mut Site, block: &[Directive], source: &Source<'_>, spot:
                         .collect();
                     let own = Spot {
                         folder: Some("/"),
+                        paths,
                         said: "",
                         reads,
                         ..below
@@ -2488,6 +2641,7 @@ fn apache_block(site: &mut Site, block: &[Directive], source: &Source<'_>, spot:
                 } else {
                     let own = Spot {
                         folder: place.as_deref(),
+                        paths,
                         said: if whole { "" } else { &words },
                         reads,
                         ..below
@@ -2631,7 +2785,7 @@ fn apache_block(site: &mut Site, block: &[Directive], source: &Source<'_>, spot:
 fn apache_access(
     site: &mut Site,
     block: &[Directive],
-    folder: Option<&str>,
+    spot: Spot<'_>,
     rest: &impl Fn(&mut Site, &Directive),
 ) {
     fn gather<'a>(block: &'a [Directive], out: &mut Vec<&'a Directive>) {
@@ -2693,13 +2847,15 @@ fn apache_access(
         }
         return;
     };
-    let place = match folder {
-        Some("/") => Some(Vec::new()),
-        Some(p) => {
+    let at = |pattern: &str| condition(URI, false, pattern, "").map(|c| vec![c]);
+    let place = match (spot.folder, spot.paths) {
+        (Some("/"), _) => Some(Vec::new()),
+        (Some(p), _) => {
             let path = regex::escape(p.trim_end_matches('/'));
-            condition(URI, false, &format!("^{path}(/|$)"), "").map(|c| vec![c])
+            at(&format!("^{path}(/|$)"))
         }
-        None => None,
+        (None, Some(paths)) => at(paths),
+        (None, None) => None,
     };
     let Some(mut conditions) = place else {
         rest(site, refusal);
@@ -2852,18 +3008,27 @@ fn rewrite_rule(
     let slash = pattern
         .strip_prefix("^/")
         .map(|p| format!("^/?{}", p.strip_prefix('?').unwrap_or(p)));
+    // A group of the whole path holds its slash there, and here the target gives it back.
+    let path_group = pattern.trim_start_matches('^').starts_with('(');
+    let with_slash = |text: &str| text.replace("/$1", "$1").replace("$1", "/$1");
+    let mut words = d.args.clone();
     let pattern = match slash {
         _ if reads == Reads::Folder => Some(pattern.to_owned()),
         Some(p) => Some(p),
         // Without the slash named, a group of the whole path would lose it.
         None if !pattern.contains('(') || !target.contains('$') => Some(pattern.to_owned()),
+        None if reads == Reads::Host && away && whole && path_group => {
+            words[1] = with_slash(target);
+            conditions.iter_mut().for_each(|c| *c = with_slash(c));
+            Some("^(.*)$".to_owned())
+        }
         None => None,
     };
     match pattern {
         Some(p) if !proxied => {
             let rule = Directive {
                 args: std::iter::once(p)
-                    .chain(d.args.iter().skip(1).cloned())
+                    .chain(words.into_iter().skip(1))
                     .collect(),
                 ..Directive::default()
             };
@@ -3017,6 +3182,7 @@ pub(super) fn litespeed_site(text: &str, home: &str, name: &str) -> Site {
                     static LSPHP: OnceLock<Regex> = OnceLock::new();
                     let found = re(&LSPHP, r"/lsphp([5-9])(\d)/").captures(inside("path"));
                     site.php = found.map(|c| format!("{}.{}", &c[1], &c[2]));
+                    site.php_pool.workers = inside("maxconns").parse().ok().filter(|n| *n > 0);
                 }
                 kind => site.rest.push(format!(
                     "extprocessor {value}: {kind} {}",
@@ -3093,25 +3259,25 @@ pub(super) fn litespeed_site(text: &str, home: &str, name: &str) -> Site {
                         None => site.rest.push(format!("context {value}: allowBrowse 0")),
                     }
                 }
-                if !inside("allow").is_empty()
-                    || !inside("deny").is_empty()
-                    || d.block().iter().any(|x| x.name == "accesscontrol")
-                {
-                    site.rest.push(format!("context {value}: accessControl"));
-                }
-                let more = d.block().iter().filter(|x| !litespeed_quiet(x));
                 if !value.contains("well-known") {
+                    let lists = d.block().iter().find(|x| x.name == "accesscontrol");
+                    let lists = lists.map_or(d.block(), Directive::block);
+                    litespeed_access(&mut site, Some((value, &place)), lists);
+                    for line in inside("extraheaders").lines().map(str::trim) {
+                        match litespeed_header(line).filter(|_| value == "/") {
+                            _ if line.is_empty() => {}
+                            Some(header) => site.lines.push(header),
+                            None => site
+                                .rest
+                                .push(format!("context {value}: extraHeaders {line}")),
+                        }
+                    }
+                    let more = d.block().iter().filter(|x| !litespeed_quiet(x));
                     let named = more.map(|x| format!("context {value}: {}", litespeed_shown(x)));
                     site.rest.extend(named);
                 }
             }
-            "accesscontrol" => {
-                let (allow, deny) = (inside("allow"), inside("deny"));
-                if !deny.is_empty() || !matches!(allow, "" | "*" | "ALL") {
-                    let said = format!("accessControl: allow {allow}; deny {deny}");
-                    site.rest.push(said);
-                }
-            }
+            "accesscontrol" => litespeed_access(&mut site, None, d.block()),
             "websocket" => site
                 .rest
                 .push(format!("websocket {value}: {}", inside("address"))),
@@ -3128,12 +3294,79 @@ pub(super) fn litespeed_site(text: &str, home: &str, name: &str) -> Site {
     site
 }
 
+/// Whom an access list of OpenLiteSpeed refuses, as rules for the site or for one `context`: its
+/// path and that path as an expression. Of the entries that fit a visitor the narrowest decides,
+/// and one that none fits comes in.
+fn litespeed_access(site: &mut Site, context: Option<(&str, &str)>, lists: &[Directive]) {
+    // An entry with the bits of its network and its expression, which "all" does without.
+    type Listed = (String, u8, Option<String>);
+    let entries = |name: &str| -> Vec<Listed> {
+        let list = lists.iter().find(|x| x.name == name);
+        let words = list.map_or("", |x| x.arg(0)).split([',', ' ', '\t', '\n']);
+        let words = words.map(str::trim).filter(|w| !w.is_empty());
+        words
+            .map(|word| {
+                // `T` behind an address is one that the server trusts.
+                let who = word.strip_suffix('T').unwrap_or(word);
+                if who == "*" || who.eq_ignore_ascii_case("all") {
+                    return (word.to_owned(), 0, None);
+                }
+                let short = who.trim_end_matches('*').trim_end_matches('.');
+                let parts = short.split('.').count();
+                let who = match short.contains([':', '/']) || parts > 3 {
+                    true => who.to_owned(),
+                    false => format!("{short}{}/{}", ".0".repeat(4 - parts), parts * 8),
+                };
+                let bits = who.split_once('/').and_then(|(_, b)| b.parse().ok());
+                (word.to_owned(), bits.unwrap_or(128), address_pattern(&who))
+            })
+            .collect()
+    };
+    let said = |word: &str| match context {
+        Some((path, _)) => format!("context {path}: accessControl {word}"),
+        None => format!("accessControl {word}"),
+    };
+    let (allowed, denied) = (entries("allow"), entries("deny"));
+    for (word, bits, who) in &denied {
+        let mut conditions = Vec::new();
+        conditions.extend(context.map(|(_, place)| condition(URI, false, place, "")));
+        for (_, _, inner) in allowed.iter().filter(|(_, inner, _)| inner > bits) {
+            let inner = inner.as_deref();
+            conditions.extend(inner.map(|p| condition("%{REMOTE_ADDR}", true, p, "")));
+        }
+        conditions
+            .extend((*bits > 0).then(|| condition("%{REMOTE_ADDR}", false, who.as_deref()?, "")));
+        let conditions: Option<Vec<String>> = conditions.into_iter().collect();
+        match conditions.and_then(|c| rule_lines(c, "RewriteRule ^ - [F]".to_owned())) {
+            Some(lines) => site.push_rules(lines),
+            None => site.open.push(said(&format!("deny {word}"))),
+        }
+    }
+    // Its visitors are refused with the rest here, and the review says so.
+    let lost = allowed
+        .iter()
+        .filter(|(_, bits, who)| who.is_none() && denied.iter().any(|(_, outer, _)| bits > outer));
+    let lost = lost.map(|(word, _, _)| said(&format!("allow {word}")));
+    site.rest.extend(lost.collect::<Vec<_>>());
+}
+
+/// A header OpenLiteSpeed adds, `Name: value` or as Apache writes it, as a line of an `.htaccess`.
+fn litespeed_header(line: &str) -> Option<String> {
+    let set = line.strip_prefix("Header ").map(str::trim_start);
+    let set = set.map(|l| l.strip_prefix("always ").unwrap_or(l).trim_start());
+    let (name, value) = match set.and_then(|l| l.strip_prefix("set ")) {
+        Some(set) => set.trim().split_once(char::is_whitespace)?,
+        None => line.split_once(':')?,
+    };
+    header_line(name.trim(), value.trim().trim_matches('"'))
+}
+
 /// Settings of OpenLiteSpeed that are read with others, that say how it works, or that ask for
 /// nothing.
 fn litespeed_quiet(d: &Directive) -> bool {
     let value = d.arg(0);
     match d.name.as_str() {
-        "extraheaders" => value.is_empty(),
+        "phpinioverride" => d.block().is_empty(),
         "adddefaultcharset" => value.eq_ignore_ascii_case("off"),
         "rewrite" => {
             let is = |name: &str| d.block().iter().find(|x| x.name == name);
@@ -3166,6 +3399,7 @@ fn litespeed_quiet(d: &Directive) -> bool {
             "expires",
             "expiresbytype",
             "expiresdefault",
+            "extraheaders",
             "followsymbollink",
             "gid",
             "group",
@@ -3317,7 +3551,37 @@ fn written_out(pattern: &str) -> Option<String> {
     Some(out)
 }
 
+/// Lines that stand outside every site and that [`Above`] gives to none, of which the review has to
+/// say that they counted. Rewrite rules there count for no `VirtualHost`.
+pub(super) fn loose(all: &[Directive]) -> Vec<String> {
+    let mut out = Vec::new();
+    for d in all {
+        match d.name.as_str() {
+            _ if d.name == "http" || transparent(d) => out.extend(loose(d.block())),
+            "directory" | "directorymatch" | "location" | "locationmatch" | "files"
+            | "filesmatch" | "virtualhost" | "server" | "listen" | "loadmodule" | "upstream"
+            | "include" | "includeoptional" => {}
+            name if Above::kind(name).is_some()
+                || name.starts_with("rewrite")
+                || quiet(name)
+                || apache_quiet(name) => {}
+            _ => out.push(d.shown()),
+        }
+    }
+    out
+}
+
 impl<'a> Above<'a> {
+    /// Keeps the lines of a file that stand outside every site.
+    pub(super) fn keep_all(&mut self, all: &'a [Directive]) {
+        for d in all {
+            self.keep(d);
+            if d.name == "http" || transparent(d) {
+                self.keep_all(d.block());
+            }
+        }
+    }
+
     /// Keeps `d`, which stands outside every site, where it counts for them.
     pub(super) fn keep(&mut self, d: &'a Directive) {
         let says = |x: &Directive, words: &[&str]| {
@@ -3756,6 +4020,60 @@ mod tests {
         assert!(lines.contains(&"php_value memory_limit \"300M\"".to_owned()));
     }
 
+    #[test]
+    fn a_litespeed_site_refuses_whom_its_access_lists_refuse_and_keeps_its_headers() {
+        let site = |text: &str| litespeed_site(text, "/home/a.example", "a.example");
+        let refuse = "RewriteRule ^ - [F]";
+        let open = site(
+            "accessControl {\n  allow *\n}\ncontext /x/ {\n  accessControl {\n    allow 192.0.2.7\n  }\n  phpIniOverride {\n\n  }\n}\n",
+        );
+        assert!(open.rewrites().is_empty() && open.rest.is_empty() && open.open.is_empty());
+        let some = site(
+            "accessControl {\n  allow *\n  deny 203.0.113.7\n}\n\
+             context /admin/ {\n  accessControl {\n    allow 198.51.100.7T, 192.0.2.*\n    deny ALL, 192.0.2.9\n  }\n}\n",
+        );
+        let admin = "RewriteCond %{REQUEST_URI} ^/admin/";
+        assert_eq!(
+            some.rewrites(),
+            [
+                "RewriteCond %{REMOTE_ADDR} ^203\\.0\\.113\\.7$",
+                refuse,
+                admin,
+                "RewriteCond %{REMOTE_ADDR} !^198\\.51\\.100\\.7$",
+                "RewriteCond %{REMOTE_ADDR} !^192\\.0\\.2\\.",
+                refuse,
+                admin,
+                "RewriteCond %{REMOTE_ADDR} ^192\\.0\\.2\\.9$",
+                refuse,
+            ]
+        );
+        assert!(some.rest.is_empty() && some.open.is_empty());
+        // A network no rule can name: refused with the rest, or let in, and named either way.
+        let odd = site("accessControl {\n  allow 192.0.2.0/27\n  deny ALL, 198.51.100.0/27\n}\n");
+        assert_eq!(odd.rewrites(), [refuse]);
+        assert_eq!(odd.rest, ["accessControl allow 192.0.2.0/27"]);
+        assert_eq!(odd.open, ["accessControl deny 198.51.100.0/27"]);
+
+        let site = site(
+            "context / {\n  extraHeaders <<<END\nX-Shop: lab one\nHeader set X-Two \"two\"\nHeader unset X-Old\n  END\n}\n\
+             context /in/ {\n  extraHeaders X-In: 1\n}\n",
+        );
+        assert_eq!(
+            site.lines,
+            [
+                "Header always set X-Shop \"lab one\"",
+                "Header always set X-Two \"two\""
+            ]
+        );
+        assert_eq!(
+            site.rest,
+            [
+                "context /: extraHeaders Header unset X-Old",
+                "context /in/: extraHeaders X-In: 1"
+            ]
+        );
+    }
+
     fn apache_one(text: &str) -> Site {
         let mut sites = apache_sites(text, &PLAIN);
         let mut all = Site::default();
@@ -3840,15 +4158,11 @@ mod tests {
                 "RewriteCond %{REQUEST_URI} ^/y(/|$)",
                 "RewriteCond %{REMOTE_ADDR} !^198\\.51\\.100\\.",
                 "RewriteRule ^ - [F]",
+                "RewriteCond %{REQUEST_URI} ^/z",
+                "RewriteRule ^ - [F]",
             ]
         );
-        assert_eq!(
-            some.rest,
-            [
-                "location /x: allow from 192.0.2.7 example.org",
-                "locationmatch ^/z: require all denied",
-            ]
-        );
+        assert_eq!(some.rest, ["location /x: allow from 192.0.2.7 example.org"]);
         // A folder above the site, which the site's own section opens again.
         let above = host(
             "<Directory />\nRequire all denied\n</Directory>\n<Directory /srv/a>\nRequire all granted\n</Directory>",
@@ -4036,11 +4350,13 @@ mod tests {
         );
         assert!(!site.force_https);
         assert_eq!(site.lines, ["Redirect /old https://b.example/new"]);
+        assert_eq!(site.rest, ["redirect /shop https://a.example/shop"]);
         assert_eq!(
-            site.rest,
+            site.rewrites(),
             [
-                "rewriterule ^(.*)$ https://a.example/$1 [R=301,L]",
-                "redirect /shop https://a.example/shop",
+                FIRST_PASS,
+                "RewriteCond %{HTTP_HOST} ^www\\. [NC]",
+                "RewriteRule ^(.*)$ https://a.example/$1 [R=301,L]",
             ]
         );
         let away = apache_one(&format!(
@@ -4273,6 +4589,42 @@ mod tests {
         );
         // Rules that are switched off did nothing there.
         assert!(host(&format!("RewriteEngine On\n{front}\nRewriteEngine Off")).is_empty());
+        // The path of a request starts with a slash there and without one here.
+        for all in ["^(.*)", "^(.*)$", "(.+)", "^(/.*)$"] {
+            assert_eq!(
+                host(&format!(
+                    "RewriteCond %{{HTTP_HOST}} ^old\\. [NC]\nRewriteCond $1 !^/keep\nRewriteRule {all} http://b.example$1 [L,R=301]"
+                )),
+                [
+                    FIRST_PASS,
+                    "RewriteCond %{HTTP_HOST} ^old\\. [NC]",
+                    "RewriteCond /$1 !^/keep",
+                    "RewriteRule ^(.*)$ http://b.example/$1 [L,R=301]",
+                ],
+                "{all}"
+            );
+        }
+        // One slash is enough, and each condition stays before its rule.
+        assert_eq!(
+            host(
+                "ServerAlias www.a.example\nRewriteCond %{HTTPS} off\nRewriteCond %{HTTP_HOST} ^www\\. [NC]\n\
+                 RewriteRule ^(.*)$ http://a.example/$1 [L,R=301]\n\
+                 RewriteCond %{HTTPS} off\nRewriteRule ^(.*)$ https://b.example$1 [L,R=301]"
+            ),
+            [
+                FIRST_PASS,
+                "RewriteCond %{HTTPS} off",
+                "RewriteCond %{HTTP_HOST} ^www\\. [NC]",
+                "RewriteRule ^(.*)$ http://a.example/$1 [L,R=301]",
+                FIRST_PASS,
+                "RewriteCond %{HTTPS} off",
+                "RewriteRule ^(.*)$ https://b.example/$1 [L,R=301]",
+            ]
+        );
+        // A part of the path, and a path inside the server, are left to the review.
+        for left in ["(.*)\\.htm$ http://b.example$1 [R]", "^(.*)$ /srv/b$1 [L]"] {
+            assert!(host(&format!("RewriteRule {left}")).is_empty(), "{left}");
+        }
         // In a folder's section they were read as an `.htaccess` is.
         assert_eq!(
             host(
