@@ -13,7 +13,6 @@ all-features = true
 [licenses]
 confidence-threshold = 0.9
 allow = [
-  "AGPL-3.0-only",      # xPanel's own workspace crates
   "MIT",
   "MIT-0",
   "Apache-2.0",
@@ -31,3 +30,25 @@ allow = [
   "MPL-2.0",
 ]
 unused-allowed-license = "warn"
+
+# xPanel's own workspace crates are licensed under AGPL-3.0-only; keep AGPL out of
+# the global allow-list so third-party AGPL dependencies are rejected.
+exceptions = [
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-core" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-state" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-db" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-os" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-peer-identity" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-account-files" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-terminal-pty" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-agent" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-api" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-host-programs" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-apache-https" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-cli" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-contract" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-mcp" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-lifecycle" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-assistant" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-setup" },
+]
