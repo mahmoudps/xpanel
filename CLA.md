@@ -1,6 +1,6 @@
 # xPanel Contributor License Agreement
 
-This agreement clarifies the rights granted for contributions to the xPanel project ("the Project"), maintained by **Eng. Mahmoud Matar**, Founder & Principal Engineer ("the Maintainer"), in collaboration with **Atyaf for Technology**. It protects you as a contributor as well as the Project and its users. You keep the copyright in your contributions; this agreement only grants licenses.
+This agreement clarifies the rights granted for contributions to the xPanel project ("the Project"), maintained by **Mahmoud Matar**, Founder & Principal Engineer ("the Maintainer"), in collaboration with **Atyaf for Technology**. It protects you as a contributor as well as the Project and its users. You keep the copyright in your contributions; this agreement only grants licenses.
 
 It covers contributions made by individuals and contributions made by or on behalf of a company or other legal entity.
 
@@ -10,7 +10,7 @@ By commenting "I have read the xPanel Contributor License Agreement and I agree 
 
 - **"You"** means the individual who submits a Contribution or, if the Contribution is submitted by or on behalf of a company or other legal entity, that entity.
 - **"Contribution"** means any original work of authorship, including changes or additions to existing work, that You intentionally submit to the Project for inclusion, in any form (pull request, patch, issue attachment or other communication sent to the Project's repositories or channels).
-- **"Maintainer"** means Eng. Mahmoud Matar, Founder & Principal Engineer, who maintains the Project in collaboration with Atyaf for Technology, and any successor the Maintainer designates in writing.
+- **"Maintainer"** means Mahmoud Matar, Founder & Principal Engineer, who maintains the Project in collaboration with Atyaf for Technology, and any successor the Maintainer designates in writing.
 
 ## 2. Copyright license
 

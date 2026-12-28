@@ -25,7 +25,7 @@ The account panel, the server and reseller panel, and webmail — built in Rust,
 
 **xPanel** is an open-source web hosting control panel for Linux servers. It brings the account panel, the server and reseller panel, and webmail together on one server, in the same class of software as cPanel and WHM. The control plane is written in Rust and compiled to native binaries; the interface is a static React and TypeScript application served by nginx.
 
-xPanel is founded and maintained by **[Eng. Mahmoud Matar](https://www.linkedin.com/in/mahmoudps)** (Founder & Principal Engineer) in the [`mahmoudps/xpanel`](https://github.com/mahmoudps/xpanel) repository, in collaboration with **[Atyaf for Technology](https://atyaf.co)**. Project website: [xpanel.atyaf.co](https://xpanel.atyaf.co).
+xPanel is founded and maintained by **[Mahmoud Matar](https://www.linkedin.com/in/mahmoudps)** (Founder & Principal Engineer) in the [`mahmoudps/xpanel`](https://github.com/mahmoudps/xpanel) repository, in collaboration with **[Atyaf for Technology](https://atyaf.co)**. Project website: [xpanel.atyaf.co](https://xpanel.atyaf.co).
 
 > [!NOTE]
 > **Prelaunch.** xPanel is under active development, and production readiness is not claimed yet. Signed releases are published on the [releases page](https://github.com/mahmoudps/xpanel/releases) and tried on real servers. See [Project status](#project-status).
@@ -240,11 +240,11 @@ xPanel is **prelaunch**. Signed releases are published and installed on real ser
 
 ## Technology by Atyaf
 
-xPanel is founded and maintained by **[Eng. Mahmoud Matar](https://www.linkedin.com/in/mahmoudps)**, Founder & Principal Engineer, and designed and built in collaboration with **[Atyaf for Technology](https://atyaf.co)** (أطياف للتكنولوجيا).
+xPanel is founded and maintained by **[Mahmoud Matar](https://www.linkedin.com/in/mahmoudps)**, Founder & Principal Engineer, and designed and built in collaboration with **[Atyaf for Technology](https://atyaf.co)** (أطياف للتكنولوجيا).
 
 - Project website: [xpanel.atyaf.co](https://xpanel.atyaf.co)
 - Atyaf for Technology: [atyaf.co](https://atyaf.co)
-- LinkedIn: [Eng. Mahmoud Matar](https://www.linkedin.com/in/mahmoudps) · [Atyaf](https://www.linkedin.com/company/atyaf)
+- LinkedIn: [Mahmoud Matar](https://www.linkedin.com/in/mahmoudps) · [Atyaf](https://www.linkedin.com/company/atyaf)
 
 ## Contributing
 
@@ -279,7 +279,7 @@ cPanel® and WHM® are registered trademarks of WebPros International L.L.C. Dir
 
 **xPanel · Technology by Atyaf**
 
-Founded and maintained by Eng. Mahmoud Matar, Founder & Principal Engineer, in collaboration with Atyaf for Technology.
+Founded and maintained by Mahmoud Matar, Founder & Principal Engineer, in collaboration with Atyaf for Technology.
 
 [xpanel.atyaf.co](https://xpanel.atyaf.co) · [atyaf.co](https://atyaf.co) · [Mahmoud Matar on LinkedIn](https://www.linkedin.com/in/mahmoudps) · [Atyaf on LinkedIn](https://www.linkedin.com/company/atyaf) · [العربية](README.ar.md)
 

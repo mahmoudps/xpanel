@@ -1,6 +1,6 @@
 # Commercial licensing
 
-xPanel is founded and maintained by **Eng. Mahmoud Matar**, Founder & Principal Engineer, in collaboration with **Atyaf for Technology** ([xpanel.atyaf.co](https://xpanel.atyaf.co), [atyaf.co](https://atyaf.co)) — Technology by Atyaf.
+xPanel is founded and maintained by **Mahmoud Matar**, Founder & Principal Engineer, in collaboration with **Atyaf for Technology** ([xpanel.atyaf.co](https://xpanel.atyaf.co), [atyaf.co](https://atyaf.co)) — Technology by Atyaf.
 
 xPanel is offered under two licensing options: the free, open-source **AGPL-3.0 community edition**, and a **commercial license** issued through **Atyaf for Technology**.
 
