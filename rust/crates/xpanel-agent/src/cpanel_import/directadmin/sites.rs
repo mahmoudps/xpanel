@@ -1,6 +1,5 @@
 //! Where DirectAdmin's sites lie and what its web server does for each. The configuration the
-//! server runs says it (`backup/server/`, which the export script and the in-place read add to a
-//! backup); an archive from elsewhere has the domain's own records and the text an administrator
+//! server runs says it (`backup/server/` of a stream and of the in-place read); an archive from elsewhere has the domain's own records and the text an administrator
 //! added to its sites, whose tokens DirectAdmin replaces.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,12 +9,11 @@ use regex::Regex;
 
 use super::super::formats::{home_rel, key_values, php_of};
 use super::super::web_config::{self, Directive, Site, Source};
-use super::super::{is_domain, re};
+use super::super::{MB, ReadState, clip, is_domain, re};
 use super::{Da, Record, form_values};
 
 /// The files DirectAdmin writes for the web servers of one account.
-pub(in crate::cpanel_import) const GENERATED: [&str; 3] =
-    ["httpd.conf", "nginx.conf", "openlitespeed.conf"];
+const GENERATED: [&str; 3] = ["httpd.conf", "nginx.conf", "openlitespeed.conf"];
 
 /// The files of `backup/<domain>/` that say where its sites lie.
 const SITE_RECORDS: [&str; 6] = [
@@ -67,6 +65,39 @@ pub(super) fn login(docs: &BTreeMap<String, String>) -> Option<(String, String)>
     Some((fields.next()?, fields.next()?))
 }
 
+/// What the server says of the account beside its sites.
+pub(super) fn read_server(s: &mut ReadState, docs: &BTreeMap<String, String>) {
+    let said = |file: &str| docs.get(&format!("backup/server/{file}"));
+    let lines = |file: &str| said(file).into_iter().flat_map(|t| t.lines());
+    s.grants = said("grants.sql").cloned();
+    s.db_auth = said("grants-auth.json").cloned();
+    // The databases whose names no dump file or query can hold.
+    s.dumped.extend(lines("undumped").map(str::to_owned));
+    let other: Vec<&str> = lines("other-databases").collect();
+    if !other.is_empty() {
+        s.warn(
+            "databases-unassigned",
+            format!("the account's database users may also use these databases, whose names are not the account's; move each one that belongs to its sites by hand: {}", clip(&other.join(", "), 400)),
+            None,
+        );
+    }
+    let left: Vec<String> = lines("left-out")
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(folder, bytes)| Some((folder, bytes.parse::<u64>().ok()?)))
+        .map(|(folder, bytes)| format!("{} ({} MB)", clip(folder, 40), bytes.div_ceil(MB)))
+        .collect();
+    if !left.is_empty() {
+        s.warn(
+            "panel-files-skipped",
+            format!(
+                "the backups DirectAdmin made into these folders of the home do not become files of the account: {}",
+                left.join(", ")
+            ),
+            None,
+        );
+    }
+}
+
 /// What the survey found of the account's sites.
 pub(super) fn read_docs(docs: &BTreeMap<String, String>, user: &str, home: &str) -> Da {
     let mut h = Da::default();
@@ -88,6 +119,10 @@ pub(super) fn read_docs(docs: &BTreeMap<String, String>, user: &str, home: &str)
                 });
             }
             ("server", "admin.list") => h.admins = Some(text.to_owned()),
+            ("server", "addresses") => h.addresses = text.lines().map(str::to_owned).collect(),
+            ("server", "error-pages") => {
+                h.error_pages = Some(text.lines().filter_map(|l| l.trim().parse().ok()).collect());
+            }
             ("server", _) => {
                 let slot = file.strip_prefix("php-fpm");
                 if let Some(slot) = slot.and_then(|name| name.strip_suffix(".conf")) {
@@ -451,6 +486,18 @@ fn with_tokens(
         site.add(found);
     }
     (root.or_else(|| site.root.clone()), site)
+}
+
+/// The PHP settings of an account's pool beside the ones DirectAdmin's template gives every pool:
+/// its sender and mail log, its folder for sessions, and the folders PHP may read.
+pub(super) fn pool_settings(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    web_config::pool_values(text).filter(|(name, value)| match *name {
+        "sendmail_path" => !value.contains(" -t -i -f "),
+        "session.save_path" => !value.ends_with("/tmp"),
+        "open_basedir" => !value.contains("/usr/local/lib/php/"),
+        "mail.log" => !value.ends_with("/php-mail.log"),
+        _ => true,
+    })
 }
 
 /// The PHP version in place `slot` of the server's settings (`php2_release=7.4`); a place that is

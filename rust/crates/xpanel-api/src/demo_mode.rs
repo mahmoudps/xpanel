@@ -16,7 +16,7 @@ pub(crate) const DEMO_MODE_FILE: &str = "panel/demo-mode.json";
 const NAMESPACE: &str = "demo-mode:v1";
 const MAX_ACCOUNTS: usize = 5000;
 /// File manager operations that only read; the files route decides from its body.
-pub(crate) const FILE_READ_OPS: &[&str] = &["list", "read", "list-trash", "get-bytes"];
+pub(crate) const FILE_READ_OPS: &[&str] = &["list", "browse", "read", "list-trash", "get-bytes"];
 
 fn invalid(message: &str) -> XpanelError {
     XpanelError::new(ErrorCode::Validation, message)

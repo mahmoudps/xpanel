@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  CodeBlock,
   Columns,
   ConfirmDialog,
   DataTable,
@@ -463,9 +464,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
           <p className="text-text-2">
             {translate(locale, 'xwhmServer.whmcs.copyTokenWhmcsXpanelServer')}
           </p>
-          <pre dir="ltr" className="rounded-control bg-code p-4 font-mono text-[13px] wrap-anywhere whitespace-pre-wrap text-code-text">
-            {revealedToken ?? ''}
-          </pre>
+          <CodeBlock title={translate(locale, 'xwhmServer.whmcs.token')} wrap code={revealedToken ?? ''} />
         </div>
       </Dialog>
     </div>

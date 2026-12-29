@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_os::validate as v;
 
-use super::{ReadResult, clip};
+use super::{Notice, ReadResult, clip};
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
 use crate::state_store::FileDesiredStateStore;
@@ -347,9 +347,15 @@ fn scheduler_notice(read: &mut ReadResult, server: &ServerNames) {
         return;
     }
     let names = clip(&scheduled.join(", "), 400);
-    read.note("partial", "database-events-off", format!(
-        "{names}: their scheduled events are imported but do not run, since this server's event scheduler is off; to run them, add event_scheduler = ON under [mysqld] on the Configuration file tab of Database servers and save the file"
-    ));
+    let text = format!(
+        "{names}: their scheduled events are imported but do not run, since this server's event scheduler is off; to run them, add this on the Configuration file tab of Database servers and save the file:"
+    );
+    let lines = ["[mysqld]", "event_scheduler = ON"];
+    read.note(
+        "partial",
+        "database-events-off",
+        Notice::with(text, &lines, 100),
+    );
 }
 
 #[cfg(test)]
@@ -398,8 +404,11 @@ mod tests {
         assert_eq!(codes(&r), ["database-events-off"]);
         assert_eq!(
             r.plan["warnings"][0]["message"],
-            "psrc1_shop: their scheduled events are imported but do not run, since this server's event scheduler is off; to run them, add event_scheduler = ON under [mysqld] on the Configuration file tab of Database servers and save the file"
+            "psrc1_shop: their scheduled events are imported but do not run, since this server's event scheduler is off; to run them, add this on the Configuration file tab of Database servers and save the file:"
         );
+        for notice in [&r.plan["warnings"][0], &r.unmapped[0]] {
+            assert_eq!(notice["snippet"], "[mysqld]\nevent_scheduler = ON");
+        }
         assert_eq!(r.unmapped[0]["tag"], "partial");
         // With the scheduler on, or without events, there is nothing to say.
         let mut r = read(&["psrc1_shop"], &[]);

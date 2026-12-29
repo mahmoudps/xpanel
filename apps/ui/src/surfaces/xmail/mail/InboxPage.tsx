@@ -274,9 +274,9 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
               if (token !== readGenerationRef.current) return
               setAttachments(manifest.attachments)
             })
-            .catch(() => {
+            .catch(err => {
               if (token !== readGenerationRef.current) return
-              setAttachmentsError(translate(locale, 'xmailMail.attachmentExpired'))
+              setAttachmentsError(err instanceof Error ? err.message : t('states.errorDefaultBody'))
             })
             .finally(() => {
               if (token === readGenerationRef.current) setAttachmentsLoading(false)
@@ -1736,7 +1736,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                           />
                         ) : translate(locale, 'xmailMail.attachmentsHeading')}
                       </h3>
-                      {activeMessage.uidValidityObserved && activeMessage.uidValidity && (
+                      {!attachments && activeMessage.uidValidityObserved && activeMessage.uidValidity && (
                         <Button
                           variant="ghost"
                           size="sm"
@@ -1768,37 +1768,26 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                     {attachments && attachments.length > 0 ? (
                       <>
                         <ul className="p-0 list-none grid grid-cols-1 @min-[34rem]/reader:grid-cols-2 gap-3">
-                          {attachments.map((item) => {
-                            const expired = Date.parse(item.expiresAt) <= Date.now()
-                            return (
-                              <li key={item.downloadPath}>
-                                <a
-                                  href={expired ? undefined : item.downloadPath}
-                                  download={item.filename}
-                                  onClick={(e) => {
-                                    if (Date.parse(item.expiresAt) <= Date.now()) {
-                                      e.preventDefault()
-                                      setAttachmentsError(translate(locale, 'xmailMail.attachmentExpired'))
-                                    }
-                                  }}
-                                  className="ds-btn ds-btn--secondary w-full no-underline"
-                                >
-                                  <span className="flex w-full min-w-0 items-center justify-between gap-2">
-                                    <span className="inline-flex items-center gap-2 min-w-0">
-                                      <Paperclip className="size-4 text-muted shrink-0" aria-hidden="true" />
-                                      <span className="truncate font-medium text-text">
-                                        <Bdi>{item.filename}</Bdi>
-                                      </span>
-                                    </span>
-                                    <span className="inline-flex items-center gap-2 shrink-0 text-[12px] text-muted tabular-nums">
-                                      <Bdi>{formatMailBytes(item.sizeBytes, locale)}</Bdi>
-                                      <Download className="size-4" aria-hidden="true" />
-                                    </span>
+                          {attachments.map((item) => (
+                            <li key={item.downloadPath}>
+                              <a
+                                href={item.downloadPath}
+                                download={item.filename}
+                                className="ds-btn ds-btn--secondary w-full h-full no-underline"
+                              >
+                                <span className="flex w-full min-w-0 items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-2 min-w-0">
+                                    <Paperclip className="size-4 text-muted shrink-0" aria-hidden="true" />
+                                    <bdi dir="auto" className="min-w-0 wrap-anywhere text-start font-medium text-text">{item.filename}</bdi>
                                   </span>
-                                </a>
-                              </li>
-                            )
-                          })}
+                                  <span className="inline-flex items-center gap-2 shrink-0 text-[12px] text-muted tabular-nums">
+                                    <Bdi>{formatMailBytes(item.sizeBytes, locale)}</Bdi>
+                                    <Download className="size-4" aria-hidden="true" />
+                                  </span>
+                                </span>
+                              </a>
+                            </li>
+                          ))}
                         </ul>
                         <p className="text-[12px] leading-[18px] text-muted">
                           {translate(locale, 'xmailMail.attachmentDownloadHint')}

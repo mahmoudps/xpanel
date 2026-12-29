@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from 'vitest'
 import { loadNamespace } from '../lib/i18n.tsx'
-import { manualWork, notArrived, serviceStates, transferReport, type AccountReport } from '../surfaces/xwhm/server/transfer-report.ts'
+import { manualWork, notArrived, serviceStates, settledNotes, transferReport, type AccountReport } from '../surfaces/xwhm/server/transfer-report.ts'
 
 const readers: Record<string, string> = import.meta.glob(
   ['../../../../rust/crates/xpanel-agent/src/cpanel_import.rs', '../../../../rust/crates/xpanel-agent/src/cpanel_import/**/*.rs'],
@@ -42,11 +42,20 @@ describe('the report of a transfer', () => {
   })
 
   it('says before the accounts that mail programs outside cannot send, and only then', () => {
-    const lines = (mailClosed: string | null) => [...page('ar', [account()], mailClosed).querySelectorAll('body > p.bad')]
+    const lines = (mailClosed: string | null) => [...page('ar', [account()], mailClosed).querySelectorAll('body > div.bad')]
     expect(lines(null)).toEqual([])
     const [line, ...others] = lines('لا تستطيع برامج البريد الإرسال؛ شغّل: xpanel-ctl tls apply --accept-acme-terms')
     expect(others).toEqual([])
-    expect(line?.querySelector('bdi[dir=ltr]')?.textContent).toBe('xpanel-ctl tls apply --accept-acme-terms')
+    expect(line?.querySelector('pre[dir=ltr]')?.textContent).toBe('xpanel-ctl tls apply --accept-acme-terms')
+    expect(line?.querySelector('bdi')?.textContent).toBe('لا تستطيع برامج البريد الإرسال؛ شغّل:')
+  })
+
+  it('sets the commands and settings of a note under its words, unchanged', () => {
+    const snippet = "for login in 'a@bob.example'; do\n  echo <b>\ndone; unset password"
+    const [note, ...others] = page('ar', [account({ notices: [{ code: 'mailbox-password-weak', message: 'a:', snippet }, { code: 'mailbox-password-weak', message: 'a:', snippet }] })])
+      .querySelectorAll('.details li')
+    expect(others).toEqual([])
+    expect(note?.querySelector('button[type=button] + pre[dir=ltr]')?.textContent).toBe(snippet)
   })
 
   it('lists for the log what did not arrive, and nothing that only differs', () => {
@@ -105,14 +114,17 @@ describe('the report of a transfer', () => {
     ] as const
     const notices = [
       { code: 'database-skipped', message: 'bob_old: no dump' }, { code: 'mailbox-suspended', message: 'gone@bob.example' },
-      { code: 'account-renamed', message: 'bob' },
+      { code: 'account-password-kept', message: 'bob' },
     ]
     expect(serviceStates(services, notices).map(s => `${s.service} ${s.state}`))
       .toEqual(['web included', 'databases notIncluded', 'mail includedWithWork', 'ftp unknown', 'limits none'])
     const ftp = [{ service: 'ftp', held: 'read', found: 2 }] as const
     expect(serviceStates(ftp, [{ code: 'ftp-not-imported', message: 'login taken' }])[0]?.state).toBe('includedWithWork')
     const facts = (over: Partial<AccountReport>) => [...page('en', [account({ notices, services, ...over })]).querySelectorAll('section dl > div')].map(d => d.textContent)
-    expect(facts({})[2]).toBe('Mailboxes and forwardersIncluded, work left · 3')
+    expect(facts({}).slice(0, 4)).toEqual(['Sites2 · Included', 'DatabasesNot included', 'Mailboxes and forwarders3 · 1 to do', 'FTP accountsNot known'])
+    const lost = [{ code: 'database-skipped', message: 'bob_old: no dump', missing: true }, { code: 'database-sql-mode', message: 'x' }]
+    expect(serviceStates([{ service: 'databases', held: 'read', found: 2 }], lost)[0]).toMatchObject({ lost: 1, work: 1 })
+    expect(facts({ notices: lost })[1]).toBe('DatabasesNot moved: 1')
     expect(facts({ services: null })).toEqual([])
   })
 
@@ -131,6 +143,19 @@ describe('the report of a transfer', () => {
       return serviceStates(services, notices).every(s => s.state === 'included') && manualWork(account({ notices })).length > 0
     })
     expect(unfiled).toEqual([])
+  })
+
+  it('files a note that asks for something as work, and never says there is nothing to do', () => {
+    const first = (code: string) => manualWork(account({ notices: [{ code: 'symlink-escape', message: 'a link' }, { code, message: 'x' }] }))[0]?.id
+    expect(first('database-renamed')).toBe('renamed')
+    expect(first('database-user-renamed')).toBe('renamed')
+    const id = (code: string) => manualWork(account({ notices: [{ code, message: 'x' }] }))[0]?.id
+    expect(['php-other-endings', 'mailing-list-changed', 'ftp-account-renamed', 'autoresponder-tags-kept'].map(id)).toEqual(['phpCode', 'listRules', 'ftpSignIn', 'autoresponders'])
+    const asks = /use the new name|rename the ones|check its rules|edit its text|set it again|by hand/
+    const sources = Object.values(readers).map(text => text.split(/#\[cfg\(test\)\]\n(?:pub\(\w+\) )?mod tests/)[0]!)
+    const asking = sources.flatMap(text => [...text.matchAll(/"([a-z]+(?:-[a-z0-9]+)+)",[^";]{0,160}"((?:[^"\\]|\\[\s\S])*)"/g)]).filter(m => asks.test(m[2]!)).map(m => m[1]!)
+    expect(asking).toEqual(expect.arrayContaining(['source-programs-not-started', 'autoresponder-not-imported']))
+    expect(settledNotes(asking.map(code => ({ code, message: code })))).toEqual([])
   })
 
   it('files a password that was not kept under the service whose login it is', () => {
@@ -154,15 +179,26 @@ describe('the report of a transfer', () => {
       { code: 'duplicate-entry', message: 'twice', path: 'cpmove-bob/homedir/video.mp4' },
     ] }))
     expect(work).toEqual([
-      { id: 'files', page: 'file-manager', details: ['twice: video.mp4'] },
-      { id: 'other', page: undefined, details: ['something new'] },
+      { id: 'files', page: 'file-manager', details: [{ text: 'twice: video.mp4' }] },
+      { id: 'other', page: undefined, details: [{ text: 'something new' }] },
     ])
+  })
+
+  it('names each application with what runs it here, and one that is not here', () => {
+    const doc = page('en', [account({ applications: [
+      { site: 'bob.example', source: 'Node.js 18', here: 'Node.js 22.22.0' },
+      { site: 'bob.example/api', source: 'Python 3.9', here: null },
+    ] })])
+    expect([...doc.querySelectorAll('section dl > div')].map(d => d.textContent)).toEqual(['bob.exampleNode.js 22.22.0', 'bob.example/apiNot added'])
+    expect(doc.querySelector('section h3')?.textContent).toBe('Applications')
+    expect(manualWork(account({ notices: [{ code: 'application-not-started', message: 'x' }] }))[0]).toMatchObject({ id: 'apps', page: 'applications' })
   })
 
   it('sets a name from the archive as text and reads from the right in Arabic', () => {
     const doc = page('ar', [account({ notices: [{ code: 'symlink-escape', message: '<img src=x onerror=alert(1)>', path: null }] })])
     expect(doc.documentElement.dir).toBe('rtl')
-    expect(doc.querySelector('img, script')).toBeNull()
+    expect(doc.body.querySelector('img, script')).toBeNull()
+    expect(doc.head.querySelectorAll('img, script')).toHaveLength(1)
     expect(doc.body.textContent).toContain('<img src=x onerror=alert(1)>')
     expect(doc.querySelector('h1')?.textContent).toBe('العمل اليدوي بعد النقل')
     const named = page('ar', [account({ notices: [{ code: 'cron-paused', message: 'bob_shop: مهام متوقفة' }] })])

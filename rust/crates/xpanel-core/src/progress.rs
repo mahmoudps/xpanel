@@ -93,12 +93,7 @@ pub struct Progress {
     pub updated_at: String,
 }
 
-impl Progress {
-    /// Whether this progress has a measured share; otherwise readers show an indeterminate state.
-    pub fn determinate(&self) -> bool {
-        self.percent.is_some()
-    }
-}
+impl Progress {}
 
 /// Keeps one job's [`Progress`] current. Time comes from the caller, so the rules are testable.
 #[derive(Debug, Clone)]
@@ -426,7 +421,7 @@ mod tests {
         assert_eq!(p.percent, None);
         assert_eq!(p.eta_seconds, None);
         assert_eq!(p.rate, Some(10 << 20));
-        assert!(!p.determinate());
+        assert!(!p.percent.is_some());
     }
 
     #[test]

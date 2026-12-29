@@ -1486,16 +1486,6 @@ pub struct AppliedGenerationState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GenerationDesiredState {
-    pub revision: u64,
-    pub checksum: String,
-    pub applied_checksum: Option<String>,
-    pub applied_generation_id: Option<u64>,
-    pub pending: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct GenerationIdentity {
     pub id: u64,
     pub status: crate::GenerationStatus,

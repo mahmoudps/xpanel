@@ -1066,7 +1066,7 @@ pub async fn restore(
                     format!("the archive holds no dump of {source}"),
                 )
             })?;
-        database_checks.push(proof::database(executor, engine, dump, target).await);
+        database_checks.push(proof::database(executor, account, engine, dump, target).await);
         loaded.push(json!({ "name": target }));
     }
     let mailboxes: Vec<String> = store

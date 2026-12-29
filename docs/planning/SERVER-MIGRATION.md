@@ -187,17 +187,22 @@ One reader serves the move and the conversion (`cpanel_import/webmail.sh` and `w
 | DirectAdmin, HestiaCP, VestaCP, Plesk | Roundcube's MySQL database, which its own configuration names; for a DirectAdmin backup that is uploaded, its `email/data/roundcube.xml` |
 | cPanel | `~/etc/<domain>/<name>.rcube.db` of each mailbox, and `~/etc/<account>.rcube.db` of the main inbox, from the home that arrived |
 | CyberPanel | The `wm_` tables of its own database |
+| SnappyMail and RainLoop, on any of these servers | What `application.ini` below its `_data_/_default_` names: a MySQL database, or the SQLite files `AddressBook.sqlite` there (one for all, or one for each user below `storage`) |
+| Horde on Plesk | The `turba_` tables of the database that `/etc/psa-webmail/horde/horde/conf.php` names |
+| Horde on cPanel | `~/.cphorde/horde.sqlite`, from the home that arrived |
 
-**Trust.** Roundcube's configuration is parsed as text and never run. Only root, `webapps` (DirectAdmin) or `hestiamail`
-(HestiaCP) may own it and the folders above it, and nobody else may write there; a customer's file, or one that two
-users can change, is named and not read. The file is read and the database is asked as that owner, never with more
-rights. Only a database of the same server is asked, with fixed `SELECT` statements, a time limit and a limit on the
-bytes. Its password goes to the client in the environment, not in an argument, a log or a message. A cPanel file belongs
-to the customer: it is opened once, must be a plain file of the account of at most 256 MB, and a private copy of what
-was opened is read, for ten seconds at most (`account_database.rs`; the conversion's count uses it too). One that is
-damaged, planted, too large or has a journal with changes beside it is named with its mailbox and not read. The file
-is opened with `openat2`; a kernel of Enterprise Linux 8 that lacks it needs the system's kernel update first, and the
-message says so.
+A mailbox with contacts in more than one webmail gets them all.
+
+**Trust.** A webmail's configuration is parsed as text and never run. Only root, `webapps` (DirectAdmin), `hestiamail`
+(HestiaCP) or `lscpd` (CyberPanel) may own it and the folders above it, and nobody else may write there; a customer's
+file, or one that two users can change, is named and not read. The file is read and the database is asked as that owner,
+never with more rights. Only a database of the same server is asked, with fixed `SELECT` statements, a time limit and a
+limit on the bytes. Its password goes to the client in the environment, not in an argument, a log or a message. A cPanel
+file belongs to the customer: it is opened once, must be a plain file of the account of at most 256 MB, and a private
+copy of what was opened is read, for ten seconds at most (`account_database.rs`; the conversion's count uses it too).
+One that is damaged, planted, too large or has a journal with changes beside it is named with its mailbox and not read.
+The file is opened with `openat2`; a kernel of Enterprise Linux 8 that lacks it needs the system's kernel update first,
+and the message says so.
 
 **Whose contact it is.** Roundcube knows a user by name and mail server together. One of another mail server is counted
 and stays. The account's own login is its main inbox. Deleted contacts stay out.
@@ -207,18 +212,23 @@ it goes with the archive when the import is finished or deleted. A conversion ke
 it lies when the mailbox gets it, 100 contacts at a time; CyberPanel is asked where the conversion moved it. The plan,
 the report, the messages and the log hold counts and mailbox names only, never a contact.
 
-**What arrives.** The whole vCard with every address, number, note and picture, the groups, and the sender names and
-signatures of the mailbox itself. The contacts page shows the first address and number of a contact; the others stay in
-its card. A repeat or a sync adds nothing twice: the mailbox remembers the number that each contact, group and identity
-had there (`webmail-carried.json` in its state, without any text of them). What its user changed or deleted here stays
-so, and so a change made on the old server after a contact came does not arrive.
+**What arrives.** From Roundcube and CyberPanel the whole vCard with every address, number, note and picture, the
+groups, and the sender names and signatures of the mailbox itself. From SnappyMail, RainLoop and Horde, which keep a
+contact in columns or rows, a vCard made of its names, addresses, numbers, company, postal addresses, web pages,
+birthday and notes. Horde's groups come too, and each further address book of a Horde user becomes a group with its
+name. The contacts page shows the first address and number of a contact; the others stay in its card. A repeat or a sync
+adds nothing twice: the mailbox remembers the number that each contact, group and identity had there
+(`webmail-carried.json` in its state, without any text of them). What its user changed or deleted here stays so, and so
+a change made on the old server after a contact came does not arrive.
 
 **What does not, each named with its number:** the address books over 24 MiB of an account in a move (the smallest come
 first; a conversion has no such limit); a vCard over 256 KiB or one the store refuses, whose name, addresses and groups
 come; groups over 256 in a mailbox or 32 of a contact; identities of another address, their Bcc and organization, and a
 signature over 20,000 bytes; the settings of the old webmail; the addresses Roundcube gathers by itself (not named for
-cPanel); the contacts in SnappyMail, RainLoop and Plesk's Horde, those of a cPanel server whose Roundcube uses MySQL,
-and those of a backup file of HestiaCP, Plesk or CyberPanel, which does not hold them.
+cPanel); the users with calendars, tasks or notes in Horde; a SnappyMail that keeps its contacts in PostgreSQL or on
+another server; the contacts of a cPanel server whose Roundcube uses MySQL, and those of a backup file of HestiaCP,
+Plesk or CyberPanel, which does not hold them. Not carried and not named: the picture, logo, keys, tags and phonetic
+names of a contact in Horde.
 
 **cPanel's calendar server** keeps a webmail user's calendars, task lists and address books in
 `~/.caldav/<user>/<collection>/`, one `.ics` or `.vcf` file for each entry as the device sent it, and their names and
@@ -240,16 +250,51 @@ file that is damaged, over 4 MiB or no plain file of the account is named with t
 files or 256 MiB of one mailbox. All files stay in the home.
 
 **In a conversion** a mailbox that lacks a contact which was counted before the cutover fails the verification, and so
-does a count that this server cannot make (no room for the copy). The parts above do not, and neither does a webmail file
-or database whose contacts cannot be counted through a fault of its own: it is a check `not probed` with its mailbox. The
-count reads every row and every calendar file that the reader will ask for, with the same code, so what is counted can
-also be read. A calendar entry that was counted and is missing here fails the verification as well.
+does a count that this server cannot make (no room for the copy). The parts above do not, and neither does a webmail
+file or database whose contacts cannot be counted through a fault of its own: it is a check `not probed` with its
+mailbox. The count reads every row and every calendar file that the reader will ask for, with the same code, so what is
+counted can also be read. A calendar entry that was counted and is missing here fails the verification as well. The
+files of SnappyMail, RainLoop and cPanel's Horde are read but not counted, so a contact missing from them does not fail
+it.
 
-**Tried.** The statements ran against MariaDB 10.6 and 11.8 with Roundcube's own tables. The form of `~/.caldav` is the one
-that cPanel 11.138 gave the entries, tasks and contacts that its own service took; what the store here answers to such
-entries was tried with Radicale 3.1.8, 3.3.3 and 3.9.4. **Not tried:** a contact from a real panel, a further calendar, a
-share or an attachment that cPanel made itself, and a CyberPanel that is asked after its folder moved. The place of
-Roundcube's settings on Plesk and of SnappyMail's data are not confirmed on a server.
+**Tried.** The statements ran against MariaDB 10.6 and 11.8 with Roundcube's own tables. The form of `~/.caldav` is the
+one that cPanel 11.138 gave the entries, tasks and contacts that its own service took; what the store here answers to
+such entries was tried with Radicale 3.1.8, 3.3.3 and 3.9.4. The reader's script ran on a server with Plesk 18.0.83 and
+took the contacts and groups that its Horde 5.2 had made, and those that the address book of SnappyMail 3.3 had put into
+MySQL, into one file and into a file for each user. **Not tried:** a contact that a panel's Roundcube made, a further
+calendar, a share or an attachment that cPanel made itself, a `~/.cphorde` from a cPanel server, a RainLoop, and a
+CyberPanel that is asked after its folder moved. The place where a panel puts SnappyMail's data is not confirmed on a
+server.
+
+### 6.2 Mailing lists
+
+A list moves with a move and with a conversion, not with a sync, which brings files, mail, databases and contacts only.
+
+| Source | Where its lists are read |
+|---|---|
+| cPanel | Mailman 2.1's `config.pck` of each list: below `mm/` and `mms/` (suspended) in a backup, or `/usr/local/cpanel/3rdparty/mailman` on the server |
+| Plesk | The members and owners in the backup's description, and on the server itself also Mailman's `config.pck` of each list |
+| DirectAdmin | Majordomo's files of the domain |
+| HestiaCP, CyberPanel | They have none |
+
+`config.pck` is a Python pickle, a small program that can start others. It is never loaded as one: `mailing_lists.rs`
+knows only the operations that build numbers, texts, lists and dictionaries, runs no function and makes no object, and
+stops at fixed limits. A list whose file it does not take is named (`mailing-list-skipped`) and made again by hand.
+
+**What arrives:** the address; the members who got messages; who may write (all, members, or each message waits);
+whether people may join by themselves; the owners and moderators as moderators; the members whose messages wait; the
+senders that are let through, held, refused or dropped; what happens to the message of a stranger; the size limit and
+the two notices.
+
+**What does not, each named with its list:** digests, the subject prefix, the text above or below a message, the address
+replies go to, a hidden sender, the wait for each new member, sender rules that are patterns, members who had switched
+delivery off, the old messages, and the administrator password. A list that was off holds every message here. Without
+the file of rules a Plesk list takes messages of its members and holds the others. A list over 1,000 members is not
+imported.
+
+**Tried.** Three lists made with cPanel's own programs came whole from the backup that cPanel's `pkgacct` wrote. Plesk
+18.0.83 on Ubuntu 24.04 offers no Mailman component: there the export took a list whose record and file had been put in
+place by hand. **Not tried:** a Plesk server that runs Mailman, and a list read from a cPanel server that is converted.
 
 ### The report of what is left by hand
 
@@ -257,7 +302,8 @@ Roundcube's settings on Plesk and of SnappyMail's data are not confirmed on a se
 `GET /api/transfers/cpanel-imports/report` (`?id=` for one import). It names for each
 account, first, any file, database or mailbox that did not arrive, then the result of the checks, then the work a
 person has to do: permissions, settings and services that have no equal here, each group with the page where it is
-done and a box to tick. A notice the report has no group for is listed under its own words, so nothing is
+done and a box to tick. The applications of an account stand there by name, each with what runs it here (14.12). A
+notice the report has no group for is listed under its own words, so nothing is
 left out. When an account in it has mailboxes, it says before the accounts that mail programs outside cannot send to
 this server yet, as long as they cannot, and the step that ends it (`mailClosed`). The file opens without the panel and
 prints.
@@ -351,15 +397,11 @@ sections of section 7 came on 2026-12-20.
   domain, plan, disk and suspension through `whmapi1 listaccts`. An xPanel source uses the server transfer tab.
 - A DirectAdmin, Plesk, HestiaCP, CyberPanel or aaPanel source lists its own accounts (a subscription on Plesk, a
   website on CyberPanel and aaPanel). An account whose name cannot be passed on safely is named (`source.unlisted`), and
-  so is a panel this server does not read (`source.otherPanel`). Each is exported with that panel's own backup tool (`directadmin admin-backup`),
-  moved out of the panel's backup folder, copied, and read by the same archive reader as an
-  uploaded backup (section 13); a HestiaCP, Plesk, CyberPanel or aaPanel account is sent as a stream instead, because the panel's own
-  backup leaves much of it behind (14.5). `user` is the name the account gets here, made from its login or
+  so is a panel this server does not read (`source.otherPanel`). Each is sent as a stream in the layout of that panel's
+  own backup, which is not run, because it leaves much of an account behind (14.5), and is read by the same archive
+  reader as an uploaded backup (section 13). `user` is the name the account gets here, made from its login or
   its domain. `sourceAccount` is its name on the source.
   HestiaCP and DirectAdmin count an account's disk in a nightly job; until it has run the home is measured.
-  DirectAdmin writes parts of a backup as the account and ends with 0 when it wrote nothing, so its export folder lies
-  in `/home` (the folder and the one inside it with a random name, both mode 0711), its free space is measured there,
-  and an export without an archive answers with what DirectAdmin said.
 - Changing the host or SSH port clears the trusted key, discovered accounts, packages and settings. A new scan
   requires fresh key confirmation. Changing the fingerprint or inspecting the source again clears the previous
   selection and review, even if the usernames match. The source controls stay locked during a request. A missing
@@ -585,7 +627,7 @@ users (`remote-mysql-hosts`). Cron jobs arrive paused, as from cPanel.
 |---|---|---|
 | DirectAdmin (`user.<reseller>.<user>.tar.gz`, `.tar.zst` or `.tar`) | account, package name, limits, contact and suspension from `backup/user.conf`; its `$6$` password (`backup/.shadow`); domains, pointers (an alias, or a redirect for one that redirects), and subdomains with the folder and PHP slot of their own (`domain.subdomains.docroot.override`), each served from the folder the web server or the domain's own text (`domain.cust_*`) names (14.11); the home (`backup/home.tar.gz` and `domains/`); databases (`<db>.sql`, also compressed), their users, hashes and grants (`backup/<db>.conf`); mailboxes with their mail (`imap/`), `$6$` passwords and quotas (`email/quota` in bytes, or Dovecot's `userdb_quota_rule` in `email/passwd`); FTP accounts with their folders and `$6$` passwords (`ftp.passwd`, `<login>@<domain>=passwd=…&path=…`); the PHP version of each site's slot (`php1_select` with the releases of the server's `options.conf`, else the first slot's from the `PATH` DirectAdmin writes into `crontab.conf`) and the PHP settings of its domain (`domain.php.ini`); forwarders and the catch-all (`email/email.conf`); the account's own inbox `~/Maildir` as the mailbox `<account>@<main domain>` when it holds a message; autoresponders and vacation messages (`email/reply/`); Majordomo lists; mail filters (`email/email.conf`, a filter of each mailbox of the domain) and Dovecot's Sieve scripts; DKIM keys under the selector whose record holds them; mail routing of a domain whose mail is elsewhere (`local_domain=0`), and the mail of a pointer, which its domain takes; zones, those of the pointers included; certificates; cron | the version of another PHP slot when the archive comes without the server's own records (those domains run on the default version and the review names them); the files HTTPS showed from a real `private_html` folder (they stay in their folder and the review names them); `open_basedir=OFF`; the spam rules of the domain; the copy of each automatic reply |
 | HestiaCP (`<user>.<date>.tar`) | account, package, contact and limits from `hestia/user.conf`; web domains with aliases, custom document roots and PHP version; each site's files; databases (MySQL) with users and hashes; mailboxes with mail, quotas and `$6$` passwords; aliases, forwarders and catch-all; DKIM keys under their selector; zones; certificates; FTP accounts of a site (renamed `<name>@<domain>`); the account's and the FTP accounts' passwords (yescrypt or `$6$`); cron; the time to live of a zone (`dns.conf`); mail routing of a domain that has no mail here and an MX record elsewhere; the rest of the home (`user_dir/`) | PostgreSQL databases; a database whose name no dump file can hold (named); the forwarders of a mail domain that was switched off (named); `RATE_LIMIT` and `REJECT` of a mail domain; a forwarder without a copy keeps one here (`FWD_ONLY`, named); suspended state; the main domain, which HestiaCP does not mark (the first web domain is taken and the review says which) |
-| Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail, quotas, filters and autoresponder (14.5); forwarders; FTP accounts (renamed `<name>@<domain>`); scheduled tasks, which arrive paused; zones with the DKIM key of a domain; password-protected directories; certificates; hashes and plain passwords, which are hashed as they are read | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; web users; the quota of an FTP account (named); the service plan's name, which only a stream has (its limits come along); mailing lists; symmetric passwords |
+| Plesk (one subscription's backup, `.tar` with `.tzst` or `.tgz` parts) | the subscription's domain, its sites and domain aliases; the web space (logs left out); databases with users and `crypt` hashes; mailboxes with mail, quotas, filters and autoresponder (14.5); forwarders; mailing lists (6.2); FTP accounts (renamed `<name>@<domain>`); scheduled tasks, which arrive paused; zones with the DKIM key of a domain; password-protected directories; certificates; hashes and plain passwords, which are hashed as they are read | a backup of a whole server or of several subscriptions (each is imported from its own backup); zip exports and split backups; web users; the quota of an FTP account (named); the service plan's name, which only a stream has (its limits come along); symmetric passwords |
 | CyberPanel 2.4 or later (`backup-<domain>-<date>.tar.gz`) | the website and child domains with PHP versions (`meta.xml`); the owner's panel password when it is a bcrypt hash this server checks (a password set since CyberPanel 2.4.8; an older one stays salted SHA-256 at the source until it is set again, and needs a new password here) (`userPassword`, kept as `{BLF-CRYPT}`); the whole site folder; databases with users and hashes; the main domain's mailboxes with mail, filters and autoresponder (14.5); domain aliases; DNS records; certificates | backups from versions before 2.4 (refused with how to make a new one); forwarders, FTP accounts, cron jobs, the site's suspension, the mailboxes of child domains and DKIM keys, which the backup does not hold; what each database user is granted (every user it names gets all privileges on its databases, and the review names them: `grants-not-in-backup`); routines and events, which its dumps leave out (`database-objects-not-dumped` names each dump); mailbox quotas (`mail-quota-unknown`); the owner's key to the old panel's API (`token`), which is never read. One notice (`not-in-backup`) names what this backup could have held and does not; a transfer over SSH carries all of it but the DKIM keys and quotas (14.5). An FTP password arrives when the source keeps it as SHA-512, which CyberPanel does on Ubuntu 22.04 and later and on Enterprise Linux 9; elsewhere it is plain MD5, which this server does not check, and `ftp-password-not-kept` asks for a new one |
 
 Each reader also lists the old panel's leftovers in the plan's `cleanup` (`kind` `file` or `dns-record`, `target`
@@ -628,7 +670,7 @@ rejects stale revisions, duplicate indices and unknown rows. It takes all paths 
 inspected archive.
 
 The cPanel reader offers old service DNS records, domain validation TXT records and name servers tied to the old
-address. Website and ordinary mail addresses still move to the destination IP. It also offers `.cpanel`, `.cphorde`,
+address. Website and ordinary mail addresses still move to the destination IP. It also offers `.cpanel`,
 `.softaculous`, `.cagefs`, `.trash`, an empty `public_html/cgi-bin`, a `php.ini` with the MultiPHP generated
 marker and complete cPanel PHP handler blocks in `.htaccess`. The `.user.ini` MultiPHP writes beside that file holds
 the same settings (`memory_limit`, upload sizes) and stays, because PHP-FPM reads it here. Ambiguous markers, custom PHP files and CGI folders
@@ -674,10 +716,9 @@ into an xPanel server in place (section 18).
 |---|---|---|---|---|---|
 | xPanel (linked node) | its own package | not needed: HTTPS with a grant | live transfer streams, nothing is staged on the source | live transfer | a grant is the access |
 | cPanel | `cpmove-<user>` or `backup-<date>_<user>` | `pkgacct` | `pkgacct --skiphomedir`, home by tar stream | home delta and fresh dumps | account sign-in (14.3) |
-| HestiaCP, Plesk | the panel's own account backup | the stream, always (14.5) | stream: settings and dumps by the panel's own records and tools, content straight from the disk (14.5) | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
+| HestiaCP, Plesk, DirectAdmin | the panel's own account backup | the stream, always (14.5) | stream: settings and dumps by the panel's own records and tools, content straight from the disk (14.5) | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
 | CyberPanel | its own website backup | the stream, always: its own backup leaves much of a site behind (14.5) | the same stream | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
 | aaPanel | none: its backup of a site holds the files alone | the stream, always (14.11) | the same stream | content delta and fresh dumps by the same stream | none |
-| DirectAdmin | its own account backup | its own backup tool | none: upload a backup made elsewhere | none: a new import of a new backup | upload of a backup the user made |
 | No panel | none | the stream, always: the settings of its web servers, PHP, databases and cron (14.11); for a folder no web server serves, its files and chosen databases | the same stream | content delta and fresh dumps by the same stream | none |
 
 One import record, one review, one build and one restore serve every row: a method only decides how the archive
@@ -744,8 +785,8 @@ home once, not the tar that carries them. A file of that name inside the home is
 ### 14.5 Low space and Sync changes for the other panels
 
 The panels' own tools write a whole backup beside the account, which needs as much free space as the account uses, has
-no "changed since", and leaves parts of the account behind. The accounts of HestiaCP, Plesk, CyberPanel and aaPanel
-therefore come over SSH as a stream (`panelStream`), the first time and in every sync.
+no "changed since", and leaves parts of the account behind. The accounts of HestiaCP, Plesk, DirectAdmin, CyberPanel
+and aaPanel therefore come over SSH as a stream (`panelStream`), the first time and in every sync.
 
 A Plesk subscription is always streamed, with any amount of room on the source. `pleskbackup` leaves out a database that
 has a view whose definer is gone (seen on 18.0.83: the database and its users were missing from the archive), a database
@@ -758,6 +799,13 @@ out the database users made beside the panel, in older releases the events, a si
 what the customer excluded from backups; it refuses a suspended user and one at the package's backup limit, and drops
 the oldest backup there (read on 1.9.9 and 1.10.11). The agent does not run it, and a job that still names the backup
 method for a HestiaCP account is read as the stream.
+
+A DirectAdmin account is always streamed (`panelStream`), with any amount of room on the source. `directadmin
+admin-backup` packs the whole account a second time on the source's disk, leaves out what the account's
+`.backup_exclude_paths` names, what its web servers really serve and the PHP versions behind the numbers of its records,
+writes nothing for an account with a hard link among its files (`backup_hard_link_check`), and ends with 0 then too
+(read on 1.718). The agent does not run it. An account that an earlier release brought from that backup has no time to
+sync from: it is transferred again to a new import.
 
 A CyberPanel website is always streamed (`panelStream`), with any amount of room on the source. Its own backup has
 no place for the site's forwarders and catch-all, FTP accounts, cron jobs and suspension, for the mailboxes and mail
@@ -786,6 +834,7 @@ are missing.
 | Panel | Settings | Dumps | Content in the stream |
 |---|---|---|---|
 | HestiaCP | the account's records below `data/users/<user>/` of the folder its profile names (`$HESTIA`; VestaCP's too), copied the way `v-backup-user` copies them: `hestia/user.conf`, `pam/`, `web`, `mail` and `dns/<domain>/hestia/`, `db/<db>/hestia/db.conf`, `cron/cron.conf`; beside them `hestia/grants.sql` and `hestia/grants-auth.json` (below), each site's PHP-FPM pool as `web/<domain>/conf/php-<version>.conf`, and `hestia/error-pages`, the hash of every error page | `mariadb-dump` with the login HestiaCP keeps in `conf/mysql.conf`, in a private options file of the export folder: `db/<db>/<db>.mysql.sql.gz` | the home of `/etc/passwd` as `home/` without `conf`, `tmp` and `web/*/logs/*` |
+| DirectAdmin | the account's records below its `usersdir`, laid out as its own backup does: `backup/user.conf`, `crontab.conf`, `.shadow` and, for each domain, `backup/<domain>/` with the domain's own files, `subdomain.list`, `domain.pointers`, its zone and those of its pointers, `ftp.passwd` (its lines of `/etc/proftpd.passwd`) and `email/` (the files of its folder below `emailvirtual`, which DirectAdmin renames to `<domain>_off` for a suspended one); `backup/server/` with what only the server knows (below). Each folder is the one `directadmin c` names | `mariadb-dump` or `mysqldump` of the server (`/usr/local/mysql/bin` first, where DirectAdmin builds one) with the login of `conf/my.cnf` or `conf/mysql.conf`: `backup/<db>.sql.gz` of each database named `<account>_…` | the home of `/etc/passwd`: `domains/` and `imap/` at the top, the rest as `home/`, without the archives DirectAdmin's own backups left in `backups`, `user_backups` and `admin_backups`; where `mail_partition` keeps the mail on another disk, its folders from there |
 | Plesk | `pleskbackup --domains-name <subscription> -c`, unpacked: the description, the keys, the directory passwords; `plan`, the name of the service plan; `vhost`, the subscription's folder as the records name it and where it is; `addresses`, the public addresses behind NAT; `quotas` of the FTP users; `directives/<site>/`, the site's own `vhost.conf`, `vhost_ssl.conf` and `vhost_nginx.conf`; `left`, what was not taken; `grants.sql` and `grants-auth.json` (below) | `plesk db dump` with those options of each MySQL database of the subscription (without `--routines --events` the dump of a database with a function, a procedure and an event held none of them, measured on 18.0.83), without one on another database server: `databases/<db>.sql.gz` | what the subscription's system user owns in its folder below the virtual hosts root, and each folder a site is served from whoever owns it, except `logs`, as `home/`; the mail folder of each of its domains as `mail/<domain>/` (both roots are read from `psa.conf`) |
 | CyberPanel | `meta.xml` in the form of its own backup, written from the panel's records (`cpanel_fetch/cyberpanel.py`) and not by its backup functions, which differ from release to release, so 2.0.3 and 3.0 are read alike; it never holds the `token`, the owner's key to the old panel's API; the vhost files and certificates; `stream.json` (below) | `mariadb-dump` or `mysqldump` with those options and the login the panel keeps for the server, then gzip: `<db>.sql.gz` | `/home/<domain>` as `public_html/` without the top folders the panel's backup leaves out (logs, backups, caches), the domain's mail folder as `vmail/`, and that of each child domain that has mail as `child-vmail/<child domain>/`. A home that is a link to another disk is read where it lies, and a mail folder is the one the mailbox records (`e_users.mail`) name |
 
@@ -795,9 +844,10 @@ folders while it runs. Nothing else is written on the source.
 The readers stay the single place that knows each panel's layout. The HestiaCP reader puts `home/` where it puts
 the entries of its nested archives, and reads each database user's grants and stored password from
 `hestia/grants.sql` and `hestia/grants-auth.json`, as the cPanel reader reads `mysql.sql`. Plesk's reader does the same
-with `grants.sql` and `grants-auth.json`; a user that is in the description alone keeps what the description says. It takes `home/`, `mail/<domain>/<mailbox>/Maildir` and
-`databases/<db>.sql.gz` with the code of its content archives, and a sync leaves the `.htaccess` of a protected
-folder alone when the source did not change it. The CyberPanel stream is the folder layout of its backup with the
+with `grants.sql` and `grants-auth.json`; a user that is in the description alone keeps what the description says.
+DirectAdmin's reads them in `backup/server/`, and `backup/<db>.conf` of an uploaded backup. Plesk's takes `home/`,
+`mail/<domain>/<mailbox>/Maildir` and `databases/<db>.sql.gz` with the code of its content archives, and a sync leaves
+the `.htaccess` of a protected folder alone when the source did not change it. The CyberPanel stream is the folder layout of its backup with the
 two additions below. HestiaCP's own backup exclusions (`backup-excludes.conf`) do not apply: a transfer takes the
 whole account.
 
@@ -876,12 +926,15 @@ A suspended account is streamed with its state as the panel keeps it: HestiaCP's
 `suspended` in `stream.json`, Plesk's status in the description. The import suspends the new account too (14.8), and
 the plan warns that the selection holds suspended accounts.
 
-DirectAdmin has no stream and no sync. Its accounts
-come from its own backup, and the export script adds behind it a second tar with what the server knows and the backup
-leaves out (`backup/server/`): the account's `passwd` line, `httpd.conf`, `nginx.conf` or `openlitespeed.conf` as
-DirectAdmin wrote them for the account, the PHP releases of `options.conf`, the DKIM selector and the administrators
-(`admin.list`): an account one of them made belongs to root here, a reseller's to the reseller. The plan blocks on
-`panelBackup` or `sourceSpace` as before, and a sync of such an import is refused in plain words.
+`backup/server/` of a DirectAdmin stream holds what the server knows and DirectAdmin's own backup leaves out: the
+account's `passwd` line; `httpd.conf`, `nginx.conf` or `openlitespeed.conf` as DirectAdmin wrote them for the account,
+and its PHP-FPM pools; every address of the server (`ip.list` and those of its interfaces); the errors whose page
+Apache takes from the folder of each site (`ErrorDocument 404 /404.shtml` in DirectAdmin's own configuration); the PHP
+releases of `options.conf`; the DKIM selector; the administrators (`admin.list`): an
+account one of them made belongs to root here, a reseller's to the reseller; `grants.sql` and `grants-auth.json`, every
+account granted one of the databases, whatever its name; `other-databases`, the databases of another name that the
+account's users may use (`databases-unassigned`); `undumped`, the databases whose names no dump can carry; and
+`left-out`, the size of the archives that stay in the home there (`panel-files-skipped`).
 
 ### 14.6 A backup that is already on this server
 
@@ -967,8 +1020,8 @@ then backed up with the panel's own tool and imported. What the readers and the 
   still gets all of them. A privilege this server grants on no database (`File`) is named (`grant-dropped`).
 - **Where a database user signs in from.** Every reader reads each user's hosts: Plesk's `allowed-host`, the
   host of each HestiaCP grant (a backup's `db/<db>/conf/`, a stream's `hestia/grants.sql`), cPanel's and
-  CyberPanel's grants and DirectAdmin's `accesshosts`. A HestiaCP backup without that file gets the hosts
-  HestiaCP grants: any host and localhost. Here a user is granted from `localhost`, and the remote hosts of
+  CyberPanel's and DirectAdmin's grants, and the `accesshosts` of an uploaded DirectAdmin backup. A HestiaCP backup
+  without that file gets the hosts HestiaCP grants: any host and localhost. Here a user is granted from `localhost`, and the remote hosts of
   an account are one list for all its users (Remote database access). So only an address that the source gave to
   every database user of the account goes on that list, and the review says that all of them may sign in from it
   (`remote-mysql-hosts-imported`). An address that only some users had would open the others too: it stays out and is
@@ -981,7 +1034,7 @@ then backed up with the panel's own tool and imported. What the readers and the 
   on the Configuration file tab of Database servers (`database-events-off`). The import never changes it.
 - **The source address.** `account.sourceIps` lists every address of the source: the one its account file names
   and, for cPanel, the public ones in `ips/related_ips` (a server behind an address mapping keeps the private
-  address in the account file and the public one in its zones). An A record that equals any of them names the
+  address in the account file and the public one in its zones); of a DirectAdmin server, all that it has. An A record that equals any of them names the
   account's address here, and so does an `ip4:` term of the sender policy (SPF).
 - **Certificates.** A certificate is installed when the certificate store itself accepts the pair
   (`ssl_store::check_carried_material`) and it names a domain of the account; the plan carries that domain. That is
@@ -1165,7 +1218,8 @@ The same plan fields carry these for every panel; a reader fills them from what 
   (`seo-redirect="true"`); the apply step saves it as the domain's redirect, which the state checks. `keepPath`
   adds the path and query asked for to the target, as the source did: HestiaCP writes `return <code>
   <target>$request_uri`, without `$request_uri` for a target that has a path (each site's `nginx.conf_redirect` says
-  which), Plesk's alias rule is `RewriteRule ^(.*)$ "https://<main domain>$1" [L,R=301]` (over
+  which), a DirectAdmin pointer that redirects has a rule for each port, and where they differ in `http` and `https`
+  alone the target is `//<host>`, which keeps the one the visitor came with; Plesk's alias rule is `RewriteRule ^(.*)$ "https://<main domain>$1" [L,R=301]` (over
   HTTPS when the main domain has a certificate). Plesk's forwarding is `RedirectPermanent / "<url>"`, which adds the
   path to the address as written, so only an address without a path of its own keeps it; one with a path, or one
   with a query, fragment, `%` or `$` the path could not follow, sends every request to the address
@@ -1323,9 +1377,12 @@ file by file, row by row and page by page. What an archive alone does not say de
   of the server. The source's database server is asked for its own (`mysqld --help --verbose`, no sign-in); where it
   differs from the one here, the review names the sites with such code (`database-connection-charset`).
 - **Encoded files.** Folders with files made by Zend Guard, ionCube or SourceGuardian are named before the move, with
-  their number. xPanel installs no loader. The source's own PHP programs say which loaders they have, and for Zend Guard
+  their number. The source's own PHP programs say which loaders they have, and for Zend Guard
   whether they still accept the files (`php -l`, as the site's user): files that the old server runs are
-  `php-encoded-unrunnable`, those it refuses itself are `php-encoded`.
+  `php-encoded-unrunnable`, those it refuses itself are `php-encoded`. ionCube's Loader comes with the account like any
+  other extension of the old PHP (`ioncube_loader` in `phpExtensions`) unless the old server does not run the files
+  either; they are named only where the sites run on a PHP version that ionCube makes no Loader for (5.4, 8.0). An
+  in-place conversion on Enterprise Linux fetches it before the stop, on Debian and Ubuntu when the account is taken over.
 - **Apache files of the administrator.** Files below `conf.d/userdata` belong to the server, not to the account's
   archive. A fetch over SSH reads the ones of the account, up to 1 MiB each and 24 MiB together, and the review names the
   others (`source-settings-left`); the restore puts what an `.htaccess` can hold before the
@@ -1355,8 +1412,7 @@ file by file, row by row and page by page. What an archive alone does not say de
   result and the audit log have none of the source's words. The import's record has only what its plan needs, the
   lines for a site and the stored passwords of the users it makes, and no page shows those.
 - **Passenger applications.** Apache here has no Passenger, and one unknown line in `.htaccess` failed every page of
-  the site. The lines are guarded and the review names the application's folder, type and startup file
-  (`application-not-carried`); the application is not started by the import.
+  the site. The lines are guarded, and what they say of an application is read (14.12).
 - **Limits.** A mailbox may have had more quota than its whole account; here it gets the account's disk at most.
 - **The source stays as it was.** The export folder on the source goes with the connection that made it, so a stopped
   agent or a lost network leaves nothing there. All commands on the source ran at the lowest CPU and disk priority.
@@ -1441,6 +1497,10 @@ where `Order allow,deny` closes it to whom no `Allow` names.
 - **A rule that let in only some visitors** and that no `.htaccess` holds, such as a required client certificate, is
   named as open (`protected-directory-open`).
 - **Values.** A notice names a variable or a request header without its value, which can be a secret.
+- **Commands and settings.** What the reader has to copy (a command, lines for a configuration file, scheduled tasks,
+  an SQL statement) is the notice's `snippet`, ready to run or paste as it stands; `message` says what it is for and
+  ends with a colon. A command that needs a password reads it from the terminal, so the password is in no history.
+  The page and the report set each snippet in a frame of its own.
 
 **The notices and the table of services.** Each code of a notice belongs to one service, so the table never says
 "included" for a service with work left: a password that is not kept, and a file of settings over its limit, have a code
@@ -1475,12 +1535,16 @@ Redis or Memcached used by the account's own settings files, and containers that
 - The home is the one of `/etc/passwd`. A file a site's configuration names is read as root only when no link on its way
   was made by somebody else.
 
-**DirectAdmin** (`cpanel_import/directadmin.rs`, `directadmin/sites.rs`). The configuration its web server runs decides
-where a site lies, who may enter a folder and which rules it has; the rules DirectAdmin's templates give every site are
+**DirectAdmin** (the stream of 14.5; `cpanel_import/directadmin.rs`, `directadmin/sites.rs`). The configuration its web
+server runs decides where a site lies, who may enter a folder and which rules it has; the rules DirectAdmin's templates give every site are
 left out. A suspended account is served from DirectAdmin's own page, so its folder then comes from the records. An
 archive without the server's records has the text an administrator added to a domain (`domain.cust_httpd`,
 `cust_nginx`, `cust_openlitespeed`): its tokens (`|DOCROOT|`, `|?NAME=value|`) are filled in, and a line only
-DirectAdmin can decide (`|*if …|`, a token of its own) is named (`web-config-not-imported`). A DirectAdmin mail filter
+DirectAdmin can decide (`|*if …|`, a token of its own) is named (`web-config-not-imported`). The PHP settings of a site
+are those of its domain (`domain.php.ini`), then those of the account's pool, which holds the text an administrator
+added; what DirectAdmin's template writes into every pool is left out. A page `404.shtml` in a site's folder, which
+DirectAdmin's Apache shows for that error, is set in the site's Error Pages; on a server converted in place its line goes
+into the site's `.htaccess`, which a return takes out again. A DirectAdmin mail filter
 throws a message away; it becomes a filter of each mailbox of its domain.
 
 **Plesk.** The subscription's description (`pleskbackup -c`) holds the settings of every site, so an uploaded backup is
@@ -1544,8 +1608,7 @@ folder as `home/` and its mail as `mail/<domain>/` into one stream.
 - Tasks that name the site's folder arrive paused. A backup task, a script of several lines and a task that names no site
   are named.
 - A database the panel gives to no site is named (`databases-unassigned`), as are databases of another kind, limits of
-  the web server, remote addresses of database users and applications (Node.js, Python, Go, Java) with their start
-  command.
+  the web server and remote addresses of database users. A Node.js or Python project becomes an application here (14.12).
 - The rules an administrator gave the panel's firewall (`free_waf`, or `btwaf` for nginx and Apache) are named with their
   folder (`web-config-not-imported`): the refused addresses, the rules for web addresses, file types, browsers and
   countries, and the limits of requests. What the firewall is installed with, and its exceptions, are not.
@@ -1577,6 +1640,71 @@ they run with, and the transfer, the list of accounts and the in-place read all 
   a password come along. Lines of `/etc/cron.d` that run as the user, other FTP logins into the folder and mail the
   server delivers for its domains are named, with every line of the configuration that has no counterpart.
 - Names served by an application or from a folder that is not there are named beside the list (`source.unlisted`).
+
+### 14.12 Applications (2026-12-29)
+
+An application that ran at the source is registered here with the service of the account's own **Applications** page, so
+its site answers after the move. The readers, the move, the sync and the in-place conversion share one path: the readers
+note what they meet, `cpanel_import/applications.rs` makes the plan's `applications` of it, and
+`cpanel_imports/applications.rs` of the API registers them once the files and databases are in place.
+
+**What is read, and where the format is told.**
+
+| Source | What says it | Format |
+|---|---|---|
+| cPanel, Application Manager | `userdata/<user>/applications.json` and the web server's Passenger lines | [Application Manager](https://docs.cpanel.net/cpanel/software/application-manager/), [`list_applications`](https://api.docs.cpanel.net/openapi/cpanel/operation/list_applications/), [the files of an application](https://docs.cpanel.net/knowledge-base/web-services/how-to-install-a-node.js-application/) |
+| CloudLinux selectors, on cPanel and DirectAdmin | the Passenger lines and the `SetEnv` lines they write into the site's `.htaccess`, and the `passenger_wsgi.py` that loads the customer's file | [CloudLinux OS components](https://docs.cloudlinux.com/cloudlinuxos/cloudlinux_os_components/); the start file as public projects keep it, such as [this one](https://github.com/irzaip/trampill_py/blob/main/passenger_wsgi.py) |
+| Plesk, Node.js, Python and Ruby | the Passenger lines of the site's `nginx.conf` and `httpd.conf` | [Node.js support](https://docs.plesk.com/en-US/obsidian/administrator-guide/website-management/nodejs-support.76652/), Passenger's own references for [Apache](https://www.phusionpassenger.com/docs/references/config_reference/apache/) and [nginx](https://www.phusionpassenger.com/docs/references/config_reference/nginx/) |
+| aaPanel, Node.js and Python projects | the project's record in `sites.project_config` | [`nodejsModel.py` and `pythonModel.py`](https://github.com/aaPanel/aaPanel/tree/master/class_v2/projectModelV2) |
+| DirectAdmin, HestiaCP, CyberPanel, a server without a panel | no list of applications: the web server hands a path to a port or a socket of the server, and a program waits there | the web server's configuration, `ss -lntxp` and `/proc/<pid>` |
+
+- A program that waits on a port or a socket is asked for its folder, its command, its environment and the systemd
+  service that starts it, on the source and only by reading (`facts.listens`). A program that pm2 or supervisor starts
+  has no service of its own. An archive alone says nothing of running programs, so a site it hands to a port is named.
+- The command must come down to one startup file in the account: `node [options] file`, `python file.py`, and
+  `gunicorn` or `waitress` with a module. Options of Node.js go to `NODE_OPTIONS`. Anything with more words is named, and
+  no command of the source is ever run here.
+- The plan has for each application the site, the path, the folder, the startup file, the runtime with its version, the
+  mode, the port, whether it ran, and the names of its variables. The values are in the plan's private part, which no
+  page, notice or log shows; what a login, systemd or pm2 put into the environment is left out.
+
+**What the import does.** It takes the runtime this server has. The move of a server and the conversion install a missing
+one first (Node.js, npm, `venv`, the Python version the application had); an archive import alone names it. Python runs on
+the version it had when this server has it, else on the nearest, from an environment of its own; Node.js and Ruby run on
+the server's one version, and another major version is named (`application-version`). The packages are installed by the
+account's own package step, never as root, with at most 30 minutes for one account. It starts what ran at the source and
+watches it for some seconds. No failed step fails the move: the notice names the step and the page that finishes it.
+
+- A Node.js program here answers on a socket and no longer on a port. The panel loads
+  `/etc/xpanel/runtime/node-listen.cjs` before the program, which gives the first port the program opens to that socket,
+  as Passenger does ([reverse port binding](https://www.phusionpassenger.com/library/indepth/nodejs/reverse_port_binding.html)),
+  so a program with a port of its own needs no change.
+- A second import, and a sync, leave alone what stands under the same name or at the same address: a sync registers
+  nothing, and an application the customer changed here stays changed. A second import repeats only a step that failed.
+  A sync brings the source's package folders with the changed files, so the packages are installed here again after it,
+  and an application that runs starts anew.
+- In a conversion the list of waiting programs is taken before the old services stop (`programs.json` of the snapshot).
+  The service of an application is switched off, because the panel starts the program; a service that starts several, such
+  as pm2's, goes on and is named (`account-service-application`).
+- A conversion leaves an application the packages it ran with: where `node_modules`, `.venv` or `vendor/bundle` lies in its
+  folder, nothing is installed, since these are the versions that work and the return needs them as they are. A move
+  installs them again, because compiled packages belong to one system. The snapshot of a conversion records which of the
+  folders an installation makes were not there, and a return moves those aside.
+
+**What stays a notice.** `application-not-carried`: a program that is no Node.js, Python or Ruby (Java, Go, .NET), an ASGI
+server, a command with more in it than a startup file, a startup file outside the account, an application in the home
+folder itself, more than 10 applications. `application-static-files`: the old web server sent the site's files before it
+asked the application, and an application at `/` answers every address here. `application-path`: Passenger gave an
+application on a path its addresses without that path. `application-variables`: a variable this server does not take.
+
+**Tried** in the lab on 2026-12-29, from a server without a panel (Ubuntu 24.04, nginx) to a new one: Node.js started by
+systemd and by pm2 on a port of its own, and Flask under gunicorn, once as a file with a secret variable and once as a
+package whose files import each other. All answered here. A Perl program, a command with an argument of its own and an
+application whose packages no registry has were named, and their accounts moved. Two syncs changed no application. The
+other sources rest on tests with the shapes above.
+
+**Not read.** CloudLinux's own records in `~/.cl.selector` for Node.js, Python and Ruby, whose format has no public
+description, and the applications of DirectAdmin's [Nginx Unit](https://docs.directadmin.com/webservices/nginx_unit/).
 
 ## 15. Converting a server that runs another panel
 
@@ -1652,6 +1780,8 @@ between xPanel servers (`transfer_runs::moved_php`).
   build takes minutes to an hour. A conversion of aaPanel builds it before the stop (18.8); elsewhere the sites run on
   the other version of 16.2. The plan names those sites and that version before anything starts, and how to install PHP
   5.4 and choose it afterwards.
+
+The same two moves install the runtime of an application (14.12) from the software center, one after another.
 
 ### 16.4 What is checked for old and new versions
 
@@ -2098,11 +2228,10 @@ database. The plan file and the new bytes of every rewritten file (below `edits/
 output names counts only, never a hash.
 
 - **Records.** cPanel's (`/var/cpanel/users`, `userdata`, `/etc/valiases`, `/var/named`, domain keys, cron, ProFTPD,
-  `SHOW GRANTS` and `mysql.user`), DirectAdmin's (the folders `directadmin c` names: `usersdir`, `emailvirtual`, `nameddir`)
-  are laid out as pkgacct or a DirectAdmin backup lays them out and read by that reader. A server with no panel is asked
-  what its services run with, as a transfer asks it (14.11); a site outside its owner's home is that owner's, and one
-  that no user owns is named (`site-without-user`). HestiaCP,
-  Plesk, CyberPanel and aaPanel run the stream script's settings part, which lists the databases instead of dumping them and
+  `SHOW GRANTS` and `mysql.user`) are laid out as pkgacct lays them out and read by that reader. A server with
+  no panel is asked what its services run with, as a transfer asks it (14.11); a site outside its owner's home is that owner's, and one
+  that no user owns is named (`site-without-user`). HestiaCP, Plesk, DirectAdmin,
+  CyberPanel and aaPanel run the stream script's settings part, which lists the databases instead of dumping them and
   names the folders the stream would take. DirectAdmin's layout is the one of version 1.718 on a lab server.
 - **A user without a domain** in the records of DirectAdmin or HestiaCP, as their administrator may be one, gets no
   account here: the plan names it (`account-without-domain`) and leaves its login, files, databases and tasks as they are.
@@ -2290,7 +2419,7 @@ your own without a machine snapshot.
 | CyberPanel | Ubuntu 22.04, 2 processors, 3 GB; 12 accounts, 20 hosted names | passed | passed |
 | Plesk | Ubuntu 24.04, 2 processors, 3 GB; 2 accounts, 16 hosted names | passed | passed |
 | cPanel 11.138 | AlmaLinux 9.9, 2 processors, 4 GB; 1 account, 12 hosted names | passed | passed |
-| DirectAdmin 1.718 | AlmaLinux 9.9, 4 GB, MariaDB 10.11; 4 accounts (18.9) | passed three times | passed twice |
+| DirectAdmin 1.718 | AlmaLinux 9.9, 4 GB, MariaDB 10.11; 4 accounts, then 9 with ten sites (18.9) | passed eleven times | passed six times |
 | No panel | not at all | not run | not run |
 
 The first two HestiaCP rounds of 2026-12-23 each started from the same machine snapshot and used one build of this source:
@@ -2582,6 +2711,8 @@ the end of a conversion as well. When the step fails, the return sets
 - **The settings** the panel gave that server (its drop-ins `directadmin-*.cnf`) go with it. The values its data and the
   sites depend on, as the running server gives them, go into `/etc/my.cnf.d/80-previous-server.cnf`
   (`/etc/mysql/mariadb.conf.d/` on Debian and Ubuntu).
+- **The upload limit** of the new server is the largest one of the old one, and the pools and PHP settings of the accounts
+  in DirectAdmin's own records count for it: a site may have been given more than `php.ini` allows.
 
 **Retired by name**, each moved aside by a rename: the panel, its units (`directadmin`, `directadmin-userd@`,
 `startips`), tasks and logs; the servers it built with their units, programs, modules and settings: Apache
@@ -2638,5 +2769,19 @@ runs since then:
 After the last return no package differed, and of 364 pages compared 332 were the same; the other 32 hold a session's
 token of the webmail or the time of a site's own scheduled task. Of 20 database tables one differed, the webmail's
 sessions. The third row is of an earlier engine: a run whose server restarts among the packages now only goes back (18.2).
-Not tried: a server with more accounts, Enterprise Linux 8, the cleanup, a restart in a later step, and the change that
-has nginx answer by HTTPS during the stop.
+
+On 2026-12-29 the same server held nine accounts with ten sites of different kinds (WordPress, an account of many
+domains, 20,000 files with links and odd names, eight mailboxes, FTP logins into single folders, a program of its own, a
+suspended account), and files, pages, mail, sign-ins, databases, zones and tasks were compared before and after each
+step. Nothing differed that is not expected and named:
+
+| Run | Whole run | A site had no right answer for |
+|---|---|---|
+| Conversion | 246 s | 104 s |
+| Its return | 69 s | 52 s |
+| Conversion with the clean-up, then a restart | 246 s | 105 s |
+
+After the return one file differed, which a site's own scheduled task writes. After a conversion Dovecot is reloaded once more
+when its search plugin has been built; a sign-in in that second is cut and the mail program connects again.
+Not tried: a server with more accounts, Enterprise Linux 8, Debian and Ubuntu, a restart in a later step, and the other
+web, mail and FTP servers DirectAdmin can build.

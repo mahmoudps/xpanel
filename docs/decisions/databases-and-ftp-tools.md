@@ -65,6 +65,12 @@ for native qualification. The script's protocol output, the wrapper, the view an
   database made here names utf8mb4, and xPanel, xMail and the webmail keep no data in MariaDB.
 - **Configure PostgreSQL.** Every role carries the account prefix, so the role cPanel names after the account is
   `<account>_owner`. It has a random password nobody knows until the owner sets one.
+- **PostgreSQL statements an account can write.** The superuser runs only statements of the panel, with
+  `search_path=pg_catalog` given by the client, so it never finds a function or an operator of an account. A dump an
+  account uploads, and a read of its tables, run through a sign-in made for that one job: its role holds what the
+  account's own roles hold and nothing else, the client runs as the account, and both end with the job. `SET ROLE` in a
+  session of the superuser is no such limit, because any statement of the dump can take it back. No role may create in
+  the `public` schema of `postgres` and `template1`; up to PostgreSQL 14 a new database gives its own to its owner.
 - **phpPgAdmin.** Sign-on follows phpMyAdmin: a single-use ticket, a reviewed bridge and a short-lived login. phpPgAdmin
   documents no sign-on method, so the bridge fills the session fields of its "shared credentials" login, checked against
   the 7.13.0 package. The login joins the owner roles of the account databases and each connection starts with

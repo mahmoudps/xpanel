@@ -1436,31 +1436,35 @@ fn install_database(acc: &AccountRecord, needs: bool, grant: Option<&Grant>) -> 
     }
 }
 
-/// The application directories with a change checked or running. A second change of one answers
-/// at once instead of reading the first one's journal as an interrupted change.
+/// The application directories with a change checked or running, and the accounts with a database
+/// export. A second change of one directory answers at once instead of reading the first one's
+/// journal as an interrupted change.
 fn busy_targets() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     static BUSY: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
     BUSY.get_or_init(Default::default)
 }
 
-/// Keeps one application directory busy until its change ends.
-struct Busy(String);
+/// Keeps one application directory, or what else `claim` is given, busy until it is dropped.
+pub(crate) struct Busy(String);
 
 impl Busy {
     fn take(acc: &AccountRecord, t: &Target) -> Result<Self> {
-        let key = format!("{}/{}", acc.account.home, t.root);
-        if !busy_targets()
-            .lock()
-            .expect("busy targets")
-            .insert(key.clone())
-        {
-            return Err(refused(
+        Self::claim(format!("{}/{}", acc.account.home, t.root)).ok_or_else(|| {
+            refused(
                 ErrorCode::Conflict,
                 "a change of this application directory is already running",
                 "application_change_running",
-            ));
-        }
-        Ok(Self(key))
+            )
+        })
+    }
+
+    /// `None` while `key` is busy.
+    pub(crate) fn claim(key: String) -> Option<Self> {
+        let free = busy_targets()
+            .lock()
+            .expect("busy targets")
+            .insert(key.clone());
+        free.then(|| Self(key))
     }
 }
 

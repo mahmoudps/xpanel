@@ -500,18 +500,11 @@ async fn journal_root_keys(
     journal: &Journal<'_>,
     alive: impl Fn(u32) -> bool + Sync,
 ) -> Option<Vec<String>> {
-    let args = [
-        "--no-pager",
-        "-b",
-        "-o",
-        "json",
-        "--output-fields=MESSAGE,_PID",
-        "--grep=^Accepted publickey for root from ",
-        "_COMM=sshd",
-        "_COMM=sshd-session",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    let mut args = vec!["--no-pager", "-b", "-o", "json"];
+    args.push("--output-fields=MESSAGE,_PID");
+    args.push("--grep=^Accepted publickey for root from ");
+    args.extend(crate::ssh_autoban::SSHD_LINES);
+    let args = args.into_iter().map(str::to_owned).collect();
     let (mut keys, mut any) = (Vec::new(), false);
     let mut take = |line: &str| {
         any = true;

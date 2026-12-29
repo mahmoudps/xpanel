@@ -33,7 +33,6 @@
     "uploadAscFileOptional": "رفع ملف ⁦.asc⁩ (اختياري)",
     "armoredPgpKeyBlock": "نص المفتاح (ASCII Armor)",
     "publicKeyExport": "تصدير المفتاح العام",
-    "copyPublicKey": "نسخ المفتاح العام",
     "downloadAsc": "تحميل ⁦.asc⁩",
     "deleteOpenpgpKey": "حذف مفتاح OpenPGP",
     "keyDeletedPrivatePartHas": "يُحذف المفتاح مع جزئه الخاص إن وُجد. إن لم تكن لديك نسخة أخرى فلن يمكن قراءة الرسائل المشفّرة به.",
@@ -79,7 +78,6 @@
     "dnsManagementUnavailableContactDns": "إدارة DNS غير متاحة. تواصل مع مزوّد DNS.",
     "openZoneEditor": "فتح محرّر السجلات",
     "noSavedAuthenticationRecordsFound": "لم يُعثر على سجلات مصادقة محفوظة لهذا النطاق.",
-    "copyValue": "نسخ القيمة",
     "onlyListedDomainsChangeReplaces": "سيقتصر التعديل على النطاقات المدرجة. سيُستبدل سجل DKIM الخاص بمفتاح الخادم، وتُضاف سجلات SPF وDMARC المفقودة. تطلب سياسة DMARC الجديدة عزل الرسائل المخالفة، وقد يؤثر ذلك في رسائل سليمة. تحقّق من جميع جهات الإرسال قبل التطبيق. ستُنشأ منطقة DNS محلية إذا لم توجد. حدّث السجلات لدى مزوّد DNS الخارجي بشكل منفصل. لا تعود السجلات المستبدلة تلقائيًا.",
     "applyDnsChanges": "تطبيق تغييرات DNS",
     "guidance": {

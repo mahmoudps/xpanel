@@ -352,7 +352,15 @@ async function checkSync(browser, language) {
     ])
 
     imports.unshift({ ...imports[0], id: '00000000-0000-4000-8000-000000000009', filename: 'cpmove-reviewed.tar.gz', origin: 'upload',
-      sourceFetchedAt: null, state: 'review', revision: 'review-9', syncReviewRequired: false, syncError: null })
+      sourceFetchedAt: null, state: 'review', revision: 'review-9', syncReviewRequired: false, syncError: null,
+      plan: { ...imports[0].plan, services: [['web', 23], ['php', 3], ['databases', 4], ['mail', 0], ['dns', 4], ['ftp', 5], ['cron', 3], ['certificates', 4], ['limits', 7], ['programs', 1]]
+        .map(([service, found]) => ({ service, held: 'read', found })) },
+      unmapped: [
+        { code: 'database-skipped', message: 'old_shop has no dump', missing: true },
+        { code: 'cron-paused', message: '3 cron jobs are imported paused' },
+        { code: 'database-events-off', message: 'to run the events, add this and save the file:', snippet: '[mysqld]\nevent_scheduler = ON\n# ' + 'a long line '.repeat(20) },
+        { code: 'home-path-in-files', message: 'these files name the new home folder: '.concat('site/config.php, '.repeat(12)) },
+      ] })
     await page.reload()
     const address = page.getByLabel(ar ? 'عنوان خادم cPanel' : 'cPanel server address')
     const missing = page.getByText(ar ? 'هذا الحقل مطلوب.' : 'This field is required.', { exact: true })
@@ -365,6 +373,21 @@ async function checkSync(browser, language) {
     await next.click()
     await expect(step(ar ? 'المراجعة وتعيين الخطة' : 'Review & map plan')).toBeVisible()
     await expect(missing).toHaveCount(0)
+    const main = page.getByRole('main')
+    await expect(main).toContainText(ar ? 'لا يُنقل: 1' : 'Not moved: 1')
+    await expect(main).toContainText('old_shop has no dump')
+    const notes = main.locator('details')
+    await expect(notes).toHaveCount(3)
+    await notes.first().locator('summary').focus()
+    await page.keyboard.press('Enter')
+    await expect(notes.first()).toHaveAttribute('open', '')
+    await button(ar ? 'عرض كل الملاحظات' : 'Open every note').click()
+    await expect(main.locator('details[open]')).toHaveCount(3)
+    await expect(main.locator('[data-code-block] pre code')).toHaveText(/^\[mysqld\]\nevent_scheduler = ON\n# a long line/)
+    for (const width of [320, 390, 1280]) {
+      await page.setViewportSize({ width, height: 900 })
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `the review does not fit ${width}px`)
+    }
     await next.click()
     await expect(step(ar ? 'تنفيذ الاستيراد' : 'Execute import')).toBeVisible()
     await expect(page.getByRole('main')).toContainText('cpmove-reviewed.tar.gz')

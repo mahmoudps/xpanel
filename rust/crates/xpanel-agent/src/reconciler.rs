@@ -302,10 +302,6 @@ impl ReconcilerJournal {
         read_json_if_exists(&self.active_journal_path())
     }
 
-    pub fn read_generation_journal(&self, gen_id: u64) -> Result<Option<ReconcileJournalRecord>> {
-        read_json_if_exists(&self.history_journal_path(gen_id))
-    }
-
     pub fn save_journal(&self, record: &mut ReconcileJournalRecord) -> Result<()> {
         record.updated_at = now_iso_utc();
         let ended = matches!(
@@ -1803,6 +1799,13 @@ impl HostReconciler {
         );
         let mut diff = diff_manifests(previous_manifest.as_ref(), &candidate_manifest);
         remove_strays(&mut diff, strays, &self.os);
+        // What the administrator put in the place of xPanel's file is not xPanel's to remove.
+        if crate::ctr_policy::storage_conf_by_hand(
+            crate::ctr_policy::live_storage_conf().as_deref(),
+        ) {
+            diff.removed
+                .retain(|f| f.path != crate::ctr_policy::STORAGE_CONF);
+        }
 
         let mut previous_files_backup = Vec::new();
         for f in &compiled.files {
@@ -2853,7 +2856,7 @@ impl HostReconciler {
         Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
             format!(
-                "the reconciliation of generation {} needs operator attention: {}. Check the host, then resolve it with xwhmapi generations resolve_failed id={}",
+                "the reconciliation of generation {} needs operator attention: {}. Check the host, then resolve it with this command: xwhmapi generations resolve_failed id={}",
                 record.generation_id,
                 record
                     .error
@@ -6879,12 +6882,8 @@ mod recovery_tests {
         assert!(fx.rec.waiting.get().pools.contains(pool));
         assert_eq!(fx.read("b.conf"), None);
         assert!(fx.rec.journal.read_active_journal().unwrap().is_none());
-        let history = fx
-            .rec
-            .journal
-            .read_generation_journal(fx.candidate)
-            .unwrap()
-            .unwrap();
+        let path = fx.rec.journal.history_journal_path(fx.candidate);
+        let history: ReconcileJournalRecord = super::read_json_if_exists(&path).unwrap().unwrap();
         assert_eq!(history.phase, "rolled_back");
         // The files it backed up served the rollback; they are not kept for later.
         assert!(history.previous_files_backup.is_empty());

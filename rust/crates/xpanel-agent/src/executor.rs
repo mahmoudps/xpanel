@@ -62,6 +62,25 @@ pub struct CommandResult {
     pub stderr: String,
 }
 
+/// How a command ended, with what it printed as it is.
+struct Ended {
+    ok: bool,
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+impl Ended {
+    fn failed(stderr: String) -> Self {
+        Self {
+            ok: false,
+            code: -1,
+            stdout: Vec::new(),
+            stderr,
+        }
+    }
+}
+
 /// The error of a command that had to succeed.
 pub(crate) fn command_failed(out: &CommandResult) -> xpanel_core::XpanelError {
     xpanel_err(
@@ -612,19 +631,7 @@ impl LinuxHostExecutor {
     ) -> Result<(String, String)> {
         let reader_argv = Self::user_argv(reader, reader_user)?;
         let writer = &Self::user_argv(writer, writer_user)?;
-        let command = |argv: &[String]| {
-            let argv = &crate::systemd_run::host_argv(argv);
-            let mut cmd = Command::from(host_program(&argv[0]));
-            account_umask(&mut cmd, argv);
-            cmd.args(&argv[1..])
-                .env_clear()
-                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-                .env("LC_ALL", "C")
-                .env("LANG", "C")
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            cmd
-        };
+        let command = Self::piped;
         let spawn_err =
             |e: std::io::Error| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string());
         let mut first = command(&reader_argv)
@@ -722,6 +729,50 @@ impl LinuxHostExecutor {
         }
     }
 
+    /// `argv` ready to start with its error output kept; dropping its process ends it.
+    fn piped(argv: &[String]) -> Command {
+        let argv = &crate::systemd_run::host_argv(argv);
+        let mut cmd = Command::from(host_program(&argv[0]));
+        account_umask(&mut cmd, argv);
+        cmd.args(&argv[1..])
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("LC_ALL", "C")
+            .env("LANG", "C")
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        cmd
+    }
+
+    /// What `argv` prints, in pieces, so output of any size passes through without being held. It answers
+    /// once the first piece is full or the program has ended: one that fails before that gives its error.
+    /// A later failure is the stream's last item, so that nobody takes a part for the whole.
+    pub async fn stream_output(
+        &self,
+        argv: &[String],
+    ) -> Result<impl futures::Stream<Item = std::io::Result<bytes::Bytes>> + Send + use<>> {
+        Self::validate_argv(argv)?;
+        let failed = |e: std::io::Error| xpanel_err(ErrorCode::PreconditionFailed, e.to_string());
+        let mut program = Printing::start(argv).map_err(failed)?;
+        let first = program.next().await.map_err(failed)?;
+        if first.len() < PRINTED_PIECE {
+            program.next().await.map_err(failed)?;
+        }
+        Ok(futures::stream::unfold(
+            (Some(program), first),
+            |(program, piece)| async move {
+                if piece.is_empty() {
+                    return None;
+                }
+                let mut program = program?;
+                Some(match program.next().await {
+                    Ok(next) => (Ok(piece.into()), (Some(program), next)),
+                    Err(e) => (Err(e), (None, Vec::new())),
+                })
+            },
+        ))
+    }
+
     /// Drops each user at every host it exists at.
     pub async fn drop_mariadb_users(&self, users: &[&str]) -> Result<()> {
         let Some(query) = crate::mariadb_grants::user_hosts_query(users) else {
@@ -752,6 +803,12 @@ impl LinuxHostExecutor {
         input: Option<&[u8]>,
     ) -> Result<CommandResult> {
         self.run(argv, run_as_user, input, None).await
+    }
+
+    /// What a command that succeeded printed, byte for byte: a message may be in any encoding.
+    pub async fn run_command_bytes(&self, argv: &[String]) -> Result<Option<Vec<u8>>> {
+        let ended = self.run_raw(argv, None, None, None).await?;
+        Ok(ended.ok.then_some(ended.stdout))
     }
 
     /// What the files under `folders`, absolute paths, hold; one with several names, or in a
@@ -801,6 +858,22 @@ impl LinuxHostExecutor {
         input: Option<&[u8]>,
         lines: Option<&mut (dyn FnMut(&str) + Send)>,
     ) -> Result<CommandResult> {
+        let ended = self.run_raw(argv, run_as_user, input, lines).await?;
+        Ok(CommandResult {
+            ok: ended.ok,
+            code: ended.code,
+            stdout: String::from_utf8_lossy(&ended.stdout).into_owned(),
+            stderr: ended.stderr,
+        })
+    }
+
+    async fn run_raw(
+        &self,
+        argv: &[String],
+        run_as_user: Option<&str>,
+        input: Option<&[u8]>,
+        lines: Option<&mut (dyn FnMut(&str) + Send)>,
+    ) -> Result<Ended> {
         Self::validate_argv(argv)?;
         if argv[0] == SSHD && Path::new("/etc/debian_version").exists() {
             // One that cannot be made is named by the command itself.
@@ -857,12 +930,7 @@ impl LinuxHostExecutor {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                return Ok(CommandResult {
-                    ok: false,
-                    code: -1,
-                    stdout: String::new(),
-                    stderr: format!("{e}"),
-                });
+                return Ok(Ended::failed(e.to_string()));
             }
         };
 
@@ -943,27 +1011,17 @@ impl LinuxHostExecutor {
         match tokio::time::timeout(self.timeout, fut).await {
             Ok((out_bytes, err_bytes, Ok(status))) => {
                 let code = status.code().unwrap_or(-1);
-                Ok(CommandResult {
+                Ok(Ended {
                     ok: status.success(),
                     code,
-                    stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
+                    stdout: out_bytes,
                     stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
                 })
             }
-            Ok((_out, _err, Err(e))) => Ok(CommandResult {
-                ok: false,
-                code: -1,
-                stdout: String::new(),
-                stderr: format!("wait error: {e}"),
-            }),
+            Ok((_out, _err, Err(e))) => Ok(Ended::failed(format!("wait error: {e}"))),
             Err(_) => {
                 let _ = child.kill().await;
-                Ok(CommandResult {
-                    ok: false,
-                    code: -1,
-                    stdout: String::new(),
-                    stderr: TIMED_OUT.to_string(),
-                })
+                Ok(Ended::failed(TIMED_OUT.to_string()))
             }
         }
     }
@@ -1675,6 +1733,52 @@ pub(crate) const MARIADB_STOPPED: &str =
     "MariaDB is not running on this server. The administrator starts it on the Services page.";
 
 const MARIADB_SILENT: &str = "MariaDB runs on this server but does not answer. The administrator restarts it on the Services page.";
+
+/// How much of a program's output [`LinuxHostExecutor::stream_output`] hands on at once.
+const PRINTED_PIECE: usize = 64 * 1024;
+
+/// A running program whose output is read in pieces.
+struct Printing {
+    child: tokio::process::Child,
+    out: tokio::process::ChildStdout,
+    said: tokio::task::JoinHandle<Vec<u8>>,
+}
+
+impl Printing {
+    fn start(argv: &[String]) -> std::io::Result<Self> {
+        let mut child = LinuxHostExecutor::piped(argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
+            return Err(std::io::Error::other("the program has no output"));
+        };
+        let said = tokio::spawn(read_tail(err, DEFAULT_MAX_OUTPUT_BYTES));
+        Ok(Self { child, out, said })
+    }
+
+    /// The next piece; an empty one once the program has ended well.
+    async fn next(&mut self) -> std::io::Result<Vec<u8>> {
+        let mut piece = Vec::new();
+        let mut out = (&mut self.out).take(PRINTED_PIECE as u64);
+        out.read_to_end(&mut piece).await?;
+        if piece.is_empty() {
+            let status = self.child.wait().await?;
+            if !status.success() {
+                let said = (&mut self.said).await.unwrap_or_default();
+                let said = String::from_utf8_lossy(&said).trim().to_owned();
+                // One that was killed said nothing: how it ended is the reason.
+                let why = if said.is_empty() {
+                    status.to_string()
+                } else {
+                    said
+                };
+                return Err(std::io::Error::other(why));
+            }
+        }
+        Ok(piece)
+    }
+}
 
 /// The last `max` bytes of what a program says. It says why it failed at the end, and a database
 /// client repeats the whole statement before that.
@@ -2425,6 +2529,30 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&account.stdout).trim(), "0027");
         let root = probe("/usr/bin/tar").await.unwrap();
         assert_eq!(String::from_utf8_lossy(&root.stdout).trim(), "0007");
+    }
+
+    #[tokio::test]
+    async fn output_of_any_size_is_streamed_and_a_program_that_fails_never_ends_it_well() {
+        use futures::StreamExt as _;
+        let run = async |script: &str| {
+            let argv = ["/bin/sh", "-c", script].map(str::to_owned);
+            let stream = LinuxHostExecutor::default().stream_output(&argv).await?;
+            Ok::<_, xpanel_core::XpanelError>(stream.collect::<Vec<_>>().await)
+        };
+        let whole = run("head -c 9000000 /dev/zero").await.unwrap();
+        let sizes = whole.iter().map(|piece| piece.as_ref().unwrap().len());
+        assert_eq!(sizes.sum::<usize>(), 9_000_000);
+        assert!(run("true").await.unwrap().is_empty());
+
+        // Before the first piece is handed on, the error is the answer.
+        let refused = run("echo begun; echo no such database >&2; exit 2").await;
+        assert_eq!(refused.unwrap_err().message, "no such database");
+        let cut = run("head -c 200000 /dev/zero; echo server gone >&2; exit 2")
+            .await
+            .unwrap();
+        let (last, before) = cut.split_last().unwrap();
+        assert_eq!(last.as_ref().unwrap_err().to_string(), "server gone");
+        assert!(!before.is_empty() && before.iter().all(Result::is_ok));
     }
 
     #[tokio::test]

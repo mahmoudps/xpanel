@@ -134,7 +134,7 @@ export default function ServerRolePage(props: WorkspacePageProps) {
   )
   const canApply = Boolean(review && !review.noChanges && !profileForm.changedUnderneath
     && review.revision && review.revision === profileForm.values.revision && review.revision === roleData?.revision)
-  const dryRunPlan = !review ? [] : review.noChanges
+  const dryRunPlan = profileForm.dirty && !review ? [] : !review || review.noChanges
     ? [translate(locale, 'xwhmServer.serverRole.currentConfiguration')]
     : review.changes.length === 0
       ? [translate(locale, 'xwhmServer.serverRole.onlySavedProfileChanges')]
@@ -383,7 +383,8 @@ export default function ServerRolePage(props: WorkspacePageProps) {
                   ]}
                   preflightKey={preflightKey}
                   submitDisabled={!canApply}
-                  onPreflight={handlePreflight}
+                  // The saved profile needs no review: the server is asked once something differs from it.
+                  onPreflight={profileForm.dirty ? handlePreflight : undefined}
                   dryRunPlan={dryRunPlan}
                   submitLabel={translate(locale, 'xwhmServer.serverRole.applyRoleProfile')}
                   onSubmit={handleSubmitProfile}

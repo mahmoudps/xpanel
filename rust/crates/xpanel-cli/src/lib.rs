@@ -2077,6 +2077,39 @@ pub(crate) mod tests {
         );
     }
 
+    /// The way back in for an administrator who no longer knows the secret entrance.
+    #[tokio::test]
+    async fn the_panel_gate_is_opened_from_the_shell() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let gate = json!({ "entrance": { "path": "side-door-7", "listeners": ["xwhm"] },
+            "response": { "kind": "blank", "url": null }, "basicAuth": null, "stopped": ["xmail"] });
+        let transport = |call: CliCall| {
+            sent.lock().unwrap().push((call.path, call.body));
+            std::future::ready(Ok(CliResponse {
+                status: 200,
+                content_type: "application/json".to_string(),
+                body: json!({ "gate": gate, "revision": "r7" })
+                    .to_string()
+                    .into_bytes(),
+            }))
+        };
+        let argv = s(&["panel-gate", "set", "entrance:=null"]);
+        let mut io = MockIo::new(None, None);
+        assert_eq!(
+            run_cli_api(CliApiCommand::Xwhmapi, &argv, &mut io, transport).await,
+            EXIT_OK
+        );
+        let (path, body) = sent.lock().unwrap().pop().unwrap();
+        assert_eq!(path, "/api/server/panel-access/gate");
+        assert_eq!(
+            body.map(Value::Object),
+            Some(
+                json!({ "entrance": null, "basicAuth": null, "stopped": ["xmail"],
+                "response": { "kind": "blank", "url": null }, "expectedRevision": "r7" })
+            )
+        );
+    }
+
     /// A change of the schedule sends the settings that were not given as they are saved.
     #[tokio::test]
     async fn a_schedule_change_keeps_the_other_settings_and_takes_no_unknown_name() {

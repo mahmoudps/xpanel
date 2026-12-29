@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use axum::body::Bytes;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64URL};
@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use xpanel_core::{EntryPoint, ErrorCode};
-use xpanel_state::{PanelGateBasicAuth, PanelGatePolicy, SecAccessEntry, SecPanelAccessPolicy};
+use xpanel_state::{
+    PanelGateBasicAuth, PanelGatePolicy, PanelGateResponse, SecAccessEntry, SecPanelAccessPolicy,
+    UnauthResponseKind,
+};
 
 use crate::auth::{verify_password_argon2id, verify_service_password};
 use crate::csrf::{constant_time_eq, has_valid_ingress_secret};
@@ -33,18 +36,18 @@ const SHARE_MISS_LIMIT: usize = 20;
 const SHARE_MISS_WINDOW_MS: i64 = 10 * 60_000;
 const FAILURES_TRACKED: usize = 4096;
 
-/// Failures of each client address, with the time its count ends.
+/// Failures of each client address or session, with the time its count ends.
 #[derive(Debug, Default)]
-struct FailureCounts(RwLock<HashMap<String, (usize, i64)>>);
+pub(crate) struct FailureCounts(RwLock<HashMap<String, (usize, i64)>>);
 
 impl FailureCounts {
-    async fn reached(&self, client: &str, limit: usize) -> bool {
+    pub(crate) async fn reached(&self, client: &str, limit: usize) -> bool {
         let now = crate::session::now_ms();
         let seen = self.0.read().await.get(client).copied();
         seen.is_some_and(|(count, until)| until > now && count >= limit)
     }
 
-    async fn add(&self, client: &str, window_ms: i64) {
+    pub(crate) async fn add(&self, client: &str, window_ms: i64) {
         let now = crate::session::now_ms();
         let mut map = self.0.write().await;
         if map.len() >= FAILURES_TRACKED {
@@ -57,7 +60,7 @@ impl FailureCounts {
         entry.0 += 1;
     }
 
-    async fn clear(&self, client: &str) {
+    pub(crate) async fn clear(&self, client: &str) {
         self.0.write().await.remove(client);
     }
 }
@@ -181,6 +184,7 @@ fn held_gate_flags(
     }
 }
 
+/// Paths of the API that carry their own credential. nginx sends them here without asking the gate.
 fn has_own_credential(pathname: &str) -> bool {
     if matches!(
         pathname,
@@ -300,15 +304,232 @@ async fn basic_auth_accepted(
         return false;
     };
     let name_matches = constant_time_eq(user.as_bytes(), policy.username.as_bytes());
-    let pw_ok = verify_password_argon2id(pass, &policy.password_hash)
-        .await
-        .unwrap_or(false);
+    // A check that could not run, as on a loaded server, is nobody's wrong password.
+    let Ok(pw_ok) = verify_password_argon2id(pass, &policy.password_hash).await else {
+        return false;
+    };
     if name_matches && pw_ok {
         failures.clear(client).await;
         return true;
     }
     failures.add(client, BASIC_FAILURE_WINDOW_MS).await;
     false
+}
+
+fn is_bearer(authorization: &str) -> bool {
+    authorization.to_ascii_lowercase().starts_with("bearer ")
+}
+
+/// Whether the browser holds a live session, which opens the gate as its pass does.
+async fn has_live_session(state: &AppState, headers: &HeaderMap) -> bool {
+    let mut probe = HeaderMap::new();
+    for name in [
+        "cookie",
+        "x-xpanel-ingress-secret",
+        "x-forwarded-proto",
+        "x-forwarded-for",
+        "x-real-ip",
+        "host",
+    ] {
+        if let Some(val) = headers.get(name) {
+            probe.insert(HeaderName::from_static(name), val.clone());
+        }
+    }
+    state
+        .authenticate_allow_unverified(&probe, &Method::GET, "/api/auth/me")
+        .await
+        .is_ok()
+}
+
+fn safe_gate_redirect_target(path: &str, raw_query: Option<&str>) -> String {
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return "/login".to_owned();
+    }
+    match raw_query {
+        Some(q) if !q.is_empty() && !q.bytes().any(|b| b < 0x20 || b == 0x7f) => {
+            format!("{path}?{q}")
+        }
+        _ => path.to_owned(),
+    }
+}
+
+fn unauth_gate_response(response: &PanelGateResponse, is_api: bool) -> Response {
+    match response.kind {
+        UnauthResponseKind::NotFound => plain_status(StatusCode::NOT_FOUND, &[]),
+        UnauthResponseKind::Forbidden => plain_status(StatusCode::FORBIDDEN, &[]),
+        UnauthResponseKind::Blank => {
+            if is_api {
+                plain_status(StatusCode::NOT_FOUND, &[])
+            } else {
+                plain_status(
+                    StatusCode::OK,
+                    &[("content-type", "text/plain; charset=utf-8")],
+                )
+            }
+        }
+        UnauthResponseKind::Redirect => match response.url.as_deref() {
+            Some(url)
+                if !is_api
+                    && url.starts_with("https://")
+                    && !url.bytes().any(|b| b < 0x20 || b == 0x7f) =>
+            {
+                plain_status(StatusCode::FOUND, &[("location", url)])
+            }
+            _ => plain_status(StatusCode::NOT_FOUND, &[]),
+        },
+    }
+}
+
+fn gate_cookie_redirect(cookie: &str, location: &str) -> Response {
+    plain_status(
+        StatusCode::SEE_OTHER,
+        &[("location", location), ("set-cookie", cookie)],
+    )
+}
+
+/// What the gate makes of one request.
+pub(crate) enum GateAnswer {
+    Refuse(Response),
+    /// Let through, with the pass its answer brings where the browser lacks one.
+    Admit(Option<String>),
+}
+
+/// The gate for one request. nginx asks the gate itself for pages only and sends what it refuses here;
+/// the API and the branding files come here directly.
+pub(crate) async fn enforce_panel_gate_on_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &Method,
+    pathname: &str,
+    raw_query: Option<&str>,
+    is_tls: bool,
+    remote: Option<std::net::IpAddr>,
+) -> GateAnswer {
+    if pathname == "/api/health"
+        || pathname == "/api/internal/ingress-gate"
+        || has_own_credential(pathname)
+    {
+        return GateAnswer::Admit(None);
+    }
+    let Some(ep) = state.entry_point() else {
+        return GateAnswer::Admit(None);
+    };
+    let policy = match load_panel_gate_policy(state).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return GateAnswer::Admit(None),
+        Err(_) => return GateAnswer::Refuse(plain_status(StatusCode::FORBIDDEN, &[])),
+    };
+    if policy.stopped.contains(&ep) {
+        return GateAnswer::Refuse(plain_status(StatusCode::SERVICE_UNAVAILABLE, &[]));
+    }
+
+    let entrance = policy
+        .entrance
+        .as_ref()
+        .filter(|e| e.listeners.contains(&ep));
+    let basic = policy
+        .basic_auth
+        .as_ref()
+        .filter(|b| b.listeners.contains(&ep));
+    if entrance.is_none() && basic.is_none() {
+        return GateAnswer::Admit(None);
+    }
+
+    let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
+    let client_ip = state.extract_client_ip_with_meta(headers, remote);
+    // A program has its API token and no pass; the call itself checks what the token may do.
+    if let Some(token) = auth_hdr.filter(|a| is_bearer(a))
+        && state
+            .token_holder(token, client_ip.as_deref())
+            .await
+            .is_ok()
+    {
+        return GateAnswer::Admit(None);
+    }
+
+    let listener = gate_listener_name(ep);
+    let secure = state.use_secure_cookies(headers, is_tls, false);
+    let cookie_hdr = headers.get("cookie").and_then(|v| v.to_str().ok());
+    let now_sec = crate::session::now_ms() / 1000;
+    let held = held_gate_flags(
+        cookie_hdr,
+        state.server_secret(),
+        listener,
+        &policy,
+        secure,
+        now_sec,
+    );
+    let client_key = client_ip.unwrap_or_else(|| "127.0.0.1".to_owned());
+    let is_api = pathname.starts_with("/api/") || pathname.starts_with("/branding/");
+    let mut flags = held.clone();
+
+    if let Some(ent) = entrance {
+        if method == Method::GET && pathname == format!("/{}", ent.path) {
+            if let Some(basic_pol) = basic
+                && !held.contains('b')
+            {
+                if basic_auth_accepted(state, auth_hdr, basic_pol, &client_key).await {
+                    let cookie =
+                        issue_gate_cookie(state.server_secret(), listener, &policy, "be", secure);
+                    return GateAnswer::Refuse(gate_cookie_redirect(&cookie, "/login"));
+                }
+                let cookie =
+                    issue_gate_cookie(state.server_secret(), listener, &policy, "e", secure);
+                return GateAnswer::Refuse(plain_status(
+                    StatusCode::UNAUTHORIZED,
+                    &[
+                        (
+                            "www-authenticate",
+                            "Basic realm=\"Restricted\", charset=\"UTF-8\"",
+                        ),
+                        ("set-cookie", &cookie),
+                    ],
+                ));
+            }
+            flags.push('e');
+            let cookie =
+                issue_gate_cookie(state.server_secret(), listener, &policy, &flags, secure);
+            return GateAnswer::Refuse(gate_cookie_redirect(&cookie, "/login"));
+        }
+        if !held.contains('e') {
+            if !has_live_session(state, headers).await {
+                return GateAnswer::Refuse(unauth_gate_response(&policy.response, is_api));
+            }
+            flags.push('e');
+        }
+    }
+
+    if let Some(basic_pol) = basic
+        && !held.contains('b')
+    {
+        if !basic_auth_accepted(state, auth_hdr, basic_pol, &client_key).await {
+            return GateAnswer::Refuse(plain_status(
+                StatusCode::UNAUTHORIZED,
+                &[(
+                    "www-authenticate",
+                    "Basic realm=\"Restricted\", charset=\"UTF-8\"",
+                )],
+            ));
+        }
+        flags.push('b');
+        if !is_api && method == Method::GET {
+            let cookie =
+                issue_gate_cookie(state.server_secret(), listener, &policy, &flags, secure);
+            let target = safe_gate_redirect_target(pathname, raw_query);
+            return GateAnswer::Refuse(gate_cookie_redirect(&cookie, &target));
+        }
+    }
+
+    // The pass is renewed while a session works, so its end leaves the browser at the sign-in page and
+    // the extra password is not checked for every call. Files that may be kept in a cache carry none.
+    let renewed = flags != held && pathname.starts_with("/api/");
+    GateAnswer::Admit(
+        renewed
+            .then(|| issue_gate_cookie(state.server_secret(), listener, &policy, &flags, secure)),
+    )
 }
 
 pub async fn evaluate_ingress_gate_outcome(
@@ -354,10 +575,6 @@ pub async fn evaluate_ingress_gate_outcome(
             )),
         ));
     }
-    if has_own_credential(pathname) {
-        return Ok((IngressGateOutcome::Allow, None));
-    }
-
     let policy = match load_panel_gate_policy(state).await {
         Ok(Some(p)) => p,
         Ok(None) => return Ok((IngressGateOutcome::Allow, None)),
@@ -395,9 +612,17 @@ pub async fn evaluate_ingress_gate_outcome(
         return Ok((IngressGateOutcome::Allow, None));
     }
 
+    let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
+    if let Some(token) = auth_hdr.filter(|a| is_bearer(a))
+        && state
+            .token_holder(token, client_ip.as_deref())
+            .await
+            .is_ok()
+    {
+        return Ok((IngressGateOutcome::Allow, None));
+    }
     let secure = state.use_secure_cookies(headers, false, false);
     let cookie_hdr = headers.get("cookie").and_then(|v| v.to_str().ok());
-    let auth_hdr = headers.get("authorization").and_then(|v| v.to_str().ok());
     let now_sec = crate::session::now_ms() / 1000;
     let held = held_gate_flags(
         cookie_hdr,
@@ -407,29 +632,6 @@ pub async fn evaluate_ingress_gate_outcome(
         secure,
         now_sec,
     );
-
-    let has_valid_session = || async {
-        let mut fake = HeaderMap::new();
-        for name in [
-            "cookie",
-            "authorization",
-            "x-xpanel-ingress-secret",
-            "x-forwarded-proto",
-            "x-forwarded-for",
-            "x-real-ip",
-            "host",
-        ] {
-            if let Some(val) = headers.get(name)
-                && let Ok(hn) = axum::http::HeaderName::from_bytes(name.as_bytes())
-            {
-                fake.insert(hn, val.clone());
-            }
-        }
-        state
-            .authenticate_allow_unverified(&fake, &Method::GET, pathname)
-            .await
-            .is_ok()
-    };
 
     if let Some(ent) = entrance {
         if method == "GET" && pathname == format!("/{}", ent.path) {
@@ -441,7 +643,7 @@ pub async fn evaluate_ingress_gate_outcome(
                 )),
             ));
         }
-        if !held.contains('e') && !has_valid_session().await {
+        if !held.contains('e') && !has_live_session(state, headers).await {
             return Ok((
                 IngressGateOutcome::ProxyToBackend,
                 Some(plain_status(
@@ -455,12 +657,6 @@ pub async fn evaluate_ingress_gate_outcome(
     if let Some(basic_pol) = basic
         && !held.contains('b')
     {
-        let bearer = auth_hdr
-            .map(|a| a.to_ascii_lowercase().starts_with("bearer "))
-            .unwrap_or(false);
-        if bearer && has_valid_session().await {
-            return Ok((IngressGateOutcome::Allow, None));
-        }
         let client_key = client_ip.unwrap_or_else(|| "127.0.0.1".to_owned());
         if !basic_auth_accepted(state, auth_hdr, basic_pol, &client_key).await {
             return Ok((
@@ -571,7 +767,7 @@ async fn handle_branding_asset(state: &AppState, kind: &str) -> Result<Response,
     );
     resp.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'"),
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
     );
     resp.headers_mut().insert(
         header::REFERRER_POLICY,

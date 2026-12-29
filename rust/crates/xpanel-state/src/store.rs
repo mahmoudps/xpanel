@@ -342,10 +342,6 @@ impl StateStore {
         self.config.state_gid
     }
 
-    pub fn writer_lock(&self) -> &WriterLock {
-        &self.lock
-    }
-
     pub fn acquire_writer_lease(&self) -> Result<FileWriterLease> {
         self.lock.acquire()
     }

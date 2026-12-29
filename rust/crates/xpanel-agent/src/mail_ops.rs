@@ -407,8 +407,8 @@ pub async fn dispatch_mailbox_op(
             let journal = crate::journal::Journal::new(executor);
             crate::mail_policy::mailbox_log(&journal, &ctx.email, &payload["query"]).await
         }
-        "webmail.attachments.list" | "webmail.attachment_workspace" => {
-            handle_attachments(&ctx, payload)
+        "webmail.attachment_workspace" => {
+            crate::mail_messages::attachments_of(&Dovecot::new(executor, &ctx), &ctx, payload).await
         }
         _ => Err(xpanel_err(
             ErrorCode::NotFound,
@@ -3649,35 +3649,43 @@ async fn handle_mailing_lists_moderation(
         std::borrow::Cow::Owned(serde_json::json!({ "op": "queue", "args": {} }))
     };
 
-    let op = call.get("op").and_then(|v| v.as_str()).unwrap_or("queue");
     let (_, list_domain) = address
         .split_once('@')
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "a mailing list address is required"))?;
     let snap = store.read_snapshot()?;
-    let list_owned = if op == "purge" {
-        snap.domains
-            .iter()
-            .any(|d| d.account_id == ctx.account.account.id && d.name == list_domain)
-    } else {
-        let local_lists: Option<serde_json::Value> =
-            read_json_if_exists(&ctx.state_dir.join("mailing-lists.json"))?;
-        let in_local = local_lists
+    let domain_active = snap.domains.iter().any(|d| {
+        d.account_id == ctx.account.account.id
+            && !d.suspended
+            && d.name.eq_ignore_ascii_case(list_domain)
+    });
+    let routing = xpanel_state::account_mail::read(store.root_dir())
+        .ok()
+        .flatten();
+    let authorized_moderator = domain_active
+        && routing
             .as_ref()
-            .and_then(|v| v.get("lists"))
-            .and_then(|v| v.as_array())
-            .is_some_and(|arr| {
-                arr.iter().any(|item| {
-                    item.get("address")
-                        .and_then(|a| a.as_str())
-                        .is_some_and(|a| a.eq_ignore_ascii_case(&address))
+            .and_then(|r| r.mailing_lists.as_ref())
+            .is_some_and(|lists| {
+                lists.iter().any(|rec| {
+                    rec.get("accountId").and_then(|v| v.as_str()) == Some(&ctx.account.account.id)
+                        && rec
+                            .get("address")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|a| a.eq_ignore_ascii_case(&address))
+                        && xpanel_os::mail_routing::list_policy(rec.get("policy"))
+                            .ok()
+                            .and_then(|pol| {
+                                pol.get("moderators").and_then(|m| m.as_array()).cloned()
+                            })
+                            .is_some_and(|mods| {
+                                mods.iter().any(|m| {
+                                    m.as_str()
+                                        .is_some_and(|addr| addr.eq_ignore_ascii_case(&ctx.email))
+                                })
+                            })
                 })
             });
-        let in_ext = read_mailing_list_addresses_for_account(store, &ctx.account.account.id)
-            .into_iter()
-            .any(|a| a.eq_ignore_ascii_case(&address));
-        in_local || in_ext
-    };
-    if !list_owned {
+    if !authorized_moderator {
         return Err(xpanel_err_detail(
             ErrorCode::NotFound,
             "mailing list not found",
@@ -3688,48 +3696,8 @@ async fn handle_mailing_lists_moderation(
     execute_list_gate_call(executor, &ctx.account, &address, call.as_ref()).await
 }
 
-fn read_mailing_list_addresses_for_account(
-    store: &FileDesiredStateStore,
-    account_id: &str,
-) -> Vec<String> {
-    let Ok(Some(routing)) = xpanel_state::account_mail::read(store.root_dir()) else {
-        return Vec::new();
-    };
-    routing
-        .mailing_lists
-        .unwrap_or_default()
-        .iter()
-        .filter(|item| item.get("accountId").and_then(|v| v.as_str()) == Some(account_id))
-        .filter_map(|item| {
-            item.get("address")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        })
-        .collect()
-}
-
-fn handle_attachments(
-    ctx: &ResolvedMailbox,
-    _payload: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let dir = ctx.state_dir.join("attachments");
-    let mut items = Vec::new();
-    if let Ok(rd) = fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            if let Ok(meta) = entry.metadata()
-                && meta.is_file()
-            {
-                items.push(serde_json::json!({
-                    "filename": entry.file_name().to_string_lossy(),
-                    "sizeBytes": meta.len(),
-                }));
-            }
-        }
-    }
-    Ok(serde_json::json!({ "attachments": items }))
-}
-
 pub fn render_mobileconfig_xml(domain: &str, email: &str, host: &str) -> String {
+    let (domain, email, host) = (xml_text(domain), xml_text(email), xml_text(host));
     let profile_id = Uuid::new_v4().to_string().to_ascii_uppercase();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -3794,8 +3762,10 @@ fn now_unix_secs() -> u64 {
 mod tests {
     use super::{
         client_instructions, connect_devices_instructions, connect_devices_view, identity_revision,
-        list_gate_address, render_dav_mobileconfig, sanitize_signature_html, split_vcards,
+        list_gate_address, render_dav_mobileconfig, render_mobileconfig_xml,
+        sanitize_signature_html, split_vcards,
     };
+    use crate::{FileDesiredStateStore, LinuxHostExecutor};
     use xpanel_core::ErrorCode;
 
     #[test]
@@ -4121,5 +4091,94 @@ mod tests {
         assert!(text.contains("Password: your mailbox password"));
         assert!(text.contains("mail.x.test, port 993"));
         assert!(text.contains("Outgoing mail is not open on this server yet"));
+        let mail_prof = render_mobileconfig_xml("a.test", "a&b<c>@a.test", "mail.a.test");
+        assert!(mail_prof.contains("<string>a&amp;b&lt;c&gt;@a.test</string>"));
+        assert!(!mail_prof.contains("<c>"));
+    }
+
+    #[tokio::test]
+    async fn webmail_list_moderation_refuses_non_moderators_and_unknown_lists() {
+        let dir = crate::test_dir::TestDir::new("xpanel-list-mod-authz");
+        let store = FileDesiredStateStore::new(dir.to_path_buf());
+        std::fs::create_dir_all(dir.join("accounts")).unwrap();
+        std::fs::create_dir_all(dir.join("domains")).unwrap();
+        std::fs::create_dir_all(dir.join("mail")).unwrap();
+        let account = serde_json::json!({
+            "id": "a1", "username": "alice", "uid": 2001, "gid": 2001,
+            "home": "/home/alice", "primaryDomain": "a.test", "planId": "p1", "ownerId": null,
+            "status": "active", "suspendReason": null, "contactEmail": "a@a.test",
+            "ipv4": "192.0.2.5", "shell": "none", "createdAt": "2026-01-01T00:00:00Z"
+        });
+        std::fs::write(
+            dir.join("accounts/alice.json"),
+            serde_json::to_vec(&account).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("domains/a.test.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "id": "11111111-1111-4111-8111-111111111111",
+                "accountId": "a1",
+                "name": "a.test",
+                "kind": "primary",
+                "documentRoot": "public_html",
+                "suspended": false,
+                "createdAt": "2026-01-01T00:00:00Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("mail/routing.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "forwarders": [],
+                "domainForwarders": [],
+                "defaultAddresses": [],
+                "mailingLists": [{
+                    "id": "22222222-2222-4222-8222-222222222222",
+                    "accountId": "a1",
+                    "domain": "a.test",
+                    "address": "board@a.test",
+                    "name": "Board",
+                    "members": ["mod@a.test"],
+                    "moderation": "moderated",
+                    "selfSubscription": "closed",
+                    "policy": { "moderators": ["mod@a.test"] }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let exec = LinuxHostExecutor::default();
+        let make_ctx = |email: &str, local: &str| super::ResolvedMailbox {
+            account: serde_json::from_value(account.clone()).unwrap(),
+            email: email.into(),
+            local_part: local.into(),
+            domain: "a.test".into(),
+            maildir: dir.to_path_buf(),
+            state_dir: dir.to_path_buf(),
+        };
+        let intern = make_ctx("intern@a.test", "intern");
+        for op in ["queue", "message", "act", "purge"] {
+            let err = super::handle_mailing_lists_moderation(
+                &exec,
+                &store,
+                &intern,
+                &serde_json::json!({ "body": { "address": "board@a.test", "op": op } }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, xpanel_core::ErrorCode::NotFound, "{op}");
+        }
+        let moderator = make_ctx("mod@a.test", "mod");
+        let purge_missing = super::handle_mailing_lists_moderation(
+            &exec,
+            &store,
+            &moderator,
+            &serde_json::json!({ "body": { "address": "missing@a.test", "op": "purge" } }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(purge_missing.code, xpanel_core::ErrorCode::NotFound);
     }
 }

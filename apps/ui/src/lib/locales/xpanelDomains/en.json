@@ -198,6 +198,7 @@
     "unmanagedLinesLabel": "Preserved custom lines",
     "engineBlocked": "Path redirects require the Apache web engine.",
     "domainTargetLabel": "Whole-domain destination URL",
+    "domainTargetHint": "Full http:// or https:// destination URL. Begin with // to keep the http or https each visitor came with.",
     "keepPathLabel": "Keep the path",
     "keepPathHint": "A visitor to /shop/item?id=7 goes to the same path and query at the destination. Off: every visitor goes to the destination URL itself.",
     "keepPathUrlInvalid": "To keep the path, use a destination URL without ?, #, % or $.",

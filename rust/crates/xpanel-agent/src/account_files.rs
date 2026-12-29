@@ -20,6 +20,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{Semaphore, oneshot, watch};
+use xpanel_core::counted::Counted;
 use xpanel_core::protocol::{
     ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, AccountFileContextPayload, AccountFileRequest,
     HelperProgress, HelperResponseEnvelope, HelperStdinPayload, MAX_CONFINED_ACCOUNT_ID,
@@ -196,27 +197,23 @@ impl AccountFileRunner {
             request,
             AccountFileRequest::Compress { .. } | AccountFileRequest::Extract { .. }
         );
-        if is_archive {
-            let cur = self.active_archives.fetch_add(1, Ordering::SeqCst);
-            if cur >= MAX_ACTIVE_ARCHIVE_OPERATIONS {
-                self.active_archives.fetch_sub(1, Ordering::SeqCst);
-                return Err(xpanel_err_detail(
+        let _place = if is_archive {
+            let place = Counted::below(&self.active_archives, MAX_ACTIVE_ARCHIVE_OPERATIONS);
+            Some(place.ok_or_else(|| {
+                xpanel_err_detail(
                     ErrorCode::ServiceUnavailable,
                     "another archive operation is running; try again shortly",
                     &[
                         ("stateChanged", serde_json::json!(false)),
                         ("reason", serde_json::json!("archive_capacity_busy")),
                     ],
-                ));
-            }
-        }
-        let res = self
-            .run_confined(account, home_root, disk_quota_mb, request, is_archive, feed)
-            .await;
-        if is_archive {
-            self.active_archives.fetch_sub(1, Ordering::SeqCst);
-        }
-        res
+                )
+            })?)
+        } else {
+            None
+        };
+        self.run_confined(account, home_root, disk_quota_mb, request, is_archive, feed)
+            .await
     }
 
     /// Removes for good the item a `Trash` request has just moved to the account's trash.
@@ -801,6 +798,12 @@ pub struct RawFileBody {
     #[serde(default)]
     pub show_hidden: Option<bool>,
     #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub page: Option<u64>,
+    #[serde(default)]
+    pub page_size: Option<u64>,
+    #[serde(default)]
     pub trash_id: Option<String>,
     #[serde(default)]
     pub older_than_days: Option<u64>,
@@ -815,6 +818,13 @@ pub fn parse_file_request(body: RawFileBody) -> Result<(AccountFileRequest, Opti
         "list" => AccountFileRequest::List {
             path: body.path.unwrap_or_default(),
             show_hidden: body.show_hidden.unwrap_or(true),
+        },
+        "browse" => AccountFileRequest::Browse {
+            path: body.path.unwrap_or_default(),
+            show_hidden: body.show_hidden.unwrap_or(true),
+            search: body.search.unwrap_or_default(),
+            page: body.page.unwrap_or(1),
+            page_size: body.page_size.unwrap_or(25),
         },
         "read" => AccountFileRequest::Read {
             path: body.path.unwrap_or_default(),
@@ -1030,6 +1040,8 @@ mod tests {
     fn listings_are_wrapped_as_the_file_pages_read_them() {
         assert_eq!(list_envelope_key(&request("list")), Some("entries"));
         assert_eq!(list_envelope_key(&request("list-trash")), Some("items"));
+        // A browse answers its own object: the entries, their total and whether they are one page.
+        assert_eq!(list_envelope_key(&request("browse")), None);
         assert_eq!(list_envelope_key(&request("read")), None);
         assert_eq!(list_envelope_key(&request("empty-trash")), None);
     }

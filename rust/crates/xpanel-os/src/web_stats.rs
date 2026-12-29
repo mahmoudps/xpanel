@@ -154,7 +154,10 @@ pub fn validate_policy(raw: &Value) -> Result<WebStatsPolicy, Refusal> {
         e.len() == GENERATORS.len()
             && GENERATORS.iter().all(|g| {
                 e.get(*g).and_then(Value::as_object).is_some_and(|row| {
-                    row.len() == 2 && row["available"].is_boolean() && row["byDefault"].is_boolean()
+                    row.len() == 2
+                        && ["available", "byDefault"]
+                            .iter()
+                            .all(|k| row.get(*k).is_some_and(Value::is_boolean))
                 })
             })
     });
@@ -893,6 +896,9 @@ mod tests {
         let mut extra = good.clone();
         extra["shell"] = json!(true);
         assert!(validate_policy(&extra).is_err());
+        let mut renamed = good.clone();
+        renamed["engines"]["awstats"] = json!({ "available": true, "by_default": true });
+        assert_eq!(validate_policy(&renamed).unwrap_err().0, "engines");
     }
 
     #[test]

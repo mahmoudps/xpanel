@@ -454,7 +454,7 @@ else
   if [[ "$OS_MAJOR" == "8" ]]; then
     REPOSITORY_SOURCES=(powertools)
     RADICALE_PACKAGE=radicale3
-    # Its default streams are years older. EL8_MODULE_STREAMS in rust/crates/xpanel-os names the same.
+    # Its default streams are years older: nginx 1.14, MariaDB 10.3, PostgreSQL 10, PHP 7.2.
     MODULE_STREAMS=(nginx:1.24 mariadb:10.11 postgresql:16 redis:6 php:8.2)
   fi
   EPEL_PACKAGES=(epel-release)
@@ -1055,7 +1055,8 @@ if [[ "$OS_FAMILY" == debian ]]; then
   SERVER_SETTINGS='/etc/dovecot/dovecot.conf dovecot-*
 /etc/pure-ftpd/pure-ftpd.conf pure-ftpd pure-ftpd-common
 /etc/powerdns/pdns.conf pdns-server pdns-backend-bind
-/etc/mysql/mariadb.cnf mysql-common mariadb-common mariadb-client mariadb-client-core
+/etc/mysql/conf.d mysql-common
+/etc/mysql/mariadb.cnf mariadb-common mariadb-client mariadb-client-core
 /etc/postfix/main.cf postfix'
 fi
 

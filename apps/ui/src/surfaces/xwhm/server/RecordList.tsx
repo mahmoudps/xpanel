@@ -4,6 +4,7 @@ import {
   ActionMenu,
   Bdi,
   Button,
+  CodeBlock,
   ConfirmDialog,
   CutNotice,
   DataTable,
@@ -395,9 +396,7 @@ export function RecordLog({ path, title, clearable, onClose }: {
         )}
         {data?.truncated && <div><CutNotice /></div>}
         {data && (
-          <pre dir="ltr" tabIndex={0} className="rounded-control bg-code text-code-text max-h-80 overflow-auto p-4 font-mono text-[12px] whitespace-pre-wrap wrap-anywhere">
-            {data.log || translate(locale, 'xwhmServer.recordList.noRecordedOutputYet')}
-          </pre>
+          <CodeBlock title={t('codeBlock.output')} wrap code={data.log ?? ''} empty={translate(locale, 'xwhmServer.recordList.noRecordedOutputYet')} />
         )}
       </div>
     </Dialog>

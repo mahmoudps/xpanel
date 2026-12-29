@@ -174,18 +174,23 @@ fn every_token_route_of_the_router_is_in_the_contract() {
 #[test]
 fn every_command_a_message_names_exists() {
     let named = Regex::new(r"xwhmapi ([a-z-]+) ([a-z_-]+)").unwrap();
+    // The sources of the programs whose messages people read; the command line's own hold examples.
+    let mut folders: Vec<std::path::PathBuf> = ["agent", "api", "core", "lifecycle", "os"]
+        .map(|name| format!("{}/../xpanel-{name}/src", env!("CARGO_MANIFEST_DIR")).into())
+        .into();
     let mut seen = BTreeSet::new();
-    for texts in [
-        include_str!("../../xpanel-core/src/backend_ar.json"),
-        include_str!("../../xpanel-core/src/backend_ar_patterns.json"),
-    ] {
-        let texts: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(texts).unwrap();
-        for text in texts.keys() {
-            for words in named.captures_iter(text) {
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            for words in named.captures_iter(&text) {
                 let (noun, verb) = (words[1].to_owned(), words[2].to_owned());
-                // "xwhmapi is available" and "xwhmapi acts as" speak of the program.
-                if noun != "is" && noun != "acts" {
+                // The first two speak of the program, the others are lines of the completion's test.
+                if !["is", "acts", "acc", "x"].contains(&noun.as_str()) {
                     seen.insert((noun, verb));
                 }
             }
@@ -319,12 +324,27 @@ fn a_token_reaches_only_what_its_role_and_scopes_allow() {
 
 #[test]
 fn a_token_may_ask_only_for_scopes_of_its_role() {
-    assert!(scope_fits_role("*", Role::User));
-    assert!(scope_fits_role("domains:read", Role::User));
-    assert!(!scope_fits_role("server:write", Role::User));
-    assert!(scope_fits_role("server:write", Role::Root));
-    assert!(!scope_fits_role("domains:admin", Role::Root));
-    assert!(!scope_fits_role("nonsense", Role::Root));
+    assert!(scope_fits_resources("*", &role_resources(Role::User)));
+    assert!(scope_fits_resources(
+        "domains:read",
+        &role_resources(Role::User)
+    ));
+    assert!(!scope_fits_resources(
+        "server:write",
+        &role_resources(Role::User)
+    ));
+    assert!(scope_fits_resources(
+        "server:write",
+        &role_resources(Role::Root)
+    ));
+    assert!(!scope_fits_resources(
+        "domains:admin",
+        &role_resources(Role::Root)
+    ));
+    assert!(!scope_fits_resources(
+        "nonsense",
+        &role_resources(Role::Root)
+    ));
 }
 
 fn published(surface: Surface) -> std::path::PathBuf {

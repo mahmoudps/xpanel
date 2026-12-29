@@ -7391,7 +7391,7 @@ async fn team_password_link_and_revoke_sessions_roundtrip() {
         .as_str()
         .expect("passwordLink.path");
     assert!(
-        link_path.starts_with("/login/team-password?token="),
+        link_path.starts_with("/login/team-password#token="),
         "unexpected passwordLink.path: {link_path}"
     );
     let expires_at = pl_body["passwordLink"]["expiresAt"]
@@ -7403,7 +7403,7 @@ async fn team_password_link_and_revoke_sessions_roundtrip() {
         "expected linkExpiresAt on member signIn: {pl_body}"
     );
     let raw_token = link_path
-        .strip_prefix("/login/team-password?token=")
+        .strip_prefix("/login/team-password#token=")
         .unwrap();
     let rev2 = pl_body["revision"].as_str().unwrap().to_owned();
 
@@ -7719,7 +7719,7 @@ async fn email_role_team_user_can_manage_email_service_users_only() {
     let raw_token = pl_body["passwordLink"]["path"]
         .as_str()
         .unwrap()
-        .strip_prefix("/login/team-password?token=")
+        .strip_prefix("/login/team-password#token=")
         .unwrap();
 
     let set_req = Request::builder()
@@ -8551,13 +8551,14 @@ async fn terminal_status_and_account_ticket_unwrap_agent_execution_payload() {
     let (rt2_st, rt2_cookie, rt2_csrf, _) =
         login_portal(&xwhm_router, EntryPoint::Xwhm, "root", TEST_PASSWORD).await;
     assert_eq!(rt2_st, StatusCode::OK);
+    let root = (rt2_cookie.unwrap(), rt2_csrf.unwrap());
     let (root_st, root_body) = authed_request(
         &xwhm_router,
         EntryPoint::Xwhm,
         Method::POST,
         "/api/server/terminal",
-        &rt2_cookie.unwrap(),
-        Some(&rt2_csrf.unwrap()),
+        &root.0,
+        Some(&root.1),
         Some(json!({ "password": TEST_PASSWORD })),
     )
     .await;
@@ -8573,6 +8574,9 @@ async fn terminal_status_and_account_ticket_unwrap_agent_execution_payload() {
         "root ticket must be ticket.ticket: {root_body}"
     );
     assert!(root_body.get("token").is_none(), "{root_body}");
+    let guess = json!({ "password": "wrong" });
+    let (ep, path) = (EntryPoint::Xwhm, "/api/server/terminal");
+    guess_until_locked(&xwhm_router, ep, &root, Method::POST, path, guess).await;
 
     server_task.abort();
 }
@@ -13601,6 +13605,18 @@ async fn webmail_list_subscription_and_admin_change_the_routed_list() {
     assert_eq!(lists()[0]["members"], json!(["a@remote.test"]));
     assert_eq!(lists()[0]["memberAuthorities"], json!({}));
     assert!(agent_log(&fix).matches("POST /state/apply ").count() >= 3);
+
+    // a link never changes held messages: only a POST request may ask for a change
+    let asked = || agent_log(&fix).matches("mailing_lists.moderation").count();
+    let before = asked();
+    for op in ["purge", "act"] {
+        let link = format!(
+            "/api/webmail/mailing-lists/moderation?address=news@alice.example.test&op={op}"
+        );
+        let (st, refused) = call(Method::GET, link, None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{op}: {refused}");
+    }
+    assert_eq!(asked(), before);
 }
 
 fn state_applies(fix: &TestFixture) -> usize {
@@ -16687,6 +16703,14 @@ async fn domain_bulk_actions_apply_each_site_and_report_every_outcome() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    // One key of another name is refused too, and the service goes on.
+    let (st, body) = root(
+        Method::POST,
+        "/api/domains/bulk-actions".into(),
+        Some(json!({ "action": "stop", "domains": [{ "domainId": dom.id }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     // A primary cannot be deleted.
     let (st, body) = root(
         Method::POST,
@@ -17358,6 +17382,24 @@ async fn config_as_code_exports_without_secrets_and_applies_previewed_changes() 
     )
     .await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
+
+    // A file cannot leave the server without a way in over SSH either.
+    let mut server: Value = serde_json::from_str(files["server.json"].as_str().unwrap()).unwrap();
+    server["ssh"] = json!({ "passwordAuth": true, "pubkeyAuth": true, "rootLogin": "no",
+        "loginAlarm": false, "jail": xpanel_state::types::ShellJailPolicy::default() });
+    let shut = json!({ "files": { "server.json": server.to_string() }, "expectedRevision": export["revision"] });
+    let (st, res) = authed_request(
+        &router,
+        EntryPoint::Xwhm,
+        Method::POST,
+        "/api/server/config-as-code/apply",
+        &cookie,
+        Some(&csrf),
+        Some(shut),
+    )
+    .await;
+    assert!(!st.is_success(), "{res}");
+    assert_eq!(res["code"], "SELF_LOCKOUT", "{res}");
 
     let only_plan = json!({ "files": { "plans/StandardPlan.json": plan.to_string() }, "expectedRevision": "0".repeat(64) });
     let (st, res) = authed_request(
@@ -27476,7 +27518,8 @@ async fn panel_gate_hashes_basic_auth_and_temporary_links_open_with_their_token(
         "/api/server/panel-access/gate",
         Some(gate(
             &res["revision"],
-            json!({ "username": "guard", "password": null, "listeners": ["xmail"] }),
+            // As the view has it: the shell command sends back what it did not change.
+            res["gate"]["basicAuth"].clone(),
         )),
     )
     .await;
@@ -31096,6 +31139,36 @@ async fn mailbox_password_change_checks_the_current_password_and_strength_then_a
             .password_hash,
         saved.password_hash
     );
+}
+
+#[tokio::test]
+async fn a_stranger_who_fails_to_sign_in_does_not_close_the_prompts_of_an_open_mailbox() {
+    const MAILBOX: &str = "sec@alice.example.test";
+    let ep = EntryPoint::Xmail;
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_mailbox(&fix, "alice", MAILBOX);
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (_, cookie, csrf, _) = login_portal(&router, ep, MAILBOX, TEST_PASSWORD).await;
+    let session = (cookie.unwrap(), csrf.unwrap());
+    let mut last = StatusCode::OK;
+    for _ in 0..6 {
+        last = login_portal(&router, ep, MAILBOX, "wrong").await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    let path = "/api/webmail/security/password";
+    let guess = json!({ "currentPassword": "wrong", "newPassword": "Nimbus-Quartz-Lantern-42" });
+    let (st, body) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        path,
+        &session.0,
+        Some(&session.1),
+        Some(guess.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    guess_until_locked(&router, ep, &session, Method::POST, path, guess).await;
 }
 
 #[tokio::test]
@@ -39760,4 +39833,317 @@ async fn dav_sign_in_keeps_each_login_to_its_account_and_names_its_web_disk() {
     }
     let (st, ..) = ask("", "alice", TEST_PASSWORD).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+/// Opens the other panel through a one-time handoff, as the page does: the signed-in panel gives
+/// the token and the browser posts it. The answer is the cookie the other panel set, if any.
+async fn hand_off(
+    fix: &TestFixture,
+    from: (EntryPoint, &str, &str),
+    to: EntryPoint,
+    path: &str,
+    body: Value,
+) -> (StatusCode, Option<String>) {
+    let (ep, cookie, csrf) = from;
+    let issuer = build_router(fix.base_state.with_entry_point(ep));
+    let (st, grant) = authed_request(
+        &issuer,
+        ep,
+        Method::POST,
+        path,
+        cookie,
+        Some(csrf),
+        Some(body),
+    )
+    .await;
+    if st != StatusCode::CREATED {
+        return (st, None);
+    }
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/login/handoff")
+        .header(
+            header::HOST,
+            origin_for(to).strip_prefix("https://").unwrap(),
+        )
+        .header(header::ORIGIN, origin_for(ep))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+        .header("x-forwarded-proto", "https")
+        .body(Body::from(format!(
+            "token={}",
+            grant["token"].as_str().unwrap()
+        )))
+        .unwrap();
+    let router = build_router(fix.base_state.with_entry_point(to));
+    let resp = router.oneshot(request).await.unwrap();
+    let cookie = resp.headers().get(header::SET_COOKIE);
+    (
+        resp.status(),
+        cookie.map(|c| c.to_str().unwrap().to_owned()),
+    )
+}
+
+/// A panel opened for someone else lasts one hour at most, and no longer than the right that
+/// opened it: the member's email role, or the reseller's privilege over its accounts.
+#[tokio::test]
+async fn a_handed_off_session_ends_with_the_right_that_opened_it() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let db = fix.base_state.db.as_ref().unwrap();
+    let store = &fix.base_state.store;
+    let opts = MutationOptions::default();
+    let me = async |ep: EntryPoint, set_cookie: &str| {
+        let router = build_router(fix.base_state.with_entry_point(ep));
+        let cookie = set_cookie.split(';').next().unwrap();
+        let path = "/api/auth/me";
+        let (st, _) = unchecked_request(&router, ep, Method::GET, path, cookie, None, None).await;
+        st
+    };
+
+    // A limited member opens a mailbox of the account.
+    let alice = store.get_account("alice").unwrap().unwrap();
+    seed_mailbox(&fix, "alice", "box@alice.example.test");
+    let member: xpanel_state::TeamMember = serde_json::from_value(json!({
+        "id": Uuid::new_v4(), "username": "mailops", "roles": ["email"],
+        "contactEmail": "mailops@alice.example.test", "notes": "", "expiresAt": null,
+        "expiryReason": null, "status": "active", "suspendReason": null,
+        "createdAt": "2026-12-29T10:00:00.000Z", "createdBy": "alice",
+        "updatedAt": "2026-12-29T10:00:00.000Z", "updatedBy": "alice",
+    }))
+    .unwrap();
+    type Change = fn(&mut xpanel_state::TeamMember);
+    let team = |change: Change| {
+        let mut member = member.clone();
+        change(&mut member);
+        let members = vec![member];
+        let file = xpanel_state::TeamFile {
+            version: 1,
+            members,
+        };
+        store.save_account_team(&alice.id, &file).unwrap();
+    };
+    team(|_| {});
+    let link = "team-link-mailops";
+    let link_hash = hex::encode(Sha256::digest(link.as_bytes()));
+    let far = "2099-01-01T00:00:00.000Z";
+    save_team_password_link(db, &member.id, &alice.id, &link_hash, far, None).unwrap();
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (st, _) = unchecked_request(
+        &xpanel,
+        EntryPoint::Xpanel,
+        Method::POST,
+        "/api/auth/team/password",
+        "",
+        None,
+        Some(json!({ "token": link, "password": TEST_PASSWORD })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let login = "mailops@alice.example.test";
+    let (st, cookie, csrf, _) =
+        login_portal(&xpanel, EntryPoint::Xpanel, login, TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK);
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let open_mailbox = async || {
+        let from = (EntryPoint::Xpanel, cookie.as_str(), csrf.as_str());
+        let body = json!({ "mailbox": "box@alice.example.test" });
+        let (st, set) = hand_off(&fix, from, EntryPoint::Xmail, "/api/handoff/xmail", body).await;
+        assert_eq!(st, StatusCode::SEE_OTHER);
+        let set = set.expect("the mailbox opened");
+        assert_eq!(me(EntryPoint::Xmail, &set).await, StatusCode::OK);
+        set
+    };
+    let set = open_mailbox().await;
+    assert!(set.contains("Max-Age=3600"), "one hour at most: {set}");
+    let lost: [(&str, Change); 3] = [
+        ("role", |m| m.roles = vec![TeamRole::Database]),
+        ("suspended", |m| {
+            m.status = xpanel_state::TeamMemberStatus::Suspended
+        }),
+        ("expired", |m| {
+            m.expires_at = Some("2020-01-01T00:00:00.000Z".into())
+        }),
+    ];
+    for (why, change) in lost {
+        let set = open_mailbox().await;
+        team(change);
+        let after = me(EntryPoint::Xmail, &set).await;
+        assert_eq!(after, StatusCode::UNAUTHORIZED, "{why}");
+        // The session ended; it does not wait for the right to come back.
+        team(|_| {});
+        let later = me(EntryPoint::Xmail, &set).await;
+        assert_eq!(later, StatusCode::UNAUTHORIZED, "{why}");
+    }
+    let set = open_mailbox().await;
+    let nobody = xpanel_state::TeamFile::default();
+    store.save_account_team(&alice.id, &nobody).unwrap();
+    assert_eq!(
+        me(EntryPoint::Xmail, &set).await,
+        StatusCode::UNAUTHORIZED,
+        "removed"
+    );
+
+    // A reseller opens the panel of an account it owns.
+    let reseller = store
+        .get_reseller_by_username("resellera")
+        .unwrap()
+        .unwrap();
+    let new_account = NewAccount {
+        username: "carol".into(),
+        primary_domain: "carol.example.test".into(),
+        plan_id: fix.global_plan_id.clone(),
+        owner_id: Some(reseller.id.clone()),
+        contact_email: "carol@example.test".into(),
+        ipv4: Some("203.0.113.10".into()),
+        ipv6: None,
+        extra_ips: None,
+        shell: ShellAccess::Jailed,
+        home_base: None,
+        php: default_php(),
+    };
+    let (carol, _) = store.create_account(&new_account, &opts).unwrap();
+    let hash = &fix.root_pw_hash;
+    create_user_principal(db, None, "carol", hash, &carol.id, Some(false), false).unwrap();
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let open_account = async || {
+        let from = (EntryPoint::Xwhm, cookie.as_str(), csrf.as_str());
+        let body = json!({ "accountId": carol.id });
+        hand_off(&fix, from, EntryPoint::Xpanel, "/api/handoff/xpanel", body).await
+    };
+    let (st, set) = open_account().await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let set = set.expect("the panel opened");
+    assert!(set.contains("Max-Age=3600"), "one hour at most: {set}");
+    assert_eq!(me(EntryPoint::Xpanel, &set).await, StatusCode::OK);
+    let mut acl = reseller.acl.clone();
+    acl.retain(|a| a != "edit-account");
+    let patch = serde_json::from_value(json!({ "acl": acl })).unwrap();
+    store.update_reseller(&reseller.id, &patch, &opts).unwrap();
+    assert_eq!(me(EntryPoint::Xpanel, &set).await, StatusCode::UNAUTHORIZED);
+    let (st, set) = open_account().await;
+    assert_ne!(st, StatusCode::OK);
+    assert_eq!(set, None, "no new session without the privilege: {st}");
+}
+
+/// Another site cannot sign a visitor in to an account of its own, nor set a member's password.
+#[tokio::test]
+async fn a_sign_in_sent_by_another_site_is_refused() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let send = async |path: &str, origin: Option<&str>, content_type: &str| {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(
+                header::HOST,
+                ORIGIN_XPANEL.strip_prefix("https://").unwrap(),
+            )
+            .header(header::CONTENT_TYPE, content_type)
+            .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+            .header("x-forwarded-proto", "https");
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        let body = json!({ "username": "alice", "password": TEST_PASSWORD, "token": "x" });
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        let resp = router.clone().oneshot(request).await.unwrap();
+        let cookie = resp.headers().contains_key(header::SET_COOKIE);
+        (resp.status(), cookie)
+    };
+    for origin in [
+        Some("https://evil.example"),
+        Some("https://panel.example.test"),
+        Some("null"),
+        None,
+    ] {
+        for path in ["/api/auth/login", "/api/auth/team/password"] {
+            let answer = send(path, origin, "text/plain").await;
+            assert_eq!(answer, (StatusCode::FORBIDDEN, false), "{path} {origin:?}");
+        }
+    }
+    let own = send("/api/auth/login", Some(ORIGIN_XPANEL), "application/json").await;
+    assert_eq!(own, (StatusCode::OK, true));
+}
+
+/// Whoever holds an open session cannot guess the password or code behind it: each place that asks
+/// for one again counts a wrong one like a failed sign-in, and the account locks.
+async fn guess_until_locked(
+    router: &Router,
+    ep: EntryPoint,
+    (cookie, csrf): &(String, String),
+    method: Method,
+    path: &str,
+    guess: Value,
+) {
+    for _ in 0..12 {
+        let body = Some(guess.clone());
+        let (st, reply) =
+            unchecked_request(router, ep, method.clone(), path, cookie, Some(csrf), body).await;
+        if st == StatusCode::TOO_MANY_REQUESTS {
+            return;
+        }
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{path} {reply}");
+    }
+    panic!("{path} answers a guess without end");
+}
+
+#[tokio::test]
+async fn a_password_asked_again_inside_a_session_locks_like_a_sign_in() {
+    let ep = EntryPoint::Xpanel;
+    for (method, path, guess) in [
+        (
+            Method::POST,
+            "/api/auth/change-password",
+            json!({ "currentPassword": "wrong", "newPassword": "AnotherLongPassword!42" }),
+        ),
+        (
+            Method::POST,
+            "/api/auth/2fa/setup",
+            json!({ "password": "wrong" }),
+        ),
+        (
+            Method::POST,
+            "/api/auth/2fa/disable",
+            json!({ "password": "wrong", "code": "000000" }),
+        ),
+        (
+            Method::PATCH,
+            "/api/account/preferences",
+            json!({ "contactEmail": "new@example.test", "currentPassword": "wrong",
+                "expectedRevision": "0".repeat(64) }),
+        ),
+    ] {
+        let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+        let router = build_router(fix.base_state.with_entry_point(ep));
+        let (_, cookie, csrf, _) = sign_in(&fix, ep, "alice");
+        let session = (cookie.unwrap(), csrf.unwrap());
+        guess_until_locked(&router, ep, &session, method, path, guess).await;
+    }
+
+    // The code of an enrolled second factor, with the right password known.
+    for (path, guess) in [
+        ("/api/auth/2fa/verify", json!({ "code": "000000" })),
+        (
+            "/api/auth/2fa/disable",
+            json!({ "password": TEST_PASSWORD, "code": "000000" }),
+        ),
+    ] {
+        let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+        let db = fix.base_state.db.as_ref().unwrap();
+        let router = build_router(fix.base_state.with_entry_point(ep));
+        let (_, cookie, csrf, _) = sign_in(&fix, ep, "alice");
+        let session = (cookie.unwrap(), csrf.unwrap());
+        let hash = session_token_hash(session.0.split_once('=').unwrap().1, Some(ep));
+        let open = xpanel_db::repos::sessions::find_active_session_by_token_hash(db, &hash, None)
+            .unwrap()
+            .unwrap();
+        let sealed = seal_totp_secret("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", SERVER_SECRET).unwrap();
+        let (user, sid, codes) = (&open.principal_id, &open.id, ["e".repeat(64)]);
+        let pending =
+            start_totp_enrollment(db, user, sid, &sealed, &codes, &fix.root_pw_hash, None).unwrap();
+        let id = &pending.enrollment_id;
+        assert!(complete_totp_enrollment(db, user, sid, id, 1, None).unwrap());
+        guess_until_locked(&router, ep, &session, Method::POST, path, guess).await;
+    }
 }

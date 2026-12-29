@@ -230,26 +230,6 @@ pub struct ConfigTest {
     pub argv: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum InstallWarningCode {
-    ApacheSharedIdentity,
-    EdgeNotStarted,
-    SelinuxUnmanaged,
-    FirewalldConflict,
-    SuexecDocrootFixed,
-    SshSocketActivation,
-    ResolvedStubPort53,
-    ServicesNotStarted,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstallWarning {
-    pub code: InstallWarningCode,
-    pub message: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedInstallOptions {
@@ -402,6 +382,7 @@ pub struct PhpSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DomainRedirect {
+    /// A whole URL, or `//host/path`, which keeps the http or https the visitor came with.
     pub to: String,
     pub code: u16,
     /// The path and query of the request are added to `to`, as `Redirect` and

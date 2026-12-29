@@ -34,9 +34,9 @@
     "check:public-outputs": "node scripts/check-public-outputs.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1",
+    "@playwright/test": "1.66.1",
     "@types/node": "catalog:",
-    "axe-core": "4.14.0",
+    "axe-core": "4.14.1",
     "pixelmatch": "8.0.0",
     "pngjs": "7.0.0"
   }

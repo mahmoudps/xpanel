@@ -21,7 +21,7 @@ use xpanel_os::db::quote_string;
 use super::held;
 use super::journal::SnapshotFile;
 use super::model::{Account, Host};
-use super::panels::{cyberpanel, stack};
+use super::panels::{self, cyberpanel, stack};
 use super::system::{
     GENERATED_SETTINGS, HOME_FOLDERS, HOMES, IDENTITY_FILES, INSTALL_LEAVES, PROBE_FOLDER,
     Packager, RPM_KEY, SYSCTL_FOLDER, SYSTEM_MADE, UnitState, exists, local_mounts, outermost,
@@ -34,6 +34,7 @@ use crate::safe_path;
 pub const ARCHIVE: &str = "config.tar.zst";
 pub const UNITS: &str = "units.json";
 pub const WATCHDOGS: &str = "watchdogs.txt";
+pub const PROGRAMS: &str = "programs.json";
 pub const PACKAGES: &str = "packages";
 pub const INSTALLED: &str = "installed.tsv";
 const NEEDS: &str = "needs.tsv";
@@ -380,6 +381,15 @@ pub fn record_watchdogs(host: &dyn Host, dir: &Path) -> Result<()> {
         .map(|w| format!("{w}\n"))
         .collect();
     write_private(&host.path(&dir.join(WATCHDOGS)), text.as_bytes())
+}
+
+/// [`PROGRAMS`]: the programs that answer visitors before anything stops, for the reader that runs
+/// again when they are gone. It holds their environments.
+pub fn record_programs(host: &dyn Host, dir: &Path) -> Result<()> {
+    write_private(
+        &host.path(&dir.join(PROGRAMS)),
+        &panels::waiting_programs(host)?,
+    )
 }
 
 /// Records each unit's state. An alias of another unit of the list is left out: it follows its
@@ -972,10 +982,33 @@ pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -
     Ok(())
 }
 
+/// What the applications of `account` get here at their first start and the package step before
+/// it: below the folder of each and in the home. A rollback sets aside each one the server lacked.
+pub fn application_leaves(account: &Account) -> impl Iterator<Item = PathBuf> {
+    const OWN: &[&str] = &[
+        ".venv",
+        "__pycache__",
+        "node_modules",
+        "package-lock.json",
+        "vendor/bundle",
+    ];
+    const HOME: &[&str] = &[
+        ".bundle",
+        ".cache/pip",
+        ".npm/_cacache",
+        ".npm/_logs",
+        "python-envs",
+    ];
+    let some = !account.applications.is_empty();
+    let own =
+        (account.applications.iter()).flat_map(|app| OWN.iter().map(|leaf| app.folder.join(leaf)));
+    own.chain((HOME.iter().filter(move |_| some)).map(|leaf| account.home.join(leaf)))
+}
+
 /// `folders.tsv`: an `<octal mode>\t<path>` line for each folder whose mode the install sets
 /// ([`HOMES`], each account's home and its [`HOME_FOLDERS`]), and a `-\t<path>` line for each the
 /// server lacks of those the agent makes in a home: these, [`PROBE_FOLDER`], and the folders of
-/// its sites and FTP users, with each folder they lie in. [`SYSTEM_MADE`], [`INSTALL_LEAVES`] and
+/// its sites and FTP users, with each folder they lie in, and [`application_leaves`]. [`SYSTEM_MADE`], [`INSTALL_LEAVES`] and
 /// the user quota file ([`quota_file`]) have such a line too where the server lacks them.
 pub fn record_folders(host: &dyn Host, dir: &Path, accounts: &[Account]) -> Result<()> {
     let mut out = String::new();
@@ -1021,6 +1054,7 @@ pub fn record_folders(host: &dyn Host, dir: &Path, accounts: &[Account]) -> Resu
                     .cloned(),
             )
             .chain(a.ftp_users.iter().map(|f| f.home.clone()))
+            .chain(application_leaves(a))
             .filter(|p| p.starts_with(&a.home) && server_path(p).is_ok())
             .flat_map(|p| {
                 p.ancestors()

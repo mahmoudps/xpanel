@@ -38,9 +38,7 @@
     "searchDatabases": "Search databases...",
     "searchUsers": "Search users...",
     "searchTables": "Search tables...",
-    "searchHosts": "Search allowed hosts...",
-    "copied": "Copied to clipboard.",
-    "copyFailed": "Could not copy to clipboard."
+    "searchHosts": "Search allowed hosts..."
   },
   "mariadb": {
     "createDb": "Create database",
@@ -119,11 +117,11 @@
     "connectionCard": "Local connection endpoint",
     "connectionHost": "Host & port",
     "newNamePrefix": "Prefix of new names",
-    "copySnippet": "Copy PHP PDO snippet",
     "matrixFilterDb": "Filter by database",
     "allDatabases": "All active databases",
     "selectAtLeastOnePriv": "Select at least one privilege.",
-    "invalidName": "Use lowercase letters, digits, and underscores only after the prefix."
+    "invalidName": "Use lowercase letters, digits, and underscores only after the prefix.",
+    "connectFromPhp": "Connect from PHP (PDO)"
   },
   "pg": {
     "serverRunning": "Running",

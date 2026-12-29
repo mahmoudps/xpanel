@@ -105,6 +105,7 @@ describe('generated replies of the interface audit', () => {
     assert.equal(complete('xwhm', '/api/server/ops-assistant', undefined, 'long').history[0].at, Math.floor(now / 1000))
     const list = op => records('POST', '/api/accounts/browserowner/files', { op, path: '/' }, { mode: 'long', now })
     assert.equal(list('list').entries.length, 40)
+    assert.deepEqual([list('browse').entries.length, list('browse').total, list('browse').paged], [40, 40, false])
     assert.equal(list('list-trash').items.length, 40)
     assert.equal(list('delete'), undefined)
   })

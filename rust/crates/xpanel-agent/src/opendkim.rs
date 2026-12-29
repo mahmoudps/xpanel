@@ -109,10 +109,10 @@ async fn public_pem(executor: &LinuxHostExecutor, private: &str) -> Option<Strin
 /// modulus.
 fn parse_public(stdout: &str) -> Option<String> {
     let end = "-----END PUBLIC KEY-----";
-    let start = stdout.find("-----BEGIN PUBLIC KEY-----")?;
-    let stop = stdout.find(end)? + end.len();
+    let block = &stdout[stdout.find("-----BEGIN PUBLIC KEY-----")?..];
+    let block = &block[..block.find(end)? + end.len()];
     (crate::ssl_store::key_bits(stdout)? >= 2048 && stdout.contains("\nModulus:"))
-        .then(|| format!("{}\n", &stdout[start..stop]))
+        .then(|| format!("{block}\n"))
 }
 
 async fn generate_key(executor: &LinuxHostExecutor) -> Result<String> {

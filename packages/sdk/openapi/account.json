@@ -25718,8 +25718,7 @@
         "x-xpanel-idempotent": true,
         "x-xpanel-reseller-acl": "edit-account",
         "x-xpanel-roles": [
-          "user",
-          "team"
+          "user"
         ],
         "x-xpanel-scope": "shell:write"
       },
@@ -25830,8 +25829,7 @@
         "x-xpanel-idempotent": true,
         "x-xpanel-reseller-acl": "edit-account",
         "x-xpanel-roles": [
-          "user",
-          "team"
+          "user"
         ],
         "x-xpanel-scope": "shell:read"
       },
@@ -25922,8 +25920,7 @@
         "x-xpanel-idempotent": false,
         "x-xpanel-reseller-acl": "edit-account",
         "x-xpanel-roles": [
-          "user",
-          "team"
+          "user"
         ],
         "x-xpanel-scope": "shell:write"
       }
@@ -30344,21 +30341,42 @@
                             ],
                             "type": "string"
                           },
+                          "mode": {
+                            "type": "number"
+                          },
+                          "mtime": {
+                            "type": "string"
+                          },
                           "name": {
                             "type": "string"
                           },
                           "path": {
                             "type": "string"
+                          },
+                          "sizeBytes": {
+                            "type": "number"
                           }
                         },
                         "required": [
                           "kind",
+                          "mode",
+                          "mtime",
                           "name",
-                          "path"
+                          "path",
+                          "sizeBytes"
                         ],
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "paged": {
+                      "type": "boolean"
+                    },
+                    "total": {
+                      "type": "number"
+                    },
+                    "unlisted": {
+                      "type": "number"
                     }
                   },
                   "type": "object"

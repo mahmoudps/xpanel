@@ -343,6 +343,9 @@ impl Fixture {
                 ))
             }
             // The release's reader and adoption program, as `Live` runs them.
+            [agent, "inplace-read", "--list-programs"] if agent.ends_with("/xpanel-agent") => {
+                ok("[]")
+            }
             [agent, "inplace-read", .., "--out", out, "--root", _]
                 if agent.ends_with("/xpanel-agent") =>
             {
@@ -854,6 +857,7 @@ fn plan() -> Plan {
         home_place: None,
         backups: Vec::new(),
         logs: Vec::new(),
+        applications: Vec::new(),
     };
     Plan {
         detection: Detection {
@@ -2268,12 +2272,14 @@ fn the_stage_lists_an_account_through_the_adoption_program_and_its_job_serves_re
     assert_eq!(program(&["inplace-adopt", "list", "--job", &job_path]), 1);
     assert_eq!((at("run", "identity"), at("run", "home")), (1, 2));
     assert_eq!((at("undo", "identity"), at("undo", "home")), (1, 0));
-    let reads = host
-        .calls()
-        .iter()
-        .filter(|c| c.get(1).map(String::as_str) == Some("inplace-read"))
-        .count();
-    assert_eq!(reads, 1);
+    let reads = |what: &str| {
+        let calls = host.calls();
+        let of_it = calls
+            .iter()
+            .filter(|c| c[1..].starts_with(&["inplace-read".into(), what.into()]));
+        of_it.count()
+    };
+    assert_eq!((reads("--list-programs"), reads("--panel")), (1, 1));
 }
 
 #[test]
@@ -2662,6 +2668,8 @@ fn a_real_conversion_is_open_where_one_has_passed_and_on_a_test_machine_elsewher
     assert_eq!(on(Panel::Cyberpanel, "almalinux", "9.8"), Ok(()));
     assert_eq!(on(Panel::Cyberpanel, "rocky", "8.10"), Ok(()));
     assert_eq!(on(Panel::Cyberpanel, "rocky", "9.8"), shut);
+    assert_eq!(on(Panel::Directadmin, "almalinux", "9.9"), Ok(()));
+    assert_eq!(on(Panel::Directadmin, "almalinux", "8.10"), shut);
     assert_eq!(on(Panel::Hestia, "ubuntu", "24.10"), shut);
     assert_eq!(on(Panel::Cyberpanel, "debian", "12"), shut);
     assert_eq!(on(Panel::Cpanel, "almalinux", "9.8"), shut);
@@ -4531,6 +4539,38 @@ fn a_folder_the_run_made_in_a_home_goes_only_when_it_is_empty() {
     assert!(host.exists("home/bob/uploads"), "the account's own stays");
     assert_eq!(host.mode("home/bob/domains/a.test/public_html"), 0o755);
     assert_eq!(host.mode("etc"), etc);
+}
+
+/// The package step makes folders below an application the old panel ran without; those that were
+/// there are the customer's.
+#[test]
+fn the_snapshot_tells_an_applications_new_packages_from_those_that_were_there() {
+    let host = Fixture::new();
+    let mut accounts = plan().inventory.accounts;
+    let app = |name: &str| Application {
+        site: format!("{name}.test"),
+        folder: format!("/home/bob/{name}").into(),
+        running: true,
+        unit: None,
+    };
+    accounts[0].applications = vec![app("py"), app("shop")];
+    let dir = Path::new("/var/backups/xpanel-inplace/run");
+    for there in ["py", "shop/node_modules", ".npm"] {
+        fs::create_dir_all(host.root.join("home/bob").join(there)).unwrap();
+    }
+    fs::create_dir_all(host.path(dir)).unwrap();
+    super::snapshot::record_folders(&host, dir, &accounts).unwrap();
+
+    let lacked = |path: &str| {
+        let path = Path::new("/home/bob").join(path);
+        let leaf = super::snapshot::application_leaves(&accounts[0]).any(|l| l == path);
+        leaf && super::snapshot::lacked(&host, dir, &path).unwrap()
+    };
+    assert!(lacked("py/.venv") && lacked("python-envs") && lacked(".npm/_logs"));
+    assert!(!lacked("shop/node_modules") && !lacked(".npm"));
+    // An account without an application gets none of these.
+    accounts[0].applications.clear();
+    assert_eq!(super::snapshot::application_leaves(&accounts[0]).count(), 0);
 }
 
 /// xPanel drops the hosts it does not know of an account's database user, changes its grants and

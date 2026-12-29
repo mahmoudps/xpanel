@@ -1,5 +1,23 @@
 [
   {
+    "version": "0.1.280",
+    "notes": [
+      "The File Manager opens folders of any size. A folder with more than 10,000 entries used to stop with an error. It now opens page by page, folders first, and the search covers the whole folder.",
+      "The ionCube Loader can be installed for each PHP version from 5.6 to 8.5 except 8.0, among the PHP extensions.",
+      "An account of DirectAdmin moves as it lies on its server, without a backup packed there first, and Sync changes brings over what changed since.",
+      "A DirectAdmin server on AlmaLinux 9 can be converted in place, with a way back.",
+      "Node.js, Python and Ruby applications move with their account: they are added under Applications, their packages are installed, and they start here when they ran there. The report names every step that is left.",
+      "Mailing lists of cPanel and Plesk move with their members, moderators and rules for who may write. Contacts of SnappyMail, RainLoop and Horde move with their mailbox.",
+      "A database of any size can be exported in the browser. Each account runs one export at a time.",
+      "Files of a received mail can be downloaded in xMail, and old mail in Windows-1256 is readable there.",
+      "The review of an account import shows at a glance how much of each service comes over and what is left to do by hand, each task with its page.",
+      "Every command, setting and log stands in a frame of its own with a copy button, on the pages, in messages and in the report of a move.",
+      "An address you unban stays unbanned: the guard against password guessing no longer bans it again for the same old tries.",
+      "Security: a malformed request can no longer stop the panel's services, the panel's entrance also closes the API behind it, a password prompt inside the panel locks after wrong tries like the sign-in, and a session opened for an account ends with the right that opened it.",
+      "Security: a terminal closes with the session behind it, held messages of a mailing list are changed by its moderators only, and a PostgreSQL dump that is cut or refused leaves the database as it was."
+    ]
+  },
+  {
     "version": "0.1.279",
     "notes": [
       "The three panels open under one name: port 2083 for accounts, 2087 for the server and 2096 for mail. whm. and mail. before that name lead there, as do the server's address, plain HTTP and a customer's own domain with one of these ports. Everyone signs in once more after this update.",

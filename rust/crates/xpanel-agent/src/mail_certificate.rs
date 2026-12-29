@@ -59,6 +59,18 @@ pub(crate) fn served(snapshot: &StateSnapshot, hostname: &str) -> Served {
     )
 }
 
+/// The certificate a browser accepts at `name`: a stored one, or the panel's own.
+pub(crate) fn covering(snapshot: &StateSnapshot, name: &str) -> Option<MailTls> {
+    let mut certs = crate::compiler::to_os_certificates(&snapshot.certificates);
+    certs.retain(|c| crate::autossl::pair_on_disk(&c.id));
+    mail_hostname_tls(
+        name,
+        &certs,
+        panel_certificate().as_ref(),
+        now_epoch_millis(),
+    )
+}
+
 /// `whole` tells by the id of a stored certificate whether its files can be read: one lost file
 /// keeps both services from starting.
 fn choose(
@@ -265,19 +277,25 @@ struct Seen {
     /// Whether the panel's ports answer the names of the sites otherwise than they should: the
     /// panel's address, port or name has changed.
     names_due: bool,
+    /// Whether phpMyAdmin must get another certificate than the one it names.
+    phpmyadmin_due: bool,
 }
 
 fn seen(st: &AgentAppState, named: &[MailTls]) -> Result<Seen> {
+    let snapshot = st.store.read_snapshot()?;
+    let phpmyadmin = crate::phpmyadmin::served_certificate(&crate::host_packages::profile(st)?);
     let stored = crate::autossl::open_store(st).list_certificates(None)?;
     let stored = stored.into_iter().map(|c| c.id);
     let named: BTreeMap<&str, &str> = named
         .iter()
         .map(|pair| (pair.cert_file.as_str(), pair.key_file.as_str()))
         .collect();
-    let mail = named.into_iter().filter(|(c, k)| !pair_intact(c, k));
+    let phpmyadmin_pair = phpmyadmin.iter().map(|p| (&*p.cert_file, &*p.key_file));
+    let named = named.into_iter().chain(phpmyadmin_pair);
+    let served = named.filter(|(c, k)| !pair_intact(c, k));
     let lost = stored
         .filter(|id| !crate::autossl::pair_on_disk(id))
-        .chain(mail.map(|(cert, _)| cert.to_owned()))
+        .chain(served.map(|(cert, _)| cert.to_owned()))
         .chain(crate::service_detail::panel_certificate_lost())
         .collect();
     let panel = usable(&crate::service_detail::observed_panel_endpoint(None));
@@ -285,11 +303,19 @@ fn seen(st: &AgentAppState, named: &[MailTls]) -> Result<Seen> {
     Ok(Seen {
         panel: panel.map(|c| c.files.cert_file),
         lost,
-        names_due: crate::panel_binding::site_names(&st.store.read_snapshot()?) != names,
+        names_due: crate::panel_binding::site_names(&snapshot) != names,
+        phpmyadmin_due: match (&phpmyadmin, &snapshot.server) {
+            (Some(now), Some(server)) => {
+                let own = &server.settings;
+                let (name, _) = crate::compiler::panel_address(&own.hostname, own.panel_port)?;
+                *now != crate::phpmyadmin::certificate(&snapshot, &name)
+            }
+            _ => false,
+        },
     })
 }
 
-/// Gives mail the panel's certificate after `xpanel-ctl tls` ordered or renewed it, and has the
+/// Gives mail and phpMyAdmin the panel's certificate after `xpanel-ctl tls` ordered or renewed it, and has the
 /// configuration written again when files of a certificate are lost or are back and when the panel
 /// has another address. None of it changes anything in the saved state.
 pub async fn tick(st: &AgentAppState) -> Result<String> {
@@ -299,7 +325,7 @@ pub async fn tick(st: &AgentAppState) -> Result<String> {
     let named = || std::fs::read_to_string(&conf).map(|conf| named(&conf));
     let mail = named();
     let now = seen(st, mail.as_deref().unwrap_or_default())?;
-    let names_due = now.names_due;
+    let (names_due, phpmyadmin_due) = (now.names_due, now.phpmyadmin_due);
     let (unchanged, files) = {
         let last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
         let lost = last.as_ref().map(|seen| &seen.lost);
@@ -315,7 +341,7 @@ pub async fn tick(st: &AgentAppState) -> Result<String> {
         Ok(pairs) => due(pairs, &wanted(st)?.1),
         Err(_) => false,
     };
-    if files || mail_due || names_due {
+    if files || mail_due || names_due || phpmyadmin_due {
         st.reconciler
             .reconcile_async(false, "system:certificates", Default::default())
             .await?;
@@ -338,6 +364,7 @@ pub async fn tick(st: &AgentAppState) -> Result<String> {
         (false, false) if names_due => {
             "the panel's ports were given the names of the sites".to_owned()
         }
+        (false, false) if phpmyadmin_due => "phpMyAdmin was given its certificate".to_owned(),
         (true, _) => "the services were given the certificates that are left".to_owned(),
         (_, true) => "mail was given its certificate".to_owned(),
         _ => "mail has its certificate".to_owned(),

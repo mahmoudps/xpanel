@@ -464,7 +464,7 @@ pub(crate) async fn start_link(
     let provider_id = provider_id
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "providerId is required"))?;
     let password = body.get("currentPassword").and_then(Value::as_str);
-    confirm_own_password(state, headers, &caller, password, "external_identity_link").await?;
+    confirm_own_password(state, &caller, password, "external_identity_link").await?;
     let purpose = Purpose::Link {
         principal_id: caller.principal_id().to_owned(),
         username: caller.username().to_owned(),
@@ -753,7 +753,7 @@ pub(crate) async fn redeem(
 ) -> Result<Response, ApiError> {
     reject_unknown_keys(
         body,
-        &["external", "totpCode", "recoveryCode"],
+        &["external", "totpCode", "recoveryCode", "securityAnswers"],
         "an external sign-in",
     )?;
     if body.get("external") != Some(&json!(true)) {
@@ -769,6 +769,9 @@ pub(crate) async fn redeem(
     let login = principal.username.to_lowercase();
     let ip = client_ip_or_loopback(state, headers);
     check_login_lockout(state, &login, &ip).await?;
+    if !panel_second_factor_enrolled(state, &principal) {
+        crate::security_questions::check_sign_in(state, headers, &principal, &login, body).await?;
+    }
     check_panel_second_factor(state, &principal, &login, &ip, body).await?;
     if state.auth_cache.external_flows.take(&key).is_none() {
         return Err(expired());

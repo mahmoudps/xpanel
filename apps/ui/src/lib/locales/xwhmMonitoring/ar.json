@@ -321,7 +321,6 @@
     "reconcileOutcomeRequiresVerification": "نتيجة المواءمة تحتاج تحققًا",
     "configurationReconciled": "تمت مواءمة الإعدادات",
     "reconcileFailed": "تعذّرت المواءمة",
-    "autosslRunQueued": "تمت جدولة تشغيل AutoSSL",
     "autosslRequestFailed": "تعذّر طلب AutoSSL",
     "ownedAccounts": "الحسابات المملوكة",
     "suspendedAccounts": "الحسابات الموقوفة",

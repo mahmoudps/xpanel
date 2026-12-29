@@ -12,6 +12,7 @@ import {
   Field,
   Input,
   LiveFormNotice,
+  MessageText,
   Select,
   StatusBadge,
   Switch,
@@ -20,10 +21,13 @@ import {
   type DataTableColumn,
   type StatusTone,
 } from '../../../components/index.ts'
+import { JobProgress } from '../../../components/ProgressMeter.tsx'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { isCertificatePem, privateKeyMessage } from '../../../lib/form-rules.ts'
+import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
+import { runToast, type AutoSslRun } from '../../auto-ssl.ts'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -94,6 +98,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
 
   const [tab, setTab] = useState<'endpoints' | 'tls'>('endpoints')
   const [saving, setSaving] = useState(false)
+  const autoSslJob = useJobRun()
 
   const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
     const [detailRes, tlsRes, wsRes] = await Promise.allSettled([
@@ -226,11 +231,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
   const handleRunAutoSsl = async () => {
     setSaving(true)
     try {
-      await apiPost('/api/server/ssl/autossl/run', {})
-      pushToast({
-        tone: 'ok',
-        title: t('xwhmSecurity.serviceCertificates.autosslCheckTriggered'),
-      })
+      pushToast(runToast(locale, await autoSslJob.follow<AutoSslRun>(apiPost<JobStarted>('/api/server/ssl/autossl/run', {}))))
       await loadData()
     } catch (err) {
       pushToast({
@@ -352,6 +353,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
         },
       ]}
     >
+      {autoSslJob.job && <JobProgress job={autoSslJob.job} />}
       <Tabs
         value={tab}
         onValueChange={(next) => setTab(next as 'endpoints' | 'tls')}
@@ -362,9 +364,9 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
             content: certsDetail ? (
               <div className="space-y-4">
                 {certsDetail.mailClosed && (
-                  <p role="status" className="rounded-control border border-warn-line bg-warn-soft p-3 text-[13px] leading-[20px] text-text wrap-anywhere">
-                    {certsDetail.mailClosed}
-                  </p>
+                  <div role="status" className="rounded-control border border-warn-line bg-warn-soft p-4 text-[13px] leading-(--ds-lh-13) text-text wrap-anywhere">
+                    <MessageText message={certsDetail.mailClosed} />
+                  </div>
                 )}
                 <DataTable
                   rows={certsDetail.endpoints}

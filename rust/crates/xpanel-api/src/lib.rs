@@ -132,14 +132,13 @@ use xpanel_db::repos::{
     },
     mailbox_sessions::get_mailbox_session,
     principals::{
-        CreatePrincipalInput, PrincipalKind, PrincipalRecord, consume_totp_step,
-        create_reseller_principal, find_principal_by_account_id, find_principal_by_username,
-        get_principal, revoke_account_sessions_and_tokens, set_password_hash,
-        set_principal_disabled,
+        CreatePrincipalInput, PrincipalKind, PrincipalRecord, create_reseller_principal,
+        find_principal_by_account_id, find_principal_by_username, get_principal,
+        revoke_account_sessions_and_tokens, set_password_hash, set_principal_disabled,
     },
     reindex::{SearchEntityKind, reindex_from_state, search_index},
     sessions::{
-        find_active_session_by_token_hash, list_sessions_for_principal,
+        SessionImpersonator, find_active_session_by_token_hash, list_sessions_for_principal,
         revoke_all_sessions_for_principal, revoke_other_sessions_for_principal, revoke_session,
         touch_session,
     },
@@ -169,8 +168,9 @@ use xpanel_state::{
 
 pub use agent_client::AgentClient;
 use auth::{
-    AuthRuntimeCache, handle_auth_op as dispatch_auth_op, hash_password_argon2id,
-    preference_state_path, unseal_totp_secret, verify_password_argon2id, verify_totp_step,
+    AuthRuntimeCache, confirm_own_password, consume_second_factor,
+    handle_auth_op as dispatch_auth_op, hash_password_argon2id, preference_state_path,
+    record_failed_prompt,
 };
 pub use config::{
     ApiConfig, ListenerBinding, MfaRuntimeMode, XMAIL_BACKEND_PORT, XPANEL_BACKEND_PORT,
@@ -186,7 +186,7 @@ use csrf::{
     validate_origin_and_sec_fetch_site,
 };
 use handoff::{is_temporary_login, verify_live_impersonation_authority};
-use ingress_gate::{GateRuntimeCache, handle_hook_op as dispatch_hook_op};
+use ingress_gate::{GateAnswer, GateRuntimeCache, handle_hook_op as dispatch_hook_op};
 use routes::{ApiError, AuditScope, CallerContext, ImpersonatorInfo, MailboxContext, WsKind};
 use session::{
     AuthCheckOptions, CookieIpMode, RequestMeta, SESSION_ABSOLUTE_TIMEOUT_MS,
@@ -792,6 +792,23 @@ impl AppState {
         }
     }
 
+    /// Refuses a browser's request from another site.
+    pub(crate) fn assert_own_origin(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        is_tls: bool,
+    ) -> std::result::Result<(), ApiError> {
+        if !self.config.require_origin_header {
+            return Ok(());
+        }
+        let secure = self.use_secure_cookies(headers, is_tls, false);
+        let allowed = self.allowed_origins_slice();
+        validate_origin_and_sec_fetch_site(headers, uri, allowed, true, true, secure).map_err(
+            |_| ApiError::unchanged(ErrorCode::Forbidden, "request origin is not permitted"),
+        )
+    }
+
     /// Resolves the caller, then refuses everyone but root in maintenance mode and a change by a
     /// user of a demo-mode account.
     pub async fn authenticate_headers(
@@ -848,6 +865,59 @@ impl AppState {
         demo_mode::admits(&self.store, caller, path, reads).map_err(ApiError::from_xpanel)
     }
 
+    /// The active API token of an `Authorization` header and the principal it acts for. It checks who
+    /// calls and from where; what the token may do is checked for each call.
+    pub(crate) async fn token_holder(
+        &self,
+        authorization: &str,
+        client_ip: Option<&str>,
+    ) -> std::result::Result<(ApiTokenRecord, PrincipalRecord), ApiError> {
+        let raw_tok = authorization
+            .strip_prefix("Bearer ")
+            .or_else(|| authorization.strip_prefix("bearer "))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ApiError::unchanged(ErrorCode::Unauthenticated, "invalid authorization header")
+            })?;
+        let db = self.require_db()?;
+        let tok_hash = session::sha256_hex(raw_tok);
+        let db_c = db.clone();
+        let tok = tokio::task::spawn_blocking(move || {
+            find_active_api_token_by_hash(&db_c, &tok_hash, None)
+        })
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "token lookup failed"))?
+        .map_err(ApiError::from_xpanel)?
+        .ok_or_else(|| {
+            ApiError::unchanged(ErrorCode::Unauthenticated, "invalid or expired API token")
+        })?;
+        if !is_client_ip_allowed(&tok.allowed_ips, client_ip) {
+            return Err(ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "API token is not allowed from this client address",
+            ));
+        }
+        let pid = tok.principal_id.clone();
+        let rec = tokio::task::spawn_blocking(move || get_principal(&db, &pid))
+            .await
+            .map_err(|_| {
+                ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal read failed")
+            })?
+            .map_err(ApiError::from_xpanel)?
+            .filter(|p| !p.disabled)
+            .ok_or_else(|| {
+                ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable")
+            })?;
+        let rec = self.admitted(rec).await?.ok_or_else(|| {
+            ApiError::unchanged(
+                ErrorCode::Forbidden,
+                "principal not permitted on this entry point",
+            )
+        })?;
+        Ok((tok, rec))
+    }
+
     async fn resolve_caller(
         &self,
         headers: &HeaderMap,
@@ -873,23 +943,8 @@ impl AppState {
         }
 
         // Enforce Origin / Sec-Fetch-Site on mutating browser cookie requests.
-        if self.config.require_origin_header
-            && is_mutating_method(method)
-            && headers.contains_key(header::COOKIE)
-            && validate_origin_and_sec_fetch_site(
-                headers,
-                uri,
-                self.allowed_origins_slice(),
-                self.config.require_origin_header,
-                true,
-                self.use_secure_cookies(headers, meta.is_tls, false),
-            )
-            .is_err()
-        {
-            return Err(ApiError::unchanged(
-                ErrorCode::Forbidden,
-                "request origin is not permitted",
-            ));
+        if is_mutating_method(method) && headers.contains_key(header::COOKIE) {
+            self.assert_own_origin(headers, uri, meta.is_tls)?;
         }
 
         let db = self.require_db()?;
@@ -913,55 +968,7 @@ impl AppState {
                         "bearer credentials cannot be combined with cookies or auth routes",
                     ));
                 }
-                let raw_tok = auth_hdr
-                    .strip_prefix("Bearer ")
-                    .or_else(|| auth_hdr.strip_prefix("bearer "))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        ApiError::unchanged(
-                            ErrorCode::Unauthenticated,
-                            "invalid authorization header",
-                        )
-                    })?;
-                let tok_hash = session::sha256_hex(raw_tok);
-                let db_c = db.clone();
-                let tok = tokio::task::spawn_blocking(move || {
-                    find_active_api_token_by_hash(&db_c, &tok_hash, None)
-                })
-                .await
-                .map_err(|_| {
-                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "token lookup failed")
-                })?
-                .map_err(ApiError::from_xpanel)?
-                .ok_or_else(|| {
-                    ApiError::unchanged(ErrorCode::Unauthenticated, "invalid or expired API token")
-                })?;
-
-                if !is_client_ip_allowed(&tok.allowed_ips, client_ip.as_deref()) {
-                    return Err(ApiError::unchanged(
-                        ErrorCode::Forbidden,
-                        "API token is not allowed from this client address",
-                    ));
-                }
-                let db_c2 = db.clone();
-                let pid = tok.principal_id.clone();
-                let rec = tokio::task::spawn_blocking(move || get_principal(&db_c2, &pid))
-                    .await
-                    .map_err(|_| {
-                        ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal read failed")
-                    })?
-                    .map_err(ApiError::from_xpanel)?
-                    .filter(|p| !p.disabled)
-                    .ok_or_else(|| {
-                        ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable")
-                    })?;
-                let rec = self.admitted(rec).await?.ok_or_else(|| {
-                    ApiError::unchanged(
-                        ErrorCode::Forbidden,
-                        "principal not permitted on this entry point",
-                    )
-                })?;
+                let (tok, rec) = self.token_holder(auth_hdr, client_ip.as_deref()).await?;
                 let mut caller = CallerContext {
                     principal: principal_from_parts(
                         rec.kind.as_str(),
@@ -1074,9 +1081,12 @@ impl AppState {
 
             let impersonator = if let Some(ref imp_pid) = sess.impersonator_principal_id {
                 let imp_login = sess.impersonator_login.clone().unwrap_or_default();
-                let holds =
-                    verify_live_impersonation_authority(self, &db, imp_pid, &imp_login, &rec).await;
-                if !holds {
+                let issuer = SessionImpersonator {
+                    principal_id: imp_pid.clone(),
+                    login: imp_login.clone(),
+                    team_member_id: sess.impersonator_team_member_id.clone(),
+                };
+                if !verify_live_impersonation_authority(self, &db, &issuer, &rec).await {
                     let db_r = db.clone();
                     let sid_r = sess.id.clone();
                     let _ =
@@ -1829,6 +1839,14 @@ impl AppState {
         account: &Account,
         tool_ids: &[&str],
     ) -> std::result::Result<(), ApiError> {
+        // A plan switches off by name: one that names nothing would always pass.
+        debug_assert!(
+            tool_ids.iter().all(|id| {
+                xpanel_core::catalog::is_account_feature(id)
+                    || xpanel_core::Catalog::embedded().tool_by_id(id).is_some()
+            }),
+            "{tool_ids:?}"
+        );
         if tool_ids.is_empty() || caller.is_root() {
             return Ok(());
         }
@@ -2829,36 +2847,15 @@ impl AppState {
         }
         match op {
             "account.preferences.update" => {
-                let current_pw = body
-                    .get("currentPassword")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        ApiError::unchanged(
-                            ErrorCode::Validation,
-                            "currentPassword is required to update account preferences",
-                        )
-                    })?;
-                let db = self.require_db()?;
-                let pid = caller.principal_id().to_owned();
-                let rec = tokio::task::spawn_blocking(move || get_principal(&db, &pid))
-                    .await
-                    .map_err(|_| {
-                        ApiError::unchanged(
-                            ErrorCode::ServiceUnavailable,
-                            "principal lookup failed",
-                        )
-                    })?
-                    .map_err(ApiError::from_xpanel)?
-                    .ok_or_else(|| {
-                        ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable")
-                    })?;
-                if !verify_password_argon2id(current_pw, &rec.password_hash).await? {
+                // The login's password is its owner's alone: nobody else may try answers here.
+                if !caller.in_person() {
                     return Err(ApiError::unchanged(
-                        ErrorCode::Unauthenticated,
-                        "the current password is incorrect",
+                        ErrorCode::Forbidden,
+                        "principal owner session required",
                     ));
                 }
+                let current = body.get("currentPassword").and_then(Value::as_str);
+                confirm_own_password(self, caller, current, "bad_preferences_password").await?;
             }
             "server.php.dispatch"
                 if matches!(
@@ -2943,6 +2940,11 @@ impl AppState {
                     ApiError::unchanged(ErrorCode::ServiceUnavailable, "password update failed")
                 })?
                 .map_err(ApiError::from_xpanel)?;
+                self.terminal_registry
+                    .revoke(&crate::terminal_ws::TerminalRevocation {
+                        account_id: Some(target_id.to_owned()),
+                        ..Default::default()
+                    });
                 if let Some(obj) = params.as_object_mut() {
                     obj.insert("_passwordUpdated".to_owned(), Value::Bool(true));
                 }
@@ -3240,6 +3242,11 @@ impl AppState {
                     .and_then(Value::as_str)
                     .map(str::to_owned)
                 {
+                    self.terminal_registry
+                        .revoke(&crate::terminal_ws::TerminalRevocation {
+                            account_id: Some(aid.clone()),
+                            ..Default::default()
+                        });
                     let _ = tokio::task::spawn_blocking(move || {
                         if let Some(p) = find_principal_by_account_id(&db, &aid)? {
                             let _ = set_principal_disabled(&db, &p.id, true);
@@ -3257,6 +3264,11 @@ impl AppState {
                     .and_then(Value::as_str)
                     .map(str::to_owned)
                 {
+                    self.terminal_registry
+                        .revoke(&crate::terminal_ws::TerminalRevocation {
+                            account_id: Some(aid.clone()),
+                            ..Default::default()
+                        });
                     let removed = tokio::task::spawn_blocking(move || {
                         revoke_account_sessions_and_tokens(&db, &aid)?;
                         if let Some(p) = find_principal_by_account_id(&db, &aid)? {
@@ -3278,10 +3290,31 @@ impl AppState {
                     .and_then(Value::as_str)
                     .map(str::to_owned)
                 {
+                    self.terminal_registry
+                        .revoke(&crate::terminal_ws::TerminalRevocation {
+                            account_id: Some(aid.clone()),
+                            ..Default::default()
+                        });
                     let _ = tokio::task::spawn_blocking(move || {
                         let _ = revoke_account_sessions_and_tokens(&db, &aid);
                     })
                     .await;
+                }
+            }
+            // The Trash keeps the account's tokens and second factor for its return, and has ended
+            // its sessions by now.
+            "accounts.update" | "accounts.trash" => {
+                if let Some(acct) = res.get("account")
+                    && let Some(aid) = acct.get("id").and_then(Value::as_str)
+                    && (op == "accounts.trash"
+                        || acct.get("shell").and_then(Value::as_str) != Some("jailed")
+                        || acct.get("status").and_then(Value::as_str) != Some("active"))
+                {
+                    self.terminal_registry
+                        .revoke(&crate::terminal_ws::TerminalRevocation {
+                            account_id: Some(aid.to_owned()),
+                            ..Default::default()
+                        });
                 }
             }
             "resellers.create" => {
@@ -3351,6 +3384,21 @@ impl AppState {
                         .filter_map(Value::as_str)
                         .map(str::to_owned)
                         .collect();
+                    if suspend {
+                        self.terminal_registry
+                            .revoke(&crate::terminal_ws::TerminalRevocation {
+                                principal_id: Some(rid.clone()),
+                                ..Default::default()
+                            });
+                        for aid in &accounts {
+                            self.terminal_registry.revoke(
+                                &crate::terminal_ws::TerminalRevocation {
+                                    account_id: Some(aid.clone()),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
                     let _ = tokio::task::spawn_blocking(move || {
                         if let Ok(Some(login)) = get_principal(&db, &rid) {
                             let _ = suspend_reseller_login(&db, &login, suspend);
@@ -3364,6 +3412,11 @@ impl AppState {
             }
             "resellers.delete" => {
                 if let Some(rid) = res["deletedId"].as_str().map(str::to_owned) {
+                    self.terminal_registry
+                        .revoke(&crate::terminal_ws::TerminalRevocation {
+                            principal_id: Some(rid.clone()),
+                            ..Default::default()
+                        });
                     let _ = tokio::task::spawn_blocking(move || {
                         let Some(login) = get_principal(&db, &rid)? else {
                             return Ok(());
@@ -3697,16 +3750,7 @@ impl AppState {
                     ));
                 }
                 let body = body_of(&params);
-                let password = body
-                    .get("password")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        ApiError::unchanged(
-                            ErrorCode::Validation,
-                            "the current password is required to open a server terminal",
-                        )
-                    })?;
+                let password = body.get("password").and_then(Value::as_str);
                 let totp_code = body.get("totpCode").and_then(Value::as_str);
 
                 let execution = self
@@ -3730,29 +3774,7 @@ impl AppState {
                         "a terminal session is already open; close it first",
                     ));
                 }
-                let db = self.require_db()?;
-                let pid = c.principal_id().to_owned();
-                let rec = tokio::task::spawn_blocking({
-                    let db = db.clone();
-                    let pid_c = pid.clone();
-                    move || get_principal(&db, &pid_c)
-                })
-                .await
-                .map_err(|_| {
-                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed")
-                })?
-                .map_err(ApiError::from_xpanel)?
-                .filter(|p| !p.disabled)
-                .ok_or_else(|| {
-                    ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable")
-                })?;
-
-                if !verify_password_argon2id(password, &rec.password_hash).await? {
-                    return Err(ApiError::unchanged(
-                        ErrorCode::Unauthenticated,
-                        "the current password is incorrect",
-                    ));
-                }
+                let rec = confirm_own_password(self, c, password, "bad_terminal_password").await?;
                 let mfa_enrolled = self.config.mfa_mode.as_str() != "disabled"
                     && rec.totp_enabled
                     && rec.totp_secret_enc.is_some();
@@ -3770,40 +3792,17 @@ impl AppState {
                             detail,
                         ));
                     };
-                    let sealed = rec.totp_secret_enc.as_ref().expect("checked");
-                    let secret = unseal_totp_secret(sealed, self.server_secret())?;
-                    let now_sec = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    let Some(step) = verify_totp_step(&secret, code, now_sec) else {
-                        let mut detail = BTreeMap::new();
-                        detail.insert("stateChanged".to_owned(), Value::Bool(false));
-                        detail.insert(
-                            "secondFactor".to_owned(),
-                            Value::String("invalid".to_owned()),
-                        );
+                    let sealed = rec.totp_secret_enc.as_deref().unwrap_or_default();
+                    let db = self.require_db()?;
+                    if !consume_second_factor(self, &db, &rec.id, sealed, Some(code), None).await? {
+                        record_failed_prompt(self, c, "bad_terminal_totp").await;
                         return Err(ApiError::with_detail(
                             ErrorCode::Unauthenticated,
-                            "the two-factor code is incorrect",
-                            detail,
-                        ));
-                    };
-                    let consumed = tokio::task::spawn_blocking({
-                        let db = db.clone();
-                        let pid_c = pid.clone();
-                        let sealed_c = sealed.clone();
-                        move || consume_totp_step(&db, &pid_c, step, &sealed_c)
-                    })
-                    .await
-                    .map_err(|_| {
-                        ApiError::unchanged(ErrorCode::ServiceUnavailable, "TOTP verify failed")
-                    })?
-                    .map_err(ApiError::from_xpanel)?;
-                    if !consumed {
-                        return Err(ApiError::unchanged(
-                            ErrorCode::Unauthenticated,
                             "the two-factor code is incorrect or already used",
+                            BTreeMap::from([
+                                ("stateChanged".to_owned(), Value::Bool(false)),
+                                ("secondFactor".to_owned(), json!("invalid")),
+                            ]),
                         ));
                     }
                 }
@@ -5482,6 +5481,19 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
                     .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "account not found"))?;
                 let disabled = disabled_plan_features(store, &account.plan_id)?;
                 users.retain(|u| service_user_allowed(&u.services, &disabled));
+                if let Some(team) = caller.as_ref().and_then(|c| c.team.as_ref())
+                    && !team.roles.contains(&xpanel_core::TeamRole::Administrator)
+                {
+                    let holds = |role| team.roles.contains(&role);
+                    let (mail, web) = (
+                        holds(xpanel_core::TeamRole::Email),
+                        holds(xpanel_core::TeamRole::Web),
+                    );
+                    users.retain(|u| {
+                        (mail && u.services.email)
+                            || (web && (u.services.ftp || u.services.webdisk))
+                    });
+                }
             }
             json!({ "serviceUsers": users })
         }
@@ -9659,7 +9671,7 @@ fn dispatch_store_mutate(
                 obj.insert(
                     "passwordLink".to_owned(),
                     json!({
-                        "path": format!("/login/team-password?token={raw_token}"),
+                        "path": format!("/login/team-password#token={raw_token}"),
                         "expiresAt": expires_at,
                     }),
                 );
@@ -11586,10 +11598,21 @@ fn dispatch_db_op(
 
 // ---- Router, Security Headers & Multi-Listener Runner --------------------
 
+fn is_allowed_api_image_path(pathname: &str) -> bool {
+    (pathname.starts_with("/api/account/plugins/") && pathname.ends_with("/icon"))
+        || pathname.starts_with("/api/account/web-stats/webalizer/")
+}
+
 fn apply_security_headers(resp: &mut Response) {
     let headers = resp.headers_mut();
     if !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+        );
     }
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -11723,21 +11746,11 @@ async fn inject_meta_and_security_headers(
         });
     }
 
+    let mut gate_pass = None;
     if let Some(ep) = state.entry_point()
         && path_str != "/api/health"
         && path_str != "/api/internal/ingress-gate"
     {
-        if path_str.starts_with("/api/")
-            && !entry_point_allows_api_route(ep, &path_str, &method_str)
-        {
-            let mut resp = ApiError::unchanged(
-                ErrorCode::NotFound,
-                "route is unavailable on this entry point",
-            )
-            .into_response();
-            apply_security_headers(&mut resp);
-            return resp;
-        }
         if state.config.require_secure_cookies && !is_tls && !is_cli_peer {
             let mut resp = ApiError::unchanged(
                 ErrorCode::Forbidden,
@@ -11758,11 +11771,57 @@ async fn inject_meta_and_security_headers(
             apply_security_headers(&mut resp);
             return resp;
         }
+        if !is_cli_peer {
+            match crate::ingress_gate::enforce_panel_gate_on_request(
+                &state,
+                req.headers(),
+                req.method(),
+                &path_str,
+                req.uri().query(),
+                is_tls,
+                remote,
+            )
+            .await
+            {
+                GateAnswer::Refuse(mut gated) => {
+                    apply_security_headers(&mut gated);
+                    return gated;
+                }
+                GateAnswer::Admit(pass) => gate_pass = pass,
+            }
+        }
+        if path_str.starts_with("/api/")
+            && !is_cli_peer
+            && req
+                .headers()
+                .get("sec-fetch-dest")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|dest| dest.eq_ignore_ascii_case("image"))
+            && !is_allowed_api_image_path(&path_str)
+        {
+            let mut resp =
+                ApiError::unchanged(ErrorCode::Forbidden, "Access is not allowed").into_response();
+            apply_security_headers(&mut resp);
+            return resp;
+        }
+        if path_str.starts_with("/api/")
+            && !entry_point_allows_api_route(ep, &path_str, &method_str)
+        {
+            let mut resp = ApiError::unchanged(
+                ErrorCode::NotFound,
+                "route is unavailable on this entry point",
+            )
+            .into_response();
+            apply_security_headers(&mut resp);
+            return resp;
+        }
     }
 
     let mut resp = next.run(req).await;
+    if let Some(pass) = gate_pass.and_then(|p| HeaderValue::from_str(&p).ok()) {
+        resp.headers_mut().append(header::SET_COOKIE, pass);
+    }
     apply_security_headers(&mut resp);
-    let _ = HeaderName::from_static("x-xpanel-ingress-secret");
     resp
 }
 
@@ -11986,7 +12045,10 @@ async fn server_timing(
 }
 
 pub fn build_router(state: AppState) -> Router {
-    let inner = routes::router().with_state(state.clone());
+    // An empty answer is the panel gate's own, so a path nobody serves says what is wrong.
+    let inner = routes::router()
+        .fallback(async || ApiError::unchanged(ErrorCode::NotFound, "not found"))
+        .with_state(state.clone());
     Router::new()
         .fallback_service(inner)
         .layer(middleware::from_fn_with_state(

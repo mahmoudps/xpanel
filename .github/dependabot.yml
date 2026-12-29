@@ -14,6 +14,16 @@ updates:
     cooldown:
       default-days: 5
     open-pull-requests-limit: 3
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    open-pull-requests-limit: 3
+    groups:
+      interface:
+        update-types: [minor, patch]
 
-# Audit npm dependencies with the pinned pnpm workflow. Enable lockfile update
-# automation only after support for the current pnpm version is verified.
+# The dependency graph does not read a pnpm-lock.yaml of two documents, which pnpm 12 writes: the weekly
+# Dependency audit workflow reports the npm advisories, not Dependabot's alerts.

@@ -175,7 +175,12 @@ fn plan_ssh_change(
         }
     };
     let obj = body.as_object();
-    if obj.is_none_or(|o| o.len() != 2 || fields.iter().any(|f| !o[*f].is_string())) {
+    if obj.is_none_or(|o| {
+        o.len() != 2
+            || fields
+                .iter()
+                .any(|f| !o.get(*f).is_some_and(serde_json::Value::is_string))
+    }) {
         return Err(unchanged(
             ErrorCode::Validation,
             &format!("SSH key requests take only {}", fields.join(" and ")),
@@ -543,15 +548,13 @@ pub async fn host_security_ssh(
         "30d" => 720,
         _ => 24,
     };
-    let args = vec![
-        // OpenSSH 9.8+ logs authentication from its per-connection `sshd-session`.
-        "_COMM=sshd".to_string(),
-        "_COMM=sshd-session".to_string(),
+    let mut args = crate::ssh_autoban::SSHD_LINES.map(str::to_owned).to_vec();
+    args.extend([
         format!("--since=-{hours}h"),
         "--output=json".to_string(),
         "--output-fields=MESSAGE".to_string(),
         "--no-pager".to_string(),
-    ];
+    ]);
     let journal = Journal::new(executor).newest(args, 5000).await;
     let failed_items = journal
         .as_ref()
@@ -1011,6 +1014,12 @@ mod tests {
             plan_ssh_change(&next, "DELETE", &extra).unwrap_err().code,
             ErrorCode::Validation
         );
+        // Two fields of other names are refused as well.
+        for (method, field) in [("POST", "label"), ("DELETE", "key")] {
+            let other = req(&next, field, "x");
+            let err = plan_ssh_change(&next, method, &other).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Validation);
+        }
     }
 
     #[test]

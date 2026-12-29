@@ -734,6 +734,23 @@ fn autoban_ledger(state: &AgentAppState) -> Result<crate::ssh_autoban::Ledger> {
         .unwrap_or_default())
 }
 
+/// One guard pass or one unban at a time: a pass writes the ledger it read seconds before, and an
+/// unban in between would be lost.
+static BANS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Lifts bans and has the guard forget them, or its next pass would put them back.
+pub async fn lift_bans(state: &AgentAppState, addresses: &[String]) -> Result<Value> {
+    let _turn = BANS.lock().await;
+    let mut ledger = autoban_ledger(state)?;
+    let outcome = crate::firewall_services::unban_addresses(&state.executor, addresses).await?;
+    let now = unix_now();
+    for address in outcome["unbanned"].as_array().into_iter().flatten() {
+        crate::ssh_autoban::record_unban(&mut ledger, address.as_str().unwrap_or_default(), now);
+    }
+    write_tool_state(state, "ssh-autoban-bans", &json!(ledger))?;
+    Ok(outcome)
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -742,6 +759,7 @@ fn unix_now() -> i64 {
 
 /// One SSH auto-ban pass; the agent runs it every minute and right after a policy change.
 pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
+    let _turn = BANS.lock().await;
     let (_, policy) = autoban_policy(state)?;
     let ledger = autoban_ledger(state)?;
     if !policy.enabled && ledger.bans.is_empty() {
@@ -888,6 +906,7 @@ async fn handle_ssh_unban(state: &AgentAppState, body: &Value) -> Result<Value> 
     if jail == "xpanel" {
         let argv = crate::ssh_autoban::unban_argv(address)
             .ok_or_else(|| xpanel_err(ErrorCode::Validation, "address must be an IP address"))?;
+        let _turn = BANS.lock().await;
         let mut ledger = autoban_ledger(state)?;
         crate::ssh_autoban::record_unban(&mut ledger, address, unix_now());
         write_tool_state(state, "ssh-autoban-bans", &json!(ledger))?;

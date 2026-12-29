@@ -22,8 +22,6 @@
   "friendlyLabel": "التسمية",
   "optionalDescription": "وصف اختياري",
   "pemContent": "محتوى PEM",
-  "copiedClipboard": "تم النسخ للحافظة",
-  "copyPem": "نسخ PEM",
   "sslFileDeletedStoreCannot": "يُحذف ملف SSL هذا من المخزن.",
   "deleted": "تم الحذف",
   "deletePrivateKey": "حذف المفتاح الخاص",

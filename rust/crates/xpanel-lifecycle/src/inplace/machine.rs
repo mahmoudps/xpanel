@@ -1138,6 +1138,7 @@ impl<'a> Engine<'a> {
             if self.run.plan.detection.panel == Panel::Cyberpanel {
                 snapshot::record_watchdogs(host, dir)?;
             }
+            snapshot::record_programs(host, dir)?;
             Ok(Some(format!("{} units", states.len())))
         })?;
         self.step(Phase::Snapshot, "snapshot-kernel", &none, || {
@@ -1595,7 +1596,7 @@ impl<'a> Engine<'a> {
                 let reason = last_line(&out.stderr);
                 let command = argv.join(" ");
                 Ok(Some(format!(
-                    "the panel has no certificate yet: {reason}; put that right, then run {command}"
+                    "the panel has no certificate yet: {reason}; put that right, then run this command: {command}"
                 )))
             }
         }
@@ -1672,7 +1673,8 @@ impl<'a> Engine<'a> {
         // is no reason to undo a conversion, or to call a return failed.
         let mut pauses = [10, 30].into_iter();
         let (compared, mut failures) = loop {
-            let now = self.parts.probe(self.host, &self.run.plan, pass)?;
+            let mut now = self.parts.probe(self.host, &self.run.plan, pass)?;
+            now.extend(checks::inner_pages_again(self.host, pass, &before));
             let mut compared = checks::compare(pass, &before, now);
             if renewed {
                 checks::accept_renewed(&mut compared);

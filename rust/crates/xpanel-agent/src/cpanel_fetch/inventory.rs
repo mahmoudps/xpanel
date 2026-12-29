@@ -48,9 +48,7 @@ if [ "$panel" = linux ]; then
 OTHER
 fi
 awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2);print "os\t"$2;exit}' /etc/os-release || :
-exports=/root
-if [ "$panel" = directadmin ]; then exports=/home; fi
-df -PB1 $exports | awk 'NR==2 {print "free\t"$4}'
+df -PB1 /root | awk 'NR==2 {print "free\t"$4}'
 printf 'cpu\t%s\n' "$(nproc)"
 awk '/^MemTotal:/ {print "memory\t"$2}' /proc/meminfo
 for tool in /usr/local/cpanel/scripts/pkgacct /usr/local/cpanel/bin/whmapi1 /usr/bin/tar /usr/bin/gzip /usr/bin/sha256sum /usr/bin/nice /usr/bin/ionice /usr/sbin/runuser /usr/bin/mariadb-dump /usr/bin/mysqldump; do
@@ -95,7 +93,7 @@ home() { getent passwd "$1" | awk -F: -v u="$1" '$1 == u { home = $6 } END { pri
 # until that has run, and for less than one.
 disk() { case "${1%%.*}" in ''|*[!0-9]*|0) measure "$(home "$2")" ;; *) echo "$((${1%%.*} * 1048576))" ;; esac; }
 value() { sed -n "s/^$1=['\"]\{0,1\}\([^'\"]*\).*/\1/p" "$2" 2>/dev/null | head -n 1 || :; }
-account() { printf 'account\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6"; }
+account() { printf 'account\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5"; }
 # Every domain of an account goes out as a line `name`. Past 2 MiB of them the rest stays untold, so
 # that a server with very many still gives its accounts.
 bounded() { awk '!/^name\t/ || (size += length($0) + 1) < 2097152'; }
@@ -109,7 +107,7 @@ directadmin)
         conf="$dir/user.conf"
         [ -f "$conf" ] || continue
         user=$(basename "$dir")
-        account "$user" "$(value domain "$conf")" "$(value package "$conf")" "$(disk "$(value quota "$dir/user.usage")" "$user")" "$(value suspended "$conf")" yes
+        account "$user" "$(value domain "$conf")" "$(value package "$conf")" "$(disk "$(value quota "$dir/user.usage")" "$user")" "$(value suspended "$conf")"
     done
     # A subdomain stands there as its label, a pointer as `<name>=type=<kind>`.
     (cd /usr/local/directadmin/data/users && find . -mindepth 2 -maxdepth 3 -type f \
@@ -127,7 +125,7 @@ plesk)
             # The folder may lie on another disk behind a link.
             set -- "$vhosts/$domain/"
             if [ -d "$boxes/$domain" ]; then set -- "$@" "$boxes/$domain"; fi
-            account "$domain" "$domain" '' "$(measure "$@")" '' yes
+            account "$domain" "$domain" '' "$(measure "$@")" ''
         done
         plesk db -Ne "SELECT 'name', w.name, d.name FROM domains d JOIN domains w ON w.id = d.webspace_id;
             SELECT 'name', w.name, a.name FROM domain_aliases a JOIN domains d ON d.id = a.dom_id
@@ -142,7 +140,7 @@ hestia)
         user=$(basename "$dir")
         domain=
         for list in web mail dns; do domain=${domain:-$(value DOMAIN "$dir/$list.conf")}; done
-        account "$user" "$domain" "$(value PACKAGE "$conf")" "$(disk "$(value U_DISK "$conf")" "$user")" "$(value SUSPENDED "$conf")" yes
+        account "$user" "$domain" "$(value PACKAGE "$conf")" "$(disk "$(value U_DISK "$conf")" "$user")" "$(value SUSPENDED "$conf")"
     done
     (cd "$hestia/data/users" && awk -F"'" '{
         split(FILENAME, at, "/")
@@ -321,15 +319,13 @@ fn panel_accounts(panel: &str, text: &str, unlisted: &mut Vec<String>) -> Result
     for line in text.lines() {
         let row: Vec<_> = line.split('\t').collect();
         match row.as_slice() {
-            ["account", name, domain, plan, size, suspended, ready]
-                if is_panel_account(panel, name) =>
-            {
+            ["account", name, domain, plan, size, suspended] if is_panel_account(panel, name) => {
                 let domain = Some(*domain).filter(|d| xpanel_os::validate::is_domain_name(d));
                 found.push((
                     (*name).to_owned(),
                     json!({
                         "domain": domain, "plan": known(plan), "diskBytes": size.parse::<u64>().ok(),
-                        "suspended": *suspended == "yes", "exportable": *ready == "yes"
+                        "suspended": *suspended == "yes"
                     }),
                 ));
             }
@@ -346,8 +342,7 @@ fn panel_accounts(panel: &str, text: &str, unlisted: &mut Vec<String>) -> Result
                             name.to_owned(),
                             json!({
                                 "domain": name, "plan": known(site["package"].as_str().unwrap_or_default()),
-                                "diskBytes": sizes.get(name), "suspended": site["state"] == "Suspended",
-                                "exportable": true
+                                "diskBytes": sizes.get(name), "suspended": site["state"] == "Suspended"
                             }),
                         ));
                     } else if !name.is_empty() {
@@ -537,7 +532,7 @@ fn add_plain(inventory: &mut Value, server: &generic::Server, sizes: &[Option<u6
             "user": user, "sourceAccount": account.name, "domain": account.domain,
             "domains": other_domains(&account.domain, account.names()),
             "diskBytes": sizes.get(at).copied().flatten(), "databases": databases,
-            "suspended": false, "exportable": true
+            "suspended": false
         });
         rows.insert(user, row);
     }
@@ -706,8 +701,8 @@ mod tests {
     #[test]
     fn other_panels_list_their_accounts_under_a_name_this_server_takes() {
         let v = parse_probe(
-            "panel\thestia\naccount\tbob.smith\tbob.example.test\tdefault\t1048576\tno\tyes\n\
-             account\t9bob-smith\t\tdefault\t\tyes\tno\naccount\t--all\t\t\t\t\tyes\nend\tok\n",
+            "panel\thestia\naccount\tbob.smith\tbob.example.test\tdefault\t1048576\tno\n\
+             account\t9bob-smith\t\tdefault\t\tyes\naccount\t--all\t\t\t\t\nend\tok\n",
         )
         .unwrap();
         let rows = v["accounts"].as_array().unwrap();
@@ -722,8 +717,8 @@ mod tests {
         let v = parse_probe("panel\tlinux\nother\tISPConfig\nend\tok\n").unwrap();
         assert_eq!(v["source"]["otherPanel"], "ISPConfig");
         let v = parse_probe(
-            "panel\thestia\naccount\tbob.smith\tbob.example.test\tdefault\t1048576\tno\tyes\n\
-             account\t9bob-smith\t\tdefault\t\tyes\tno\nend\tok\n",
+            "panel\thestia\naccount\tbob.smith\tbob.example.test\tdefault\t1048576\tno\n\
+             account\t9bob-smith\t\tdefault\t\tyes\nend\tok\n",
         )
         .unwrap();
         let rows = v["accounts"].as_array().unwrap();
@@ -731,7 +726,6 @@ mod tests {
         assert_eq!(rows[0]["user"], "bobsmith");
         assert_eq!(rows[0]["sourceAccount"], "9bob-smith");
         assert_eq!(rows[0]["diskBytes"], Value::Null);
-        assert_eq!(rows[0]["exportable"], false);
         assert_eq!(rows[1]["user"], "bobsmith2");
         assert_eq!(rows[1]["domain"], "bob.example.test");
 
@@ -792,7 +786,7 @@ mod tests {
     /// The probe itself, on a DirectAdmin whose nightly count has not run for `bob`, has found
     /// less than a megabyte for `carol` and has counted `dave`.
     #[test]
-    fn a_directadmin_account_its_panel_has_not_counted_is_measured_and_so_is_the_export_disk() {
+    fn a_directadmin_account_its_panel_has_not_counted_is_measured() {
         let dir = crate::test_dir::TestDir::new("xpanel-probe-directadmin");
         for (user, usage) in [("bob", "0.0"), ("carol", "0.75"), ("dave", "12.5")] {
             let records = dir.join(format!("directadmin/data/users/{user}"));
@@ -830,13 +824,8 @@ mod tests {
                 &dir.join("directadmin").display().to_string(),
             )
             .replace("/home", &homes);
-        // Only the disk of the homes has room: the export is written there.
-        let script = format!(
-            "df() {{ [ \"$2\" = '{homes}' ] && n=7 || n=1; printf 'head\\ndisk 0 0 %s\\n' $n; }}\n{probe}"
-        );
-        let found = probed(&script);
+        let found = probed(&probe);
         assert_eq!(found["source"]["panel"], "directadmin");
-        assert_eq!(found["source"]["freeBytes"], 7);
         let size = |n: usize| found["accounts"][n]["diskBytes"].as_u64().unwrap_or(0);
         assert!((300_000..400_000).contains(&size(0)), "{found}");
         assert!((300_000..400_000).contains(&size(1)), "{found}");
@@ -892,9 +881,7 @@ mod tests {
         assert_eq!(found["accounts"][1]["domain"], "mail.test");
         assert_eq!(found["accounts"][1]["domains"], json!([]));
         assert_eq!(found["accounts"][2]["domain"], Value::Null);
-        // The account is read from the disk: HestiaCP's limits on backups hold none back.
         assert_eq!(found["accounts"][1]["suspended"], true);
-        assert_eq!(found["accounts"][1]["exportable"], true);
     }
 
     #[test]

@@ -320,6 +320,15 @@ pub async fn host_monitoring_history(state: &AgentAppState, query: Option<&str>)
     }))
 }
 
+/// How much of a log line's message the page shows, in bytes.
+const MESSAGE_SHOWN: usize = 2048;
+
+/// The first part of a message, cut between two letters.
+fn shown_message(mut message: String) -> String {
+    message.truncate(message.floor_char_boundary(MESSAGE_SHOWN));
+    message
+}
+
 pub async fn host_monitoring_logs(state: &AgentAppState, query: Option<&str>) -> Result<Value> {
     let q = parse_query_map(query);
     let unit = q.get("unit").map(String::as_str).unwrap_or("all").trim();
@@ -398,10 +407,8 @@ pub async fn host_monitoring_logs(state: &AgentAppState, query: Option<&str>) ->
                     Some(other) if !other.is_null() => Some(other.to_string()),
                     _ => None,
                 };
-                let (message, truncated_msg) = match msg_raw {
-                    Some(m) if m.len() > 2048 => (Some(m[..2048].to_owned()), true),
-                    other => (other, false),
-                };
+                let truncated_msg = msg_raw.as_ref().is_some_and(|m| m.len() > MESSAGE_SHOWN);
+                let message = msg_raw.map(shown_message);
                 let prio_num = v
                     .get("PRIORITY")
                     .and_then(|p| {
@@ -1146,8 +1153,15 @@ pub async fn host_monitoring_traffic(state: &AgentAppState) -> Result<Value> {
 }
 
 #[cfg(test)]
-mod process_identity_tests {
-    use super::{parse_ps_rows, runs_as, same_process};
+mod tests {
+    use super::{MESSAGE_SHOWN, parse_ps_rows, runs_as, same_process, shown_message};
+
+    #[test]
+    fn a_long_message_is_cut_between_two_letters() {
+        let long = format!("{}é tail", "x".repeat(MESSAGE_SHOWN - 1));
+        assert_eq!(shown_message(long), "x".repeat(MESSAGE_SHOWN - 1));
+        assert_eq!(shown_message("ملف".to_owned()), "ملف");
+    }
 
     #[test]
     fn a_process_is_the_accounts_by_its_real_or_effective_user_until_it_has_ended() {

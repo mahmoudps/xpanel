@@ -34,8 +34,9 @@ Every document and asset also carries `Permissions-Policy` (camera, geolocation,
 microphone, payment and USB off), `Cross-Origin-Opener-Policy: same-origin` and
 `Cross-Origin-Resource-Policy: same-origin`. The panel opens other origins only
 in new tabs it keeps no handle to, so the opener policy breaks none of them.
-`form-action` stays `'self' https:`: a handoff and the phpMyAdmin and phpPgAdmin
-sign-on post to another HTTPS host or port, which the server's settings name.
+`form-action` names, besides the page's own address, only the hosts its forms go to, on any port:
+the management name for the phpMyAdmin and phpPgAdmin sign-on, and the names of the panels a
+handoff leads to. xMail's pages post to themselves alone.
 
 ## Required configuration
 

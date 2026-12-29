@@ -496,7 +496,7 @@ fn list_record(
             }
         }
     };
-    let rec = json!({
+    let mut rec = json!({
         "id": uuid::Uuid::new_v4().to_string(),
         "accountId": account,
         "name": name,
@@ -507,6 +507,11 @@ fn list_record(
         "selfSubscription": one_of(body, "selfSubscription", &["open", "closed"], "closed")?,
         "createdAt": now_iso_utc(),
     });
+    // Only an import brings posting rules with a new list.
+    if body.get("policy").is_some() {
+        rec["policy"] = xpanel_os::mail_routing::list_policy(body.get("policy"))
+            .map_err(|m| err(ErrorCode::Validation, m))?;
+    }
     Ok((rec, addr.address))
 }
 
@@ -523,7 +528,7 @@ fn add_list(routing: &mut MailRoutingState, rec: Value, address: &str) -> Result
 }
 
 /// Saves the mailing lists an import read for account `account_id`, each in the fields a new
-/// list takes. Returns for each list whether it was saved, or why not.
+/// list takes and with its posting `policy`. Returns for each list whether it was saved, or why not.
 pub(crate) fn lists_import(
     store: &StateStore,
     account_id: &str,
@@ -1274,4 +1279,30 @@ pub fn mailbox_list_members(
         }
         Ok(out)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_of_an_import_keeps_who_may_write_to_it() {
+        let mut ctx = RoutingContext::default();
+        ctx.domain_owner
+            .insert("shop.example".to_owned(), "a1".to_owned());
+        let list = |more: Value| {
+            let mut body = json!({ "address": "news@shop.example", "members": ["a@one.example"] });
+            body.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            list_record(&ctx, &None, &body)
+        };
+        let policy = json!({ "moderators": ["Chief@shop.example"], "nonMemberAction": "discard" });
+        let (rec, _) = list(json!({ "policy": policy })).unwrap();
+        assert_eq!(rec["policy"]["moderators"], json!(["chief@shop.example"]));
+        assert_eq!(rec["policy"]["nonMemberAction"], "discard");
+        let (rec, _) = list(json!({})).unwrap();
+        assert!(rec.get("policy").is_none());
+        assert!(list(json!({ "policy": { "command": "x" } })).is_err());
+    }
 }

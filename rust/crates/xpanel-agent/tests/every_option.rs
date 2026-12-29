@@ -17,9 +17,8 @@ fn system(id: SupportedOsId, version: &str) -> SupportedOs {
     classify_release(&release).unwrap()
 }
 
-static SERVER: LazyLock<Server> = LazyLock::new(|| Server::with_php("8.3"));
 static FULL: LazyLock<CompiledGeneration> =
-    LazyLock::new(|| SERVER.compile(&system(SupportedOsId::Debian, "13")));
+    LazyLock::new(|| Server::with_php("8.3").compile(&system(SupportedOsId::Debian, "13")));
 
 fn file(path: &str) -> &'static str {
     let mut files = FULL.files.iter();
@@ -175,9 +174,10 @@ fn a_saved_message_nginx_cannot_read_is_one_accounts_failure() {
 
 #[test]
 fn every_supported_system_renders_every_option() {
+    let server = Server::with_php("8.3");
     for os in supported_os_matrix() {
         for version in &os.versions {
-            let compiled = SERVER.compile(&system(os.id, version));
+            let compiled = server.compile(&system(os.id, version));
             assert_eq!(
                 compiled.part_failures,
                 Default::default(),

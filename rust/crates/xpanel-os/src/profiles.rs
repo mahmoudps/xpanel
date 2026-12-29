@@ -6,33 +6,18 @@ use xpanel_core::{ApacheMpm, Engine, ErrorCode, OsFamily, Result, XpanelError};
 
 use crate::os_release::{classify_release, parse_os_release, read_os_release};
 use crate::types::{
-    DovecotSyntax, HostAction, InstallWarning, InstallWarningCode, OsBinaries, OsPaths,
-    PackageManager, PackageRole, ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions,
-    ServiceRole, SystemdVerb, XpanelOsProfile,
+    DovecotSyntax, HostAction, OsBinaries, OsPaths, PackageManager, PackageRole, ReleaseFeature,
+    ReleaseSourceBuild, ResolvedInstallOptions, ServiceRole, SystemdVerb, XpanelOsProfile,
 };
 use crate::validate::{
     LSPHP_VERSIONS, PHP_FROM_SOURCE, SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR,
-    assert_absolute_path, assert_package_name, assert_php_version, assert_php_version_list,
-    assert_safe_argv, assert_system_user, assert_trusted_package_url, assert_unit_name,
-    php_compact, php_module_built_in, remi_json_module, remi_sodium_module, remi_zip_module,
+    assert_absolute_path, assert_php_version, assert_php_version_list, assert_safe_argv,
+    assert_system_user, assert_unit_name, php_compact, php_module_built_in, remi_json_module,
+    remi_sodium_module, remi_zip_module,
 };
-use crate::{InstallBundle, InstallOptions, OsRelease, RenderedFile, SupportedOs, SupportedOsId};
-
-pub const ONDREJ_PHP_PPA: &str = "ppa:ondrej/php";
-const EPEL_BASE: &str = "https://dl.fedoraproject.org/pub/epel";
-const REMI_BASE: &str = "https://rpms.remirepo.net/enterprise";
+use crate::{InstallOptions, OsRelease, RenderedFile, SupportedOs, SupportedOsId};
 /// The oldest PHP the Remi repository builds for Enterprise Linux 9 and later; for 8 it builds every known version.
 const REMI_OLDEST_PHP: &str = "7.4";
-/// The module streams of Enterprise Linux 8 xPanel runs on: its default ones are years older (MariaDB 10.3,
-/// nginx 1.14, PostgreSQL 10, PHP 7.2). scripts/install.sh enables the same.
-pub(crate) const EL8_MODULE_STREAMS: &[&str] = &[
-    "nginx:1.24",
-    "mariadb:10.11",
-    "postgresql:16",
-    "redis:6",
-    "php:8.2",
-];
-const DPKG_LOCK_TIMEOUT_SEC: u32 = 600;
 pub const DISTRO_DAEMONS_OFF: &[&str] = &["lighttpd"];
 
 pub const ACME_PARENT: &str = "/var/lib/xpanel";
@@ -101,19 +86,6 @@ pub const DEBIAN_APACHE_MODULES: &[&str] = &[
 const DEBIAN_DISABLED_MODULES: &[&str] = &["status"];
 const DEBIAN_DISABLED_CONFS: &[&str] = &["serve-cgi-bin"];
 const DEBIAN_DISABLED_SITES: &[&str] = &["000-default"];
-
-const BASE_ROLES: &[PackageRole] = &[
-    PackageRole::Mariadb,
-    PackageRole::Postgresql,
-    PackageRole::Redis,
-    PackageRole::Sshd,
-    PackageRole::Nftables,
-    PackageRole::Quota,
-    PackageRole::Acme,
-    PackageRole::WebStats,
-    PackageRole::Webdav,
-    PackageRole::Caldav,
-];
 
 /// The database services every server starts. Redis is not one: each account runs its own from
 /// the same program, and the administrator starts the server-wide one where something needs it.
@@ -340,11 +312,6 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     })
 }
 
-pub fn apt_profile(release: &OsRelease) -> Result<XpanelOsProfile> {
-    let os = classify_release(release)?;
-    apt_profile_for_os(&os)
-}
-
 pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     if os.family != OsFamily::Rhel {
         return Err(XpanelError::new(
@@ -526,11 +493,6 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
             postgresql_setup: Some("/usr/bin/postgresql-setup".to_string()),
         },
     })
-}
-
-pub fn dnf_profile(release: &OsRelease) -> Result<XpanelOsProfile> {
-    let os = classify_release(release)?;
-    dnf_profile_for_os(&os)
 }
 
 pub fn profile_for_supported_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
@@ -997,163 +959,11 @@ fn unique_strings(xs: Vec<String>) -> Vec<String> {
     out
 }
 
-fn without_strings(xs: Vec<String>, drop: &[String]) -> Vec<String> {
-    xs.into_iter().filter(|x| !drop.contains(x)).collect()
-}
-
 fn collect_role_packages(p: &XpanelOsProfile, roles: &[PackageRole]) -> Vec<String> {
     roles
         .iter()
         .flat_map(|r| p.role_packages(*r).iter().cloned())
         .collect()
-}
-
-fn collect_php_packages(p: &XpanelOsProfile, versions: &[String]) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for v in versions {
-        out.extend(p.php_packages(v)?);
-    }
-    Ok(out)
-}
-
-fn apt_update_action(p: &XpanelOsProfile) -> Result<HostAction> {
-    let bin = require_bin(&p.bin.apt_get, "apt-get")?;
-    exec_action(
-        vec![
-            p.bin.env.clone(),
-            "DEBIAN_FRONTEND=noninteractive".to_string(),
-            "NEEDRESTART_MODE=l".to_string(),
-            bin.to_string(),
-            "update".to_string(),
-        ],
-        None,
-    )
-}
-
-fn apt_install_actions(p: &XpanelOsProfile, names: &[String]) -> Result<Vec<HostAction>> {
-    if names.is_empty() {
-        return Ok(Vec::new());
-    }
-    let bin = require_bin(&p.bin.apt_get, "apt-get")?;
-    let mut argv = vec![
-        p.bin.env.clone(),
-        "DEBIAN_FRONTEND=noninteractive".to_string(),
-        "NEEDRESTART_MODE=l".to_string(),
-        bin.to_string(),
-        "-y".to_string(),
-        "-o".to_string(),
-        format!("DPkg::Lock::Timeout={DPKG_LOCK_TIMEOUT_SEC}"),
-        "-o".to_string(),
-        "Dpkg::Options::=--force-confdef".to_string(),
-        "-o".to_string(),
-        "Dpkg::Options::=--force-confold".to_string(),
-        "install".to_string(),
-        "--no-install-recommends".to_string(),
-    ];
-    for n in names {
-        argv.push(assert_package_name(OsFamily::Debian, n)?.to_string());
-    }
-    Ok(vec![exec_action(argv, None)?])
-}
-
-fn dnf_install_actions(
-    p: &XpanelOsProfile,
-    names: &[String],
-    urls: &[String],
-) -> Result<Vec<HostAction>> {
-    if names.is_empty() && urls.is_empty() {
-        return Ok(Vec::new());
-    }
-    let bin = require_bin(&p.bin.dnf, "dnf")?;
-    let mut argv = vec![
-        bin.to_string(),
-        "install".to_string(),
-        "-y".to_string(),
-        "--setopt=install_weak_deps=False".to_string(),
-    ];
-    for n in names {
-        argv.push(assert_package_name(OsFamily::Rhel, n)?.to_string());
-    }
-    for u in urls {
-        argv.push(assert_trusted_package_url(u)?.to_string());
-    }
-    Ok(vec![exec_action(argv, None)?])
-}
-
-/// Ubuntu's universe and, where it builds for the release, the PHP PPA. The Sury PHP source is
-/// added by scripts/install.sh, which checks its signing key against a pinned fingerprint before
-/// apt trusts it.
-fn debian_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
-    let mut actions = vec![apt_update_action(p)?];
-    actions.extend(apt_install_actions(p, &p.bootstrap_packages)?);
-    if p.id == SupportedOsId::Ubuntu {
-        let add_repo_bin = require_bin(&p.bin.add_apt_repository, "add-apt-repository")?;
-        let base_add = vec![
-            p.bin.env.clone(),
-            "LC_ALL=C.UTF-8".to_string(),
-            add_repo_bin.to_string(),
-            "-y".to_string(),
-            "-n".to_string(),
-        ];
-        let mut univ = base_add.clone();
-        univ.push("universe".to_string());
-        actions.push(exec_action(univ, None)?);
-        if php && !php_from_sury(p) {
-            let mut ppa = base_add;
-            ppa.push(ONDREJ_PHP_PPA.to_string());
-            actions.push(exec_action(ppa, None)?);
-        }
-    }
-    actions.push(apt_update_action(p)?);
-    Ok(actions)
-}
-
-fn rhel_repos(p: &XpanelOsProfile, php: bool) -> Result<Vec<HostAction>> {
-    let dnf_bin = require_bin(&p.bin.dnf, "dnf")?;
-    let (epel_names, epel_urls) = if p.id == SupportedOsId::Centos {
-        let mut urls = vec![format!(
-            "{EPEL_BASE}/epel-release-latest-{}.noarch.rpm",
-            p.major
-        )];
-        if p.major == 9 {
-            urls.push(format!("{EPEL_BASE}/epel-next-release-latest-9.noarch.rpm"));
-        }
-        (Vec::new(), urls)
-    } else {
-        (vec!["epel-release".to_string()], Vec::new())
-    };
-    let mut actions = dnf_install_actions(p, &p.bootstrap_packages, &[])?;
-    actions.push(exec_action(
-        vec![
-            dnf_bin.to_string(),
-            "config-manager".to_string(),
-            "--set-enabled".to_string(),
-            if p.major == 8 { "powertools" } else { "crb" }.to_string(),
-        ],
-        None,
-    )?);
-    actions.extend(dnf_install_actions(p, &epel_names, &epel_urls)?);
-    if php {
-        actions.extend(dnf_install_actions(
-            p,
-            &[],
-            &[format!("{REMI_BASE}/remi-release-{}.rpm", p.major)],
-        )?);
-    }
-    Ok(actions)
-}
-
-fn engine_roles(o: &ResolvedInstallOptions) -> Vec<PackageRole> {
-    let mut roles = vec![PackageRole::Apache];
-    if o.apache_mpm == ApacheMpm::Itk {
-        roles.push(PackageRole::ApacheItk);
-    }
-    roles.push(PackageRole::ApacheSuexec);
-    roles.push(PackageRole::ApacheFcgi);
-    if o.with_mod_security {
-        roles.push(PackageRole::Modsecurity);
-    }
-    roles
 }
 
 fn optional_roles(o: &ResolvedInstallOptions) -> Vec<ServiceRole> {
@@ -1170,14 +980,6 @@ fn optional_roles(o: &ResolvedInstallOptions) -> Vec<ServiceRole> {
         roles.push(ServiceRole::Ftp);
     }
     roles
-}
-
-fn base_roles(o: &ResolvedInstallOptions) -> Vec<PackageRole> {
-    BASE_ROLES
-        .iter()
-        .copied()
-        .filter(|r| o.with_mariadb != Some(false) || *r != PackageRole::Mariadb)
-        .collect()
 }
 
 fn data_services(o: &ResolvedInstallOptions) -> Vec<ServiceRole> {
@@ -1298,33 +1100,6 @@ fn apache_module_actions(p: &XpanelOsProfile) -> Result<Vec<HostAction>> {
     ])
 }
 
-fn system_user_actions(p: &XpanelOsProfile) -> Result<Vec<HostAction>> {
-    if p.extra_system_users.is_empty() {
-        return Ok(Vec::new());
-    }
-    let adduser = require_bin(&p.bin.adduser, "adduser")?;
-    let mut out = Vec::new();
-    for name in unique_strings(p.extra_system_users.clone()) {
-        assert_system_user(&name, "system user")?;
-        out.push(exec_action(
-            vec![
-                adduser.to_string(),
-                "--system".to_string(),
-                "--group".to_string(),
-                "--no-create-home".to_string(),
-                "--home".to_string(),
-                "/nonexistent".to_string(),
-                "--shell".to_string(),
-                "/usr/sbin/nologin".to_string(),
-                "--quiet".to_string(),
-                name,
-            ],
-            None,
-        )?);
-    }
-    Ok(out)
-}
-
 fn configuration_actions(
     p: &XpanelOsProfile,
     o: &ResolvedInstallOptions,
@@ -1344,75 +1119,6 @@ fn configuration_actions(
     out.extend(distro_daemons_off()?);
     out.extend(service_actions(p, o)?);
     Ok(out)
-}
-
-pub fn install_plan(
-    profile: &XpanelOsProfile,
-    options: &InstallOptions,
-    with_mariadb: Option<bool>,
-) -> Result<Vec<HostAction>> {
-    let o = prepare(profile, options, with_mariadb)?;
-    let mut actions = Vec::new();
-    if profile.family == OsFamily::Debian {
-        let nginx = unique_strings(collect_role_packages(profile, &[PackageRole::Nginx]));
-        let engine = without_strings(
-            unique_strings(collect_role_packages(profile, &engine_roles(&o))),
-            &nginx,
-        );
-        let mut combined_drop = nginx.clone();
-        combined_drop.extend(engine.clone());
-        let mut rest_roles = base_roles(&o);
-        for r in optional_roles(&o) {
-            rest_roles.push(r.into());
-        }
-        let mut rest_raw = collect_role_packages(profile, &rest_roles);
-        rest_raw.extend(collect_php_packages(profile, &o.php_versions)?);
-        let rest = without_strings(unique_strings(rest_raw), &combined_drop);
-
-        actions.extend(debian_repos(profile, !o.php_versions.is_empty())?);
-        actions.extend(system_user_actions(profile)?);
-        actions.extend(apt_install_actions(profile, &nginx)?);
-        actions.push(systemd_action(
-            SystemdVerb::Stop,
-            profile.service_unit(ServiceRole::Nginx),
-        )?);
-        actions.extend(apt_install_actions(profile, &engine)?);
-        actions.push(systemd_action(
-            SystemdVerb::Stop,
-            profile.service_unit(ServiceRole::Apache),
-        )?);
-        actions.extend(apt_install_actions(profile, &rest)?);
-        for r in optional_roles(&o) {
-            actions.push(systemd_action(SystemdVerb::Stop, profile.service_unit(r))?);
-        }
-        actions.extend(configuration_actions(profile, &o)?);
-    } else {
-        let mut roles = vec![PackageRole::Nginx];
-        roles.extend(engine_roles(&o));
-        roles.extend(base_roles(&o));
-        for r in optional_roles(&o) {
-            roles.push(r.into());
-        }
-        let mut all_pkgs = collect_role_packages(profile, &roles);
-        all_pkgs.extend(collect_php_packages(profile, &o.php_versions)?);
-        let all = unique_strings(all_pkgs);
-
-        actions.extend(rhel_repos(profile, !o.php_versions.is_empty())?);
-        if profile.major == 8 {
-            let mut argv = str_vec(&[
-                require_bin(&profile.bin.dnf, "dnf")?,
-                "module",
-                "enable",
-                "-y",
-            ]);
-            argv.extend(str_vec(EL8_MODULE_STREAMS));
-            actions.push(exec_action(argv, None)?);
-        }
-        actions.extend(system_user_actions(profile)?);
-        actions.extend(dnf_install_actions(profile, &all, &[])?);
-        actions.extend(configuration_actions(profile, &o)?);
-    }
-    Ok(actions)
 }
 
 fn root_file(path: &str, lines: &[&str]) -> Result<RenderedFile> {
@@ -1665,77 +1371,6 @@ fn debian_apache_main(profile: &XpanelOsProfile) -> Result<RenderedFile> {
     })
 }
 
-pub fn install_warnings(
-    profile: &XpanelOsProfile,
-    options: &InstallOptions,
-    with_mariadb: Option<bool>,
-) -> Result<Vec<InstallWarning>> {
-    let o = prepare(profile, options, with_mariadb)?;
-    let mut w = vec![InstallWarning {
-        code: InstallWarningCode::EdgeNotStarted,
-        message: format!(
-            "{} and {} are installed and enabled but left stopped; the reconciler starts them after the first config generation passes its tests",
-            profile.service_unit(ServiceRole::Nginx),
-            profile.service_unit(ServiceRole::Apache),
-        ),
-    }];
-    let opt_units: Vec<&str> = optional_roles(&o)
-        .into_iter()
-        .map(|r| profile.service_unit(r))
-        .collect();
-    if !opt_units.is_empty() {
-        w.push(InstallWarning {
-            code: InstallWarningCode::ServicesNotStarted,
-            message: format!(
-                "{} are installed and enabled but left stopped until the reconciler writes their configuration",
-                opt_units.join(", ")
-            ),
-        });
-    }
-    if o.apache_mpm == ApacheMpm::Prefork {
-        w.push(InstallWarning {
-            code: InstallWarningCode::ApacheSharedIdentity,
-            message: format!(
-                "Apache children run as {}, not the account UID; per-account FPM pools and suexec keep PHP and CGI isolated",
-                profile.paths.apache_user
-            ),
-        });
-    }
-    if profile.family == OsFamily::Rhel {
-        w.push(InstallWarning {
-            code: InstallWarningCode::SelinuxUnmanaged,
-            message: "SELinux booleans and file contexts for /home vhosts, the backend port and FPM sockets are not set by this plan".to_string(),
-        });
-        w.push(InstallWarning {
-            code: InstallWarningCode::FirewalldConflict,
-            message: "firewalld must be disabled once the xPanel nftables ruleset is loaded"
-                .to_string(),
-        });
-        w.push(InstallWarning {
-            code: InstallWarningCode::SuexecDocrootFixed,
-            message: format!(
-                "EL suexec only runs CGI below its compiled docroot {}",
-                profile.paths.suexec_docroot
-            ),
-        });
-    }
-    if let Some(sock) = &profile.ssh_socket_unit {
-        w.push(InstallWarning {
-            code: InstallWarningCode::SshSocketActivation,
-            message: format!(
-                "SSH listens through {sock}; port changes need daemon-reload and a restart of that socket"
-            ),
-        });
-    }
-    if profile.id == SupportedOsId::Ubuntu && o.with_dns {
-        w.push(InstallWarning {
-            code: InstallWarningCode::ResolvedStubPort53,
-            message: "systemd-resolved holds 127.0.0.53:53; PowerDNS must bind explicit public addresses or the stub listener must be disabled".to_string(),
-        });
-    }
-    Ok(w)
-}
-
 pub fn install_configuration(
     profile: &XpanelOsProfile,
     options: &InstallOptions,
@@ -1746,38 +1381,6 @@ pub fn install_configuration(
         configuration_actions(profile, &o)?,
         install_files(profile, options, with_mariadb)?,
     ))
-}
-
-pub fn install_bundle(
-    profile: &XpanelOsProfile,
-    options: &InstallOptions,
-    with_mariadb: Option<bool>,
-) -> Result<InstallBundle> {
-    Ok(InstallBundle {
-        actions: install_plan(profile, options, with_mariadb)?,
-        files: install_files(profile, options, with_mariadb)?,
-        warnings: install_warnings(profile, options, with_mariadb)?,
-    })
-}
-
-pub fn php_install_plan(profile: &XpanelOsProfile, versions: &[String]) -> Result<Vec<HostAction>> {
-    assert_profile(profile)?;
-    let vs = assert_php_version_list(versions)?;
-    if vs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let packages = unique_strings(collect_php_packages(profile, &vs)?);
-    let mut actions = if profile.family == OsFamily::Debian {
-        let mut a = debian_repos(profile, true)?;
-        a.extend(apt_install_actions(profile, &packages)?);
-        a
-    } else {
-        let mut a = rhel_repos(profile, true)?;
-        a.extend(dnf_install_actions(profile, &packages, &[])?);
-        a
-    };
-    actions.extend(distro_fpm_off(profile, &vs)?);
-    Ok(actions)
 }
 
 pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
@@ -1956,16 +1559,6 @@ pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
     Ok(out)
 }
 
-pub fn acme_traverse_acl_argv(nginx_user: &str) -> Result<Vec<String>> {
-    let user = assert_system_user(nginx_user, "nginx user")?;
-    Ok(vec![
-        "/usr/bin/setfacl".to_string(),
-        "-m".to_string(),
-        format!("u:{user}:x"),
-        ACME_PARENT.to_string(),
-    ])
-}
-
 /// The argv that asks, as `user`, whether every check (`-r`, `-w`, `-x`) holds on `path`. The shell's
 /// own `test` asks the kernel, ACLs included; rust-coreutils' `/usr/bin/test` (Ubuntu 26.04) reads the
 /// mode bits only and refuses what an ACL grants.
@@ -2002,15 +1595,6 @@ pub fn acme_traverse_probe_argv(nginx_user: &str) -> Result<Vec<Vec<String>>> {
         access_probe_argv(nginx_user, &["-x"], ACME_PARENT)?,
         access_probe_argv(nginx_user, &["-x", "-r"], ACME_DIR)?,
     ])
-}
-
-pub fn acme_dir_action() -> HostAction {
-    HostAction::EnsureDir {
-        path: ACME_DIR.to_string(),
-        mode: 0o755,
-        owner: "root".to_string(),
-        group: "root".to_string(),
-    }
 }
 
 #[cfg(test)]
@@ -2101,7 +1685,9 @@ mod tests {
             };
             let plan = format!(
                 "{:?}",
-                install_plan(&profile, &options, Some(true)).unwrap()
+                install_configuration(&profile, &options, Some(true))
+                    .unwrap()
+                    .0
             );
             let enabled = |role| {
                 let unit = profile.service_unit(role);

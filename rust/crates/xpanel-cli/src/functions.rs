@@ -148,18 +148,6 @@ pub const XMAIL_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "webmail",
-        "message_attachment_get",
-        GET,
-        "/api/webmail/messages/{id}/attachments/{filename}",
-    ),
-    f(
-        "webmail",
-        "attachments_get",
-        GET,
-        "/api/webmail/attachments",
-    ),
-    f(
-        "webmail",
         "attachment_workspace_get",
         GET,
         "/api/webmail/attachment-workspace",

@@ -88,40 +88,6 @@ fn read_root_protected_system_file(path: &Path) -> Result<String> {
     Ok(content)
 }
 
-/// Resolves the API service's unique positive primary GID from `/etc/passwd` (or supplied content).
-pub fn resolve_service_primary_gid(uid: u32, etc_passwd_content: Option<&str>) -> Result<u32> {
-    if uid == 0 {
-        return Err(precondition_failed("a positive service uid is required"));
-    }
-    let owned_passwd;
-    let passwd = match etc_passwd_content {
-        Some(text) => text,
-        None => {
-            owned_passwd = read_root_protected_system_file(Path::new("/etc/passwd"))?;
-            &owned_passwd
-        }
-    };
-
-    let mut gids = Vec::new();
-    for raw_line in passwd.lines() {
-        let line = raw_line.trim();
-        let parts: Vec<&str> = line.split(':').collect();
-        if parts.len() >= 4
-            && parts[2].parse::<u32>().ok() == Some(uid)
-            && let Ok(gid) = parts[3].parse::<u32>()
-        {
-            gids.push(gid);
-        }
-    }
-
-    if gids.len() != 1 || gids[0] == 0 {
-        return Err(precondition_failed(
-            "the service uid must have exactly one positive primary group",
-        ));
-    }
-    Ok(gids[0])
-}
-
 /// Resolves the authorized peer UID set for a dedicated socket group.
 pub fn resolve_provisioned_peer_uids(
     gid: u32,
@@ -274,11 +240,7 @@ xpanel-agent-sock:x:996:xpanel-api
 ";
 
     #[test]
-    fn resolves_primary_gid_and_single_peer_uid() {
-        assert_eq!(
-            resolve_service_primary_gid(998, Some(SAMPLE_PASSWD)).expect("gid"),
-            997
-        );
+    fn resolves_the_single_peer_uid() {
         let allowed = resolve_provisioned_peer_uids(
             996,
             None,

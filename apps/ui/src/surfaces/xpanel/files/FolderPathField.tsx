@@ -10,7 +10,7 @@ import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
-import type { FileEntry } from './FileManagerPage.tsx'
+import type { FileEntry, FolderView } from './FileManagerPage.tsx'
 import { DIR_MAX_MODE, formatApiError, joinAccountPath, leafName, normalizeAccountPath, parentAccountPath } from './shared.tsx'
 import './messages.ts'
 
@@ -33,14 +33,28 @@ export interface FolderCheck {
  *  `file`: an existing file. */
 export type FolderExpectation = 'folder' | 'new' | 'any' | 'file'
 
-type ReadFolder = (path: string) => Promise<readonly PathEntry[] | null>
+/** The items of a folder; of one with more than an answer carries, its first ones or those that hold `name`. */
+type ReadFolder = (path: string, name?: string) => Promise<readonly PathEntry[] | null>
+
+/** The entries for `name` in a folder of any size: whole when it fits one answer, a search for the name otherwise. */
+export async function readFolder(
+  browse: (search: string) => Promise<Omit<FolderView, 'entries'> & { readonly entries: readonly PathEntry[] }>, name?: string,
+): Promise<readonly PathEntry[]> {
+  const view = await browse('')
+  if (!view.paged || !name) return view.entries
+  const found = await browse(name)
+  if (found.total > found.entries.length && !found.entries.some(item => item.name === name)) {
+    throw new Error('too many names in this folder hold the one asked for')
+  }
+  return found.entries
+}
 
 const nothing = { children: [], siblings: [] } as const
 
 export async function checkFolder(path: string, read: ReadFolder): Promise<FolderCheck> {
   let siblings: readonly PathEntry[] = []
   if (path) {
-    const above = await read(parentAccountPath(path))
+    const above = await read(parentAccountPath(path), leafName(path))
     if (!above) return { path, state: 'no-parent', ...nothing }
     siblings = above
     const entry = above.find(item => item.name === leafName(path))
@@ -224,10 +238,12 @@ export function FolderPathField({
 
   const { data, loading, error, reload } = useLiveResource(
     async signal => readable && settled !== null
-      ? checkFolder(settled, async dir => {
+      ? checkFolder(settled, async (dir, name) => {
           try {
             if (!server) {
-              return (await apiPost<{ entries: readonly PathEntry[] }>(endpoint, { op: 'list', path: dir, showHidden: true }, { signal })).entries
+              return await readFolder(search => apiPost<FolderView>(
+                endpoint, { op: 'browse', path: dir, showHidden: true, search, page: 1, pageSize: 100 }, { signal },
+              ), name)
             }
             const listed = await apiGet<{ entries: readonly PathEntry[] }>(
               `/api/server/host-tools/directories?path=${encodeURIComponent(`/${dir}`)}`, { signal },

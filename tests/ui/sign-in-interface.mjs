@@ -165,7 +165,7 @@ async function signIn(browser, product, port, language, theme) {
     await expect(page.getByRole('link', { name: 'help.example.test/start' })).toHaveAttribute('href', auth.supportUrl)
     await expect(page.getByRole('alert')).toContainText(copy.auth.externalFailed)
     await expect(page.locator('body')).not.toContainText('untrusted-example')
-    await page.goto(origin + '/login/team-password?token=' + crypto.randomUUID())
+    await page.goto(origin + '/login/team-password#token=' + crypto.randomUUID())
     const first = page.locator('input[name="password"]')
     const confirm = page.locator('input[name="confirmPassword"]')
     await first.fill(sample)

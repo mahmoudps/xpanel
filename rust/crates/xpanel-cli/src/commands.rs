@@ -1266,6 +1266,36 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Revoke a sign-in link",
     ),
     c(
+        "panel-gate",
+        "show",
+        Get,
+        "/api/server/panel-access",
+        None,
+        &[],
+        "Show the secret entrance and the extra password in front of the panels",
+    ),
+    c(
+        "panel-gate",
+        "set",
+        Put,
+        "/api/server/panel-access/gate",
+        None,
+        &[],
+        "Change them; entrance:=null basicAuth:=null let everyone reach the sign-in again",
+    )
+    .takes(&[
+        Take::Saved {
+            from: "/api/server/panel-access",
+            pointer: "/gate",
+        },
+        Take::Read {
+            sent: "expectedRevision",
+            method: Get,
+            from: "/api/server/panel-access",
+            pointer: "/revision",
+        },
+    ]),
+    c(
         "token",
         "create",
         Post,

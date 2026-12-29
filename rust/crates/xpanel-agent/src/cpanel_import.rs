@@ -28,6 +28,7 @@ use crate::executor::{HostAction, LinuxHostExecutor, command_failed};
 use crate::ports::{AccountRecord, DatabaseRecord};
 
 mod aapanel;
+mod applications;
 pub(crate) mod beside;
 pub mod check;
 mod cleanup;
@@ -44,6 +45,7 @@ mod inbox;
 pub mod live;
 pub(crate) mod mail_route;
 mod mail_store;
+mod mailing_lists;
 mod names;
 pub(crate) mod php_directives;
 mod php_handlers;
@@ -161,6 +163,77 @@ fn invalid(message: impl Into<String>) -> xpanel_core::XpanelError {
 
 fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+/// What a notice says, with the commands or settings it speaks of as lines to copy.
+struct Notice {
+    text: String,
+    snippet: String,
+}
+
+impl Notice {
+    /// At most `max` characters of `lines`; a comment tells how many are left out.
+    fn with(text: impl Into<String>, lines: &[impl AsRef<str>], max: usize) -> Self {
+        let mut snippet = String::new();
+        for (at, line) in lines.iter().enumerate() {
+            let line = clip(line.as_ref(), max);
+            if at > 0 {
+                if snippet.chars().count() + line.chars().count() >= max {
+                    snippet.push_str(&format!("\n# +{}", lines.len() - at));
+                    break;
+                }
+                snippet.push('\n');
+            }
+            snippet.push_str(&line);
+        }
+        Self {
+            text: text.into(),
+            snippet,
+        }
+    }
+
+    fn json(&self, code: &str) -> Value {
+        let mut notice = json!({ "code": code, "message": names::shown(&self.text) });
+        if !self.snippet.is_empty() {
+            notice["snippet"] = json!(names::shown(&self.snippet));
+        }
+        notice
+    }
+}
+
+/// The words of a notice and the lines it gives to copy.
+#[cfg(test)]
+fn whole(notice: &Value) -> String {
+    let text = |key: &str| notice[key].as_str().unwrap_or_default();
+    let whole = format!("{}\n{}", text("message"), text("snippet"));
+    whole.trim_end().to_owned()
+}
+
+impl<T: Into<String>> From<T> for Notice {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            snippet: String::new(),
+        }
+    }
+}
+
+/// The notice for the settings a site's PHP-FPM pool had at the source.
+fn pool_notice(site: &str, settings: &[impl AsRef<str>]) -> Notice {
+    let text = format!(
+        "the PHP-FPM pool of {} had settings of its own, which are not imported; set here those the site needs:",
+        clip(site, 100)
+    );
+    Notice::with(text, settings, 600)
+}
+
+/// The notice for the `commands` of tasks that were switched off at the source.
+fn off_notice(commands: &[impl AsRef<str>]) -> Notice {
+    Notice::with(
+        "these scheduled tasks were switched off at the source; leave them paused:",
+        commands,
+        800,
+    )
 }
 
 /// `names` with `between` them in at most `max` characters, and the number of the ones left out.
@@ -862,6 +935,7 @@ struct SqlRef {
 #[derive(Default)]
 struct ReadState {
     spam: SpamPrefs,
+    applications: applications::Found,
     /// The folders of the home that hold a Git repository.
     repositories: BTreeSet<String>,
     top: String,
@@ -936,6 +1010,8 @@ struct ReadState {
     mail_filters: Vec<Value>,
     /// The mailing lists of the plan, in the fields a new list takes.
     mailing_lists: Vec<Value>,
+    /// Mailman's lists by the name of their folder; None for one whose file is not readable.
+    mailman: BTreeMap<String, Option<mailing_lists::List>>,
     cron: Option<String>,
     /// The lines of `cron` a conversion leaves paused, and why.
     cron_held: HashMap<String, &'static str>,
@@ -1036,10 +1112,10 @@ impl ReadState {
         Ok(())
     }
 
-    fn warn(&mut self, code: &str, message: impl Into<String>, path: Option<&str>) {
+    fn warn(&mut self, code: &str, said: impl Into<Notice>, path: Option<&str>) {
         self.warning_count += 1;
         if self.warnings.len() < MAX_WARNINGS {
-            let mut w = json!({ "code": code, "message": names::shown(&message.into()) });
+            let mut w = said.into().json(code);
             if let Some(p) = path {
                 w["path"] = json!(clip(&names::shown(p), 512));
             }
@@ -1047,9 +1123,9 @@ impl ReadState {
         }
     }
 
-    fn warn_once(&mut self, key: &str, code: &str, message: impl Into<String>, path: Option<&str>) {
+    fn warn_once(&mut self, key: &str, code: &str, said: impl Into<Notice>, path: Option<&str>) {
         if self.reported_once.insert(key.to_owned()) {
-            self.warn(code, message, path);
+            self.warn(code, said, path);
         }
     }
 
@@ -1834,16 +1910,15 @@ fn php_settings_apply(rel: &str) -> bool {
     !rel.starts_with("mail/") && !rel.starts_with(".trash/")
 }
 
-/// An `.htaccess` with its Passenger lines guarded, and what they say of the application. Apache
-/// here has no Passenger, and one unknown line fails every page of the folder.
-fn passenger_guarded(bytes: &[u8]) -> Option<(Vec<u8>, String)> {
+/// An `.htaccess` with its Passenger lines guarded. Apache here has no Passenger, and one unknown
+/// line fails every page of the folder.
+fn passenger_guarded(bytes: &[u8]) -> Option<Vec<u8>> {
     let is_line = |line: &[u8]| {
         line.trim_ascii_start()
             .get(..9)
             .is_some_and(|w| w.eq_ignore_ascii_case(b"Passenger"))
     };
     let mut out = Vec::with_capacity(bytes.len() + 64);
-    let mut app = Vec::new();
     let mut open = false;
     for line in bytes.split_inclusive(|b| *b == b'\n') {
         if is_line(line) != open {
@@ -1855,30 +1930,14 @@ fn passenger_guarded(bytes: &[u8]) -> Option<(Vec<u8>, String)> {
             }
         }
         out.extend_from_slice(line);
-        if open {
-            if !line.ends_with(b"\n") {
-                out.push(b'\n');
-            }
-            let text = String::from_utf8_lossy(line);
-            let mut words = text.split_whitespace();
-            let key = words.next().unwrap_or_default().to_ascii_lowercase();
-            let label = match key.as_str() {
-                "passengerapproot" => "folder",
-                "passengerapptype" => "type",
-                "passengerstartupfile" => "startup file",
-                "passengernodejs" => "Node.js",
-                "passengerpython" => "Python",
-                "passengerruby" => "Ruby",
-                _ => continue,
-            };
-            let value = words.collect::<Vec<_>>().join(" ");
-            app.push(format!("{label} {}", value.trim_matches('"')));
+        if open && !line.ends_with(b"\n") {
+            out.push(b'\n');
         }
     }
     if open {
         out.extend_from_slice(b"</IfModule>\n");
     }
-    (out.len() != bytes.len()).then(|| (out, app.join(", ")))
+    (out.len() != bytes.len()).then_some(out)
 }
 
 /// The body of an `.htaccess` as this server takes it: a full path of the source home names the
@@ -1936,19 +1995,10 @@ fn htaccess_for_here(
     if !php_settings_apply(e.rel) {
         return Ok(Some(bytes));
     }
-    if let Some((guarded, app)) = passenger_guarded(&bytes) {
+    s.applications
+        .htaccess(folder, &String::from_utf8_lossy(&bytes));
+    if let Some(guarded) = passenger_guarded(&bytes) {
         bytes = guarded;
-        if !app.is_empty() {
-            s.warn(
-                "application-not-carried",
-                format!(
-                    "the old server ran the application behind {} with Passenger: {}; its files are here, so register it as an application of this account and start it",
-                    e.rel,
-                    clip(&app, 400)
-                ),
-                Some(e.rel),
-            );
-        }
     }
     let named = |list: &mut Vec<String>, item: String| {
         if list.len() < PHP_NAMED {
@@ -2034,6 +2084,19 @@ fn store_home(
     if e.kind == Kind::File && e.rel.ends_with(source_php::PHTML) {
         let folder = (source_php::PHTML, parent_dir(e.rel));
         *s.phtml.entry(folder).or_default() += 1;
+    }
+    if e.kind == Kind::File {
+        s.applications.file(e.rel);
+    }
+    if e.kind == Kind::File
+        && replaced.is_none()
+        && e.size <= META_CAP
+        && applications::is_wsgi(e.rel)
+    {
+        let mut own = Vec::new();
+        body.read_to_end(&mut own).map_err(unreadable)?;
+        s.applications.wsgi(e.rel, &String::from_utf8_lossy(&own));
+        return store_entry(s, e, link, None, &mut own.as_slice(), sink);
     }
     if e.kind != Kind::File || e.size > SITE_CODE_CAP || !php_directives::is_site_code(e.rel) {
         return store_entry(s, e, link, replaced, body, sink);
@@ -2250,15 +2313,7 @@ fn on_meta_file(
             let text = text_of(s, body, META_CAP, path)?.unwrap_or_default();
             let limits = s.php.note_pool(site, &text);
             if !limits.is_empty() {
-                s.warn(
-                    "php-settings-not-carried",
-                    format!(
-                        "the PHP-FPM pool of {} had settings of its own, which are not imported: {}; set those the site needs here",
-                        clip(site, 100),
-                        clip(&limits.join(", "), 300)
-                    ),
-                    None,
-                );
+                s.warn("php-settings-not-carried", pool_notice(site, &limits), None);
             }
             return Ok(());
         }
@@ -2269,12 +2324,13 @@ fn on_meta_file(
         let Some(t) = text_of(s, body, META_CAP, path)? else {
             return Ok(());
         };
-        // cPanel's own cache of the files beside it, and its lists of registered applications:
-        // what those serve is named from the web server files they made.
-        if matches!(
-            name,
-            "cache.json" | "applications.json" | "ruby-on-rails-rewrites.db"
-        ) {
+        if name == "applications.json" {
+            s.applications.registered(&t);
+            return Ok(());
+        }
+        // cPanel's own cache of the files beside it, and what its Rails applications answered to:
+        // the web server files it made say the same.
+        if matches!(name, "cache.json" | "ruby-on-rails-rewrites.db") {
             return Ok(());
         }
         let parsed = if name == "main" {
@@ -2407,17 +2463,17 @@ fn on_meta_file(
         );
         return Ok(());
     }
-    if dir == "mm" && seg.len() >= 2 {
-        let list = clip(name, 64);
-        s.warn_once(
-            &format!("mm:{name}"),
-            "mailing-list-skipped",
-            format!("mailing list {list} is not imported; recreate it"),
-            Some(&format!("mm/{list}")),
-        );
+    // Mailman's lists, those of a suspended account in `mms`; `mma` holds their old messages.
+    if (dir == "mm" || dir == "mms") && seg.len() == 3 {
+        let list = s.mailman.entry(name.to_owned()).or_default();
+        if seg[2] == "config.pck" {
+            let file = read_capped(body, META_CAP)?.unwrap_or_default();
+            *list = mailing_lists::List::of_mailman(&file);
+            s.holds(file.len())?;
+        }
         return Ok(());
     }
-    if dir == "mma" || dir == "mms" {
+    if matches!(dir, "mm" | "mms" | "mma") {
         return Ok(());
     }
     if rel == "proftpdpasswd" {
@@ -2712,12 +2768,13 @@ pub struct ReadResult {
 
 impl ReadResult {
     /// Adds a notice to a plan that is read already; `tag` says what became of the item.
-    fn note(&mut self, tag: &str, code: &str, message: impl Into<String>) {
-        let message = message.into();
-        self.unmapped
-            .push(json!({ "tag": tag, "code": code, "message": message }));
+    fn note(&mut self, tag: &str, code: &str, said: impl Into<Notice>) {
+        let notice = said.into().json(code);
+        let mut item = notice.clone();
+        item["tag"] = json!(tag);
+        self.unmapped.push(item);
         if let Some(warnings) = self.plan["warnings"].as_array_mut() {
-            warnings.push(json!({ "code": code, "message": message }));
+            warnings.push(notice);
         }
     }
 }
@@ -3587,6 +3644,12 @@ fn build_db_users(
     (users, remote)
 }
 
+/// Privileges of newer MariaDB servers over the history of a table and the text of a routine. A panel
+/// that grants everything grants them too; no site asks for them and no account here is given them.
+fn not_for_sites(privilege: &str) -> bool {
+    matches!(privilege, "DELETE HISTORY" | "SHOW CREATE ROUTINE")
+}
+
 /// The users `s.grants` names, their addresses put into `remote`. A reader that adds users of its
 /// own judges the addresses when it has all of them.
 fn granted_db_users(
@@ -3602,7 +3665,11 @@ fn granted_db_users(
     if users_shut {
         s.warn(
             "source-database-users-unreadable",
-            "mysql.user of the old server cannot be read, most likely because its owner mariadb.sys was deleted there; the database users and their passwords were read from mysql.global_priv instead. To repair the old server, run mariadb-upgrade --force there as root",
+            Notice::with(
+                "mysql.user of the old server cannot be read, most likely because its owner mariadb.sys was deleted there; the database users and their passwords were read from mysql.global_priv instead. To repair the old server, run this command there as root:",
+                &["mariadb-upgrade --force"],
+                100,
+            ),
             None,
         );
     }
@@ -3686,7 +3753,8 @@ fn granted_db_users(
             );
         }
         let mut privileges: Vec<String> = Vec::new();
-        for p in g.privileges.iter().filter(|p| *p != "USAGE") {
+        let named = g.privileges.iter().filter(|p| *p != "USAGE");
+        for p in named.filter(|p| !not_for_sites(p)) {
             match xpanel_os::db::normalize_privileges(Some(std::slice::from_ref(p))) {
                 Ok(list) => privileges.extend(list.into_iter().map(str::to_owned)),
                 Err(_) => s.warn(
@@ -4882,6 +4950,7 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
     let mut mailboxes = build_mailboxes(&mut s, &own);
     let mut ftp_accounts = build_ftp(&mut s, &own, &mut mailboxes);
     let mail = build_mail(&mut s, &own);
+    mailing_lists::add_mailman(&mut s, &own);
     s.add_inbox(&primary, &mut mailboxes, &ftp_accounts, &mail)?;
     // After the main inbox, whose address and password it shares.
     if let Some(line) = ftp_lines(&s).into_iter().find(|l| l.login == source) {
@@ -5313,10 +5382,8 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
                 | "special-mode-bits" => "changed",
                 _ => "skipped",
             };
-            let mut item = json!({ "tag": tag, "code": w["code"], "message": w["message"] });
-            if !w["path"].is_null() {
-                item["path"] = w["path"].clone();
-            }
+            let mut item = w.clone();
+            item["tag"] = json!(tag);
             item
         })
         .collect();
@@ -5335,7 +5402,10 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         (
             "php",
             services.php,
-            sites.filter(|d| d.php_version.is_some()).count(),
+            sites
+                .filter_map(|d| d.php_version.as_deref())
+                .collect::<BTreeSet<_>>()
+                .len(),
         ),
         ("databases", services.databases, databases.len()),
         ("mail", services.mail, mailboxes.len() + forwarders),
@@ -5368,9 +5438,11 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
     if s.calendar_shares {
         calendars.push(json!({ "left": "shares" }));
     }
+    let application_source = applications::to_json(&mut s);
     let plan = json!({
         "format": s.format,
         "services": services,
+        "applicationSource": application_source,
         "spam": s.spam.plan(),
         "gitRepositories": repositories,
         "cleanup": s.cleanup,
@@ -5772,9 +5844,9 @@ pub fn inspect(
     php_directives::note_large_uploads(&mut read, server.upload_mb);
     source_php::settle(&mut read, &source["php"]);
     source_php::inherit(&mut read, &facts["php"], server.upload_mb);
+    source_php::extensions(&mut read, facts);
     source_php::encoded(&mut read, facts);
     source_php::phtml(&mut read, facts["phtml"].as_bool());
-    source_php::extensions(&mut read, facts);
     let defaults = server.database_defaults.as_ref();
     source_php::connections(
         &mut read,
@@ -5795,8 +5867,9 @@ pub fn inspect(
     }
     mail_route::settle(&mut read, &facts["mail"]);
     mail_route::look_up(&mut read, &server.addresses, ask);
-    server_facts::note(&mut read, facts);
     host_lines::settle(&mut read, &facts["webFiles"]);
+    let carried = applications::settle(&mut read, facts);
+    server_facts::note(&mut read, facts, &carried);
     server_facts::unserved(&mut read, |program| Path::new(program).is_file());
     note_empty_mailboxes(&mut read);
     webmail::settle(&mut read, state_root, id)?;
@@ -6634,7 +6707,7 @@ async fn restore_in(
         before += size_of(&dump);
         crate::job_progress::bytes(before, all);
         let dump = proof::read_dump_file(&dump).await?;
-        checks.push(proof::database(executor, "mariadb", &dump, target).await);
+        checks.push(proof::database(executor, account, "mariadb", &dump, target).await);
         loaded.push(json!({ "name": target }));
     }
     crate::job_progress::units(count, Some(count), "databases");
@@ -7482,7 +7555,7 @@ DROP DATABASE bob_wp;\n";
             "logins-not-imported",
             "cron-needs-sudo",
             "hold a % without a backslash before it: the old server ended the command there and gave it the rest as input, this server runs the whole line; check them before enabling them: cat%hello",
-            "not imported: pm_max_requests 500;",
+            "\"snippet\":\"pm_max_requests 500\"",
             "second@bob.example",
         ] {
             assert!(said.contains(named), "{named} in {said}");
@@ -9671,8 +9744,8 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
     }
 
     #[test]
-    fn passenger_lines_are_guarded_and_their_application_is_named() {
-        let (text, app) = passenger_guarded(
+    fn passenger_lines_are_guarded() {
+        let text = passenger_guarded(
             b"Options -Indexes\nPassengerAppRoot \"/home/bob/app\"\n  PassengerStartupFile app.cjs\nPassengerBaseURI /\n# end\npassengerapptype node",
         )
         .unwrap();
@@ -9680,7 +9753,6 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             String::from_utf8(text).unwrap(),
             "Options -Indexes\n<IfModule mod_passenger.c>\nPassengerAppRoot \"/home/bob/app\"\n  PassengerStartupFile app.cjs\nPassengerBaseURI /\n</IfModule>\n# end\n<IfModule mod_passenger.c>\npassengerapptype node\n</IfModule>\n"
         );
-        assert_eq!(app, "folder /home/bob/app, startup file app.cjs, type node");
         assert!(passenger_guarded(b"# Passenger\nOptions -Indexes\n").is_none());
     }
 

@@ -9280,44 +9280,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/webmail/attachments",
-      "surface": "api",
-      "resource": "webmail",
-      "requiredScope": "webmail:read",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "email-accounts"
-      ],
-      "ownershipSource": "extended/webmail/messages.json(mailbox) -> requireMailbox",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user",
-        "mailbox"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:requireMailbox"
-    },
-    {
-      "method": "GET",
-      "path": "/api/webmail/messages/:id/attachments/:filename",
-      "surface": "api",
-      "resource": "webmail",
-      "requiredScope": "webmail:read",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "email-accounts"
-      ],
-      "ownershipSource": "extended/webmail/messages.json(mailbox) -> requireMailbox",
-      "allowedPrincipals": [
-        "root",
-        "reseller",
-        "user",
-        "mailbox"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:requireMailbox"
-    },
-    {
-      "method": "GET",
       "path": "/api/webmail/search",
       "surface": "api",
       "resource": "webmail",

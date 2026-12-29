@@ -145,11 +145,16 @@ fn is_system(folder: &str) -> bool {
     folder == "INBOX" || special_use_of(folder).is_some()
 }
 
-/// `doveadm [-f json] <command> -u <mailbox> <args>`; every value is one argument.
-pub fn doveadm_argv(user: &str, json: bool, command: &[&str], args: &[&str]) -> Vec<String> {
+/// `doveadm [-f <format>] <command> -u <mailbox> <args>`; every value is one argument.
+pub fn doveadm_argv(
+    user: &str,
+    format: Option<&str>,
+    command: &[&str],
+    args: &[&str],
+) -> Vec<String> {
     let mut argv = vec![DOVEADM.to_owned()];
-    if json {
-        argv.extend(["-f".to_owned(), "json".to_owned()]);
+    if let Some(format) = format {
+        argv.extend(["-f".to_owned(), format.to_owned()]);
     }
     argv.extend(command.iter().map(|s| (*s).to_owned()));
     argv.extend(["-u".to_owned(), user.to_owned()]);
@@ -177,6 +182,11 @@ pub fn uid_set(uids: &[u32]) -> String {
         i += 1;
     }
     out.join(",")
+}
+
+/// The message in `doveadm -f flow fetch text`: `text=<message>` and a line end.
+fn flow_text(said: &[u8]) -> Option<&[u8]> {
+    said.strip_prefix(b"text=")?.strip_suffix(b"\n")
 }
 
 pub fn parse_rows(stdout: &str) -> Result<Vec<Map<String, Value>>> {
@@ -286,7 +296,7 @@ impl<'a> Dovecot<'a> {
     }
 
     fn argv(&self, json: bool, command: &[&str], args: &[&str]) -> Vec<String> {
-        doveadm_argv(&self.user, json, command, args)
+        doveadm_argv(&self.user, json.then_some("json"), command, args)
     }
 
     async fn run(
@@ -494,44 +504,45 @@ impl<'a> Dovecot<'a> {
             .and_then(|r| r.get("guid")?.as_str().map(str::to_owned)))
     }
 
-    async fn raw_message(&self, folder: &str, uid: u32) -> Result<(Map<String, Value>, String)> {
-        let meta = self
+    /// One message's own fields, and the message byte for byte: Dovecot's JSON would put U+FFFD in the place of
+    /// every letter that is not UTF-8.
+    async fn raw_message(&self, folder: &str, uid: u32) -> Result<(Map<String, Value>, Vec<u8>)> {
+        let missing = || unchanged(ErrorCode::NotFound, "message not found");
+        let rows = self
             .fetch(
                 folder,
-                "uid size.physical",
+                "uid flags date.received.unixtime size.physical size.virtual",
                 &[uid],
                 self.executor.max_output_bytes,
             )
             .await?;
-        let size = meta
-            .iter()
-            .find(|r| uid_of(r) == Some(uid))
-            .and_then(|r| uint(r.get("size.physical")))
-            .ok_or_else(|| unchanged(ErrorCode::NotFound, "message not found"))?;
+        let row = rows.into_iter().find(|r| uid_of(r) == Some(uid));
+        let row = row.ok_or_else(missing)?;
+        let size = uint(row.get("size.physical")).ok_or_else(missing)?;
         if size > MESSAGE_MAX_BYTES {
             return Err(unchanged(
                 ErrorCode::LimitExceeded,
                 "this message is larger than 50 MB and cannot be shown in webmail",
             ));
         }
-        let limit = (size as usize).saturating_mul(3) + 64 * 1024;
-        let mut rows = self
-            .fetch(
-                folder,
-                "uid flags date.received.unixtime size.virtual text",
-                &[uid],
-                limit,
+        let set = uid.to_string();
+        let argv = doveadm_argv(
+            &self.user,
+            Some("flow"),
+            &["fetch"],
+            &["text", "mailbox", folder, "uid", &set],
+        );
+        let wide = LinuxHostExecutor::with_limits(
+            self.executor.timeout.as_millis() as u64,
+            (size as usize).saturating_mul(2) + 64 * 1024,
+        );
+        let said = wide.run_command_bytes(&argv).await?.ok_or_else(|| {
+            unchanged(
+                ErrorCode::ServiceUnavailable,
+                "the mail server did not answer the mailbox request",
             )
-            .await?;
-        let at = rows
-            .iter()
-            .position(|r| uid_of(r) == Some(uid))
-            .ok_or_else(|| unchanged(ErrorCode::NotFound, "message not found"))?;
-        let mut row = rows.swap_remove(at);
-        let text = match row.remove("text") {
-            Some(Value::String(s)) => s,
-            _ => String::new(),
-        };
+        })?;
+        let text = flow_text(&said).ok_or_else(missing)?.to_vec();
         Ok((row, text))
     }
 }
@@ -608,35 +619,182 @@ pub fn summary(row: &Map<String, Value>, uid_validity: u32) -> Option<Value> {
     }))
 }
 
+fn is_safe_remote_image_url(raw: &str) -> bool {
+    if raw.len() > 2048 || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host() else {
+        return false;
+    };
+    match host {
+        url::Host::Domain(domain) => {
+            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            if lower.is_empty()
+                || lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+            {
+                return false;
+            }
+            lower.contains('.')
+        }
+        url::Host::Ipv4(ip) => xpanel_core::validation::is_public_ip(&ip.to_string()),
+        url::Host::Ipv6(ip) => xpanel_core::validation::is_public_ip(&ip.to_string()),
+    }
+}
+
 fn remote_images(html: &str) -> Vec<Value> {
     let tag = regex::Regex::new(r"(?is)<img\b[^>]*>").expect("valid pattern");
-    let src =
-        regex::Regex::new(r#"(?is)\bsrc\s*=\s*["']?(https?://[^"'\s>]+)"#).expect("valid pattern");
-    let alt = regex::Regex::new(r#"(?is)\balt\s*=\s*["']([^"']*)["']"#).expect("valid pattern");
+    let src = regex::Regex::new(r#"(?is)(?:<img|\s)src\s*=\s*(?:"(https?://[^"]+)"|'(https?://[^']+)'|(https?://[^"'\s>]+))"#).expect("valid pattern");
+    let alt = regex::Regex::new(r#"(?is)(?:<img|\s)alt\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
+        .expect("valid pattern");
     tag.find_iter(html)
         .filter_map(|t| {
-            let url = src.captures(t.as_str())?.get(1)?.as_str();
+            let caps = src.captures(t.as_str())?;
+            let raw_url = caps
+                .get(1)
+                .or_else(|| caps.get(2))
+                .or_else(|| caps.get(3))?
+                .as_str()
+                .replace("&amp;", "&");
+            if !is_safe_remote_image_url(&raw_url) {
+                return None;
+            }
             let text = alt
                 .captures(t.as_str())
-                .and_then(|c| c.get(1))
+                .and_then(|c| c.get(1).or_else(|| c.get(2)))
                 .map(|a| clean_line(a.as_str()))
                 .unwrap_or_default();
-            Some(json!({ "src": url, "alt": text }))
+            Some(json!({ "src": raw_url, "alt": text }))
         })
         .take(100)
         .collect()
 }
 
+fn truncate_filename_utf8(name: &str, max_bytes: usize) -> String {
+    if name.len() <= max_bytes {
+        return name.to_owned();
+    }
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .filter(|e| !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let suffix = ext.map(|e| format!(".{e}")).unwrap_or_default();
+    let keep = max_bytes.saturating_sub(suffix.len());
+    let mut cut = keep.min(name.len());
+    while cut > 0 && !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let stem = name[..cut].trim_end_matches([' ', '.']);
+    if stem.is_empty() {
+        format!("attachment{suffix}")
+    } else {
+        format!("{stem}{suffix}")
+    }
+}
+
+fn attachment_name(part: &MessagePart<'_>) -> String {
+    part.attachment_name()
+        .map(|raw| {
+            let cleaned: String = clean_line(raw)
+                .chars()
+                .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+                .collect();
+            truncate_filename_utf8(cleaned.trim(), 255)
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "attachment".to_owned())
+}
+
 fn attachment_view(part: &MessagePart<'_>) -> Value {
-    json!({
-        "name": part.attachment_name().map(clean_line).unwrap_or_else(|| "attachment".to_owned()),
-        "sizeBytes": part.decoded_len(),
-    })
+    json!({ "name": attachment_name(part), "sizeBytes": part.decoded_len() })
+}
+
+/// The files of message `uid`, each with the address of its download: the message's own numbers, the place of the file
+/// in it, and the folder.
+fn attachment_list(raw: &[u8], folder: &str, uid: u32, uid_validity: u32) -> Vec<Value> {
+    let Some(message) = MessageParser::new().parse(raw) else {
+        return Vec::new();
+    };
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("folder", folder)
+        .finish();
+    message
+        .attachments()
+        .enumerate()
+        .map(|(place, part)| {
+            let kind = part
+                .content_type()
+                .and_then(|c| Some(format!("{}/{}", c.ctype(), c.subtype()?)))
+                .unwrap_or_else(|| "application/octet-stream".to_owned());
+            json!({
+                "filename": attachment_name(&part),
+                "contentType": kind,
+                "sizeBytes": part.decoded_len(),
+                "downloadPath": format!(
+                    "/api/webmail/attachment-download/{uid}-{uid_validity}-{place}?{query}"
+                ),
+            })
+        })
+        .collect()
+}
+
+/// `GET /api/webmail/attachment-workspace`: the files of one message.
+pub async fn attachments_of(
+    dovecot: &Dovecot<'_>,
+    ctx: &ResolvedMailbox,
+    payload: &Value,
+) -> Result<Value> {
+    let folder = folder_arg(query_str(payload, "folder"))?;
+    let uid = uid_arg(payload.get("query").and_then(|q| q.get("uid")), "uid")?;
+    let validity = uid_arg(
+        payload.get("query").and_then(|q| q.get("uidValidity")),
+        "uidValidity",
+    )?;
+    dovecot.selected(&folder, validity).await?;
+    let (_, raw) = dovecot.raw_message(&folder, uid).await?;
+    Ok(json!({
+        "context": {
+            "mailbox": ctx.email, "folder": folder, "uid": uid, "uidValidity": validity,
+        },
+        "attachments": attachment_list(&raw, &folder, uid, validity),
+    }))
+}
+
+/// One file of a message, by the address [`attachment_list`] gave it: its name and what it holds.
+pub async fn attachment(
+    dovecot: &Dovecot<'_>,
+    address: &str,
+    folder: Option<&str>,
+) -> Result<(String, Vec<u8>)> {
+    let missing = || unchanged(ErrorCode::NotFound, "attachment not found");
+    let numbers: Vec<u32> = address.split('-').filter_map(|n| n.parse().ok()).collect();
+    let [uid, validity, place] = numbers[..] else {
+        return Err(missing());
+    };
+    let folder = folder_arg(folder)?;
+    dovecot.selected(&folder, validity).await?;
+    let (_, raw) = dovecot.raw_message(&folder, uid).await?;
+    let message = MessageParser::new().parse(&raw).ok_or_else(missing)?;
+    let part = message.attachments().nth(place as usize);
+    let part = part.ok_or_else(missing)?;
+    Ok((attachment_name(&part), part.decoded().into_owned()))
 }
 
 /// One message as the reading pane shows it: its text body (HTML-only mail as text).
-pub fn detail(row: &Map<String, Value>, raw: &str, uid_validity: u32, with_images: bool) -> Value {
-    let parsed = MessageParser::new().parse(raw.as_bytes());
+pub fn detail(row: &Map<String, Value>, raw: &[u8], uid_validity: u32, with_images: bool) -> Value {
+    let parsed = MessageParser::new().parse(raw);
     let mut view = summary(row, uid_validity).unwrap_or_else(|| json!({}));
     let Some(message) = parsed else {
         view["body"] = json!("");
@@ -1275,7 +1433,7 @@ pub async fn compose_draft(
     let (row, raw) = dovecot.raw_message(&folder, uid).await?;
     let message = detail(&row, &raw, status.uid_validity, false);
     let reply_to = MessageParser::new()
-        .parse_headers(raw.as_bytes())
+        .parse_headers(&raw)
         .and_then(|m| mailbox_list(m.reply_to()).first().map(|(_, a)| a.clone()));
     Ok(json!({
         "mailbox": ctx.email,
@@ -2030,7 +2188,10 @@ pub async fn usage(dovecot: &Dovecot<'_>, ctx: &ResolvedMailbox) -> Result<Value
 
 /// `doveadm quota get` rows: STORAGE in KiB and MESSAGE counts, `-` when there is no limit.
 pub fn quota_view(rows: &[Map<String, Value>]) -> Value {
-    let of = |kind: &str| rows.iter().find(|r| r["type"].as_str() == Some(kind));
+    let of = |kind: &str| {
+        rows.iter()
+            .find(|r| r.get("type").and_then(Value::as_str) == Some(kind))
+    };
     let Some(storage) = of("STORAGE") else {
         return json!({ "state": if rows.is_empty() { "no-storage-limit" } else { "not-advertised" } });
     };
@@ -2045,7 +2206,7 @@ pub fn quota_view(rows: &[Map<String, Value>]) -> Value {
     });
     json!({
         "state": "read",
-        "root": storage["root"].as_str().unwrap_or(""),
+        "root": storage.get("root").and_then(Value::as_str).unwrap_or(""),
         "usedBytes": used_kib * 1024,
         "limitBytes": limit.map(|l| l * 1024),
         "messages": messages,
@@ -2196,7 +2357,7 @@ mod tests {
         assert_eq!(
             doveadm_argv(
                 "a@x.test",
-                true,
+                Some("json"),
                 &["fetch"],
                 &["uid flags", "mailbox", "Work", "uid", "1:3,7"]
             ),
@@ -2217,7 +2378,7 @@ mod tests {
         assert_eq!(
             doveadm_argv(
                 "a@x.test",
-                false,
+                None,
                 &["move"],
                 &["Trash", "mailbox", "INBOX", "uid", "4"]
             ),
@@ -2274,13 +2435,44 @@ mod tests {
         assert_eq!(s["receivedAt"], "2025-12-16T00:00:00.000Z");
 
         let raw = "From: a@x.test\r\nTo: b@x.test\r\nSubject: Hi\r\nContent-Type: text/html\r\n\r\n<p>Hello <b>there</b></p><img src=\"https://t.example/p.png\" alt=\"logo\">";
-        let d = detail(&row, raw, 7, true);
+        let d = detail(&row, raw.as_bytes(), 7, true);
         assert!(d["body"].as_str().unwrap().contains("Hello there"));
         assert_eq!(d["hasRemoteImages"], true);
         assert_eq!(d["remoteImages"][0]["src"], "https://t.example/p.png");
         assert_eq!(d["remoteImages"][0]["alt"], "logo");
-        let hidden = detail(&row, raw, 7, false);
+        let hidden = detail(&row, raw.as_bytes(), 7, false);
         assert!(hidden.get("remoteImages").is_none());
+    }
+
+    #[test]
+    fn a_message_in_an_old_arabic_encoding_is_read_and_its_files_come_whole() {
+        let mut raw = b"From: a@x.test\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain; charset=windows-1256\nContent-Transfer-Encoding: 8bit\n\n".to_vec();
+        raw.extend([0xe3, 0xd1, 0xcd, 0xc8, 0xc7]);
+        raw.extend(b"\n--b\nContent-Type: application/pdf\nContent-Disposition: attachment; filename*=UTF-8''%D9%85%D9%84%D9%81.pdf\nContent-Transfer-Encoding: base64\n\nAAEC/v8=\n--b\nContent-Type: text/plain\nContent-Disposition: attachment\nContent-Transfer-Encoding: 8bit\n\n");
+        raw.extend([0xe3, 0x0a, 0xff]);
+        raw.extend(b"\n--b--\n");
+        let said = [b"text=".as_slice(), &raw, b"\n"].concat();
+        assert_eq!(flow_text(&said), Some(raw.as_slice()));
+        assert_eq!(flow_text(b""), None);
+
+        let view = detail(json!({"uid":4}).as_object().unwrap(), &raw, 9, false);
+        assert_eq!(view["body"].as_str().unwrap().trim(), "مرحبا");
+        let files = attachment_list(&raw, "عمل/A&B", 4, 9);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0]["filename"], "ملف.pdf");
+        assert_eq!(files[0]["contentType"], "application/pdf");
+        assert_eq!(files[0]["sizeBytes"], 5);
+        assert_eq!(
+            files[0]["downloadPath"],
+            "/api/webmail/attachment-download/4-9-0?folder=%D8%B9%D9%85%D9%84%2FA%26B"
+        );
+        assert_eq!(files[1]["filename"], "attachment");
+        let message = MessageParser::new().parse(&raw).unwrap();
+        let held: Vec<_> = message
+            .attachments()
+            .map(|p| p.decoded().into_owned())
+            .collect();
+        assert_eq!(held, [vec![0, 1, 2, 0xfe, 0xff], vec![0xe3, 0x0a, 0xff]]);
     }
 
     #[test]
@@ -2312,7 +2504,7 @@ mod tests {
             true
         );
         assert_eq!(
-            detail(row.as_object().unwrap(), &raw, 1, false)["readReceiptRequested"],
+            detail(row.as_object().unwrap(), raw.as_bytes(), 1, false)["readReceiptRequested"],
             true
         );
         assert!(matches_sent(&raw, "a@x.test", "b@y.test", id));
@@ -2368,7 +2560,7 @@ mod tests {
         attach_receipts(&mut list, &rows);
         assert_eq!(list[3]["readReceipt"]["recipient"], "b@y.test");
         assert!(list[4].get("readReceipt").is_none());
-        let view = detail(&rows[0], &raw, 5, false);
+        let view = detail(&rows[0], raw.as_bytes(), 5, false);
         assert_eq!(view["receiptCandidate"], true);
         assert_eq!(view["readReceipt"]["originalMessageId"], "a@x.test");
         assert!(view["readReceipt"].get("matchesSent").is_none());
@@ -2454,5 +2646,39 @@ mod tests {
         let q = quota_view(&rows);
         assert_eq!(q["usedBytes"], 2048 * 1024);
         assert_eq!(q["messages"], Value::Null);
+        let nameless: Vec<Map<String, Value>> =
+            serde_json::from_value(json!([{ "value": "1" }])).unwrap();
+        assert_eq!(quota_view(&nameless)["state"], "not-advertised");
+    }
+
+    #[test]
+    fn remote_images_only_admits_public_https_without_credentials() {
+        let html = r#"
+            <img src="https://cdn.example.com/pic.png?a=1&amp;b=2" alt="ok">
+            <img src="http://cdn.example.com/insecure.png" alt="http">
+            <img src="https://127.0.0.1:2083/api/auth/me" alt="loopback">
+            <img src="https://panel.example.com:2096/api/webmail/inbox/1" alt="panel-port">
+            <img src="https://panel.example.com:2087/api/server/health" alt="whm-port">
+            <img data-src="https://tracker.example.com/pixel.png" src="cid:inline" alt="datasrc">
+            <img src="https://10.0.0.5/internal.png" alt="private">
+            <img src="https://localhost/secret.png" alt="localhost">
+            <img src="https://user:pass@cdn.example.com/cred.png" alt="cred">
+            <img src="https://[::1]/v6loop.png" alt="v6loop">
+        "#;
+        let imgs = remote_images(html);
+        assert_eq!(imgs.len(), 1, "{imgs:?}");
+        assert_eq!(imgs[0]["src"], "https://cdn.example.com/pic.png?a=1&b=2");
+        assert_eq!(imgs[0]["alt"], "ok");
+
+        let huge = format!("path/to\\{}.pdf", "م".repeat(3000));
+        let raw = format!(
+            "From: a@x.test\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"{huge}\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAAEC\r\n"
+        );
+        let list = attachment_list(raw.as_bytes(), "INBOX", 1, 1);
+        let fname = list[0]["filename"].as_str().unwrap();
+        assert!(fname.len() <= 255, "len={}", fname.len());
+        assert!(fname.ends_with(".pdf"), "{fname}");
+        assert!(!fname.contains('/') && !fname.contains('\\'), "{fname}");
+        assert!(crate::share_links::attachment(fname).len() <= 1024);
     }
 }

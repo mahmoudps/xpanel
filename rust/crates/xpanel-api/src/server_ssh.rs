@@ -212,6 +212,50 @@ fn prepared_of(v: &Value) -> Result<(Option<&'static str>, Option<bool>), ApiErr
     Ok((lockout, v["portInUse"].as_bool()))
 }
 
+/// Refuses a policy that leaves no way to sign in over SSH, and a port that another service holds.
+pub(crate) async fn assert_reachable(
+    state: &AppState,
+    caller: &CallerContext,
+    before: &ServerSettings,
+    after: &ServerSettings,
+) -> Result<(), ApiError> {
+    let ssh = effective(after);
+    let moving = after.ssh_port != before.ssh_port;
+    let prepared = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/host/security/ssh/prepare",
+            Some(json!({
+                "port": moving.then_some(after.ssh_port),
+                "passwordAuth": ssh.password_auth,
+                "pubkeyAuth": ssh.pubkey_auth,
+                "rootLogin": ssh.root_login,
+            })),
+        )
+        .await?;
+    let (lockout, port_in_use) = prepared_of(&prepared)?;
+    if let Some(reason) = lockout {
+        return Err(err(
+            ErrorCode::SelfLockout,
+            "this policy would leave no way to sign in over SSH",
+            &[("reason", json!(reason))],
+        ));
+    }
+    if moving && port_in_use != Some(false) {
+        let (message, reason) = match port_in_use {
+            None => ("the listening ports could not be read", "port_unread"),
+            Some(_) => ("another service listens on that port", "port_in_use"),
+        };
+        return Err(err(
+            ErrorCode::Conflict,
+            message,
+            &[("reason", json!(reason))],
+        ));
+    }
+    Ok(())
+}
+
 /// `PUT /api/server/ssh` with `{port, passwordAuth, pubkeyAuth, rootLogin, expectedRevision}`.
 pub(crate) async fn put(
     state: &AppState,
@@ -303,38 +347,7 @@ pub(crate) async fn put(
         );
     }
 
-    let prepared = state
-        .forward_agent_json(
-            Some(caller),
-            Method::POST,
-            "/host/security/ssh/prepare",
-            Some(json!({
-                "port": moving.then_some(port),
-                "passwordAuth": password_auth,
-                "pubkeyAuth": pubkey_auth,
-                "rootLogin": root_login,
-            })),
-        )
-        .await?;
-    let (lockout, port_in_use) = prepared_of(&prepared)?;
-    if let Some(reason) = lockout {
-        return Err(err(
-            ErrorCode::SelfLockout,
-            "this policy would leave no way to sign in over SSH",
-            &[("reason", json!(reason))],
-        ));
-    }
-    if moving && port_in_use != Some(false) {
-        let (message, reason) = match port_in_use {
-            None => ("the listening ports could not be read", "port_unread"),
-            Some(_) => ("another service listens on that port", "port_in_use"),
-        };
-        return Err(err(
-            ErrorCode::Conflict,
-            message,
-            &[("reason", json!(reason))],
-        ));
-    }
+    assert_reachable(state, caller, &settings, &target).await?;
 
     let refused = |detail: Value| {
         audit(

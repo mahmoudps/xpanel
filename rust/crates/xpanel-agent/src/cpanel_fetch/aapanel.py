@@ -136,7 +136,7 @@ if sys.argv[1:] in ([], ['domains']):
             except subprocess.TimeoutExpired:
                 pass
         off = 'yes' if str(site['status']) == '0' else 'no'
-        print('account', title(site), title(site), '', size, off, 'yes', sep='\t')
+        print('account', title(site), title(site), '', size, off, sep='\t')
         if sys.argv[1:]:
             for name in names + [dns(b['domain']) for b in bindings if b['pid'] == site['id']]:
                 print('name', title(site), name, sep='\t')
@@ -473,9 +473,28 @@ if kind.upper() not in ('PHP', 'WP', 'WP2', 'HTML'):
     c = json.loads(site.get('project_config') or '{}')
     pick = lambda *keys: next((str(c[k]) for k in keys if c.get(k)), '')
     command = pick('project_cmd', 'project_script', 'project_exe', 'project_jar', 'rfile')
-    if kind == 'Node' and ' ' not in command and '.' not in command:
-        command = pick('pkg_manager') + ' run ' + command
-    variables = re.findall(r'(?:^|[\s{,"\'])([A-Za-z_][A-Za-z0-9_]*)\s*=', pick('project_env')) + [e['k'] for e in c.get('env_list') or [] if 'k' in e]
+    if kind == 'Node':
+        # A script of its package.json, a file, or a command.
+        try:
+            # The customer's own file: no link is followed and no pipe is waited for.
+            with open(os.open(folder + '/package.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+                scripts = json.loads(f.read(1 << 20)).get('scripts')
+        except (OSError, ValueError, AttributeError):
+            scripts = None
+        if isinstance(scripts, dict) and command in scripts:
+            command = str(scripts[command])
+        elif os.path.isfile(os.path.join(folder, command)):
+            command = 'node ' + command
+    elif kind == 'Python' and not c.get('project_cmd') and command:
+        if pick('stype') == 'python':
+            command = 'python3 ' + command
+        else:
+            # The panel starts it through a server by the module's name.
+            lies = os.path.relpath(os.path.join(folder, command), folder)
+            module = re.sub(r'\.py$', '', lies).replace('/', '.')
+            command = '%s %s:%s' % ('uvicorn' if pick('xsgi') == 'asgi' else 'gunicorn', module, pick('call_app') or 'app')
+    variables = {k: v.strip('"\'') for k, v in re.findall(r'(?:^|[\s{,"\'])([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s,}]*)', pick('project_env'))}
+    variables.update((str(e['k']), str(e.get('v') or '')) for e in c.get('env_list') or [] if 'k' in e)
     app = {'kind': kind, 'command': command, 'port': pick('port'), 'version': pick('nodejs_version', 'version', 'project_jdk'),
            'variables': variables}
 

@@ -96,6 +96,37 @@ pub(crate) fn runs_phtml(said: &str) -> Option<bool> {
 /// The function `trusted`, which tells whether root alone can change a program.
 const TRUSTED: &str = include_str!("trusted.sh");
 
+/// Prints each program that waits for visitors on a port or a socket of its own, once for each of
+/// them, as [`listeners`] reads it: `listens TAB <port or socket> TAB <pid> TAB <its service> TAB
+/// <version>` and, in base64, the program, its folder, its words and its environment. The version is
+/// asked of a program that root alone can change. With `home` set, a program counts that `owner`
+/// runs, or that was started in `home` or with a file of it.
+const LISTENS: &str = r#"
+coded() { head -c 32768 -- "$1" 2>/dev/null | base64 -w0; }
+ss -lntxp 2>/dev/null | awk 'NR > 1 {
+    at = $5
+    if (at !~ /^\//) sub(/^.*:/, "", at)
+    for (said = $0; match(said, /pid=[0-9]+/); said = substr(said, RSTART + RLENGTH))
+        print substr(said, RSTART + 4, RLENGTH - 4) "\t" at }' | sort -n | uniq | head -n 4000 |
+    while IFS=$'\t' read -r pid at; do
+    [ "/proc/$pid/root" -ef / ] || continue
+    exe=$(readlink "/proc/$pid/exe") && cwd=$(readlink "/proc/$pid/cwd") || continue
+    exe=${exe%" (deleted)"}
+    case ${exe##*/} in php* | lsphp*) continue ;; esac
+    if [ -n "${home:-}" ] && [[ $cwd/ != "$home"/* ]] && ! tr '\0' '\n' <"/proc/$pid/cmdline" | grep -qF -- "$home/"; then
+        [ -z "${within:-}" ] && [ "$owner" != root ] && [ "$(stat -c %U -- "/proc/$pid")" = "$owner" ] || continue
+    fi
+    version=
+    case ${exe##*/} in
+    node | nodejs | python[0-9]* | ruby*)
+        ! trusted "$exe" || version=$(timeout 10 runuser -u nobody -- "$exe" --version 2>&1 </dev/null | head -n 1 | tr -cd 'A-Za-z0-9. -') ;;
+    esac
+    unit=$(grep -oE '[^/]+\.service$' "/proc/$pid/cgroup" 2>/dev/null | tail -n 1)
+    printf 'listens\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$at" "$pid" "$unit" "$version" "$(printf %s "$exe" | base64 -w0)" \
+        "$(printf %s "$cwd" | base64 -w0)" "$(coded "/proc/$pid/cmdline")" "$(coded "/proc/$pid/environ")"
+done | head -n 500
+"#;
+
 /// Prints one fact a line, `<kind> TAB <text>`, and `read` at the end. Arguments: the panel and
 /// the account's name there. `folder`, where [`script`] sets it, is where the account lies. PHP and
 /// the database server's program start only where root alone can change them, and as a user without
@@ -145,8 +176,9 @@ case $as in root|UNKNOWN) as=nobody ;; esac
 unprivileged() { runuser -u "$as" -- timeout 10 "$@" </dev/null; }
 if [ "$owner" != root ] && [ -z "$within" ]; then
     echo owner
-    ps -U "$owner" -o comm= | sort -u | awk '{ print "program\t" $0 }'
+    ps -U "$owner" -o pid=,comm= | awk '{ pid = $1; sub(/^ *[0-9]+ /, ""); print "program\t" pid "\t" $0 }'
 fi
+@LISTENS@
 # Its own tasks there, and those another user runs in its folder.
 for f in /etc/crontab /etc/cron.d/*; do
     [ ! -f "$f" ] || awk -v u="$owner" -v f="$f" -v h="$home/" -v w="$within" '
@@ -287,6 +319,7 @@ pub(crate) fn script(folder: Option<&str>) -> String {
     let web = format!("{} {}", super::WEB_USERDATA_DIR, super::NGINX_USER_DIR);
     let script = SCRIPT
         .replace("@TRUSTED@", TRUSTED)
+        .replace("@LISTENS@", LISTENS)
         .replace("@PHP@", PHP_PROGRAMS)
         .replace("@WEB@", &web)
         .replace("@PHTML@", PHTML);
@@ -298,7 +331,7 @@ pub(super) fn panel<'a>(method: &Method<'a>) -> &'a str {
     match method {
         Method::Tar => "cpanel",
         Method::Site { .. } => "linux",
-        Method::Panel { panel, .. } | Method::PanelStream { panel, .. } => panel,
+        Method::PanelStream { panel, .. } => panel,
     }
 }
 
@@ -382,7 +415,104 @@ fn loaders(found: &[String], refusing: &[String]) -> BTreeSet<String> {
         .collect()
 }
 
-/// The answer of [`SCRIPT`]: `programs`, `cron`, `disks`, `caches`, `containers`, `php`, `phpModules`,
+/// The programs that run as the account, by their process.
+fn programs(lines: &[String]) -> Value {
+    let one = |line: &String| {
+        let (pid, name) = line.split_once('\t')?;
+        Some((pid.trim().to_owned(), name.trim().to_owned()))
+    };
+    json!(lines.iter().filter_map(one).collect::<BTreeMap<_, _>>())
+}
+
+/// What a login, the system or a program that starts others puts into an environment, which says
+/// nothing of the application.
+fn of_the_system(name: &str, by_pm2: bool) -> bool {
+    const NAMES: &str = "PATH HOME USER LOGNAME SHELL LANG LANGUAGE PWD OLDPWD SHLVL TERM _ MAIL HOSTNAME INIT_CWD \
+        COLOR NODE PORT INVOCATION_ID JOURNAL_STREAM NOTIFY_SOCKET MAINPID MANAGERPID PS1 LS_COLORS LINES COLUMNS HISTFILE HISTSIZE \
+        NODE_APP_INSTANCE NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE NODE_UNIQUE_ID WATCHDOG_PID WATCHDOG_USEC \
+        PYTHONUNBUFFERED SERVER_SOFTWARE VIRTUAL_ENV VIRTUAL_ENV_PROMPT EDITOR LESSOPEN LESSCLOSE";
+    const STARTS: [&str; 17] = [
+        "LC_",
+        "LISTEN_",
+        "SYSTEMD_",
+        "MEMORY_PRESSURE_",
+        "DBUS_",
+        "XDG_",
+        "SSH_",
+        "SUDO_",
+        "npm_",
+        "NVM_",
+        "PM2_",
+        "pm_",
+        "BASH_FUNC",
+        "SUPERVISOR_",
+        "NODE_PROJECT_",
+        "RUNTIME_DIRECTORY",
+        "STATE_DIRECTORY",
+    ];
+    NAMES.split_whitespace().any(|n| n == name)
+        || STARTS.iter().any(|s| name.starts_with(s))
+        // pm2 adds its own record of the program, in small letters.
+        || (by_pm2 && name.chars().any(|c| c.is_ascii_lowercase()))
+}
+
+/// [`LISTENS`] for every program of the server.
+pub(crate) fn listens_script() -> String {
+    format!("{TRUSTED}{LISTENS}")
+}
+
+/// The answers of [`LISTENS`] in `said`: for each port or socket the first program that waits there.
+pub(crate) fn listeners(said: &str) -> Value {
+    let text = |coded: &str| {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(coded);
+        String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
+    };
+    let words = |coded: &str| -> Vec<String> {
+        let text = text(coded);
+        text.split('\0')
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for line in said.lines().filter_map(|l| l.strip_prefix("listens\t")) {
+        let [
+            at,
+            pid,
+            unit,
+            version,
+            program,
+            folder,
+            command,
+            environment,
+        ] = line.split('\t').collect::<Vec<_>>()[..]
+        else {
+            continue;
+        };
+        if !seen.insert(at) {
+            continue;
+        }
+        let environment = words(environment);
+        let set: BTreeMap<&str, &str> = environment
+            .iter()
+            .filter_map(|w| w.split_once('='))
+            .collect();
+        let by_pm2 = set.contains_key("pm_id");
+        // The service is then the one of the program that starts others.
+        let shared = by_pm2 || set.contains_key("SUPERVISOR_ENABLED");
+        let own = set
+            .into_iter()
+            .filter(|(name, _)| !of_the_system(name, by_pm2));
+        out.push(json!({
+            "at": at, "pid": pid, "unit": if shared { "" } else { unit }, "version": version, "program": text(program),
+            "folder": text(folder), "command": words(command), "variables": own.collect::<BTreeMap<_, _>>(),
+        }));
+    }
+    json!(out)
+}
+
+/// The answer of [`SCRIPT`]: `programs`, `listens`, `cron`, `disks`, `caches`, `containers`, `php`, `phpModules`,
 /// `loaders`, `phpCommands`, `databaseCharset`, `databaseMode`, `unstarted` (the programs that were
 /// not asked), `left` (the settings that were not read), `mail`, `webFiles` and
 /// `databaseUsers` (their grants and, as cPanel's own `mysql.sql-auth.json` has them, stored
@@ -400,7 +530,8 @@ pub(crate) fn parse(said: &str) -> Value {
             .collect()
     };
     json!({
-        "programs": said.lines().any(|l| l == "owner").then(|| of("program")),
+        "programs": said.lines().any(|l| l == "owner").then(|| programs(&of("program"))),
+        "listens": listeners(said),
         "cron": of("cron"),
         "disks": of("disk"),
         "caches": of("cache"),
@@ -732,7 +863,7 @@ esac
         caches.sort_unstable();
         assert_eq!(caches, ["public_html/wp-config.php", "shop/.env"]);
         // This test runs under the account it asks for.
-        assert!(!facts["programs"].as_array().unwrap().is_empty());
+        assert!(!facts["programs"].as_object().unwrap().is_empty());
         assert_eq!(read("linux")["mail"], json!({}));
         // A folder that is no user's home: the tasks that name it, whoever runs them.
         file("srv/it's/app/x", "");
@@ -755,7 +886,7 @@ esac
                 "{etc}cron.d/site: 5 5 * * * root cd {folder}/app && ./work"
             )])
         );
-        assert_eq!(parse("program\tnode\n"), Value::Null);
+        assert_eq!(parse("program\t7\tnode\n"), Value::Null);
         // A folder that is gone ends the answer with its reason.
         let out = std::process::Command::new("bash")
             .args(["-c", &super::script(Some("/srv/no-such-folder"))])
@@ -787,5 +918,77 @@ esac
         assert!(
             !script.contains("PANEL@") && !script.contains("@PHP") && !script.contains("@NAMED")
         );
+    }
+
+    #[test]
+    fn a_program_that_waits_for_visitors_is_told_with_its_own_variables_alone() {
+        let coded = |words: &[&str]| {
+            let text = words.iter().map(|w| format!("{w}\0")).collect::<String>();
+            base64::engine::general_purpose::STANDARD.encode(text)
+        };
+        let path = |p: &str| base64::engine::general_purpose::STANDARD.encode(p);
+        let line = |at: &str, pid: &str, environment: &[&str]| {
+            format!(
+                "listens\t{at}\t{pid}\tshop.service\tv22.1.0\t{}\t{}\t{}\t{}\n",
+                path("/usr/bin/node"),
+                path("/home/bob/shop"),
+                coded(&["node", "app.js"]),
+                coded(environment)
+            )
+        };
+        let said = [
+            line(
+                "3000",
+                "7",
+                &[
+                    "PATH=/bin",
+                    "PORT=3000",
+                    "LC_ALL=C",
+                    "KEY=a=b",
+                    "NODE_ENV=production",
+                    "lower=1",
+                ],
+            ),
+            line("3000", "8", &["KEY=second"]),
+            line("3001", "9", &["pm_id=0", "unique_id=x", "KEY=c"]),
+            "listens\tcut\n".to_owned(),
+        ]
+        .concat();
+        let one = json!({
+            "at": "3000", "pid": "7", "unit": "shop.service", "version": "v22.1.0", "program": "/usr/bin/node",
+            "folder": "/home/bob/shop", "command": ["node", "app.js"],
+            "variables": { "KEY": "a=b", "NODE_ENV": "production", "lower": "1" },
+        });
+        let mut two = one.clone();
+        for (key, value) in [
+            ("at", json!("3001")),
+            ("pid", json!("9")),
+            ("unit", json!("")),
+            ("variables", json!({ "KEY": "c" })),
+        ] {
+            two[key] = value;
+        }
+        assert_eq!(listeners(&said), json!([one, two]));
+    }
+
+    /// The script itself, on a program of this test.
+    #[test]
+    fn the_programs_of_this_server_that_wait_are_found_by_their_port() {
+        let waiting = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = waiting.local_addr().unwrap().port().to_string();
+        let out = std::process::Command::new("bash")
+            .args(["-c", &listens_script()])
+            .output()
+            .unwrap();
+        let all = listeners(&String::from_utf8_lossy(&out.stdout));
+        let own = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["at"] == port.as_str());
+        let own = own.unwrap_or_else(|| panic!("port {port} in {all}"));
+        assert_eq!(own["pid"], std::process::id().to_string());
+        let program = std::env::current_exe().unwrap();
+        assert_eq!(own["program"], program.to_str().unwrap());
     }
 }

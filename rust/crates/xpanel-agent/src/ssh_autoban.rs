@@ -202,15 +202,30 @@ pub fn restore_argvs_from_root(root: &std::path::Path, now: i64) -> Vec<Vec<Stri
     }
 }
 
+/// What picks the lines of the root sshd: an account's own program can take the name `sshd`, and not the unit or root.
+/// OpenSSH 9.8 and later sign in from `sshd-session`; Debian names the unit `ssh`, EL `sshd`. A server whose socket
+/// starts one sshd for each connection names it `ssh@...`, which only its slice picks.
+pub(crate) const SSHD_LINES: [&str; 11] = [
+    "_SYSTEMD_UNIT=ssh.service",
+    "_SYSTEMD_UNIT=sshd.service",
+    "_UID=0",
+    "_COMM=sshd",
+    "_COMM=sshd-session",
+    "+",
+    "_SYSTEMD_SLICE=system-ssh.slice",
+    "_SYSTEMD_SLICE=system-sshd.slice",
+    "_UID=0",
+    "_COMM=sshd",
+    "_COMM=sshd-session",
+];
+
 /// What the root sshd wrote inside the window, and with `mail` what Dovecot's log process and the
-/// SMTP servers of Postfix wrote; Debian names the units `ssh` and `postfix@-`, EL `sshd` and
-/// `postfix`.
+/// SMTP servers of Postfix wrote; Debian names their unit `postfix@-`, EL `postfix`.
 fn journal_args(window_min: u32, mail: bool) -> Vec<String> {
     let since = format!("-{window_min}min");
     let mut args = vec!["--reverse", "--since", &since];
     args.extend(["-o", "short-unix", "-q", "--no-pager"]);
-    args.extend(["_SYSTEMD_UNIT=ssh.service", "_SYSTEMD_UNIT=sshd.service"]);
-    args.extend(["_UID=0", "_COMM=sshd", "_COMM=sshd-session"]);
+    args.extend(SSHD_LINES);
     if mail {
         args.extend(["+", "_SYSTEMD_UNIT=dovecot.service", "_UID=0", "_COMM=log"]);
         args.extend(["+", "_SYSTEMD_UNIT=postfix.service"]);
@@ -422,9 +437,14 @@ pub fn keep_unremoved(next: &mut Ledger, before: &Ledger, address: &str) {
     }
 }
 
-/// Forgets a panel ban and stops its old failures from banning the address again.
+/// Forgets a panel ban and stops its old failures from banning the address again. The live ban
+/// list writes one address as `/32` or `/128`.
 pub fn record_unban(ledger: &mut Ledger, address: &str, now: i64) {
-    if let Some((_, canon)) = set_for(address) {
+    let host = address
+        .strip_suffix("/32")
+        .or_else(|| address.strip_suffix("/128"))
+        .unwrap_or(address);
+    if let Some((_, canon)) = set_for(host) {
         ledger.bans.retain(|b| b.address != canon);
         ledger.cutoffs.insert(canon, now);
     }
@@ -543,7 +563,7 @@ imap-login: Disconnected: Connection closed (no auth attempts in 0 secs): user=<
 
     #[test]
     fn the_mail_services_are_read_only_when_the_policy_says_so() {
-        assert!(!journal_args(10, false).contains(&"+".to_owned()));
+        assert!(!journal_args(10, false).contains(&"_SYSTEMD_UNIT=dovecot.service".to_owned()));
         assert!(journal_args(10, true).contains(&"_COMM=smtpd".to_owned()));
         let saved = json!({"enabled": true, "failures": 5, "windowMin": 10, "banMin": 60});
         assert!(!parse_policy(&saved).unwrap().mail_sign_ins);
@@ -711,7 +731,7 @@ imap-login: Disconnected: Connection closed (no auth attempts in 0 secs): user=<
 
     #[test]
     fn a_manual_unban_and_turning_the_policy_off_lift_panel_bans() {
-        let mut ledger = plan(
+        let ledger = plan(
             &policy(true),
             &refusals(LOG),
             &BTreeSet::new(),
@@ -746,20 +766,28 @@ imap-login: Disconnected: Connection closed (no auth attempts in 0 secs): user=<
         );
         assert_eq!(retry.remove, vec!["203.0.113.9".to_owned()]);
 
-        record_unban(&mut ledger, "203.0.113.9", 1_000_100);
-        assert!(ledger.bans.is_empty());
-        assert!(
-            plan(
-                &policy(true),
-                &refusals(LOG),
-                &BTreeSet::new(),
-                &ledger,
-                &[],
-                1_000_120
-            )
-            .add
-            .is_empty()
-        );
+        // As the intrusion page writes the address, and as the live ban list does.
+        for address in ["203.0.113.9", "203.0.113.9/32"] {
+            let mut ledger = ledger.clone();
+            record_unban(&mut ledger, address, 1_000_100);
+            assert!(ledger.bans.is_empty(), "{address}");
+            assert!(
+                plan(
+                    &policy(true),
+                    &refusals(LOG),
+                    &BTreeSet::new(),
+                    &ledger,
+                    &[],
+                    1_000_120
+                )
+                .add
+                .is_empty(),
+                "{address}"
+            );
+        }
+        let mut six = Ledger::default();
+        record_unban(&mut six, "2001:db8::9/128", 1_000_100);
+        assert!(six.cutoffs.contains_key("2001:db8::9"));
     }
 
     #[test]

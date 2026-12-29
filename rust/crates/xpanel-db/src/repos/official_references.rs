@@ -372,11 +372,6 @@ pub fn require_operational_identity_tx(
     assert_id(&issuer_id, "issuerId")
 }
 
-pub fn require_operational_identity(db: &Db) -> Result<Id> {
-    let mode = db.migration_mode();
-    db.with_conn(|conn| require_operational_identity_tx(conn, mode))
-}
-
 pub fn reserve_official_job_reference_tx(
     conn: &Connection,
     job_id: &str,

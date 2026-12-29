@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { relocateProblem, type FileEntry } from '../surfaces/xpanel/files/FileManagerPage.tsx'
-import { checkFolder, folderAccepted, folderSuggestions, ftpFolderHint, scopedPath, scopedValue, withoutHome } from '../surfaces/xpanel/files/FolderPathField.tsx'
+import { checkFolder, folderAccepted, folderSuggestions, ftpFolderHint, readFolder, scopedPath, scopedValue, withoutHome } from '../surfaces/xpanel/files/FolderPathField.tsx'
 
 const entry = (path: string, kind: FileEntry['kind'] = 'directory'): FileEntry =>
   ({ name: path.split('/').at(-1)!, path, kind, sizeBytes: 0, mode: 0o750, mtime: '2026-01-01T00:00:00Z' })
@@ -22,6 +22,20 @@ describe('account folder path', () => {
       'nowhere/new': 'no-parent', 'notes.txt': 'file', www: 'link',
     })
     await expect(checkFolder('mail', async () => { throw new Error('refused') })).rejects.toThrow('refused')
+  })
+
+  it('finds a name in a folder too large for one answer', async () => {
+    const all = Array.from({ length: 30_000 }, (_, i) => entry(`new/letter-${i}`, 'file')).concat(entry('new/zebra'))
+    const browse = async (search: string) => {
+      const found = all.filter(item => item.name.includes(search))
+      return { entries: found.slice(0, 100), total: found.length, paged: true, unlisted: 0 }
+    }
+    const read = (path: string, name?: string) => path === 'new' ? readFolder(browse, name) : Promise.resolve([entry('new')])
+    expect((await checkFolder('new/zebra', read)).state).toBe('folder')
+    expect((await checkFolder('new/letter-29999', read)).state).toBe('file')
+    expect((await checkFolder('new/nothing', read)).state).toBe('missing')
+    expect((await checkFolder('new', read)).children).toHaveLength(100)
+    await expect(checkFolder('new/letter', read)).rejects.toThrow('too many names')
   })
 
   it('suggests matching folders while typing and the folders inside an existing one', async () => {

@@ -1,6 +1,7 @@
 import { CheckCircle2, Eye, Inbox, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -445,16 +446,7 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
               <div><span className="text-muted">{t('xpanelEmail.spamQuarantine.subject')}</span> {inspectMsg.subject || '—'}</div>
               <div><span className="text-muted">{t('xpanelEmail.spamQuarantine.reason')}</span> {inspectMsg.reason}</div>
             </div>
-            <div className="space-y-1.5">
-              <p className="text-[13px] font-semibold text-text">{t('xpanelEmail.spamQuarantine.rawHeaders')}</p>
-              <pre
-                tabIndex={0}
-                dir="ltr"
-                className="rounded-control bg-code text-code-text p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-80"
-              >
-                <LtrCode>{inspectMsg.headers}</LtrCode>
-              </pre>
-            </div>
+            <CodeBlock title={t('xpanelEmail.spamQuarantine.rawHeaders')} wrap code={inspectMsg.headers} />
           </div>
         )}
       </Drawer>

@@ -165,11 +165,12 @@ fn record(bytes: &[u8]) -> Option<Value> {
 
 /// Inspect only the second direct part of the top-level report. Neither the human text nor
 /// a returned copy of the original message may supply any of the displayed fields.
-pub(crate) fn displayed(raw: &str) -> Option<Value> {
-    if raw.len() > REPORT_LIMIT || !candidate(raw) {
+pub(crate) fn displayed(raw: impl AsRef<[u8]>) -> Option<Value> {
+    let raw = raw.as_ref();
+    if raw.len() > REPORT_LIMIT || !candidate(&String::from_utf8_lossy(raw)) {
         return None;
     }
-    let message = parser().parse(raw.as_bytes())?;
+    let message = parser().parse(raw)?;
     let root = message.root_part();
     let mut parts = root.children();
     if !(2..=3).contains(&parts.len())
@@ -277,7 +278,7 @@ mod tests {
     fn displayed_reads_one_decoded_record_and_exposes_only_two_fields() {
         let expected =
             json!({"recipient": "user@example.test", "originalMessageId": "A.12@example.test"});
-        assert_eq!(displayed(&report(FIELDS)).as_ref(), Some(&expected));
+        assert_eq!(displayed(report(FIELDS)).as_ref(), Some(&expected));
         let automatic = FIELDS.replace(
             "manual-action/MDN-sent-manually; displayed",
             "automatic-action/MDN-sent-automatically;\r\n\tDISPLAYED",
@@ -287,7 +288,7 @@ mod tests {
             .replace("--report--", "--report\r\nContent-Type: text/rfc822-headers\r\n\r\nSubject: Private\r\n--report--");
         assert_eq!(displayed(&raw).as_ref(), Some(&expected));
         assert_eq!(
-            displayed(&report(FIELDS).replace("\r\n", "\n")).as_ref(),
+            displayed(report(FIELDS).replace("\r\n", "\n")).as_ref(),
             Some(&expected)
         );
     }
@@ -339,7 +340,7 @@ mod tests {
             format!("{FIELDS}\r\n\r\n{FIELDS}"),
             format!("{FIELDS}\r\nStatus: 5.1.1"),
         ] {
-            assert!(displayed(&report(&invalid)).is_none());
+            assert!(displayed(report(&invalid)).is_none());
         }
     }
 }

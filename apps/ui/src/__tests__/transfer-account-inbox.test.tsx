@@ -65,15 +65,15 @@ it('lists each inbox file with its size, its UTC date and one inspect action, in
   expect(render(<InboxFileList listing={listing} disabled onInspect={() => {}} />)).toMatch(/<button[^>]* disabled=""[^>]*>Inspect<\/button>/)
 })
 
-it('says an empty inbox is empty and repeats where the folder is', () => {
+it('says an empty inbox is empty and what to do next', () => {
   const listing = { folder: '/var/lib/xpanel/server/transfers/inbox', files: [] }
   const en = render(<InboxFileList listing={listing} disabled={false} onInspect={() => {}} />)
   expect(en).toContain('The folder is empty')
-  expect(en).toContain('<bdi dir="ltr">/var/lib/xpanel/server/transfers/inbox</bdi>')
+  expect(en).toContain('Copy a backup into it, then refresh the list.')
   expect(en).not.toContain('<table')
   const ar = render(<InboxFileList listing={listing} disabled={false} onInspect={() => {}} />, 'ar')
   expect(ar).toContain('المجلد فارغ')
-  expect(ar).toContain('<bdi dir="ltr">/var/lib/xpanel/server/transfers/inbox</bdi>')
+  expect(ar).toContain('انسخ إليه نسخة احتياطية ثم حدّث القائمة.')
 })
 
 it('starts the cPanel sign-in on port 2083 with a concealed secret and nothing to press yet', () => {

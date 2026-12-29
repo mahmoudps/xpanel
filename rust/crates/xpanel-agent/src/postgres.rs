@@ -3,6 +3,7 @@
 //! The desired state holds each role's SCRAM-SHA-256 verifier and each database's owner and
 //! trash mark; `apply` converges the server to it through `psql` (statements on stdin, run as
 //! the `postgres` superuser). Drops happen first on the server, then in the desired state.
+//! SQL an account can write never runs as the superuser: it goes through [`SignIn`].
 
 use std::collections::BTreeSet;
 
@@ -58,9 +59,9 @@ pub fn converge_sql(roles: &[Role<'_>], dbs: &[Db<'_>]) -> String {
     }
     for d in dbs {
         sql.push_str(&format!(
-            "SELECT format('CREATE DATABASE %I OWNER %I', {db}, {owner}) WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = {db})\n\\gexec\n",
-            db = lit(d.name),
-            owner = lit(d.owner)
+            "SELECT format('CREATE DATABASE %I OWNER %I', {name}, {}) WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = {name})\n\\gexec\n",
+            lit(d.owner),
+            name = lit(d.name)
         ));
         sql.push_str(&format!(
             "ALTER DATABASE {db} OWNER TO {};\nREVOKE ALL ON DATABASE {db} FROM PUBLIC;\n",
@@ -75,8 +76,13 @@ pub fn converge_sql(roles: &[Role<'_>], dbs: &[Db<'_>]) -> String {
                 lit(d.name),
                 db = ident(d.name)
             )),
+            // Up to PostgreSQL 14 `public` belongs to the superuser, and `CLOSE_SHARED` leaves no role
+            // the right to create in it, so the database's owner gets it.
             None => sql.push_str(&format!(
-                "ALTER DATABASE {db} ALLOW_CONNECTIONS true;\nCOMMENT ON DATABASE {db} IS NULL;\n",
+                "ALTER DATABASE {db} ALLOW_CONNECTIONS true;\nCOMMENT ON DATABASE {db} IS NULL;\n\\connect {db}\n\
+                 SELECT format('ALTER SCHEMA public OWNER TO %I', {}) FROM pg_namespace WHERE nspname = 'public' AND nspowner IN (SELECT oid FROM pg_roles WHERE rolsuper)\n\\gexec\n\
+                 \\connect postgres\n",
+                lit(d.owner),
                 db = ident(d.name)
             )),
         }
@@ -91,6 +97,24 @@ fn installed() -> bool {
         && nix::unistd::User::from_name("postgres").is_ok_and(|u| u.is_some())
 }
 
+/// `program` run as PostgreSQL's superuser: `postgres` is a system user, not an account, so it is
+/// named here rather than through the account run-as path. What its statements name is PostgreSQL's
+/// own: a function or an operator an account made is never found, and the client's options win over
+/// the settings of a database and of a role.
+pub(crate) fn admin_argv(program: &str) -> Vec<String> {
+    [
+        "/usr/sbin/runuser",
+        "-u",
+        "postgres",
+        "--",
+        "/usr/bin/env",
+        "PGOPTIONS=-c search_path=pg_catalog",
+        program,
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
 pub(crate) async fn psql(exec: &LinuxHostExecutor, sql: &str) -> Result<String> {
     if !installed() {
         return Err(xpanel_err(
@@ -98,27 +122,23 @@ pub(crate) async fn psql(exec: &LinuxHostExecutor, sql: &str) -> Result<String> 
             "PostgreSQL is not installed on this server",
         ));
     }
-    // `postgres` is a system user, not an account, so it is named here rather than through the
-    // account run-as path. Statements travel on stdin, never in the process list.
-    let argv: Vec<String> = [
-        "/usr/sbin/runuser",
-        "-u",
-        "postgres",
-        "--",
-        PSQL,
-        "-X",
-        "-q",
-        "-A",
-        "-t",
-        "-F",
-        "\t",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-d",
-        "postgres",
-    ]
-    .map(str::to_string)
-    .to_vec();
+    // Statements travel on stdin, never in the process list.
+    let mut argv = admin_argv(PSQL);
+    argv.extend(
+        [
+            "-X",
+            "-q",
+            "-A",
+            "-t",
+            "-F",
+            "\t",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            "postgres",
+        ]
+        .map(str::to_string),
+    );
     let res = exec
         .run_command_input(&argv, None, Some(sql.as_bytes()))
         .await?;
@@ -131,47 +151,186 @@ pub(crate) async fn psql(exec: &LinuxHostExecutor, sql: &str) -> Result<String> 
     Ok(res.stdout)
 }
 
-/// Drops every schema a dump can hold and every large object. A schema that belongs to an
-/// extension stays: PostgreSQL refuses to drop it alone, and no dump holds it.
-const EMPTY_DATABASE: &str = "DO $empty$ DECLARE s name; BEGIN \
-FOR s IN SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE n.nspname !~ '^pg_' \
+/// The schemas a dump can hold. One that belongs to an extension stays: PostgreSQL refuses to drop
+/// it alone, and no dump holds it.
+const SCHEMAS: &str = "pg_catalog.pg_namespace n WHERE n.nspname !~ '^pg_' \
 AND n.nspname <> 'information_schema' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d \
 WHERE d.classid = 'pg_catalog.pg_namespace'::pg_catalog.regclass AND d.objid = n.oid \
-AND d.deptype = 'e') LOOP EXECUTE pg_catalog.format('DROP SCHEMA %I CASCADE', s); END LOOP; \
-PERFORM pg_catalog.lo_unlink(oid) FROM pg_catalog.pg_largeobject_metadata; END $empty$;";
+AND d.deptype = 'e')";
 
-/// The psql writer that loads a plain `pg_dump` into `database` as its owner role, in one
-/// transaction: the database is emptied and its public schema made again for the owner, so the
-/// load replaces what the database holds, and any error rolls everything back.
-pub fn restore_argv(database: &str, owner: &str) -> Vec<String> {
-    let prepare = format!(
-        "{EMPTY_DATABASE} CREATE SCHEMA public AUTHORIZATION {o}; SET ROLE {o};",
-        o = ident(owner)
-    );
-    [
-        "/usr/sbin/runuser",
-        "-u",
-        "postgres",
-        "--",
-        PSQL,
-        "-X",
-        "-q",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "--single-transaction",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .chain([
-        format!("--dbname={database}"),
-        format!("--command={prepare}"),
-        "--file=-".to_owned(),
-    ])
-    .collect()
+/// A sign-in for one job in one of the account's databases, for SQL the account can write: the dump
+/// it uploads, or a read of tables it may change meanwhile. Its role holds what the account's own
+/// roles hold and nothing else, and the client runs as the account. `SET ROLE` in a session of the
+/// superuser is no such limit: any statement, or a function a table calls, can take it back.
+struct SignIn {
+    role: String,
+    owner: String,
+    port: String,
+    database: String,
+    /// The password for the client, which only the account can read.
+    file: String,
+    _one: crate::mariadb_ops::Loading,
 }
 
-/// Loads the dump `reader` prints into the account's own PostgreSQL database. The owner is
-/// read from the server and must be one of the account's roles.
+impl SignIn {
+    /// The owner is read from the server and must be one of the account's roles.
+    async fn open(exec: &LinuxHostExecutor, acc: &AccountRecord, database: &str) -> Result<Self> {
+        let _one = crate::mariadb_ops::Loading::claim(database)?;
+        let said = psql(
+            exec,
+            &format!(
+                "SELECT pg_get_userbyid(datdba), current_setting('port') FROM pg_database WHERE datname = {};",
+                lit(database)
+            ),
+        )
+        .await?;
+        let (owner, port) = said.trim_end().split_once('\t').unwrap_or_default();
+        if !owner.starts_with(&format!("{}_", acc.account.username)) {
+            return Err(xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("{database} is not owned by one of the account's roles on this server"),
+            ));
+        }
+        // One name for each database: a role that a stopped server left is taken again.
+        let digest = crate::crypto_util::sha256_hex(database.as_bytes());
+        let sign_in = Self {
+            role: format!("xpload-{}", &digest[..16]),
+            owner: owner.to_owned(),
+            port: port.to_owned(),
+            database: database.to_owned(),
+            file: format!("/run/xpanel-pgpass-{}", uuid::Uuid::new_v4().simple()),
+            _one,
+        };
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        let ready = async {
+            psql(exec, &sign_in.open_sql(&acc.account.username, &password)).await?;
+            sign_in.write_password(&password, acc.account.uid)
+        }
+        .await;
+        match ready {
+            Ok(()) => Ok(sign_in),
+            Err(e) => {
+                let _ = sign_in.close(exec).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Makes the role, and hands the database's owner what is there and no role of the account
+    /// owns, such as the `public` schema of an old server: a load has to empty the whole database.
+    fn open_sql(&self, username: &str, password: &str) -> String {
+        let (role, owner) = (lit(&self.role), lit(&self.owner));
+        let own = format!(
+            "(SELECT oid FROM pg_roles WHERE rolname LIKE {})",
+            lit(&format!("{username}\\_%"))
+        );
+        format!(
+            "SELECT format('CREATE ROLE %I', {role}) WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {role})\n\\gexec\n\
+             SELECT format('ALTER ROLE %I LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS VALID UNTIL %L PASSWORD %L', {role}, now() + interval '10 minutes', {verifier})\n\\gexec\n\
+             SELECT format('GRANT %I TO %I', rolname, {role}) FROM pg_roles WHERE oid IN {own}\n\\gexec\n\
+             \\connect {db}\n\
+             SELECT format('ALTER SCHEMA %I OWNER TO %I', n.nspname, {owner}) FROM {SCHEMAS} AND n.nspowner NOT IN {own}\n\\gexec\n\
+             SELECT format('ALTER LARGE OBJECT %s OWNER TO %I', oid, {owner}) FROM pg_largeobject_metadata WHERE lomowner NOT IN {own}\n\\gexec\n",
+            verifier = lit(&xpanel_os::pg_scram::scram_verifier(password)),
+            db = ident(&self.database),
+        )
+    }
+
+    fn write_password(&self, password: &str, uid: u32) -> Result<()> {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&self.file)
+            .and_then(|mut f| writeln!(f, "*:*:*:{}:{password}", self.role))
+            .and_then(|()| std::os::unix::fs::chown(&self.file, Some(uid), None))
+            .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))
+    }
+
+    /// The client, to be run as the account. psql obeys the commands it reads in a dump; the limit
+    /// of one process keeps them from starting a program outside the account's limits.
+    fn argv(&self, options: &[&str]) -> Vec<String> {
+        [
+            "/usr/bin/env",
+            &format!("PGPASSFILE={}", self.file),
+            "/usr/bin/prlimit",
+            "--nproc=1",
+            PSQL,
+            "-X",
+            "-q",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "--no-password",
+            "--host=localhost",
+            &format!("--port={}", self.port),
+            &format!("--username={}", self.role),
+            &format!("--dbname={}", self.database),
+        ]
+        .into_iter()
+        .chain(options.iter().copied())
+        .map(str::to_owned)
+        .collect()
+    }
+
+    /// Ends the sign-in, then gives what it owns to the database's owner and drops the role.
+    async fn close(&self, exec: &LinuxHostExecutor) -> Result<()> {
+        psql(exec, &self.close_sql()).await.map(|_| ())
+    }
+
+    fn close_sql(&self) -> String {
+        let role = ident(&self.role);
+        // Something a dump made with this role in another database keeps the role, closed.
+        format!(
+            "ALTER ROLE {role} NOLOGIN PASSWORD NULL;\n\
+             SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = {};\n\
+             \\connect {}\nREASSIGN OWNED BY {role} TO {};\nDROP OWNED BY {role};\n\
+             \\set ON_ERROR_STOP 0\nDROP ROLE {role};\n",
+            lit(&self.role),
+            ident(&self.database),
+            ident(&self.owner)
+        )
+    }
+}
+
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+/// Empties the database and makes its `public` schema again for `owner`; what follows belongs to it.
+fn empty_sql(owner: &str) -> String {
+    format!(
+        "DO $empty$ DECLARE s name; BEGIN FOR s IN SELECT n.nspname FROM {SCHEMAS} \
+         LOOP EXECUTE pg_catalog.format('DROP SCHEMA %I CASCADE', s); END LOOP; \
+         PERFORM pg_catalog.lo_unlink(oid) FROM pg_catalog.pg_largeobject_metadata; END $empty$; \
+         CREATE SCHEMA public AUTHORIZATION {o}; SET ROLE {o};",
+        o = ident(owner)
+    )
+}
+
+/// Prints what `reader` prints between `\restrict` and `\unrestrict` with `key`, so `psql` itself
+/// refuses every meta-command of the dump. The pair `pg_dump` writes of its own, known by its place
+/// and its key, is left out; no other byte changes. An empty `key` is for a `psql` without it.
+/// Where the reader fails, the last lines are an error for `psql`, which then keeps nothing.
+fn restricted_reader(reader: &[String], key: &str) -> Vec<String> {
+    const SCRIPT: &str = r#"key=$1; shift
+[ -z "$key" ] || printf '\\restrict %s\n' "$key"
+"$@" | LC_ALL=C /usr/bin/awk 'NR <= 20 && !key && /^\\restrict [0-9A-Za-z]+$/ { key = $2; next }
+key && $0 == "\\unrestrict " key { next }
+{ print }' || { code=$?; printf '\n\\.\n\\unrestrict\n'; exit "$code"; }
+[ -z "$key" ] || printf '\n\\unrestrict %s\n' "$key""#;
+    ["/usr/bin/bash", "-o", "pipefail", "-c", SCRIPT, "bash", key]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(reader.iter().cloned())
+        .collect()
+}
+
+/// Loads the plain `pg_dump` that `reader` prints into the account's own PostgreSQL database, in one
+/// transaction: the load replaces what the database holds, and any error leaves it as it was.
 pub async fn load_into_database(
     exec: &LinuxHostExecutor,
     acc: &AccountRecord,
@@ -188,31 +347,55 @@ pub async fn load_into_database(
     if !owned {
         return Err(xpanel_err(ErrorCode::NotFound, "database not found"));
     }
-    let owner = psql(
-        exec,
-        &format!(
-            "SELECT pg_catalog.pg_get_userbyid(datdba) FROM pg_catalog.pg_database WHERE datname = {};",
-            lit(database)
-        ),
-    )
-    .await?
-    .trim()
-    .to_owned();
-    if !owner.starts_with(&format!("{}_", acc.account.username)) {
+    let sign_in = SignIn::open(exec, acc, database).await?;
+    let help = exec
+        .run_command(&[PSQL.to_owned(), "--help=commands".to_owned()])
+        .await;
+    let key = match help {
+        Ok(h) if h.stdout.contains("\\restrict") => uuid::Uuid::new_v4().simple().to_string(),
+        _ => String::new(),
+    };
+    let empty = format!("--command={}", empty_sql(&sign_in.owner));
+    let loaded = exec
+        .run_pipeline(
+            &restricted_reader(reader, &key),
+            None,
+            // Not `--single-transaction`: psql 14 commits after a command of its own that failed.
+            &sign_in.argv(&["--command=BEGIN", &empty, "--file=-", "--command=COMMIT"]),
+            Some(&acc.account.username),
+            // A restore of a whole account's data brings a longer bound of its own.
+            exec.timeout.max(std::time::Duration::from_secs(3600)),
+        )
+        .await;
+    let closed = sign_in.close(exec).await;
+    loaded.and(closed)
+}
+
+/// What `sql` prints in one of the account's databases, run with the account's own rights.
+pub(crate) async fn query_as_account(
+    exec: &LinuxHostExecutor,
+    acc: &AccountRecord,
+    database: &str,
+    sql: &str,
+) -> Result<String> {
+    let sign_in = SignIn::open(exec, acc, database).await?;
+    let said = exec
+        .run_command_input(
+            &sign_in.argv(&["-A", "-t", "--file=-"]),
+            Some(&acc.account.username),
+            Some(sql.as_bytes()),
+        )
+        .await;
+    let closed = sign_in.close(exec).await;
+    let said = said?;
+    closed?;
+    if !said.ok {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
-            format!("{database} is not owned by one of the account's roles on this server"),
+            format!("postgresql: {}", said.stderr.trim()),
         ));
     }
-    exec.run_pipeline(
-        reader,
-        None,
-        &restore_argv(database, &owner),
-        None,
-        // A restore of a whole account's data brings a longer bound of its own.
-        exec.timeout.max(std::time::Duration::from_secs(3600)),
-    )
-    .await
+    Ok(said.stdout)
 }
 
 /// The sign-in rules with a password in place of `ident` for connections from this server.
@@ -233,6 +416,12 @@ fn password_rules(rules: &str) -> Option<String> {
     changed.then_some(out)
 }
 
+/// Up to PostgreSQL 14, and on a server brought up from one, every role may create in the `public`
+/// schema of the databases all roles can open: the superuser's own, and the one that each new
+/// database is a copy of.
+const CLOSE_SHARED: &str = "SELECT 'REVOKE CREATE ON SCHEMA public FROM PUBLIC' FROM pg_namespace \
+WHERE nspname = 'public' AND has_schema_privilege('public', oid, 'CREATE')\n\\gexec\n";
+
 /// Runs the script of the desired state on a server whose roles can sign in.
 async fn converge(exec: &LinuxHostExecutor, sql: &str) -> Result<()> {
     if let Some(owner) = exec.stat(EL_HBA)
@@ -242,7 +431,10 @@ async fn converge(exec: &LinuxHostExecutor, sql: &str) -> Result<()> {
         exec.write(EL_HBA, Some(&rules), owner).await?;
         psql(exec, "SELECT pg_reload_conf();").await?;
     }
-    psql(exec, sql).await.map(|_| ())
+    psql(exec, &format!(
+        "{CLOSE_SHARED}SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'template1' AND datallowconn) AS open \\gset\n\
+         \\if :open\n\\connect template1\n{CLOSE_SHARED}\\connect postgres\n\\endif\n{sql}"
+    )).await.map(|_| ())
 }
 
 /// Converges one account's PostgreSQL roles and databases to the desired state. Roles may log
@@ -413,17 +605,96 @@ mod tests {
     use super::*;
 
     #[test]
-    fn restore_loads_as_the_owner_in_one_transaction() {
-        let argv = super::restore_argv("al_pg", "al_r");
-        assert_eq!(&argv[..4], ["/usr/sbin/runuser", "-u", "postgres", "--"]);
-        assert!(argv.contains(&"--single-transaction".to_owned()));
-        assert!(argv.contains(&"ON_ERROR_STOP=1".to_owned()));
-        assert!(argv.contains(&"--dbname=al_pg".to_owned()));
-        assert!(argv.contains(&format!(
-            "--command={} CREATE SCHEMA public AUTHORIZATION \"al_r\"; SET ROLE \"al_r\";",
-            super::EMPTY_DATABASE
-        )));
+    fn sql_of_an_account_runs_with_the_accounts_own_rights() {
+        let sign_in = SignIn {
+            role: "xpload-0123456789abcdef".to_owned(),
+            owner: "al_r".to_owned(),
+            port: "5433".to_owned(),
+            database: "al_pg".to_owned(),
+            file: "/run/xpanel-pgpass-x".to_owned(),
+            _one: crate::mariadb_ops::Loading::claim("al_pg").unwrap(),
+        };
+        let argv = sign_in.argv(&["--file=-"]);
+        assert_eq!(
+            argv[..5],
+            [
+                "/usr/bin/env",
+                "PGPASSFILE=/run/xpanel-pgpass-x",
+                "/usr/bin/prlimit",
+                "--nproc=1",
+                PSQL
+            ]
+        );
+        for wanted in [
+            "--username=xpload-0123456789abcdef",
+            "--dbname=al_pg",
+            "--port=5433",
+            "ON_ERROR_STOP=1",
+        ] {
+            assert!(argv.iter().any(|a| a == wanted), "{wanted}");
+        }
         assert_eq!(argv.last().unwrap(), "--file=-");
+        // The account alone may run it, never the superuser.
+        let run = LinuxHostExecutor::user_argv(&argv, Some("al")).unwrap();
+        assert_eq!(run[..4], ["/usr/sbin/runuser", "-u", "al", "--"]);
+
+        let open = sign_in.open_sql("al", "secret-word");
+        assert!(open.contains(" LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "));
+        assert!(open.contains("rolname LIKE 'al\\_%'"));
+        assert!(!open.contains("secret-word"), "only its verifier is sent");
+        let close = sign_in.close_sql();
+        let at = |part: &str| close.find(part).unwrap_or_else(|| panic!("{part}"));
+        assert!(at("NOLOGIN PASSWORD NULL") < at("pg_terminate_backend"));
+        assert!(at("REASSIGN OWNED BY") < at("DROP ROLE"));
+
+        let empty = empty_sql(&sign_in.owner);
+        assert!(empty.ends_with("CREATE SCHEMA public AUTHORIZATION \"al_r\"; SET ROLE \"al_r\";"));
+
+        let key = "0123456789abcdef0123456789abcdef";
+        let read = |key: &str, script: &str| {
+            let reader = ["/usr/bin/bash", "-c", script].map(str::to_owned);
+            let argv = restricted_reader(&reader, key);
+            let out = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8(out.stdout).unwrap())
+        };
+        // The pair of pg_dump goes; rows and commands that only look like it stay as they are, and
+        // a key that is not ours ends the load.
+        let rows = "COPY post FROM stdin;\n1\tUse \\\\restrict KEY here\n\\.\nSELECT '\\unrestrict x';\n\\unrestrict other\n\\o /tmp/x\n";
+        let dump = format!(
+            "cat <<'END'\n--\n-- PostgreSQL database dump\n--\n\n\\restrict Own1\n{rows}\\unrestrict Own1\nEND"
+        );
+        let body = format!("--\n-- PostgreSQL database dump\n--\n\n{rows}");
+        assert_eq!(
+            read(key, &dump),
+            (
+                Some(0),
+                format!("\\restrict {key}\n{body}\n\\unrestrict {key}\n")
+            )
+        );
+        assert_eq!(read("", &dump), (Some(0), body));
+        // A reader that fails is reported, and psql gets an error instead of a clean end.
+        let (code, cut) = read(key, "echo 'SELECT 1;'; exit 3");
+        assert_eq!(code, Some(3));
+        assert!(cut.ends_with("SELECT 1;\n\n\\.\n\\unrestrict\n"), "{cut}");
+    }
+
+    #[test]
+    fn the_superuser_finds_only_postgresqls_own_functions() {
+        assert_eq!(
+            admin_argv(PSQL),
+            [
+                "/usr/sbin/runuser",
+                "-u",
+                "postgres",
+                "--",
+                "/usr/bin/env",
+                "PGOPTIONS=-c search_path=pg_catalog",
+                PSQL
+            ]
+        );
     }
 
     #[test]
@@ -471,6 +742,14 @@ mod tests {
         );
         assert!(sql.contains("ALTER ROLE \"al_r\" LOGIN NOSUPERUSER"));
         assert!(sql.contains("PASSWORD 'SCRAM-SHA-256$4096:a$b:c'"));
+        assert!(sql.contains(
+            "format('CREATE DATABASE %I OWNER %I', 'al_a', 'al_r') WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'al_a')\n\\gexec"
+        ));
+        // A run that stopped after `CREATE DATABASE` is made good by the next one; a closed database takes no connection.
+        assert!(sql.contains(
+            "\\connect \"al_a\"\nSELECT format('ALTER SCHEMA public OWNER TO %I', 'al_r')"
+        ));
+        assert!(!sql.contains("\\connect \"al_b\""));
         assert!(sql.contains("REVOKE ALL ON DATABASE \"al_a\" FROM PUBLIC"));
         assert!(sql.contains("ALTER DATABASE \"al_a\" ALLOW_CONNECTIONS true"));
         assert!(sql.contains("ALTER DATABASE \"al_b\" ALLOW_CONNECTIONS false"));

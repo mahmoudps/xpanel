@@ -647,7 +647,7 @@ pub(crate) async fn bulk_actions(
         let id = item
             .as_object()
             .filter(|site| site.len() == 1)
-            .and_then(|site| site["id"].as_str())
+            .and_then(|site| site.get("id")?.as_str())
             .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
             .ok_or_else(|| invalid("each site is its id alone"))?;
         if !seen.insert(id.to_owned()) {

@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use xpanel_core::AuditOutcome;
+use xpanel_core::counted::Counted;
 use xpanel_db::NewAuditEntry;
 
 use crate::AppState;
@@ -397,14 +398,15 @@ async fn handle_terminal_ws_upgrade_inner(
     has_query: bool,
     uri: &axum::http::Uri,
 ) -> Response {
-    if PENDING_TERMINAL_UPGRADES.load(Ordering::Relaxed) >= TERMINAL_MAX_PENDING_UPGRADES {
+    let Some(pending) = Counted::below(&PENDING_TERMINAL_UPGRADES, TERMINAL_MAX_PENDING_UPGRADES)
+    else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             [("cache-control", "no-store")],
             "Service Unavailable",
         )
             .into_response();
-    }
+    };
     if has_query
         || headers
             .get("sec-websocket-version")
@@ -466,9 +468,8 @@ async fn handle_terminal_ws_upgrade_inner(
         }
     }
 
-    PENDING_TERMINAL_UPGRADES.fetch_add(1, Ordering::Relaxed);
     let identity = authenticate_terminal_identity(&state, &headers, &meta).await;
-    PENDING_TERMINAL_UPGRADES.fetch_sub(1, Ordering::Relaxed);
+    drop(pending);
 
     let Some(identity) = identity else {
         return (
@@ -529,6 +530,33 @@ async fn authenticate_terminal_identity(
         && !entry_point_admits_principal(ep, caller.kind_str(), caller.username())
     {
         return None;
+    }
+    if caller.is_user() {
+        let aid = caller.account_id()?.to_owned();
+        let store = state.store.clone();
+        let (acct, plan) = tokio::task::spawn_blocking(move || {
+            let acct = store.get_account_by_id(&aid).ok().flatten()?;
+            let plan = store.get_plan(&acct.plan_id).ok().flatten()?;
+            Some((acct, plan))
+        })
+        .await
+        .ok()
+        .flatten()?;
+        if acct.status != xpanel_core::AccountStatus::Active
+            || acct.trash.is_some()
+            || acct.shell != xpanel_core::ShellAccess::Jailed
+            || plan.shell != xpanel_core::ShellAccess::Jailed
+        {
+            return None;
+        }
+        let account = xpanel_core::Account::from(&acct);
+        if state
+            .assert_account_features(&caller, &account, &["terminal"])
+            .await
+            .is_err()
+        {
+            return None;
+        }
     }
     Some(TerminalIdentity {
         principal_id: caller.principal_id().to_string(),

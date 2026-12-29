@@ -515,9 +515,11 @@ fn remove_install(engine: &Engine<'_>) -> Result<()> {
         run_ok(host, &["sysctl", "-q", "-w", &setting])?;
     }
     remove_installed(engine)?;
-    for path in INSTALL_LEAVES.iter().map(Path::new) {
-        if exists(host, path) && snapshot::lacked(host, &engine.ctx.snapshot, path)? {
-            set_aside(host, engine.id(), path)?;
+    let accounts = engine.run.plan.inventory.accounts.iter();
+    let leaves = INSTALL_LEAVES.iter().map(PathBuf::from);
+    for path in leaves.chain(accounts.flat_map(snapshot::application_leaves)) {
+        if exists(host, &path) && snapshot::lacked(host, &engine.ctx.snapshot, &path)? {
+            set_aside(host, engine.id(), &path)?;
         }
     }
     snapshot::restore_folders(host, &engine.ctx.snapshot)?;

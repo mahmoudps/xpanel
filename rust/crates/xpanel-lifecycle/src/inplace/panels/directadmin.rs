@@ -38,7 +38,8 @@ pub const FACTS: PanelFacts = PanelFacts {
         "unbound-default-resolver",
         "unbound",
     ],
-    packages: &[],
+    // The stand-in for a mail server, which its own Exim is no package of. No source offers it.
+    packages: &["da-exim"],
     package_sources: &[],
     paths: &[
         "/usr/local/directadmin",
@@ -507,7 +508,7 @@ fn folder(host: &dyn Host, key: &str, usual: &str) -> String {
     }
 }
 
-fn users(host: &dyn Host) -> String {
+pub(super) fn users(host: &dyn Host) -> String {
     folder(host, "usersdir", "./data/users")
 }
 

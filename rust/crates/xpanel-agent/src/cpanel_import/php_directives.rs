@@ -292,6 +292,7 @@ pub(super) struct PhpScan<R> {
 const HEAD_LEN: usize = 1024;
 
 pub(crate) const ZEND_GUARD: &str = "Zend Guard";
+pub(crate) const IONCUBE: &str = "ionCube";
 
 /// More than the longest text looked for.
 const OVERLAP: usize = 32;
@@ -323,7 +324,7 @@ impl<R: std::io::Read> PhpScan<R> {
         if self.head.starts_with(b"<?php @Zend;") {
             Some(ZEND_GUARD)
         } else if self.head.starts_with(b"<?php //") && has("extension_loaded('ionCube Loader')") {
-            Some("ionCube")
+            Some(IONCUBE)
         } else if has("function_exists('sg_load')") && has("ixed.") {
             Some("SourceGuardian")
         } else {

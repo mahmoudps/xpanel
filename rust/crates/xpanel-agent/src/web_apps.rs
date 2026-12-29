@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 
-use crate::account_runtime::{RuntimeApp, RuntimeKind, is_home_relative};
+use crate::account_runtime::{PY_DEPS, RuntimeApp, RuntimeKind, is_home_relative};
 use crate::error::xpanel_err;
 use crate::ports::AccountRecord;
 
@@ -31,7 +31,7 @@ def application(environ, start_response):
         path = path[len(prefix):]
     target = os.path.realpath(os.path.join(root, path.lstrip('/')))
     if os.path.isdir(target):
-        target = os.path.join(target, 'index.html')
+        target = os.path.realpath(os.path.join(target, 'index.html'))
     if not (target + os.sep).startswith(root + os.sep) or not os.path.isfile(target):
         start_response('404 Not Found', [('Content-Type', 'text/plain; charset=utf-8')])
         return [b'Not Found\n']
@@ -50,8 +50,6 @@ const BUNDLE: &str = "/usr/bin/bundle";
 /// tar needs its target first; unzip and git create theirs. Both paths travel as `$1` and `$2`,
 /// never as shell text.
 const EXTRACT_TAR: &str = r#"mkdir -p -- "$1" && exec /usr/bin/tar --no-same-owner --extract --file="$2" --directory="$1""#;
-/// Creates `.venv` in the working directory when it has none, then installs requirements.txt.
-const PY_DEPS: &str = "import os,subprocess,sys,venv;r=os.getcwd();v=os.path.join(r,'.venv');os.path.exists(os.path.join(v,'bin','python')) or venv.create(v,with_pip=True);sys.exit(subprocess.call([os.path.join(v,'bin','pip'),'install','--no-input','-r','requirements.txt']))";
 const COMMAND_MAX: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +108,93 @@ pub struct WebAppConfig {
     pub start_command: Option<String>,
     pub build_command: Option<String>,
     pub output_dir: Option<String>,
+}
+
+const GIT_SAFE_ARGS: [&str; 14] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "credential.interactive=false",
+    "-c",
+    "http.followRedirects=false",
+    "-c",
+    "submodule.recurse=false",
+];
+
+fn is_public_git_host(h: &str) -> bool {
+    if h.is_empty()
+        || !h
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return false;
+    }
+    let lower = h.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || !lower.contains('.')
+    {
+        return false;
+    }
+    if let Ok(ip) = lower.parse::<std::net::IpAddr>() {
+        return xpanel_os::validate::is_public_address(&ip);
+    }
+    lower
+        .rsplit('.')
+        .next()
+        .is_some_and(|tld| !tld.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The host a repository is fetched from and whether over HTTPS; `None` for another port than the
+/// standard one and for a host that is not public.
+fn public_git_host(url: &str) -> Option<(String, bool)> {
+    if !is_git_url(url) {
+        return None;
+    }
+    let (https, (host, path)) = if let Some(rest) = url.strip_prefix("https://") {
+        (true, rest.split_once('/')?)
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        (false, rest.split_once('@')?.1.split_once('/')?)
+    } else {
+        (false, url.split_once('@')?.1.split_once(':')?)
+    };
+    (is_public_git_host(host) && !path.is_empty() && !path.starts_with('-') && !path.contains(':'))
+        .then(|| (host.to_ascii_lowercase(), https))
+}
+
+/// Checks that every address of the repository's host is public and not this server's; for HTTPS
+/// answers the host and the address the fetch is held to.
+pub async fn public_git_address(
+    url: &str,
+    own: &std::collections::BTreeSet<std::net::IpAddr>,
+) -> Result<Option<(String, std::net::IpAddr)>> {
+    let (host, https) = public_git_host(url).ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::Validation,
+            "the repository address needs a public host and the standard port",
+        )
+    })?;
+    let port = if https { 443 } else { 22 };
+    let found: Vec<std::net::IpAddr> = match tokio::net::lookup_host((host.as_str(), port)).await {
+        Ok(addrs) => addrs.map(|a| a.ip()).collect(),
+        Err(_) => Vec::new(),
+    };
+    let ip = crate::account_git::pinnable(&found, own).ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::Forbidden,
+            "the repository host does not resolve to a public address of another server",
+        )
+    })?;
+    Ok(https.then_some((host, ip)))
 }
 
 /// An `https://`, `ssh://user@host` or `user@host:` URL. Credentials in a URL would land in saved
@@ -193,16 +278,23 @@ pub fn parse_source(v: &Value) -> Option<WebAppSource> {
     let source: WebAppSource = serde_json::from_value(v.clone()).ok()?;
     let ok = match &source {
         WebAppSource::Git { url, branch } => {
-            is_git_url(url) && branch.as_deref().is_none_or(is_branch)
+            public_git_host(url).is_some() && branch.as_deref().is_none_or(is_branch)
         }
         WebAppSource::Archive { path } => is_archive(path),
     };
     ok.then_some(source)
 }
 
-/// A saved web app record is used only when every field still passes the request grammar.
+/// A saved web app record is used only when every field passes its grammar. Whether its repository
+/// may be fetched is asked when it is.
 pub fn is_valid(app: &RuntimeApp, w: &WebApp) -> bool {
-    parse_source(&serde_json::to_value(&w.source).unwrap_or_default()).is_some()
+    let source_ok = match &w.source {
+        WebAppSource::Git { url, branch } => {
+            is_git_url(url) && branch.as_deref().is_none_or(is_branch)
+        }
+        WebAppSource::Archive { path } => is_archive(path),
+    };
+    source_ok
         && is_framework(&w.framework)
         && w.start_command.as_deref().is_none_or(is_command)
         && w.build_command.as_deref().is_none_or(is_command)
@@ -333,24 +425,60 @@ fn unit_argv(
     Ok(argv)
 }
 
+/// git with its safe settings, held to `pin`.
+fn git(pin: Option<&(String, std::net::IpAddr)>) -> Vec<String> {
+    let mut argv = vec![GIT.to_owned()];
+    argv.extend(GIT_SAFE_ARGS.map(str::to_owned));
+    if let Some((host, ip)) = pin {
+        argv.push("-c".to_owned());
+        argv.push(format!("http.curloptResolve={host}:443:{ip}"));
+    }
+    argv
+}
+
+/// Runs its arguments, and once more with `.git` after the address `$0` when they fail: GitLab
+/// answers an address without it by a redirect, which is not followed.
+const TRY_GIT_SUFFIX: &str = r#""$@" || GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$0.git.insteadOf" GIT_CONFIG_VALUE_0="$0" "$@""#;
+
+/// `argv`, a git command that reaches `url`, as [`TRY_GIT_SUFFIX`] where the address lacks it.
+fn fetching(url: &str, argv: Vec<String>) -> Vec<String> {
+    if !url.starts_with("https://") || url.ends_with(".git") {
+        return argv;
+    }
+    let base = url.trim_end_matches('/').to_owned();
+    let mut out = vec![
+        SH.to_owned(),
+        "-c".to_owned(),
+        TRY_GIT_SUFFIX.to_owned(),
+        base,
+    ];
+    out.extend(argv);
+    out
+}
+
 /// Clones or unpacks the source into `~/apps/<name>`, as the account.
-pub fn stage_argv(acc: &AccountRecord, name: &str, source: &WebAppSource) -> Result<Vec<String>> {
+pub fn stage_argv(
+    acc: &AccountRecord,
+    name: &str,
+    source: &WebAppSource,
+    pin: Option<&(String, std::net::IpAddr)>,
+) -> Result<Vec<String>> {
     let home = &acc.account.home;
     let root = format!("{home}/{}", root_of(name, None));
     let (tail, env): (Vec<String>, &[(&str, &str)]) = match source {
         WebAppSource::Git { url, branch } => {
-            let mut t = vec![
-                GIT.to_owned(),
+            let mut t = git(pin);
+            t.extend([
                 "clone".to_owned(),
                 "--depth=1".to_owned(),
                 "--single-branch".to_owned(),
-            ];
+            ]);
             if let Some(b) = branch {
                 t.push(format!("--branch={b}"));
             }
             t.extend(["--".to_owned(), url.clone(), root]);
             (
-                t,
+                fetching(url, t),
                 &[
                     ("GIT_TERMINAL_PROMPT", "0"),
                     ("GIT_ALLOW_PROTOCOL", "https:ssh"),
@@ -402,10 +530,22 @@ fn deps_line(runtime: RuntimeKind) -> String {
 }
 
 /// The one script a deployment runs; the build text is the account's own.
-pub fn deploy_script(app: &RuntimeApp, w: &WebApp, redeploy: bool) -> String {
+pub fn deploy_script(
+    app: &RuntimeApp,
+    w: &WebApp,
+    redeploy: bool,
+    pin: Option<&(String, std::net::IpAddr)>,
+) -> String {
     let mut lines = vec!["set -e".to_owned(), format!("rm -f {DEPLOYED_STAMP}")];
-    if redeploy && matches!(w.source, WebAppSource::Git { .. }) {
-        lines.push(format!("{GIT} pull --ff-only"));
+    if redeploy && let WebAppSource::Git { url, .. } = &w.source {
+        let mut pull = git(pin);
+        pull.extend(["pull".to_owned(), "--ff-only".to_owned()]);
+        // No word holds a quote: the grammar of an address has none.
+        let words: Vec<String> = fetching(url, pull)
+            .iter()
+            .map(|a| format!("'{a}'"))
+            .collect();
+        lines.push(words.join(" "));
     }
     if w.category == WebAppCategory::Server || w.build_command.is_some() {
         lines.push(deps_line(app.runtime));
@@ -636,6 +776,40 @@ mod tests {
         assert!(!is_git_url("https://user:token@github.com/acme/site.git"));
         assert!(!is_git_url("http://github.com/acme/site.git"));
         assert!(!is_git_url("ext::sh -c touch% /tmp/x"));
+        let git = |url: &str| parse_source(&json!({ "kind": "git", "url": url, "branch": null }));
+        for public in [
+            "https://github.com/acme/site",
+            "ssh://git@example.com/acme/site",
+            "git@github.com:acme/site.git",
+        ] {
+            assert!(git(public).is_some(), "{public}");
+        }
+        let mut app: RuntimeApp = serde_json::from_value(json!({ "name": "shop", "runtime": "node", "root": "apps/shop",
+            "startup": "index.html", "domainId": null, "path": "/", "env": {}, "enabled": true, "updatedAt": "" })).unwrap();
+        for refused in [
+            "https://127.0.0.1/acme/site.git",
+            "https://169.254.169.254/latest/meta-data",
+            "https://localhost/acme/site.git",
+            "https://git.internal/acme/site.git",
+            "https://github.com:8443/acme/site.git",
+            "ssh://git@10.0.0.1/acme/site.git",
+            "ssh://git@example.com:2222/acme/site.git",
+            "git@localhost:acme/site.git",
+        ] {
+            assert!(git(refused).is_none(), "{refused}");
+            // One saved before the refusal leaves the account's other applications usable.
+            let saved = web(
+                WebAppSource::Git {
+                    url: refused.into(),
+                    branch: None,
+                },
+                WebAppCategory::Server,
+                None,
+            );
+            app.webapp = Some(saved.clone());
+            assert!(is_valid(&app, &saved), "{refused}");
+        }
+        assert!(STATIC_WSGI.contains("os.path.realpath(os.path.join(target, 'index.html'))"));
         assert!(
             parse_source(&json!({ "kind": "archive", "path": "uploads/site.tar.gz" })).is_some()
         );
@@ -653,7 +827,7 @@ mod tests {
             url: "https://h.test/r.git".into(),
             branch: Some("main".into()),
         };
-        let argv = stage_argv(&acc, "shop", &git).unwrap();
+        let argv = stage_argv(&acc, "shop", &git, None).unwrap();
         assert_eq!(argv[1], "--unit=xpanel-webstage-alice-shop.service");
         assert!(
             argv.contains(&"User=2001".to_owned())
@@ -667,6 +841,20 @@ mod tests {
                 "/opt/xpanel/current/rust/bin/xpanel-bind-guard",
                 "--",
                 "/usr/bin/git",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.attributesFile=/dev/null",
+                "-c",
+                "credential.helper=",
+                "-c",
+                "credential.interactive=false",
+                "-c",
+                "http.followRedirects=false",
+                "-c",
+                "submodule.recurse=false",
                 "clone",
                 "--depth=1",
                 "--single-branch",
@@ -682,6 +870,7 @@ mod tests {
             &WebAppSource::Archive {
                 path: "up/s.tar.gz".into(),
             },
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -691,23 +880,51 @@ mod tests {
     }
 
     #[test]
+    fn an_address_without_git_at_its_end_is_tried_with_it_when_the_server_redirects() {
+        let ok = ["true".to_owned()];
+        let says = |first: &str| {
+            let show = format!(
+                "printf '%s|' \"$GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0\"; [ -n \"$GIT_CONFIG_COUNT\" ] || {first}"
+            );
+            let argv = fetching(
+                "https://h.test/r/",
+                [SH, "-c", &show].map(str::to_owned).to_vec(),
+            );
+            let out = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(says("true"), "=|");
+        assert_eq!(
+            says("false"),
+            "=|url.https://h.test/r.git.insteadOf=https://h.test/r|"
+        );
+        for whole in ["https://h.test/r.git", "git@h.test:r"] {
+            assert_eq!(fetching(whole, ok.to_vec()), ok);
+        }
+    }
+
+    #[test]
     fn deployment_builds_then_stamps_and_starts_the_unit_on_success() {
         let acc = account();
         let mut app: RuntimeApp = serde_json::from_value(json!({ "name": "shop", "runtime": "node", "root": "apps/shop",
             "startup": "index.html", "domainId": null, "path": "/", "env": {}, "enabled": true, "updatedAt": "" })).unwrap();
         let w = web(
             WebAppSource::Git {
-                url: "https://h.test/r".into(),
+                url: "https://h.test/r.git".into(),
                 branch: None,
             },
             WebAppCategory::Static,
             Some("npm run build"),
         );
         app.webapp = Some(w.clone());
-        let script = deploy_script(&app, &w, true);
+        let script = deploy_script(&app, &w, true, None);
         assert_eq!(
             script,
-            "set -e\nrm -f .xpanel-deployed\n/usr/bin/git pull --ff-only\n[ ! -f package.json ] || /usr/bin/npm install --no-audit --no-fund\nnpm run build\n: > .xpanel-deployed"
+            "set -e\nrm -f .xpanel-deployed\n'/usr/bin/git' '-c' 'core.hooksPath=/dev/null' '-c' 'core.fsmonitor=false' '-c' 'core.attributesFile=/dev/null' '-c' 'credential.helper=' '-c' 'credential.interactive=false' '-c' 'http.followRedirects=false' '-c' 'submodule.recurse=false' 'pull' '--ff-only'\n[ ! -f package.json ] || /usr/bin/npm install --no-audit --no-fund\nnpm run build\n: > .xpanel-deployed"
         );
         let argv = deploy_argv(
             &acc,
@@ -754,7 +971,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            deploy_script(&app, &plain, false),
+            deploy_script(&app, &plain, false, None),
             "set -e\nrm -f .xpanel-deployed\n: > .xpanel-deployed"
         );
     }

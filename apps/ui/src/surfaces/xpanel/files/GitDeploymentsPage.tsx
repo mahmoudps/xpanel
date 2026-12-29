@@ -16,6 +16,7 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
@@ -941,18 +942,13 @@ export function GitDeploymentsPage(props: WorkspacePageProps) {
                         )}
 
                         {blobResult && (
-                          <Card className="space-y-2">
-                            <div className="text-[13px] font-mono font-semibold text-text">
-                              <Bdi>{blobResult.file}</Bdi>
-                            </div>
-                            <pre dir="ltr" className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80">
-                              {blobResult.state === 'text'
-                                ? (blobResult.text ?? '')
-                                : blobResult.state === 'binary'
-                                  ? translate(locale, 'xpanelFiles.gitDeployments.binaryFilePreviewUnavailable')
-                                  : translate(locale, 'xpanelFiles.gitDeployments.fileExceedsInlinePreviewLimit')}
-                            </pre>
-                          </Card>
+                          <CodeBlock
+                            title={blobResult.file}
+                            code={blobResult.state === 'text' ? (blobResult.text ?? '') : ''}
+                            empty={blobResult.state === 'text' ? undefined : translate(locale, blobResult.state === 'binary'
+                              ? 'xpanelFiles.gitDeployments.binaryFilePreviewUnavailable'
+                              : 'xpanelFiles.gitDeployments.fileExceedsInlinePreviewLimit')}
+                          />
                         )}
                       </div>
                     ),

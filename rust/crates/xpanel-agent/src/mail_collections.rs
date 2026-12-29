@@ -311,7 +311,9 @@ pub async fn handle(
 ) -> Result<Value> {
     let sessions = account_sessions(store, account)?;
     let path = defaults_path(store, &account.account.id);
-    let saved: Value = read_json_if_exists(&path)?.unwrap_or_else(|| json!({ "mailboxes": {} }));
+    let saved: Value = read_json_if_exists(&path)?
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "mailboxes": {} }));
     if op == "collaboration.collections.get" {
         return Ok(workspace(&sessions, account, &saved).await);
     }
@@ -327,7 +329,10 @@ pub async fn handle(
         "addressBooks",
         "taskLists",
     ];
-    let revision = body["expectedRevision"].as_str().unwrap_or("");
+    let revision = body
+        .get("expectedRevision")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if body.len() != keys.len()
         || keys.iter().any(|k| !body.contains_key(*k))
         || revision.len() != 64
@@ -499,6 +504,25 @@ mod tests {
                 .unwrap()["isDefault"],
             true
         );
+    }
+
+    #[tokio::test]
+    async fn a_change_without_its_fields_is_refused() {
+        let dir = std::env::temp_dir().join(format!("xpanel-collections-{}", uuid::Uuid::new_v4()));
+        let store = FileDesiredStateStore::new(dir.clone());
+        let account = crate::account_runtime::tests::account();
+        for body in [json!({}), json!({ "mailbox": "a@x.test" })] {
+            let refused = handle(
+                &store,
+                &account,
+                "collaboration.collections.put",
+                &json!({ "body": body }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Validation);
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

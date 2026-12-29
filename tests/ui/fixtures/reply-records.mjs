@@ -171,17 +171,16 @@ function accountFiles(body, { mode, now }) {
   if (body.op === 'list-trash') {
     return { items: some(mode, i => ({ id: `trash-${i}`, name: pick(FILES, i), originalPath: `/public_html/old/${i}/${pick(FILES, i)}`, sizeBytes: 900 + i * 4211, deletedAt: time(now, i * 5) })) }
   }
-  if (body.op !== 'list') return undefined
+  if (body.op !== 'list' && body.op !== 'browse') return undefined
   const base = body.path === '/' || !body.path ? '' : body.path
   const top = base === ''
-  return {
-    entries: some(mode, i => {
-      const directory = top ? i < FOLDERS.length : i < 3
-      const n = top ? i - FOLDERS.length : i
-      const name = directory ? (top ? FOLDERS[i] : ['assets', 'images', 'uploads'][i]) : n < FILES.length ? pick(FILES, n) : `photo-${n}.webp`
-      return { name, path: `${base}/${name}`, kind: directory ? 'directory' : 'file', sizeBytes: directory ? 4096 : 700 + i * 5381, mode: directory ? 493 : 420, mtime: time(now, i * 7) }
-    }),
-  }
+  const entries = some(mode, i => {
+    const directory = top ? i < FOLDERS.length : i < 3
+    const n = top ? i - FOLDERS.length : i
+    const name = directory ? (top ? FOLDERS[i] : ['assets', 'images', 'uploads'][i]) : n < FILES.length ? pick(FILES, n) : `photo-${n}.webp`
+    return { name, path: `${base}/${name}`, kind: directory ? 'directory' : 'file', sizeBytes: directory ? 4096 : 700 + i * 5381, mode: directory ? 493 : 420, mtime: time(now, i * 7) }
+  })
+  return body.op === 'list' ? { entries } : { entries, total: entries.length, paged: false, unlisted: 0 }
 }
 
 const AUDIENCES = [{ kind: 'all' }, { kind: 'accounts', usernames: ['northwind', 'olivepress'] }]

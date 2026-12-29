@@ -7,6 +7,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CodeBlock,
   ConfirmDialog,
   DataTable,
   Dialog,
@@ -623,9 +624,7 @@ export default function ServerNodesPage(props: WorkspacePageProps) {
           <p className="text-text-2">
             {translate(locale, 'xwhmServer.serverNodes.enterShortlivedCodeOtherXpanel')}
           </p>
-          <pre dir="ltr" className="rounded-control bg-code p-4 font-mono text-[13px] wrap-anywhere whitespace-pre-wrap text-code-text">
-            {invitationResult?.code ?? ''}
-          </pre>
+          <CodeBlock title={translate(locale, 'xwhmServer.serverNodes.invitationLinkCode')} wrap code={invitationResult?.code ?? ''} />
           <p className="text-[12px] text-text-2">
             {translate(locale, 'xwhmServer.serverNodes.expires')} {formatTimestamp(invitationResult?.expiresAt, locale)}
           </p>

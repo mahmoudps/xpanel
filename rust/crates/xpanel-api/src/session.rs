@@ -24,7 +24,7 @@ pub const SESSION_COOKIE_NAME: &str = "xpanel_session";
 pub const HOST_SESSION_COOKIE_NAME: &str = "__Host-xpanel_session";
 pub const SESSION_IDLE_TIMEOUT_MS: i64 = 30 * 60_000;
 pub const SESSION_ABSOLUTE_TIMEOUT_MS: i64 = 24 * 60 * 60_000;
-pub const HANDOFF_SESSION_TTL_MS: i64 = 4 * 60 * 60_000;
+pub const HANDOFF_SESSION_TTL_MS: i64 = 60 * 60_000;
 
 #[derive(Debug, Clone, Default)]
 pub struct RequestMeta {
@@ -466,6 +466,8 @@ pub fn impersonation_forbids_route(caller: &CallerContext, method: &Method, path
     if path.starts_with("/api/auth/api-tokens")
         || path.starts_with("/api/auth/security-questions")
         || path.starts_with("/api/auth/external-identities")
+        || path == "/api/auth/sessions"
+        || path.starts_with("/api/auth/sessions/")
         || path.starts_with("/api/account/team")
     {
         return true;

@@ -13,13 +13,12 @@ pub use client::{Db, StrictDatabaseIdentity, copy_database, verify_strict_connec
 pub use errors::to_xpanel_error;
 pub use migrate::{
     MIGRATIONS_TABLE, Migration, assert_migration_allowed, assert_sequence, checksum_of,
-    current_schema_version_conn, embedded_migrations, latest_schema_version,
-    load_migrations_from_dir, migrate_conn, migration_violations, parse_migration,
+    current_schema_version_conn, embedded_migrations, latest_schema_version, migrate_conn,
+    migration_violations, parse_migration,
 };
 pub use repos::*;
 pub use schema::{
-    ALL_STRICT_TABLES, EMBEDDED_MIGRATION_SQLS, GENERATION_STATUSES, JOB_STATUSES,
-    OPERATIONAL_IDENTITY_MIGRATIONS_JSON, ReviewedMigrationRow, UPGRADE_PHASES, UPGRADE_STATUSES,
+    EMBEDDED_MIGRATION_SQLS, OPERATIONAL_IDENTITY_MIGRATIONS_JSON, ReviewedMigrationRow,
     is_reviewed_operational_migration_set, matches_reviewed_operational_migrations,
     reviewed_migrations,
 };
@@ -178,16 +177,6 @@ pub struct AuditChainVerificationResult {
     pub tampered_at_seq: Option<u64>,
     pub error: Option<String>,
     pub quarantined_tail: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuditRotationResult {
-    pub archive_path: String,
-    pub anchor_path: String,
-    pub rotated_entries: u64,
-    pub last_seq: u64,
-    pub last_entry_hash: String,
 }
 
 pub trait MigrationRunner {

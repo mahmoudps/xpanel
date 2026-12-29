@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  CodeBlock,
   CutNotice,
   DataTable,
   Dialog,
@@ -487,9 +488,7 @@ export function DnsServerPage(props: WorkspacePageProps) {
               )}
             </div>
             {checkResult.messages.length > 0 && (
-              <pre className="max-h-64 overflow-y-auto rounded-control bg-code p-3 font-mono text-[12px] text-code-text">
-                {checkResult.messages.join('\n')}
-              </pre>
+              <CodeBlock title={t('codeBlock.output')} wrap code={checkResult.messages.join('\n')} />
             )}
           </div>
         ) : null}

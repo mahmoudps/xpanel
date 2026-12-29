@@ -6,13 +6,13 @@ pub mod audit;
 pub mod authz;
 pub mod catalog;
 pub mod completion;
+pub mod counted;
 pub mod cron;
 pub mod display;
 pub mod domain_names;
 pub mod exact_integer;
 pub mod i18n;
 pub mod progress;
-pub mod security;
 pub mod telemetry;
 #[doc(hidden)]
 pub mod testing;
@@ -486,7 +486,10 @@ pub mod protocol {
 
     /// The answer to every request while an update, a rollback or a recovery holds the panel, also
     /// one that was cut.
-    pub const PANEL_CLOSED: &str = "The panel is closed while the server is updated or recovered. If it stays closed, run xpanel-ctl status as root on the server.";
+    pub const PANEL_CLOSED: &str = "The panel is closed while the server is updated or recovered. If it stays closed, run this command on the server as root: xpanel-ctl status";
+
+    /// Sets root's own password for the panel; the password stands on no command line.
+    pub const ROOT_PASSWORD_COMMAND: &str = r#"read -rs -p "New root password: " p; printf %s "$p" | xwhmapi root set-password password=@-; unset p"#;
 
     pub const ACCOUNT_FILE_HELPER_PROTOCOL_VERSION: u32 = 2;
     pub const MAX_HELPER_STDIN_BYTES: usize = 4 * 1024 * 1024;
@@ -581,6 +584,17 @@ pub mod protocol {
             path: String,
             #[serde(rename = "showHidden")]
             show_hidden: bool,
+        },
+        /// A folder as a page shows it: all its entries, or one page of a folder too large for one
+        /// answer. `List` answers a program and fails rather than leave an entry out.
+        Browse {
+            path: String,
+            #[serde(rename = "showHidden")]
+            show_hidden: bool,
+            search: String,
+            page: u64,
+            #[serde(rename = "pageSize")]
+            page_size: u64,
         },
         Read {
             path: String,
@@ -700,6 +714,18 @@ pub mod protocol {
         pub size_bytes: u64,
         pub mode: u32,
         pub mtime: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct FolderView {
+        pub entries: Vec<FileEntry>,
+        /// The entries that match the search, on every page.
+        pub total: u64,
+        /// The folder was searched or too large for one answer: `entries` is the page asked for.
+        pub paged: bool,
+        /// The entries left out because their names are not UTF-8, so no request can name them.
+        pub unlisted: u64,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

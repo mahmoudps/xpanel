@@ -3,6 +3,7 @@ import { useState } from 'react'
 import {
   Bdi,
   Button,
+  CodeBlock,
   DataTable,
   DateCell,
   EmptyState,
@@ -39,17 +40,11 @@ interface ListProps {
 
 export function InboxFileList({ listing, disabled, onInspect }: ListProps) {
   const { locale } = useI18n()
-  const folder = listing.folder ?? ''
   if (listing.files.length === 0) {
     return (
       <EmptyState
         title={translate(locale, 'xwhmServer.transferInbox.folderEmpty')}
-        description={folder && (
-          <IsolatedText
-            text={translate(locale, 'xwhmServer.transferInbox.copyBackupFolderRefreshList', { folder })}
-            tokens={[folder]}
-          />
-        )}
+        description={listing.folder && translate(locale, 'xwhmServer.transferInbox.copyBackupFolderRefreshList')}
       />
     )
   }
@@ -129,7 +124,7 @@ export function TransferInbox({ uploadLimit, busy, enabled, onInspect }: Props) 
       <p className="text-sm text-muted">
         <IsolatedText
           text={translate(locale, 'xwhmServer.transferInbox.useBackupLargerLimitCopy', { limit })}
-          tokens={[limit, 'scp', 'rsync']}
+          tokens={[limit, 'backup.tar.gz']}
         />
       </p>
       {error ? (
@@ -138,6 +133,7 @@ export function TransferInbox({ uploadLimit, busy, enabled, onInspect }: Props) 
         <Skeleton heightClass="h-24" />
       ) : (
         <>
+          {data.folder && <CodeBlock language="bash" code={`scp backup.tar.gz root@${window.location.hostname}:${data.folder}/`} />}
           <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
             {data.folder && (
               <dl className="grid gap-2 min-w-0">

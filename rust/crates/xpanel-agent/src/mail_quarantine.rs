@@ -324,12 +324,13 @@ impl Mailbox<'_> {
                     "quarantine mailbox identity is unavailable",
                 )
             })?;
+        let number = |key: &str, zero| uint(row.get(key).unwrap_or(&Value::Null), zero);
         Ok((
             guid.to_owned(),
             Folder {
-                uid_validity: uint(&row["uidvalidity"], false)?,
-                uid_next: uint(&row["uidnext"], false)?,
-                total: uint(&row["messages"], true)?,
+                uid_validity: number("uidvalidity", false)?,
+                uid_next: number("uidnext", false)?,
+                total: number("messages", true)?,
             },
         ))
     }

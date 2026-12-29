@@ -8,6 +8,7 @@ import { loadNamespace, useI18n } from '../lib/i18n.tsx'
 import { setupApi, type Choices, type LogLine, type Run, type RunKind, type StageId, type StageState } from './api.ts'
 import { refusalKey } from './refusals.ts'
 import { StepBar, type NodeState } from './StepBar.tsx'
+import { TermsCheck } from './TermsCheck.tsx'
 import { Terminal } from './Terminal.tsx'
 
 await loadNamespace('setup')
@@ -16,10 +17,11 @@ const ICONS: Record<StageId, LucideIcon> = { prepare: HardDriveDownload, package
 const NODES: Record<StageState, NodeState> = { waiting: 'waiting', running: 'running', done: 'done', failed: 'failed', skipped: 'skipped' }
 
 /** The install as it happens: how far it is, by what is finished, and the installer's own words. */
-export function InstallScreen({ run, lines, choices, onAgain, onEdit }: {
+export function InstallScreen({ run, lines, choices, onChange, onAgain, onEdit }: {
   readonly run: Run
   readonly lines: readonly LogLine[]
   readonly choices: Choices
+  readonly onChange: (choices: Choices) => void
   readonly onAgain: (kind: RunKind) => Promise<void>
   readonly onEdit: () => void
 }) {
@@ -108,7 +110,8 @@ export function InstallScreen({ run, lines, choices, onAgain, onEdit }: {
               ) : (
                 <>
                   <p className="text-[14px] leading-(--ds-lh-14) text-text-2 wrap-anywhere">{outcome === 'certificate' && run.error ? <bdi>{run.error}</bdi> : t('setup.finish.certificateText')}</p>
-                  <Button variant="primary" loading={busy} onClick={() => again('certificate')} leadingIcon={<ShieldCheck className="size-4" />}>{t('setup.finish.certificateButton')}</Button>
+                  {!choices.certificate && <TermsCheck choices={choices} onChange={onChange} />}
+                  <Button variant="primary" loading={busy} disabled={!choices.acceptTerms} onClick={() => again('certificate')} leadingIcon={<ShieldCheck className="size-4" />}>{t('setup.finish.certificateButton')}</Button>
                 </>
               )}
             </section>

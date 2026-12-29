@@ -195,12 +195,15 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     const body = await parseErrorBody(response)
     // The web server answers these itself when the panel is slow or away.
     const cutOff = !body && [502, 503, 504].includes(response.status)
+    // The API explains each refusal; the panel's gate in front of it gives an empty one.
+    const closed = !body && [403, 404].includes(response.status)
     const detail = body ?? {}
     const locale = readerLanguage()
     const message = detail.message
-      || (cutOff ? unanswered(isMutation) : translate(locale, 'states.requestRefused', { status: response.status }))
+      || (cutOff ? unanswered(isMutation) : closed ? translate(locale, 'states.closedEntrance')
+        : translate(locale, 'states.requestRefused', { status: response.status }))
 
-    if (response.status === 401 && !options.silentAuth) {
+    if ((response.status === 401 || closed) && !options.silentAuth) {
       unauthorizedListener?.()
     }
     if (response.status === 421) {

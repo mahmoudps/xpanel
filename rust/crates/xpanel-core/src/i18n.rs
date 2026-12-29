@@ -130,8 +130,8 @@ pub fn parse_accept_language(header: Option<&str>) -> Vec<String> {
             let mut quality = 1.0f64;
             for param in segments {
                 let p = param.trim();
-                if p.len() >= 2 && p[..2].eq_ignore_ascii_case("q=") {
-                    quality = p[2..].parse::<f64>().unwrap_or(0.0);
+                if let Some(q) = p.strip_prefix("q=").or_else(|| p.strip_prefix("Q=")) {
+                    quality = q.parse::<f64>().unwrap_or(0.0);
                     if !quality.is_finite() {
                         quality = 0.0;
                     }
@@ -961,6 +961,24 @@ fn embedded_ar_catalog() -> &'static BTreeMap<String, String> {
     })
 }
 
+/// A path, an address or a schedule as an Arabic sentence can hold it. One that begins with a letter
+/// and ends with a letter or a digit keeps its order there; of any other the sentence would move the
+/// ends, such as the first `/` of a path, so it is isolated.
+fn left_to_right(value: &str) -> String {
+    let ordered = value.starts_with(char::is_alphabetic) && value.ends_with(char::is_alphanumeric);
+    let arabic = |c: char| c.is_alphabetic() && !c.is_ascii();
+    if ordered
+        || value.chars().all(char::is_alphanumeric)
+        || value
+            .chars()
+            .find(|c| c.is_alphabetic())
+            .is_some_and(arabic)
+    {
+        return value.to_owned();
+    }
+    format!("\u{2066}{value}\u{2069}")
+}
+
 /// A message the server builds from values, as a pattern to match an English text against.
 struct MessagePattern {
     english: String,
@@ -1197,7 +1215,7 @@ pub fn untranslated_notes(source: &str) -> Vec<String> {
     static NOTES: OnceLock<Regex> = OnceLock::new();
     let re = NOTES.get_or_init(|| {
         Regex::new(
-            r#"(?s)(?:"[a-z][a-z0-9]*(?:-[a-z0-9]+)+: |\bErr\(\s*(?:format!\(\s*)?")((?:[^"\\]|\\.)*)""#,
+            r#"(?s)(?:"[a-z][a-z0-9]*(?:-[a-z0-9]+)+: |\bErr\(\s*(?:format!\(\s*)?"(?:[a-z][a-z0-9]*(?:-[a-z0-9]+)+: )?)((?:[^"\\]|\\.)*)""#,
         )
         .expect("valid note regex")
     });
@@ -1389,7 +1407,7 @@ impl<'a> Translator<'a> {
             })
             .flatten()
             .or_else(|| self.translation(value))
-            .unwrap_or_else(|| value.to_owned())
+            .unwrap_or_else(|| left_to_right(value))
     }
 
     pub fn t(&self, message: &str) -> String {
@@ -1842,11 +1860,11 @@ mod error_message_tests {
     fn a_built_message_is_answered_with_its_values() {
         let t = translator(Locale::Ar);
         let p = embedded_ar_patterns().first().expect("patterns ship");
-        let english = placeholder_re().replace_all(&p.english, "«$1»");
+        let english = placeholder_re().replace_all(&p.english, "value$1");
         let arabic = t
             .translation(&english)
             .expect("the built message has Arabic");
-        assert_eq!(arabic, placeholder_re().replace_all(&p.arabic, "«$1»"));
+        assert_eq!(arabic, placeholder_re().replace_all(&p.arabic, "value$1"));
         assert_eq!(translator(Locale::En).translation(&english), None);
         // A value that is itself a message of the catalog is answered in Arabic too.
         let (key, ar) = embedded_ar_catalog().iter().next().unwrap();
@@ -1855,7 +1873,7 @@ mod error_message_tests {
             if &c[1] == name {
                 key.clone()
             } else {
-                format!("«{}»", &c[1])
+                format!("value{}", &c[1])
             }
         });
         assert!(t.translation(&with_message).unwrap().contains(ar.as_str()));
@@ -1867,6 +1885,32 @@ mod error_message_tests {
             shown.contains("matches") && !shown.contains("counterpart"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn a_path_in_an_arabic_sentence_keeps_its_ends() {
+        let t = translator(Locale::Ar);
+        let said = |value: &str| {
+            let left = "these files named the old home folder by its full path and name the new one here: ";
+            t.translation(&format!("{left}{value}")).unwrap()
+        };
+        for value in [
+            "/usr/bin/touch /home/shop/x",
+            ".htaccess",
+            "5 * * * * x",
+            "a/",
+        ] {
+            assert!(said(value).ends_with(&format!("\u{2066}{value}\u{2069}")));
+        }
+        for value in [
+            "shop.example, www.shop.example",
+            "report",
+            "17",
+            "/صور",
+            "مرحبا.",
+        ] {
+            assert!(said(value).ends_with(&format!(" {value}")), "{value}");
+        }
     }
 
     #[test]

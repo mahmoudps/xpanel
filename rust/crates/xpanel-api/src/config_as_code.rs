@@ -24,6 +24,10 @@ fn invalid(message: impl Into<String>) -> XpanelError {
 
 /// A key whose value is a credential: it never leaves the server.
 fn is_secret_key(key: &str) -> bool {
+    // The FTP ports and the SSH sign-in only look like one by name.
+    if matches!(key, "passivePorts" | "passwordAuth") {
+        return false;
+    }
     let k = key.to_ascii_lowercase();
     ["pass", "secret", "token", "hash", "private"]
         .iter()
@@ -333,6 +337,34 @@ fn overlay(base: &mut Value, top: &Value) {
     }
 }
 
+/// The server's settings with those of the file `server.json` laid over them.
+fn with_file(saved: &ServerSettings, file: &Map<String, Value>) -> Result<ServerSettings> {
+    let mut merged = serde_json::to_value(saved).unwrap_or(Value::Null);
+    overlay(&mut merged, &Value::Object(file.clone()));
+    serde_json::from_value(merged).map_err(|e| invalid(format!("server.json is invalid: {e}")))
+}
+
+fn saved_server(store: &StateStore) -> Result<ServerSettings> {
+    let saved = store.get_server_settings()?;
+    saved
+        .map(|s| s.settings)
+        .ok_or_else(|| invalid("server settings are not saved yet"))
+}
+
+/// The server's settings now and as an import leaves them, where it names them.
+pub(crate) fn server_change(
+    store: &StateStore,
+    body: &Value,
+) -> Result<Option<(ServerSettings, ServerSettings)>> {
+    let files = parse_files(&body["files"])?;
+    let Some(file) = files.get("server.json") else {
+        return Ok(None);
+    };
+    let before = saved_server(store)?;
+    let after = with_file(&before, file)?;
+    Ok(Some((before, after)))
+}
+
 fn apply_one(
     store: &StateStore,
     caller: &CallerContext,
@@ -343,16 +375,7 @@ fn apply_one(
     let body = Value::Object(value.clone());
     let (op, params) = match (change.apply, change.added) {
         ("server", _) => {
-            let mut merged = serde_json::to_value(
-                store
-                    .get_server_settings()?
-                    .map(|s| s.settings)
-                    .ok_or_else(|| invalid("server settings are not saved yet"))?,
-            )
-            .unwrap_or(Value::Null);
-            overlay(&mut merged, &body);
-            let settings: ServerSettings = serde_json::from_value(merged)
-                .map_err(|e| invalid(format!("server.json is invalid: {e}")))?;
+            let settings = with_file(&saved_server(store)?, value)?;
             store.save_server_settings(&settings, None, &MutationOptions::default())?;
             return Ok(());
         }
@@ -489,6 +512,10 @@ mod tests {
             without_secrets(&v),
             json!({ "hostname": "h", "smtp": { "port": 25 } })
         );
+        let ftp = json!({ "ftp": { "passivePorts": { "min": 30000, "max": 30100 } } });
+        assert_eq!(without_secrets(&ftp), ftp);
+        let ssh = json!({ "ssh": { "passwordAuth": false } });
+        assert_eq!(without_secrets(&ssh), ssh);
     }
 
     #[test]

@@ -15,21 +15,20 @@ use std::os::fd::AsFd;
 
 use nix::unistd::geteuid;
 use serde_json::Value;
+use xpanel_core::ErrorCode;
 use xpanel_core::protocol::{
-    ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, AccountFileContextPayload, AccountFileRequest,
-    HelperResponseEnvelope, MAX_ARCHIVE_BYTES, MAX_CONFINED_ACCOUNT_ID, MAX_DIR_MODE,
-    MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDIN_BYTES, MAX_LIST_ENTRIES_CEILING,
-    MIN_CONFINED_ACCOUNT_ID,
+    ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, HelperResponseEnvelope, MAX_ARCHIVE_BYTES,
+    MAX_CONFINED_ACCOUNT_ID, MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE,
+    MAX_HELPER_STDIN_BYTES, MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID,
 };
-use xpanel_core::{ErrorCode, Result};
 
 use crate::error::{HelperError, HelperResult};
 use crate::ops_archive::{
     ArchiveProgress, STOP_REQUESTED, install_stop_handler, op_compress, op_extract,
 };
 use crate::ops_basic::{
-    op_chmod, op_copy, op_get_bytes, op_list, op_mkdir, op_move, op_put_bytes, op_read, op_write,
-    op_write_checked,
+    op_browse, op_chmod, op_copy, op_get_bytes, op_list, op_mkdir, op_move, op_put_bytes, op_read,
+    op_write, op_write_checked,
 };
 use crate::ops_trash::{op_empty_trash, op_list_trash, op_purge_trash, op_restore, op_trash};
 use crate::ops_tree::op_digest_tree;
@@ -37,15 +36,6 @@ use crate::syscall::{
     close_extra_fds, current_worker_telemetry, drop_privileges_irreversibly,
     open_and_verify_home_root, verify_account_cgroup,
 };
-
-/// Confined file operation dispatcher contract.
-pub trait AccountFileDispatcher {
-    fn execute(
-        &self,
-        context: &AccountFileContextPayload,
-        request: &AccountFileRequest,
-    ) -> Result<Value>;
-}
 
 fn json_within_depth(v: &Value, depth: usize) -> bool {
     if depth > 8 {
@@ -96,32 +86,7 @@ fn read_bounded_stdin() -> HelperResult<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn execute_dispatched_op(
-    op: &str,
-    home_dirfd: std::os::fd::BorrowedFd<'_>,
-    uid: u32,
-    req: &Value,
-    max_edit_bytes: usize,
-    max_file_mode: i64,
-    max_dir_mode: i64,
-    max_list_entries: usize,
-    archive_quota_bytes: u64,
-) -> HelperResult<Value> {
-    run_operation(
-        op,
-        home_dirfd,
-        uid,
-        req,
-        max_edit_bytes,
-        max_file_mode,
-        max_dir_mode,
-        max_list_entries,
-        archive_quota_bytes,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_operation(
+pub fn run_operation(
     op: &str,
     home_dirfd: std::os::fd::BorrowedFd<'_>,
     uid: u32,
@@ -134,6 +99,7 @@ fn run_operation(
 ) -> HelperResult<Value> {
     match op {
         "list" => op_list(home_dirfd, uid, req, max_list_entries),
+        "browse" => op_browse(home_dirfd, uid, req, max_list_entries),
         "read" => op_read(home_dirfd, uid, req, max_edit_bytes),
         "write" => op_write(home_dirfd, uid, req, max_edit_bytes, max_file_mode),
         "write-checked" => op_write_checked(home_dirfd, uid, req, max_edit_bytes, max_file_mode),

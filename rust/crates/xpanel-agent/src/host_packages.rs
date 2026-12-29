@@ -6,13 +6,16 @@
 //! and applied as a background host job.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage, msgid};
 use xpanel_os::profiles::{extension_package, extension_packages};
-use xpanel_os::validate::{PHP_FROM_SOURCE, PHP_FROM_SOURCE_BUILD, SUPPORTED_PHP_VERSIONS};
+use xpanel_os::validate::{
+    IONCUBE_LOADER, IONCUBE_LOADER_VERSION, PHP_FROM_SOURCE, PHP_FROM_SOURCE_BUILD,
+    SUPPORTED_PHP_VERSIONS, ioncube_loader_made_for,
+};
 use xpanel_os::{PackageRole, XpanelOsProfile, profile_for_supported_os};
 
 use crate::crypto_util::sha256_hex;
@@ -1505,7 +1508,7 @@ fn php_own_packages(
 // --- PHP extensions ----------------------------------------------------------------------------
 
 /// Extensions offered by package; installing the package enables the module on Debian.
-const CURATED_PHP_EXTENSIONS: [(&str, &str); 16] = [
+const CURATED_PHP_EXTENSIONS: [(&str, &str); 17] = [
     ("opcache", "opcache"),
     ("mysqli", "mysql"),
     ("pdo_mysql", "mysql"),
@@ -1522,6 +1525,7 @@ const CURATED_PHP_EXTENSIONS: [(&str, &str); 16] = [
     ("soap", "soap"),
     ("redis", "redis"),
     ("xdebug", "xdebug"),
+    (IONCUBE_LOADER, "ioncube-loader"),
 ];
 const PHPENMOD: &str = "/usr/sbin/phpenmod";
 const PHPDISMOD: &str = "/usr/sbin/phpdismod";
@@ -1667,7 +1671,7 @@ pub(crate) fn extension_rows(
     for (module, key) in CURATED_PHP_EXTENSIONS {
         // A module the version builds in has no package to offer and is always loaded.
         let built_in = xpanel_os::validate::php_module_built_in(version, module);
-        if !packaged && !built_in {
+        if !packaged && !built_in || module == IONCUBE_LOADER && !ioncube_loader_made_for(version) {
             continue;
         }
         rows.entry(module.to_owned())
@@ -1691,6 +1695,43 @@ fn list_dir(path: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The ini files of the modules one PHP version can load. A removed package leaves its ini file, so a
+/// module whose program file is gone is no module of this version.
+fn debian_modules(version: &str) -> Vec<String> {
+    let dir = Path::new("/etc/php").join(version).join("mods-available");
+    let files = list_dir(&dir.to_string_lossy());
+    let list = format!("/var/lib/dpkg/info/php{version}-common.list");
+    let Some(folder) = std::fs::read_to_string(list)
+        .ok()
+        .and_then(|list| module_folder(&list))
+    else {
+        return files;
+    };
+    let there = |f: &String| {
+        std::fs::read_to_string(dir.join(f)).map_or(true, |ini| modules_exist(&ini, &folder))
+    };
+    files.into_iter().filter(there).collect()
+}
+
+/// The folder of the packaged modules, from the file list of a version's `common` package.
+fn module_folder(list: &str) -> Option<PathBuf> {
+    list.lines()
+        .map(Path::new)
+        .find(|f| f.starts_with("/usr/lib/php") && f.extension().is_some_and(|e| e == "so"))
+        .and_then(Path::parent)
+        .map(Path::to_owned)
+}
+
+/// Whether every module an ini file loads has its program file; one that loads none is built in.
+fn modules_exist(ini: &str, folder: &Path) -> bool {
+    ini.lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| matches!(key.trim(), "extension" | "zend_extension"))
+        .map(|(_, name)| name.split(';').next().unwrap_or_default().trim())
+        .map(|name| name.trim_matches(['"', '\'']).trim_end_matches(".so"))
+        .all(|name| folder.join(format!("{name}.so")).exists())
+}
+
 fn read_extensions(
     family: OsFamily,
     version: &str,
@@ -1698,7 +1739,7 @@ fn read_extensions(
     packages: &[String],
 ) -> Vec<PhpExtension> {
     let mods = match family {
-        OsFamily::Debian => list_dir(&format!("/etc/php/{version}/mods-available")),
+        OsFamily::Debian => debian_modules(version),
         OsFamily::Rhel => Vec::new(),
     };
     extension_rows(
@@ -1746,6 +1787,64 @@ pub(crate) fn extension_toggle_argv(
             ]))
         }
     }
+}
+
+/// Whether this server packs ionCube's Loader itself: the package sources of the Debian family have none.
+fn packs_loader(family: OsFamily, version: &str, module: &str) -> bool {
+    family == OsFamily::Debian && module == IONCUBE_LOADER && ioncube_loader_made_for(version)
+}
+
+/// The package changes and the steps that install the extension packages `names` of the package
+/// sources, and with `loader` ionCube's too, whose package this server makes first. The inner error
+/// is what the package manager said against it.
+async fn extension_install(
+    state: &AgentAppState,
+    version: &str,
+    names: &[String],
+    loader: bool,
+) -> Result<std::result::Result<(Value, Vec<JobStep>), String>> {
+    let family = state.os.family;
+    let (mut install, mut upgrade, mut remove) = (Vec::new(), Vec::new(), Vec::new());
+    if !names.is_empty() {
+        let sim = match simulate(&state.executor, family, true, names).await {
+            Ok(sim) => sim,
+            Err(why) => return Ok(Err(why)),
+        };
+        let installed = installed_packages(&state.executor, family).await?;
+        install = sim_rows(&sim.install, &installed);
+        upgrade = sim_rows(&sim.upgrade, &installed);
+        remove = (sim.remove.iter())
+            .map(|n| json!({ "name": n, "from": installed.get(n), "to": Value::Null }))
+            .collect();
+    }
+    let (mut said, mut packages) = (names.to_vec(), names.to_vec());
+    let mut steps = Vec::new();
+    if loader {
+        let name = extension_package(family, version, "ioncube-loader");
+        install.push(json!({ "name": name, "from": Value::Null, "to": IONCUBE_LOADER_VERSION }));
+        said.push(name);
+        packages.push(crate::source_builds::ioncube_package(version));
+        steps.push(JobStep::new(
+            "fetch-loader",
+            StoredMessage::new(
+                "Fetch the ionCube Loader for PHP {version} from ionCube",
+                json!({ "version": version }),
+            ),
+            crate::source_builds::ioncube_argv(version),
+            1800,
+        ));
+    }
+    steps.push(
+        JobStep::new(
+            "install-extension",
+            StoredMessage::new("Install {name}", json!({ "name": said.join(", ") })),
+            install_argv(family, &packages),
+            1800,
+        )
+        .with_env(PACKAGE_ENV),
+    );
+    let rows = json!({ "install": install, "upgrade": upgrade, "remove": remove });
+    Ok(Ok((rows, steps)))
 }
 
 /// `php-fpm -t` on the system's own configuration of one version. php-fpm refuses a configuration
@@ -2186,6 +2285,9 @@ async fn extensions_install(
         .filter(|m| !rows.iter().any(|r| r.module == *m && r.installed))
         .map(|m| (m.to_owned(), extension_packages(family, version, m)))
         .collect();
+    let (packed, lacking): (Vec<_>, Vec<_>) =
+        (lacking.into_iter()).partition(|(m, _)| packs_loader(family, version, m));
+    let loader = !packed.is_empty();
     let view = |state: &str, reason: Value, missing: &[String]| {
         json!({ "state": state, "reason": reason, "operation": "install-extensions",
                 "version": version, "revision": revision, "steps": [], "missing": missing,
@@ -2204,7 +2306,8 @@ async fn extensions_install(
             Err(why) => return Ok(blocked(&why, &[])),
         }
     };
-    let (mut names, mut modules, mut missing) = (BTreeSet::new(), Vec::new(), Vec::new());
+    let mut modules: Vec<String> = packed.into_iter().map(|(m, _)| m).collect();
+    let (mut names, mut missing) = (BTreeSet::new(), Vec::new());
     for (module, packages) in lacking {
         match packages.into_iter().find(|p| offered.contains(p)) {
             Some(package) => {
@@ -2214,27 +2317,17 @@ async fn extensions_install(
             None => missing.push(module),
         }
     }
-    if names.is_empty() {
+    if modules.is_empty() {
         return Ok(blocked("nothing-to-do", &missing));
     }
     let names: Vec<String> = names.into_iter().collect();
-    let sim = match simulate(&state.executor, family, true, &names).await {
-        Ok(sim) => sim,
+    let (package_rows, mut steps) = match extension_install(state, version, &names, loader).await? {
+        Ok(ready) => ready,
         Err(why) => return Ok(blocked(&why, &missing)),
     };
-    let installed = installed_packages(&state.executor, family).await?;
-    let said = StoredMessage::new("Install {name}", json!({ "name": names.join(", ") }));
-    let steps = vec![
-        JobStep::new(
-            "install-extension",
-            said.clone(),
-            install_argv(family, &names),
-            1800,
-        )
-        .with_env(PACKAGE_ENV),
-        fpm_test_step("test-config", &profile, version)?,
-        pool_reload_step(version),
-    ];
+    let said = steps[steps.len() - 1].title.clone();
+    steps.push(fpm_test_step("test-config", &profile, version)?);
+    steps.push(pool_reload_step(version));
     // Remi names the new module files only once they are installed, so their undo is left for review.
     let on_failure = if family == OsFamily::Debian {
         let mut undo = owned(&[PHPDISMOD, "-v", version, "-s", "fpm"]);
@@ -2254,10 +2347,7 @@ async fn extensions_install(
     let mut view = view("ready", Value::Null, &missing);
     view["steps"] = steps.iter().map(|s| json!({ "id": s.id })).collect();
     view["reloads"] = json!(reloads);
-    view["packages"] = json!({
-        "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed),
-        "remove": sim.remove.iter().map(|n| json!({ "name": n, "from": installed.get(n), "to": Value::Null })).collect::<Vec<_>>(),
-    });
+    view["packages"] = package_rows;
     let v = version.to_owned();
     let plan = JobPlan {
         kind: "php.install-extensions".to_owned(),
@@ -2268,6 +2358,7 @@ async fn extensions_install(
         on_failure,
         verify: Some(Box::new(move || {
             Box::pin(async move {
+                crate::source_builds::ioncube_installed(&v);
                 let now = read_extensions(family, &v, &ini_file, &packages);
                 let off: Vec<&str> = modules
                     .iter()
@@ -2328,7 +2419,7 @@ async fn extension_change(
     let retest = fpm_test_step("retest-config", &profile, version)?;
     let reload = pool_reload_step(version);
     let mut package_rows = Value::Null;
-    let (first, undo) = if row.installed {
+    let (mut steps, undo) = if row.installed {
         let (Some(switch), Some(back)) = (
             extension_toggle_argv(family, version, &conf_dir, &row, enable),
             extension_toggle_argv(family, version, &conf_dir, &row, !enable),
@@ -2336,7 +2427,7 @@ async fn extension_change(
             return Ok(blocked("unknown-extension"));
         };
         (
-            JobStep::new(
+            vec![JobStep::new(
                 "switch-extension",
                 if enable {
                     StoredMessage::new(
@@ -2351,36 +2442,27 @@ async fn extension_change(
                 },
                 switch,
                 60,
-            ),
+            )],
             Some(back),
         )
     } else {
         let Some(key) = row.package.filter(|_| enable) else {
             return Ok(blocked("package-not-installed"));
         };
-        let names = vec![extension_package(family, version, key)];
-        let sim = match simulate(&state.executor, family, true, &names).await {
-            Ok(sim) => sim,
+        let loader = packs_loader(family, version, &module);
+        let names: Vec<String> = (!loader)
+            .then(|| extension_package(family, version, key))
+            .into_iter()
+            .collect();
+        let (rows, install) = match extension_install(state, version, &names, loader).await? {
+            Ok(ready) => ready,
             Err(why) => return Ok(blocked(&why)),
         };
-        let installed = installed_packages(&state.executor, family).await?;
-        package_rows = json!({
-            "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed),
-            "remove": sim.remove.iter().map(|n| json!({ "name": n, "from": installed.get(n), "to": Value::Null })).collect::<Vec<_>>(),
-        });
+        package_rows = rows;
         // Remi names the new module file only once it is installed, so its undo is left for review.
         let undo = (family == OsFamily::Debian)
             .then(|| owned(&[PHPDISMOD, "-v", version, "-s", "fpm", &module]));
-        (
-            JobStep::new(
-                "install-extension",
-                StoredMessage::new("Install {name}", json!({ "name": names[0] })),
-                install_argv(family, &names),
-                1800,
-            )
-            .with_env(PACKAGE_ENV),
-            undo,
-        )
+        (install, undo)
     };
     let on_failure = undo
         .map(|argv| {
@@ -2398,7 +2480,7 @@ async fn extension_change(
             ]
         })
         .unwrap_or_default();
-    let steps = vec![first, test, reload];
+    steps.extend([test, reload]);
     let reloads = format!("xpanel-php-fpm-*-{version}.service");
     let view = json!({
         "state": "ready", "reason": Value::Null, "operation": "set-extension", "version": version,
@@ -2424,6 +2506,7 @@ async fn extension_change(
         on_failure,
         verify: Some(Box::new(move || {
             Box::pin(async move {
+                crate::source_builds::ioncube_installed(&v);
                 let now = read_extensions(family, &v, &ini, &own)
                     .into_iter()
                     .find(|r| r.module == m)
@@ -2947,6 +3030,27 @@ mod tests {
     }
 
     #[test]
+    fn a_module_whose_package_was_removed_is_not_taken_for_installed() {
+        let list = "/.\n/usr/lib/php\n/usr/lib/php/20230831\n/usr/lib/php/20230831/calendar.so\n";
+        assert_eq!(
+            module_folder(list),
+            Some(PathBuf::from("/usr/lib/php/20230831"))
+        );
+        assert_eq!(module_folder("/usr/share/doc/php8.3-common\n"), None);
+
+        let folder = std::env::temp_dir().join(format!("xp-modules-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("soap.so"), "").unwrap();
+        let there = |ini: &str| modules_exist(ini, &folder);
+        assert!(there("; priority=20\nextension=soap.so\n"));
+        assert!(there("extension = \"soap\"\n"));
+        assert!(there("extension='soap.so' ; for the shop\n"));
+        assert!(there("; built in\nopcache.jit=off\n"));
+        assert!(!there("; priority=00\nzend_extension=ioncube_loader.so\n"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn an_extension_of_another_server_is_looked_for_under_each_name_its_package_may_have() {
         let of = |family, version, module| extension_packages(family, version, module);
         assert_eq!(
@@ -2966,6 +3070,45 @@ mod tests {
         assert_eq!(remi[0], "php83-php-mcrypt");
         let redis = of(OsFamily::Rhel, "5.6", "redis");
         assert!(redis.contains(&"php56-php-pecl-redis4".to_owned()));
+    }
+
+    #[test]
+    fn the_ioncube_loader_is_offered_for_each_version_ioncube_makes_it_for() {
+        let offered = |family, version: &str| {
+            extension_rows(family, version, &[], &[], &[])
+                .into_iter()
+                .find(|r| r.module == IONCUBE_LOADER)
+                .map(|r| (r.package, r.installed))
+        };
+        let version = |v: &&str| offered(OsFamily::Debian, v).is_some();
+        let made: Vec<&str> = SUPPORTED_PHP_VERSIONS
+            .iter()
+            .copied()
+            .filter(version)
+            .collect();
+        assert_eq!(
+            made,
+            [
+                "5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.1", "8.2", "8.3", "8.4", "8.5"
+            ]
+        );
+        assert_eq!(
+            offered(OsFamily::Rhel, "8.4"),
+            Some((Some("ioncube-loader"), false))
+        );
+        // Remi has a package of it; the Debian family's is made on the server.
+        let names = |family| extension_packages(family, "8.4", IONCUBE_LOADER);
+        assert_eq!(names(OsFamily::Rhel)[0], "php84-php-ioncube-loader");
+        assert_eq!(names(OsFamily::Debian), ["php8.4-ioncube-loader"]);
+        assert!(packs_loader(OsFamily::Debian, "8.4", IONCUBE_LOADER));
+        assert!(!packs_loader(OsFamily::Rhel, "8.4", IONCUBE_LOADER));
+        assert!(!packs_loader(OsFamily::Debian, "8.0", IONCUBE_LOADER));
+        assert!(!packs_loader(OsFamily::Debian, "8.4", "redis"));
+        // Its file sorts before the one of OPcache, and is read back as this module.
+        assert_eq!(
+            priority_module("00-ioncube_loader.ini"),
+            Some((IONCUBE_LOADER, true))
+        );
     }
 
     #[test]

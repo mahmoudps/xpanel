@@ -893,7 +893,7 @@ fn unreached(stderr: &str) -> Option<xpanel_core::XpanelError> {
             ErrorCode::PreconditionFailed,
             "the source does not let this server sign in as root: run the command that adds the \
              transfer key on the source, and check that its SSH server lets root sign in with a \
-             key; `xwhmapi import key` prints that command",
+             key. This command prints the one that adds the key: xwhmapi import key",
         ));
     }
     said(&[
@@ -999,9 +999,8 @@ pub(crate) async fn fetch_for(
     };
 
     // A new scratch directory per attempt, which goes when this attempt ends, however it ends.
-    let (place, mode) = method.export_place();
-    let remote_dir = format!("{place}/xpanel-transfer-{}", uuid::Uuid::new_v4());
-    let folder = ExportFolder::open(&source, &known_hosts, &remote_dir, mode).await?;
+    let remote_dir = format!("/root/xpanel-transfer-{}", uuid::Uuid::new_v4());
+    let folder = ExportFolder::open(&source, &known_hosts, &remote_dir).await?;
     // Only a whole cPanel account needs them: its archive does not carry the server's defaults.
     let php = if home.is_none() && matches!(method, Method::Tar) {
         let files = executor
@@ -1025,7 +1024,7 @@ pub(crate) async fn fetch_for(
         String::new()
     };
     let name = match &method {
-        Method::Panel { account, .. } | Method::PanelStream { account, .. } => account,
+        Method::PanelStream { account, .. } => account,
         _ => user,
     };
     // A sync brings files; what the review names was said when the account first came.
@@ -1199,49 +1198,16 @@ async fn copy_archive(
     if let Method::PanelStream { panel, account } = method {
         return stream(panel, account, here).await;
     }
-    let home = if matches!(method, Method::Panel { .. }) {
-        String::new()
-    } else {
-        passwd_home(
-            &run(
-                vec![GETENT, "passwd", "--", user],
-                "reading the account home",
-            )
-            .await?,
-            user,
+    let home = passwd_home(
+        &run(
+            vec![GETENT, "passwd", "--", user],
+            "reading the account home",
         )
-        .ok_or_else(|| fetch_failed("reading the account home", "unexpected answer"))?
-    };
-    if let Method::Panel { panel, account } = method {
-        let words = [
-            NICE,
-            "-n",
-            "19",
-            IONICE,
-            "-c",
-            "3",
-            "/bin/sh",
-            "-s",
-            "--",
-            *panel,
-            *account,
-            remote_dir,
-            remote_file,
-        ];
-        let out = executor
-            .run_command_input(
-                &ssh_argv(source, known_hosts, &words),
-                None,
-                Some(export::PANEL_EXPORT.as_bytes()),
-            )
-            .await?;
-        if !out.ok {
-            return Err(fetch_failed(
-                "the source panel's account backup",
-                &out.stderr,
-            ));
-        }
-    } else if let Method::Site {
+        .await?,
+        user,
+    )
+    .ok_or_else(|| fetch_failed("reading the account home", "unexpected answer"))?;
+    if let Method::Site {
         uid,
         domain,
         databases,
@@ -1332,10 +1298,6 @@ async fn copy_archive(
         ));
     }
 
-    if matches!(method, Method::Panel { .. }) {
-        std::fs::rename(&part, target_dir.join(format!("{id}.tar.gz"))).map_err(io_err)?;
-        return Ok(((bytes, digest, started), here));
-    }
     // A second gzip part always names the files the way the account reader expects.
     job_progress::phase("home");
     let command = |part| export::home_command(method, source, known_hosts, &home, user, &part);
@@ -1376,7 +1338,7 @@ async fn copy_archive(
 }
 
 /// `text` as one word of a shell script.
-fn shell_word(text: &str) -> String {
+pub(crate) fn shell_word(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
@@ -1537,16 +1499,16 @@ struct ExportFolder {
 }
 
 /// The source's part. A tool that still writes makes `rm` fail for a while, hence the tries.
-fn export_folder_script(dir: &str, mode: &str) -> String {
+fn export_folder_script(dir: &str) -> String {
     format!(
-        "'umask 077; mkdir -m {mode} -- {dir} && echo ready && cat >/dev/null; \
+        "'umask 077; mkdir -- {dir} && echo ready && cat >/dev/null; \
          for try in 1 2 3 4 5 6 7 8 9; do rm -rf -- {dir} && break; sleep 5; done'"
     )
 }
 
 impl ExportFolder {
-    async fn open(source: &Source, known_hosts: &Path, dir: &str, mode: &str) -> Result<Self> {
-        let script = export_folder_script(dir, mode);
+    async fn open(source: &Source, known_hosts: &Path, dir: &str) -> Result<Self> {
+        let script = export_folder_script(dir);
         let mut argv = ssh_argv(source, known_hosts, &["/bin/sh", "-c", &script]);
         // The connection says nothing for hours: a firewall on the way must not forget it.
         argv.splice(1..1, ["-o", "ServerAliveInterval=30"].map(str::to_owned));
@@ -2009,7 +1971,7 @@ mod tests {
     fn the_export_folder_goes_when_the_connection_ends() {
         use std::io::BufRead as _;
         let dir = std::env::temp_dir().join(format!("xpanel-transfer-{}", uuid::Uuid::new_v4()));
-        let script = export_folder_script(dir.to_str().unwrap(), "700");
+        let script = export_folder_script(dir.to_str().unwrap());
         // sshd hands the words to the login shell as one line.
         let mut child = std::process::Command::new("/bin/sh")
             .args(["-c", &format!("/bin/sh -c {script}")])

@@ -59,7 +59,9 @@ fn parse_offered(raw: &Value) -> Option<Vec<String>> {
 /// The saved record `{ version: 1, offered, updatedAt }` with `offered` already sorted.
 fn parse_saved(raw: &Value) -> Option<Vec<String>> {
     let obj = raw.as_object().filter(|o| {
-        o.len() == 3 && o["version"] == 1 && o.get("updatedAt").is_some_and(Value::is_string)
+        o.len() == 3
+            && o.get("version") == Some(&json!(1))
+            && o.get("updatedAt").is_some_and(Value::is_string)
     })?;
     let offered = parse_offered(obj.get("offered")?)?;
     (json!(offered) == obj["offered"]).then_some(offered)
@@ -461,5 +463,7 @@ mod tests {
         assert_eq!(parse_saved(&saved), Some(vec!["a".into(), "b".into()]));
         let unsorted = json!({ "version": 1, "offered": ["b", "a"], "updatedAt": "x" });
         assert!(parse_saved(&unsorted).is_none());
+        let other = json!({ "release": 1, "offered": [], "updatedAt": "2026-12-16T00:00:00.000Z" });
+        assert!(parse_saved(&other).is_none(), "a damaged file is invalid");
     }
 }

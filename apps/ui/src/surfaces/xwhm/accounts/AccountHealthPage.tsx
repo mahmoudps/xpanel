@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import {
   Bdi,
   Button,
+  CodeBlock,
   CutNotice,
   DataTable,
   Dialog,
@@ -460,9 +461,7 @@ export default function AccountHealthPage({ surface, section, page }: WorkspaceP
                     {translate(locale, `xwhmAccounts.accountHealth.reasons.${check.reason}`)}
                   </p>
                   {check.evidence && (
-                    <pre className="p-2 rounded-control bg-code text-code-text text-[12px] leading-[18px] overflow-x-auto" dir="ltr">
-                      {check.evidence}
-                    </pre>
+                    <CodeBlock title={t('codeBlock.output')} wrap code={check.evidence} />
                   )}
                   {check.items && check.items.length > 0 && (
                     <ul className="ps-4 space-y-1 text-[13px] leading-[20px]">

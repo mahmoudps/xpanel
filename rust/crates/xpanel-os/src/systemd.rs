@@ -15,6 +15,20 @@ use crate::validate::{
     validate_home, validate_username, validation_err,
 };
 
+/// Before the name of an application's variable that the dynamic linker reads: under its own name it would load the
+/// application's code into `xpanel-bind-guard`, before the ports are closed.
+pub const LATE_VARIABLE: &str = "XPANEL_LATE_";
+
+/// The name an application's variable has until `xpanel-bind-guard` starts the application.
+pub fn guarded_name(name: &str) -> String {
+    let late = if name.starts_with("LD_") {
+        LATE_VARIABLE
+    } else {
+        ""
+    };
+    format!("{late}{name}")
+}
+
 pub const ACCOUNT_SLICE_PREFIX: &str = "xpanel-";
 pub const UNIT_DIR: &str = "/etc/systemd/system";
 pub const FORWARDING_SYSCTL_PATH: &str = "/etc/sysctl.d/99-xpanel-forwarding.conf";
@@ -99,41 +113,6 @@ pub fn slice_control_dirs(
     dirs.push(("MemoryAccounting".to_string(), "yes".to_string()));
     dirs.push(("TasksAccounting".to_string(), "yes".to_string()));
     Ok(dirs)
-}
-
-pub fn slice_body_lines(limits: &ResourceLimits, io_device: Option<&str>) -> Result<Vec<String>> {
-    Ok(slice_control_dirs(limits, io_device)?
-        .into_iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect())
-}
-
-pub fn render_account_slice(
-    account: &Account,
-    limits: &ResourceLimits,
-    io_device: Option<&str>,
-    unit_dir: Option<&str>,
-) -> Result<RenderedFile> {
-    assert_account(account)?;
-    let slice = account_slice_name(&account.username)?;
-    let dir = assert_abs_path("unit_dir", unit_dir.unwrap_or(UNIT_DIR))?;
-    let body = slice_body_lines(limits, io_device)?;
-    let content = format!(
-        "# Managed by xPanel — cgroup v2 resource boundary for {}\n\
-[Unit]\n\
-Description=xPanel resource slice for account {}\n\
-Before=slices.target\n\n\
-[Slice]\n\
-{}\n",
-        account.username,
-        account.username,
-        body.join("\n")
-    );
-    Ok(RenderedFile {
-        path: format!("{dir}/{slice}"),
-        content,
-        mode: 0o644,
-    })
 }
 
 // =================================================================================================

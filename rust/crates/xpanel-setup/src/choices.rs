@@ -95,6 +95,19 @@ impl Choices {
         Ok(args)
     }
 
+    /// Checks that every chosen certificate address belongs to this server, then builds the options.
+    pub fn certificate_arguments_for(&self, offer: &Offer) -> Result<Vec<String>, Refused> {
+        let offered = |address: &str| {
+            address
+                .parse::<IpAddr>()
+                .is_ok_and(|a| offer.addresses.contains(&a))
+        };
+        if !self.addresses.iter().all(|a| offered(a)) {
+            return Err(Refused::Address);
+        }
+        self.certificate_arguments()
+    }
+
     /// The options of `scripts/install.sh` these choices stand for.
     pub fn arguments(&self, offer: &Offer) -> Result<Vec<String>, Refused> {
         let offered = |address: &str| {

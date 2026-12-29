@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Bdi } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../components/Card.tsx'
+import { CodeBlock } from '../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../components/ConfirmDialog.tsx'
 import { Dialog } from '../../components/Dialog.tsx'
 import { EmptyState } from '../../components/EmptyState.tsx'
@@ -222,22 +223,10 @@ export function ChannelsTab({ base, scope, view, onChanged }: {
         title={t('alerting.channels.keyTitle', { name: shownKey?.name ?? '' })}
         description={t('alerting.channels.keyBody')}
         footer={
-          <>
-            <Button variant="secondary" onClick={() => {
-              if (shownKey) void navigator.clipboard?.writeText(shownKey.key).then(
-                () => pushToast({ tone: 'ok', title: t('alerting.channels.copied') }),
-                () => pushToast({ tone: 'bad', title: t('alerting.channels.copyFailed') }),
-              )
-            }}>
-              {t('alerting.channels.copy')}
-            </Button>
-            <Button variant="primary" onClick={() => setShownKey(null)}>{t('alerting.channels.keyDone')}</Button>
-          </>
+          <Button variant="primary" onClick={() => setShownKey(null)}>{t('alerting.channels.keyDone')}</Button>
         }
       >
-        <code className="block wrap-anywhere rounded-control border border-line p-4 font-mono text-sm">
-          <Bdi>{shownKey?.key ?? ''}</Bdi>
-        </code>
+        <CodeBlock title={t('alerting.channels.key')} wrap code={shownKey?.key ?? ''} />
       </Dialog>
     </div>
   )

@@ -1,5 +1,8 @@
 # Criterion codes against the product's codes (2026-11-07)
 
+**No longer in use.** The scripts, the delivery publication and the drivers named here left the repository with the
+pure-Rust control plane. This record stays for the decision behind them.
+
 The criteria in `packages/catalog/src/data/specs.ts` came from a research pass and name cPanel-style codes. The product has a
 small closed vocabulary instead: `VALIDATION`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `LIMIT_EXCEEDED`, `PRECONDITION_FAILED`,
 `UNAUTHENTICATED`, `LOCKED_OUT` and a few specific ones. A second name for the same refusal would add nothing, so every

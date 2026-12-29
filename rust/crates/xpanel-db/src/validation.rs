@@ -24,9 +24,6 @@ static ARGON2ID_PHC_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PATH_SEGMENT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*$").unwrap());
-static SEMVER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$").unwrap()
-});
 
 static REDACT_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -187,16 +184,6 @@ pub fn assert_abs_path(s: &str, what: &str) -> Result<String> {
         )));
     }
     Ok(s.to_string())
-}
-
-pub fn assert_semver(s: &str, what: &str) -> Result<String> {
-    if s.len() <= 64 && SEMVER_RE.is_match(s) {
-        Ok(s.to_string())
-    } else {
-        Err(fail_validation(format!(
-            "invalid {what}: must be a semver string"
-        )))
-    }
 }
 
 fn canonical_ip(ip: IpAddr) -> IpAddr {

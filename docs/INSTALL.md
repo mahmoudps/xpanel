@@ -165,6 +165,14 @@ Ubuntu 26.04 on 2026-12-27:
   an algorithm), because the system refuses them, as it does for every other PHP version there. A release that
   changes the fixes builds it again by itself. `scripts/php-source/SOURCES.md` lists the sources, every fix, what it does not have
   and the faults that stay open.
+- **ionCube Loader** runs PHP files that were encoded with the ionCube PHP Encoder, as WHMCS is. It is the extension
+  `ioncube_loader` of **Software, PHP**, or `xwhmapi php-extension enable ioncube_loader version=8.3`, for PHP 5.6 to 8.5
+  without 8.0, which ionCube left out. It is ionCube's own closed program and free of charge; nothing of it is in xPanel.
+  On Enterprise Linux it is Remi's package. On Debian and Ubuntu, whose package sources have none, the server fetches the
+  pinned release 15.5.1 from ionCube (30 MB), compares its SHA-256 and makes the package `php8.3-ioncube-loader` with it
+  and its licence (`/usr/share/doc/php8.3-ioncube-loader/copyright`). It is then on in every PHP program of that version,
+  scheduled tasks included; the switch on the page is for the sites. No package source updates that package: a later
+  release of xPanel with a newer Loader installs it where the old package was removed first (`apt purge`).
 - The panel's own PHP tools (phpMyAdmin, phpPgAdmin) run on a version from 7.4 to 8.4, the range their packaged
   releases support, whatever versions the sites use. The phpMyAdmin package of Ubuntu 26.04 and Debian 13 starts on 8.2
   at least, and only such versions are offered for it there. OpenLiteSpeed's PHP is offered for 7.4 to 8.4.
@@ -340,8 +348,6 @@ A populated installation uses `xpanel-ctl adopt --apply --yes ...` instead.
 - The three management URLs serve a trusted certificate, static `apps/ui/dist/` assets, and their own sign-in page.
 - `xpanel-ctl status` and `xpanel-ctl doctor` report healthy lifecycle state and host prerequisites.
 - `xpanel-ctl tls verify`, run as root, observes the management ingress.
-
-Installation does not qualify the host. Native qualification of a release is a separate, evidence-producing process; see [qualification](decisions/qualification.md).
 
 ## Files and locations
 

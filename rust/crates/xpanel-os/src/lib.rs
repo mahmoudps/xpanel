@@ -93,14 +93,6 @@ pub struct RenderedFile {
     pub mode: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstallBundle {
-    pub actions: Vec<types::HostAction>,
-    pub files: Vec<RenderedFile>,
-    pub warnings: Vec<types::InstallWarning>,
-}
-
 pub trait OsDetector {
     fn parse_os_release(&self, raw: &str) -> Result<OsRelease>;
     fn classify_release(&self, release: &OsRelease) -> Result<SupportedOs>;
@@ -111,26 +103,25 @@ pub use os_release::{
     supported_os_matrix,
 };
 pub use profiles::{
-    PHP_REPOSITORY_BUILD, access_probe_argv, acme_dir_action, acme_traverse_acl_argv,
-    acme_traverse_probe_argv, apache_mpm_actions, apache_mpm_files, apache_userdir_file,
-    apt_profile, apt_profile_for_os, assert_modsecurity_packaged, detect_os, dnf_profile,
-    dnf_profile_for_os, install_bundle, install_configuration, install_files, install_plan,
-    install_warnings, itk_available, php_install_plan, profile_for_raw, profile_for_release,
-    profile_for_supported_os, release_features, resolve_install_options, stock_awstats_files,
+    PHP_REPOSITORY_BUILD, access_probe_argv, acme_traverse_probe_argv, apache_mpm_actions,
+    apache_mpm_files, apache_userdir_file, apt_profile_for_os, assert_modsecurity_packaged,
+    detect_os, dnf_profile_for_os, install_configuration, install_files, itk_available,
+    profile_for_raw, profile_for_release, profile_for_supported_os, release_features,
+    resolve_install_options, stock_awstats_files,
 };
 pub use types::{
     AccountEdgePolicyExt, AccountRef, AccountRenderExt, AcmeChallengeType, ApacheWorkers,
     Certificate, CertificateSource, ConfigTest, DefaultSitePolicy, DefaultSiteResponse, Domain,
-    DovecotSyntax, EdgeExtras, FirewallAction, FirewallProtocol, FirewallRule, FirewallRuleKind,
-    FpmSettings, GzipSettings, HostAction, HostHeaderMode, HostTuning, InstallWarning,
-    InstallWarningCode, ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, NginxWorkers,
-    OsBinaries, OsPaths, PackageManager, PackageRole, PassivePorts, PhpFunctionException,
-    PhpSettings, ProxyHeader, ProxyOptions, RatePer, RecordInput, ReleaseFeature,
-    ReleaseSourceBuild, ResolvedInstallOptions, ServerFtpSettings, ServerSettings,
-    ServerSshSettings, ServerWebSettings, ServiceRole, ShellJailException, ShellJailPolicy,
-    SiteDenyRule, SiteExpiryReminder, SiteOptions, SiteTraffic, SqlEngine, SupportedOsEntry,
-    SystemdVerb, TlsProtocol, VendorRuleFile, WafGlobalPolicy, WafRateLimit, WafSitePolicy,
-    WebIncludes, WorkerProcesses, XpanelOsProfile, ZoneRecord, ZoneRecordType,
+    DomainRedirect, DovecotSyntax, EdgeExtras, FirewallAction, FirewallProtocol, FirewallRule,
+    FirewallRuleKind, FpmSettings, GzipSettings, HostAction, HostHeaderMode, HostTuning,
+    ModsecurityRuleEngine, ModsecuritySettings, NginxHttp2Style, NginxWorkers, OsBinaries, OsPaths,
+    PackageManager, PackageRole, PassivePorts, PhpFunctionException, PhpSettings, ProxyHeader,
+    ProxyOptions, RatePer, RecordInput, ReleaseFeature, ReleaseSourceBuild, ResolvedInstallOptions,
+    ServerFtpSettings, ServerSettings, ServerSshSettings, ServerWebSettings, ServiceRole,
+    ShellJailException, ShellJailPolicy, SiteDenyRule, SiteExpiryReminder, SiteOptions,
+    SiteTraffic, SqlEngine, SupportedOsEntry, SystemdVerb, TlsProtocol, VendorRuleFile,
+    WafGlobalPolicy, WafRateLimit, WafSitePolicy, WebIncludes, WorkerProcesses, XpanelOsProfile,
+    ZoneRecord, ZoneRecordType,
 };
 
 #[cfg(test)]
@@ -139,7 +130,7 @@ mod tests {
     use crate::db::{create_database, create_user, quote_ident};
     use crate::dns::{DefaultZoneOptions, default_zone_records, quote_txt, render_bind_zone};
     use crate::systemd::{
-        CronJobInput, CronMail, account_slice_name, render_account_slice, render_cron_units,
+        CronJobInput, CronMail, account_slice_name, render_cron_units, slice_control_dirs,
     };
     use crate::validate::SUPPORTED_PHP_VERSIONS;
     use xpanel_core::{Account, AccountStatus, ErrorCode, Limit, ResourceLimits, ShellAccess};
@@ -290,29 +281,6 @@ mod tests {
                     .any(|n| n == "software-properties-common")
             );
         }
-        let plan = |p: &XpanelOsProfile| -> Vec<String> {
-            php_install_plan(p, &[p.php_versions()[0].to_string()])
-                .unwrap()
-                .into_iter()
-                .filter_map(|a| match a {
-                    HostAction::Exec { argv, .. } => Some(argv.join(" ")),
-                    _ => None,
-                })
-                .collect()
-        };
-        assert!(
-            plan(&noble)
-                .iter()
-                .any(|c| c.ends_with("-n ppa:ondrej/php"))
-        );
-        assert!(plan(&resolute).iter().any(|c| c.ends_with("-n universe")));
-        assert!(!plan(&resolute).iter().any(|c| c.contains("ppa:")));
-        assert!(
-            !plan(&bookworm)
-                .iter()
-                .any(|c| c.contains("add-apt-repository"))
-        );
-
         // The PPA and Sury build every version. A server installed without Sury's repository gets
         // it as the missing part of the next release.
         for (p, sury) in [
@@ -411,7 +379,7 @@ mod tests {
             assert_eq!(p.role_packages(PackageRole::Postfix), ["postfix"], "{raw}");
             let features = release_features(&p).unwrap();
             assert!(features.iter().any(|f| f.id == "mail"), "{raw}");
-            assert!(install_plan(&p, &opts, None).is_ok(), "{raw}");
+            assert!(install_configuration(&p, &opts, None).is_ok(), "{raw}");
         }
     }
 
@@ -455,14 +423,14 @@ mod tests {
             apache_mpm: Some(ApacheMpm::Itk),
             with_mod_security: Some(with),
         };
-        let refusal = install_plan(&jammy, &opts(true), None).unwrap_err();
+        let refusal = install_configuration(&jammy, &opts(true), None).unwrap_err();
         assert_eq!(refusal.code, xpanel_core::ErrorCode::EngineUnavailable);
         assert_eq!(
             refusal.message,
             "ModSecurity for nginx is not packaged for Ubuntu 22.04"
         );
-        assert!(install_plan(&jammy, &opts(false), None).is_ok());
-        assert!(install_plan(&noble, &opts(true), None).is_ok());
+        assert!(install_configuration(&jammy, &opts(false), None).is_ok());
+        assert!(install_configuration(&noble, &opts(true), None).is_ok());
         assert!(assert_modsecurity_packaged(&noble).is_ok());
 
         // The release names no ModSecurity feature where nothing can install it.
@@ -548,8 +516,8 @@ mod tests {
             refusal.message,
             "PHP 5.6 is not built for this system: its package source builds PHP 7.4 to 8.6"
         );
-        assert!(php_install_plan(&rocky, &["7.3".to_string()]).is_err());
-        assert!(php_install_plan(&ubuntu, &["5.6".to_string()]).is_ok());
+        assert!(rocky.php_packages("7.3").is_err());
+        assert!(ubuntu.php_packages("5.6").is_ok());
         assert!(ubuntu.php_packages("9.0").is_err());
 
         // The release names a feature for each version this system builds, no other.
@@ -581,7 +549,6 @@ mod tests {
             assert_eq!(&all[..all.len() - 1], p.php_versions());
             assert!(!p.php_versions().contains(&version));
             assert!(p.php_packages(version).is_err());
-            assert!(php_install_plan(&p, &[version.to_string()]).is_err());
             // The build puts its files where the packaged versions have theirs.
             for path in [p.php_binary(version), p.php_fpm_binary(version)] {
                 assert!(script.contains(&format!("=\"{}\"\n", path.unwrap())));
@@ -621,14 +588,6 @@ mod tests {
         assert!(has("5.6", "php56-php-pecl-jsonc") && has("5.6", "php56-php-pecl-libsodium"));
         assert!(has("7.1", "php71-php-json") && has("7.1", "php71-php-pecl-libsodium"));
         assert!(has("7.2", "php72-php-sodium") && has("8.3", "php83-php-sodium"));
-
-        // The installer enables the module streams the plan does.
-        let installer = include_str!("../../../../scripts/install.sh");
-        let line = format!(
-            "MODULE_STREAMS=({})\n",
-            profiles::EL8_MODULE_STREAMS.join(" ")
-        );
-        assert!(installer.contains(&line));
     }
 
     #[test]
@@ -767,8 +726,8 @@ mod tests {
         let acct = sample_account();
         let lim = sample_limits();
         assert_eq!(account_slice_name("alice").unwrap(), "xpanel-alice.slice");
-        let slice_file = render_account_slice(&acct, &lim, None, None).unwrap();
-        assert!(slice_file.content.contains("MemoryMax=1024M"));
+        let slice = slice_control_dirs(&lim, None).unwrap();
+        assert!(slice.contains(&("MemoryMax".to_string(), "1024M".to_string())));
         let guard = ["/guard".to_string(), "--".to_string()];
         let cron = render_cron_units(
             &acct,

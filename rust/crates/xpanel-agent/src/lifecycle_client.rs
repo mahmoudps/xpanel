@@ -315,7 +315,7 @@ impl LifecycleClient {
         if !newer {
             reasons.push(serde_json::json!({
                 "code": "PRECONDITION_FAILED",
-                "message": "An update leads only to a newer release; xpanel-ctl rollback-release goes back to an older one",
+                "message": "An update leads only to a newer release; this command goes back to an older one: xpanel-ctl rollback-release",
             }));
         }
 
@@ -324,7 +324,7 @@ impl LifecycleClient {
         if newer && !staged {
             reasons.push(serde_json::json!({
                 "code": "PRECONDITION_FAILED",
-                "message": msgid("this release is not on the server; extract its signed archive with xpanel-ctl release extract first"),
+                "message": msgid("this release is not on the server; extract its signed archive there first: xpanel-ctl release extract --archive <archive> --manifest <manifest> --sha256 <digest> --hmac-key-file /etc/xpanel/release-hmac.key --keys-file /etc/xpanel/release-keys.json --dest /opt/xpanel/releases/<version>"),
             }));
         }
 

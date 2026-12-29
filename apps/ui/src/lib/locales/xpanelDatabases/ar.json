@@ -38,9 +38,7 @@
     "searchDatabases": "ابحث في قواعد البيانات...",
     "searchUsers": "ابحث في المستخدمين...",
     "searchTables": "ابحث في الجداول...",
-    "searchHosts": "ابحث في العناوين المسموحة...",
-    "copied": "تم النسخ إلى الحافظة.",
-    "copyFailed": "تعذر النسخ إلى الحافظة."
+    "searchHosts": "ابحث في العناوين المسموحة..."
   },
   "mariadb": {
     "createDb": "إنشاء قاعدة بيانات",
@@ -119,11 +117,11 @@
     "connectionCard": "بيانات الاتصال المحلية",
     "connectionHost": "المضيف والمنفذ",
     "newNamePrefix": "بادئة الأسماء الجديدة",
-    "copySnippet": "نسخ مثال PHP PDO",
     "matrixFilterDb": "تصفية حسب القاعدة",
     "allDatabases": "جميع القواعد النشطة",
     "selectAtLeastOnePriv": "اختر صلاحية واحدة على الأقل.",
-    "invalidName": "استخدم أحرفاً إنجليزية صغيرة وأرقاماً وشرطة سفلية فقط بعد البادئة."
+    "invalidName": "استخدم أحرفاً إنجليزية صغيرة وأرقاماً وشرطة سفلية فقط بعد البادئة.",
+    "connectFromPhp": "الاتصال من PHP (PDO)"
   },
   "pg": {
     "serverRunning": "يعمل",

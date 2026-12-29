@@ -20,7 +20,7 @@
 //! (the subscription's folder as Plesk names it and where it really is), `plan`, `addresses`,
 //! `quotas` (of the FTP accounts), `left` (what of the folder was not sent), `grants.sql` and
 //! `grants-auth.json` (what MariaDB grants every user of the databases, and their passwords) and
-//! `directives/<site>/` with the files of [`DIRECTIVES`].
+//! `directives/<site>/` with the files of [`DIRECTIVES`] and [`PASSENGER`].
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,10 +37,11 @@ use super::formats::{
     parent_of, password_notices, php_of, remote_notice, set_redirect, under, unpacked,
     zone_from_records,
 };
+use super::mailing_lists::{self, List};
 use super::web_config;
 use super::{
     Held, Kind, Limit, PhpPool, Planned, ReadResult, ReadState, Services, build_databases,
-    build_mailboxes, clip, granted_db_users, invalid, is_address,
+    build_mailboxes, clip, granted_db_users, invalid, is_address, listed, off_notice, pool_notice,
 };
 
 /// Where Plesk keeps the sites unless its settings name another folder.
@@ -53,6 +54,10 @@ const DIRECTIVES: [(&str, &str); 3] = [
     ("additionalSslSettings", "vhost_ssl.conf"),
     ("additionalNginxSettings", "vhost_nginx.conf"),
 ];
+
+/// The lines on Phusion Passenger in the files that Plesk writes for its web servers: its Node.js,
+/// Python and Ruby applications run through it.
+const PASSENGER: [&str; 2] = ["passenger-nginx.conf", "passenger-httpd.conf"];
 
 #[derive(Debug, Clone)]
 enum Content {
@@ -151,6 +156,14 @@ struct Database {
     server: Option<String>,
 }
 
+/// A mailing list as the description has it: neither its posting rules nor its other settings.
+struct MailingList {
+    name: String,
+    members: Vec<String>,
+    owners: Vec<String>,
+    off: bool,
+}
+
 #[derive(Default)]
 struct Site {
     name: String,
@@ -170,6 +183,9 @@ struct Site {
     mail_off: bool,
     /// The spam filter settings of its mailboxes, for the review.
     spam: Vec<String>,
+    lists: Vec<MailingList>,
+    /// The users Plesk gives a folder of the site and an FTP login.
+    web_users: Vec<String>,
     /// Its own limits on outgoing mail.
     outgoing: Vec<(String, String)>,
     catch_all: Option<String>,
@@ -254,8 +270,13 @@ struct Plesk {
     quotas: RefCell<Vec<(String, u64)>>,
     /// What of the subscription's folder a stream does not hold.
     left: RefCell<Vec<String>>,
-    /// The text of each `<site>/<file>` of [`DIRECTIVES`] a stream holds; None is not readable.
+    /// The tasks a suspended account's crontab holds back with it, which only a stream has.
+    paused_tasks: RefCell<BTreeSet<String>>,
+    /// The text of each `<site>/<file>` of [`DIRECTIVES`] and [`PASSENGER`] a stream holds; None is
+    /// not readable.
     directives: RefCell<BTreeMap<String, Option<String>>>,
+    /// Mailman's own file of each list, by the list's address, which only a stream has.
+    mailman: RefCell<BTreeMap<String, List>>,
     /// The line for the character set Apache gave the pages of every site.
     charset: RefCell<Option<String>>,
     others: BTreeSet<String>,
@@ -637,6 +658,23 @@ fn read_site(n: Node<'_, '_>, dir: &str, content: &mut BTreeMap<String, Content>
         ..Site::default()
     };
     site.zone = read_zone(kid(n, &["properties", "dns-zone"]));
+    if let Some(ml) = kid(n, &["maillists"]) {
+        let off = switched_off(kid(ml, &["properties"]));
+        let texts = |l, tag| kids(l, tag).filter_map(body_text).collect();
+        site.lists = kids(ml, "maillist")
+            .map(|l| MailingList {
+                name: attr(l, "name").unwrap_or_default().to_ascii_lowercase(),
+                members: texts(l, "recipient"),
+                owners: texts(l, "owner"),
+                off: off || switched_off(Some(l)),
+            })
+            .collect();
+    }
+    let web_users = kid(n, &["phosting", "webusers"]).into_iter();
+    site.web_users = web_users
+        .flat_map(|w| kids(w, "webuser"))
+        .filter_map(|u| attr(u, "name"))
+        .collect();
     for (kind, held) in [
         ("conf", Content::WebConfig(name.clone())),
         ("apache-files", Content::WebConfig(name.clone())),
@@ -1057,6 +1095,21 @@ impl Plesk {
                 let www: Vec<String> = names.iter().map(|n| format!("www.{n}")).collect();
                 names.extend(www);
                 let mut rules = web_rules(&web, &join(&home, &root), &names);
+                for file in PASSENGER {
+                    let text = files.get(&format!("{}/{file}", site.name));
+                    let Some(Some(text)) = text else { continue };
+                    let source = web_config::Source {
+                        include: &|_| None,
+                        own: &|_| false,
+                    };
+                    let block = match file.contains("nginx") {
+                        true => web_config::nginx(text, &source),
+                        false => web_config::apache(text, &source),
+                    };
+                    if let Some(runs) = web_config::Passenger::of(&block, "/") {
+                        rules.runs(runs);
+                    }
+                }
                 // The line of the site itself comes after it and counts.
                 rules.lines.splice(0..0, self.charset.borrow().clone());
                 (site.name.clone(), root, rules)
@@ -1065,6 +1118,8 @@ impl Plesk {
                 rules.force_https
                     || wildcard_names(name, rules).next().is_some()
                     || !rules.rest.is_empty()
+                    || !rules.proxies.is_empty()
+                    || !rules.passenger.is_empty()
                     || !rules.guarded.is_empty()
                     || !rules.htaccess().is_empty()
             })
@@ -1568,6 +1623,11 @@ fn on_entry(
         *p.left.borrow_mut() = text.lines().map(|l| clip(l, 200)).collect();
         return Ok(());
     }
+    if e.path == "crontab" {
+        let text = w.text(body, HTACCESS_MAX, &e.path)?.unwrap_or_default();
+        *p.paused_tasks.borrow_mut() = paused_tasks(&text);
+        return Ok(());
+    }
     if e.path == "charset" {
         let text = w.text(body, HTACCESS_MAX, &e.path)?.unwrap_or_default();
         *p.charset.borrow_mut() = web_config::charset_line(text.trim());
@@ -1576,6 +1636,15 @@ fn on_entry(
     if let Some(file) = under(&e.path, "directives") {
         let text = w.text(body, HTACCESS_MAX, &e.path)?;
         p.directives.borrow_mut().insert(file.to_owned(), text);
+        return Ok(());
+    }
+    if let Some((domain, name)) = under(&e.path, "lists").and_then(|l| l.split_once('/')) {
+        let file = super::read_capped(&mut &mut *body, super::META_CAP)?.unwrap_or_default();
+        w.s.holds(file.len())?;
+        if let Some(list) = List::of_mailman(&file) {
+            let address = format!("{name}@{domain}").to_ascii_lowercase();
+            p.mailman.borrow_mut().insert(address, list);
+        }
         return Ok(());
     }
     // The backup's own lists of what it holds.
@@ -2019,11 +2088,7 @@ fn finish(
         if !site.pool.is_empty() {
             s.warn(
                 "php-settings-not-carried",
-                format!(
-                    "the PHP-FPM pool of {} had settings of its own, which are not imported: {}; set those the site needs here",
-                    clip(&site.name, 100),
-                    clip(&site.pool.join(", "), 300)
-                ),
+                pool_notice(&site.name, &site.pool),
                 None,
             );
         }
@@ -2098,6 +2163,12 @@ fn finish(
                 s.keys.insert(format!("{path}.key"), k.clone());
             }
         }
+        for l in &site.lists {
+            let address = format!("{}@{}", l.name, site.name);
+            let mailman = p.mailman.borrow_mut().remove(&address);
+            let list = mailman.unwrap_or_else(|| List::without_rules(&l.members, &l.owners));
+            mailing_lists::add(s, &address, List { off: l.off, ..list });
+        }
         let mut forwards: Vec<(String, Vec<String>)> = Vec::new();
         for u in &site.mail {
             let address = format!("{}@{}", u.name, site.name);
@@ -2163,6 +2234,12 @@ fn finish(
         };
         if !site.mail.is_empty() || site.catch_all.is_some() {
             mail.push(forwarders_json(s, &site.name, forwards, default));
+        }
+    }
+    // The description leaves a list out where Plesk no longer has its Mailman component.
+    for (address, list) in p.mailman.take() {
+        if (address.rsplit_once('@')).is_some_and(|(_, domain)| own.contains(domain)) {
+            mailing_lists::add(s, &address, list);
         }
     }
     // A suspended site has its mail switched off with it, and gets it back with the site.
@@ -2253,12 +2330,24 @@ fn finish(
         );
     }
     password_notices(s, &db_users, &mailboxes, &ftp_accounts);
-    tasks(s, &sub.tasks);
-    s.warn(
-        "plesk-items-not-imported",
-        "Plesk mailing lists and web users are not imported; set them here after the import",
-        None,
-    );
+    tasks(s, &sub.tasks, &p.paused_tasks.borrow());
+    let web_users: Vec<String> = (all.iter())
+        .flat_map(|site| {
+            site.web_users
+                .iter()
+                .map(|u| format!("{u} ({})", site.name))
+        })
+        .collect();
+    if !web_users.is_empty() {
+        s.warn(
+            "ftp-accounts-not-imported",
+            format!(
+                "Plesk's web users are not imported; add an FTP account here for each: {}",
+                listed(&web_users, ", ", 400)
+            ),
+            None,
+        );
+    }
     w.dns_leftovers(
         &zones,
         &[
@@ -2376,9 +2465,24 @@ fn day_end(day: &str) -> Option<i64> {
     Some(date.midnight().assume_utc().unix_timestamp() + 86_400)
 }
 
+/// The tasks of a crontab that only the suspension of the account stops: Plesk puts its own mark
+/// before each line, also before one that was switched off already and begins with `#`.
+fn paused_tasks(crontab: &str) -> BTreeSet<String> {
+    crontab
+        .lines()
+        .filter_map(|line| line.strip_prefix("##!PSA!##"))
+        .filter(|line| !line.starts_with('#'))
+        .map(one_spaced)
+        .collect()
+}
+
+fn one_spaced(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The subscription's scheduled tasks as the cron lines the plan is built from. Each arrives
-/// paused, like every imported cron job.
-fn tasks(s: &mut ReadState, tasks: &[Task]) {
+/// paused, like every imported cron job. `paused` were on until the account was suspended.
+fn tasks(s: &mut ReadState, tasks: &[Task], paused: &BTreeSet<String>) {
     let new_home = s.new_home();
     let mut lines = Vec::new();
     let (mut off, mut mailed) = (Vec::new(), BTreeSet::new());
@@ -2399,7 +2503,7 @@ fn tasks(s: &mut ReadState, tasks: &[Task]) {
         let command = super::formats::rehome(&t.command, &s.old_homes, &new_home)
             .unwrap_or_else(|| t.command.clone());
         let line = format!("{} {command}", t.schedule);
-        if !t.active {
+        if !t.active && !paused.contains(&one_spaced(&format!("{} {}", t.schedule, t.command))) {
             off.push(clip(&command, 60));
             s.cron_held
                 .insert(line.trim().to_owned(), "cron-off-at-source");
@@ -2411,14 +2515,7 @@ fn tasks(s: &mut ReadState, tasks: &[Task]) {
         s.cron = Some(lines.join("\n"));
     }
     if !off.is_empty() {
-        s.warn(
-            "cron-off-at-source",
-            format!(
-                "these scheduled tasks were switched off at the source; leave them paused: {}",
-                clip(&off.join("; "), 400)
-            ),
-            None,
-        );
+        s.warn("cron-off-at-source", off_notice(&off), None);
     }
     if !mailed.is_empty() {
         let to: Vec<String> = mailed.into_iter().collect();
@@ -2497,7 +2594,13 @@ pub(super) mod tests {
       <dbuser name="shop_user"><password type="plain">secret</password></dbuser>
     </database>
   </databases>
+  <maillists>
+    <properties><status><enabled/></status></properties>
+    <maillist name="News"><status><enabled/></status><owner>boss@{name}</owner><password type="sym">$AES-128-CBC$x$y</password><recipient fullname="Laila">Laila@Elsewhere.Example</recipient><recipient>omar@one.example</recipient></maillist>
+    <maillist name="old"><status><disabled-by name="admin"/></status><owner>boss@{name}</owner></maillist>
+  </maillists>
   <phosting www-root="httpdocs">
+    <webusers><webuser name="ali"/></webusers>
     <preferences><sysuser name="siteuser"><password type="sym">$AES-128-CBC$x$y</password></sysuser></preferences>
     <limits-and-permissions><scripting php_handler_id="plesk-php82-fpm"/></limits-and-permissions>
     <content><cid type="user-data" path=""><content-file>backup_user-data_2612190000.tzst</content-file></cid></content>
@@ -2649,11 +2752,43 @@ pub(super) mod tests {
             "dns-record-skipped",
             "ftp-account-skipped",
             "unsupported-item",
-            "plesk-items-not-imported",
+            "ftp-accounts-not-imported",
             "password-not-kept",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
         }
+        assert!(
+            plan["warnings"]
+                .to_string()
+                .contains("add an FTP account here for each: ali (site.example)")
+        );
+        // The description knows a list's members and owners; the file a stream adds, its rules.
+        let lists = plan["mailingLists"].as_array().unwrap();
+        assert_eq!(lists[0]["address"], "news@site.example");
+        assert_eq!(
+            lists[0]["members"],
+            json!(["laila@elsewhere.example", "omar@one.example"])
+        );
+        assert_eq!(lists[0]["moderation"], "members");
+        assert_eq!(
+            lists[0]["policy"]["moderators"],
+            json!(["boss@site.example"])
+        );
+        assert_eq!(lists[1]["address"], "old@site.example");
+        assert_eq!(lists[1]["moderation"], "moderated");
+        let own = include_bytes!("../../tests/fixtures/mailman/python2.pck");
+        let streamed = tar_of(&[
+            Item::File("backup_info_2612190000.xml", xml.as_bytes()),
+            Item::File("lists/site.example/News", own),
+            Item::File("lists/site.example/Unnamed", own),
+            Item::File("lists/elsewhere.example/news", own),
+        ]);
+        let plan = plan_of(&streamed).unwrap().plan;
+        let lists = plan["mailingLists"].as_array().unwrap();
+        assert_eq!(lists.len(), 3);
+        assert_eq!(lists[2]["address"], "unnamed@site.example");
+        assert_eq!(lists[0]["policy"]["nonMemberAction"], "discard");
+        assert!(!codes(&plan).contains(&"unsupported-item".to_owned()));
     }
 
     /// The layout Plesk 18.0.83 writes: one mail archive per domain, a signature after the tar.
@@ -3589,11 +3724,11 @@ pub(super) mod tests {
                 .is_some_and(|t| t.contains("_domainkey"))
         }));
 
-        let notes: Vec<(&str, &str)> = plan["warnings"]
+        let notes: Vec<(&str, String)> = plan["warnings"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|w| (w["code"].as_str().unwrap(), w["message"].as_str().unwrap()))
+            .map(|w| (w["code"].as_str().unwrap(), super::super::whole(w)))
             .collect();
         let said =
             |code: &str, part: &str| notes.iter().any(|(c, m)| *c == code && m.contains(part));
@@ -3700,8 +3835,36 @@ pub(super) mod tests {
     fn said(plan: &serde_json::Value, code: &str) -> Vec<String> {
         let warnings = plan["warnings"].as_array().unwrap();
         let of = warnings.iter().filter(|w| w["code"] == code);
-        of.map(|w| w["message"].as_str().unwrap().to_owned())
-            .collect()
+        of.map(super::super::whole).collect()
+    }
+
+    /// The two lines are those of a Plesk 18.0.83 whose customer was suspended.
+    #[test]
+    fn a_task_the_suspension_stopped_is_not_one_its_owner_switched_off() {
+        let xml = dump_xml(
+            r#"<domain name="off.example"><properties><status><disabled-by name="client"/></status></properties>
+  <phosting www-root="httpdocs"><preferences><sysuser name="offuser"><scheduled-tasks>
+    <scheduled-task is-active="false" type="exec" command="/usr/bin/touch /var/www/vhosts/off.example/on" arguments="" minute="30" hour="5" day-of-month="*" month="*" day-of-week="*"/>
+    <scheduled-task is-active="false" type="exec" command="/usr/bin/touch /var/www/vhosts/off.example/off" arguments="" minute="35" hour="5" day-of-month="*" month="*" day-of-week="*"/>
+  </scheduled-tasks></sysuser></preferences></phosting></domain>"#,
+        );
+        let crontab = b"##!PSA!##SHELL=\"/opt/psa/bin/chrootsh\"\n\
+##!PSA!##30\t5\t*\t*\t*\t/usr/bin/touch /var/www/vhosts/off.example/on\n\
+##!PSA!###\t35\t5\t*\t*\t*\t/usr/bin/touch /var/www/vhosts/off.example/off\n";
+        let held = |files: &[Item<'_>]| {
+            let (read, _) = streamed_with(&xml, files);
+            let jobs = read.plan["cronJobs"].as_array().unwrap().clone();
+            jobs.iter()
+                .map(|j| j["held"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let off = Some("cron-off-at-source".to_owned());
+        assert_eq!(
+            held(&[Item::File("./crontab", crontab)]),
+            [None, off.clone()]
+        );
+        // A backup file brings no crontab: every task stays off, as the description says.
+        assert_eq!(held(&[]), [off.clone(), off]);
     }
 
     #[test]
@@ -3793,7 +3956,7 @@ pub(super) mod tests {
         assert_eq!(
             said(&read.plan, "php-settings-not-carried"),
             [
-                "the PHP-FPM pool of shop.example had settings of its own, which are not imported: pm = ondemand, env[KEY]; set those the site needs here"
+                "the PHP-FPM pool of shop.example had settings of its own, which are not imported; set here those the site needs:\npm = ondemand\nenv[KEY]"
             ]
         );
     }
@@ -3900,8 +4063,10 @@ pub(super) mod tests {
         // The names below a domain show the site whose directives hold them.
         assert_eq!(read.plan["domains"][0]["wildcard"], true);
         assert_eq!(read.plan["domains"][0]["wildcardDocRoot"], "own.example");
+        // What no program of the source answers for comes in a notice of its own.
         let rest = said(&read.plan, "web-config-not-imported");
-        assert_eq!(rest.len(), 1, "{rest:?}");
+        assert_eq!(rest.len(), 2, "{rest:?}");
+        let rest = rest.concat();
         for left in [
             "DirectoryIndex /cgi-bin/index.pl",
             "AddHandler cgi-script .lcgi",
@@ -3911,9 +4076,9 @@ pub(super) mod tests {
             "proxy_pass http://127.0.0.1:3000",
             "proxy_read_timeout 300",
         ] {
-            assert!(rest[0].contains(left), "{left} in {}", rest[0]);
+            assert!(rest.contains(left), "{left} in {rest}");
         }
-        assert!(!rest[0].contains("secret"));
+        assert!(!rest.contains("secret"));
     }
 
     #[test]

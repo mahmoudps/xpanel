@@ -1,4 +1,5 @@
-// Exercise the account folder field in the file manager's copy and move dialogs with a synthetic account and no server.
+// Exercise the file manager with a synthetic account and no server: the folder field of its copy and move dialogs, and a
+// folder too large for one answer.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -34,7 +35,7 @@ async function check(browser, language, theme, width) {
     '/api/auth/ui-preferences': { state: 'default', uiTheme: 'tools-grid', stylesheet: null, revision: 'offline' },
   }
   const kinds = new Map([
-    ['mail', 'directory'], ['logs', 'directory'], ['public_html', 'directory'], ['public_html2', 'directory'], ['notes.txt', 'file'],
+    ['mail', 'directory'], ['logs', 'directory'], ['public_html', 'directory'], ['public_html2', 'directory'], ['new', 'directory'], ['notes.txt', 'file'],
     ['public_html/assets', 'directory'], ['public_html/assets/images', 'directory'], ['public_html/index.html', 'file'],
     ['logs/index.html', 'file'],
   ])
@@ -42,6 +43,7 @@ async function check(browser, language, theme, width) {
   const item = path => ({
     name: path.split('/').at(-1), path, kind: kinds.get(path), sizeBytes: 12, mode: 0o640, mtime: '2026-01-01T10:00:00Z',
   })
+  const messages = Array.from({ length: 30_340 }, (_, i) => `1766${100_000 + i}.M${i}P12.server.example,S=9120,W=9300`)
   const changes = []
   const unexpected = []
   const refuse = (route, status, code, message) =>
@@ -62,9 +64,16 @@ async function check(browser, language, theme, width) {
       }
       if (url.origin === origin && request.method() === 'POST' && path === files) {
         const body = request.postDataJSON()
-        if (body.op === 'list') {
+        if (body.op === 'list' || body.op === 'browse') {
           if (body.path && kinds.get(body.path) !== 'directory') return refuse(route, 404, 'NOT_FOUND', 'no such folder')
-          return route.fulfill({ json: { entries: [...kinds.keys()].filter(key => parent(key) === body.path && key).map(item) } })
+          if (body.path === 'new') {
+            const found = messages.filter(name => name.toLowerCase().includes(body.search.toLowerCase()))
+            const start = (body.page - 1) * body.pageSize
+            const entries = found.slice(start, start + body.pageSize).map(name => ({ ...item(`new/${name}`), kind: 'file' }))
+            return route.fulfill({ json: { entries, total: found.length, paged: true, unlisted: 0 } })
+          }
+          const entries = [...kinds.keys()].filter(key => parent(key) === body.path && key).map(item)
+          return route.fulfill({ json: body.op === 'list' ? { entries } : { entries, total: entries.length, paged: false, unlisted: 0 } })
         }
         changes.push(body)
         if (body.op === 'mkdir') kinds.set(body.path, 'directory')
@@ -164,6 +173,23 @@ async function check(browser, language, theme, width) {
       { op: 'copy', path: 'public_html/index.html', destination: 'mail/archive/index.html' },
       { op: 'move', path: 'public_html/index.html', destination: 'mail/index.html' },
     ])
+
+    // A folder too large for one answer opens by page, and the search covers all of it.
+    await page.goto(origin + home)
+    await main.locator('tbody').getByText('new', { exact: true }).click()
+    const count = value => main.getByText(value, { exact: true })
+    await expect(count(text('30,340 items', '30,340 عنصرًا'))).toBeVisible()
+    await expect(main.locator('tbody tr')).toHaveCount(25)
+    if (shots) await page.screenshot({ path: `${shots}/large-${language}-${theme}-${width}.png`, fullPage: true })
+    await main.getByRole('button', { name: text('Next page', 'الصفحة التالية') }).click()
+    await expect(main.locator('tbody')).toContainText(messages[25])
+    await main.getByRole('searchbox').fill('m30339p')
+    await expect(count(text('1 item', 'عنصر واحد'))).toBeVisible()
+    await expect(main.locator('tbody')).toContainText(messages.at(-1))
+    await expect(main.getByRole('searchbox')).toBeFocused()
+    await main.getByRole('searchbox').fill('')
+    await expect(count(text('30,340 items', '30,340 عنصرًا'))).toBeVisible()
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     assert.deepEqual(unexpected, [])
     console.log(language, theme, width, 'ok')
   } finally {

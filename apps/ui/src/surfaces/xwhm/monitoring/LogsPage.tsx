@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { CutNotice } from '../../../components/CutNotice.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -488,9 +489,7 @@ export default function LogsPage(props: WorkspacePageProps) {
                 <StatusBadge tone="warn" label={translate(locale, 'xwhmMonitoring.logs.truncated4Kib')} />
               )}
             </div>
-            <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto whitespace-pre-wrap wrap-anywhere">
-              <Bdi>{selectedLogEntry.message ?? ''}</Bdi>
-            </pre>
+            <CodeBlock title={translate(locale, 'xwhmMonitoring.logs.message')} wrap code={selectedLogEntry.message ?? ''} />
           </div>
         )}
       </Drawer>

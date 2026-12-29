@@ -4,8 +4,8 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { API, SymbolFlags, TypeFlags } from 'typescript/unstable/sync'
-import { isCallExpression, isConditionalExpression, isIdentifier, isNoSubstitutionTemplateLiteral, isStringLiteral, isTemplateExpression, isVariableDeclaration } from 'typescript/unstable/ast/is'
+import { API, SymbolFlags, TypeFlags } from 'typescript/sync'
+import { isCallExpression, isConditionalExpression, isIdentifier, isNoSubstitutionTemplateLiteral, isStringLiteral, isTemplateExpression, isVariableDeclaration } from 'typescript/ast/is'
 
 const UI = resolve(fileURLToPath(import.meta.url), '../..')
 const ROOT = resolve(UI, '../..')
@@ -14,7 +14,7 @@ const METHODS = { apiGet: 'GET', apiPost: 'POST', apiPut: 'PUT', apiPatch: 'PATC
 const DEPTH = 4
 
 const api = new API({ cwd: UI })
-const project = api.updateSnapshot({ openProjects: [resolve(UI, 'tsconfig.json')] }).getProjects()[0]
+const project = api.createSnapshot({ openProjects: [resolve(UI, 'tsconfig.json')] }).getProjects()[0]
 const { program, checker } = project
 
 const union = type => (type.flags & TypeFlags.Union ? type.getTypes() : [type])

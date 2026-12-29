@@ -264,21 +264,35 @@ pub fn render_network_conf(os: &xpanel_os::SupportedOs) -> Option<RenderedConfig
     })
 }
 
+const STORAGE_HEAD: &str = "# Managed by xPanel.\n";
+
+/// The storage settings on the server; an unreadable file counts as one written by hand.
+pub fn live_storage_conf() -> Option<String> {
+    match std::fs::read_to_string(STORAGE_CONF) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        text => Some(text.unwrap_or_default()),
+    }
+}
+
+/// Whether the administrator wrote the storage settings that are on the server.
+pub fn storage_conf_by_hand(live: Option<&str>) -> bool {
+    live.is_some_and(|text| !text.starts_with(STORAGE_HEAD))
+}
+
 /// The kernel's overlay for the image store of each account. Podman 3.4 and 4.3 choose `vfs`, a full
 /// copy of every layer, before they enter the account's user namespace, where overlay works. Podman
 /// needs all three lines, and a store keeps the driver it began with. `live` is the file on the
-/// server: one the administrator wrote stays.
+/// server: one the administrator wrote stays, also in the place of an earlier one of xPanel's.
 pub fn render_storage_conf(
     os: &xpanel_os::SupportedOs,
     live: Option<&str>,
 ) -> Option<RenderedConfigFile> {
     use xpanel_os::SupportedOsId::{Debian, Ubuntu};
-    const HEAD: &str = "# Managed by xPanel.\n";
-    let ours = live.is_none_or(|text| text.starts_with(HEAD));
-    (matches!((os.id, os.major), (Debian, 12) | (Ubuntu, 22)) && ours).then(|| RenderedConfigFile {
+    let wanted = matches!((os.id, os.major), (Debian, 12) | (Ubuntu, 22));
+    (wanted && !storage_conf_by_hand(live)).then(|| RenderedConfigFile {
         path: STORAGE_CONF.to_owned(),
         content: format!(
-            "{HEAD}[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\n\
+            "{STORAGE_HEAD}[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\n\
              graphroot = \"/var/lib/containers/storage\"\n"
         ),
         mode: 0o644,
@@ -740,7 +754,10 @@ mod tests {
         let written = storage(Ubuntu, 22, None).unwrap();
         let again = storage(Debian, 12, Some(&written.content));
         assert_eq!(again.as_ref(), Some(&written));
-        assert!(storage(Ubuntu, 22, Some("[storage]\ndriver = \"btrfs\"\n")).is_none());
+        let by_hand = Some("[storage]\ndriver = \"btrfs\"\n");
+        assert!(storage(Ubuntu, 22, by_hand).is_none());
+        assert!(storage_conf_by_hand(by_hand) && storage_conf_by_hand(Some("")));
+        assert!(!storage_conf_by_hand(Some(&written.content)) && !storage_conf_by_hand(None));
         for (id, major) in [(Ubuntu, 24), (Ubuntu, 26), (Debian, 13)] {
             assert!(storage(id, major, None).is_none());
         }

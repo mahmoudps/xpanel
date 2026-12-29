@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use xpanel_account_files::execute_dispatched_op;
+use xpanel_account_files::run_operation;
 use xpanel_core::ErrorCode;
 use xpanel_core::protocol::{
     AccountFileRequest, MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE,
@@ -45,7 +45,7 @@ impl Home {
     fn run(&self, request: AccountFileRequest) -> Result<Value, ErrorCode> {
         let req = serde_json::to_value(&request).expect("request json");
         let op = req["op"].as_str().expect("op").to_owned();
-        execute_dispatched_op(
+        run_operation(
             &op,
             self.fd.as_fd(),
             self.uid,

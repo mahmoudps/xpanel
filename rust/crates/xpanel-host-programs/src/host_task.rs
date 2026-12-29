@@ -575,6 +575,10 @@ async fn run_https_via_curl(url_str: &str) -> Result<(u16, String), String> {
     cmd.args([
         "--silent",
         "--show-error",
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
         "--location",
         "--max-redirs",
         "10",
@@ -582,6 +586,7 @@ async fn run_https_via_curl(url_str: &str) -> Result<(u16, String), String> {
         "60",
         "--write-out",
         &format!("\n{marker}%{{http_code}}"),
+        "--",
         url_str,
     ])
     .env_clear()

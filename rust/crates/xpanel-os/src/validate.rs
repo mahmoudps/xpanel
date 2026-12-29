@@ -10,8 +10,7 @@ use xpanel_core::rules::{
 use xpanel_core::telemetry::BYTES_PER_MB;
 use xpanel_core::validation::{MAX_UPLOAD_MB, UPLOAD_SIZE_DIRECTIVES};
 use xpanel_core::{
-    ApacheMpm, Engine, ErrorCode, FpmMode, Limit, OsFamily, PhpHandler, Result, SiteType,
-    XpanelError,
+    ApacheMpm, Engine, ErrorCode, FpmMode, Limit, PhpHandler, Result, SiteType, XpanelError,
 };
 
 use crate::types::{
@@ -528,37 +527,6 @@ pub fn assert_safe_argv(argv: &[String]) -> Result<Vec<String>> {
     Ok(argv.to_vec())
 }
 
-pub fn assert_package_name(family: OsFamily, name: &str) -> Result<&str> {
-    let ok = match family {
-        OsFamily::Debian => {
-            let b = name.as_bytes();
-            b.len() >= 2
-                && b.len() <= 128
-                && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-                && b[1..]
-                    .iter()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+.-".contains(c))
-        }
-        OsFamily::Rhel => {
-            let b = name.as_bytes();
-            !b.is_empty()
-                && b.len() <= 128
-                && b[0].is_ascii_alphanumeric()
-                && b[1..]
-                    .iter()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(c))
-        }
-    };
-    if ok {
-        Ok(name)
-    } else {
-        Err(validation_with(
-            "invalid package name",
-            vec![("name", serde_json::Value::String(preview_str(name)))],
-        ))
-    }
-}
-
 pub fn assert_unit_name(name: &str) -> Result<&str> {
     let b = name.as_bytes();
     let ok = !b.is_empty()
@@ -576,32 +544,6 @@ pub fn assert_unit_name(name: &str) -> Result<&str> {
             vec![("unit", serde_json::Value::String(preview_str(name)))],
         ))
     }
-}
-
-pub fn assert_trusted_package_url(v: &str) -> Result<&str> {
-    if !is_safe_arg(v) {
-        return Err(validation_err("invalid package URL"));
-    }
-    let rest = v
-        .strip_prefix("https://")
-        .ok_or_else(|| validation_err("untrusted package URL"))?;
-    let slash = rest
-        .find('/')
-        .ok_or_else(|| validation_err("untrusted package URL"))?;
-    let host = &rest[..slash];
-    let path = &rest[slash..];
-    if host != "dl.fedoraproject.org" && host != "rpms.remirepo.net" {
-        return Err(validation_err("untrusted package URL"));
-    }
-    if !path.ends_with(".rpm")
-        || path.contains("..")
-        || !path[1..]
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
-    {
-        return Err(validation_err("untrusted package URL"));
-    }
-    Ok(v)
 }
 
 pub fn assert_system_user<'a>(v: &'a str, what: &str) -> Result<&'a str> {
@@ -1964,7 +1906,19 @@ pub fn assert_site_upstream(
 }
 
 pub fn assert_site_redirect(r: &DomainRedirect) -> Result<()> {
-    let checked = assert_redirect_url(&r.to, "redirect target").and_then(|to| {
+    let keeps_scheme = r.to.starts_with("//");
+    let whole = match keeps_scheme {
+        true => format!("https:{}", r.to),
+        false => r.to.clone(),
+    };
+    let checked = assert_redirect_url(&whole, "redirect target").and_then(|to| {
+        if keeps_scheme && !r.keep_path {
+            return Err(invalid(
+                "redirect target",
+                &r.to,
+                "a target without http: or https: is for a redirect that keeps the path",
+            ));
+        }
         if r.keep_path && to.contains(['?', '#', '%', '$']) {
             return Err(invalid(
                 "redirect target",
@@ -2252,6 +2206,18 @@ pub fn php_module_built_in(version: &str, module: &str) -> bool {
         "opcache" => number >= (8, 5),
         _ => false,
     }
+}
+
+/// ionCube's Loader as a PHP module, by the name of its file here and in Remi's package. `php -m` prints
+/// it as `ionCube Loader`.
+pub const IONCUBE_LOADER: &str = "ioncube_loader";
+
+/// The release that `scripts/ioncube-loader.sh` fetches.
+pub const IONCUBE_LOADER_VERSION: &str = "15.5.1";
+
+/// Whether ionCube makes its Loader for a PHP version of the package sources. It left 8.0 out.
+pub fn ioncube_loader_made_for(version: &str) -> bool {
+    php_version_number(version).is_some_and(|n| n != (8, 0) && ((5, 6)..=(8, 5)).contains(&n))
 }
 
 /// Whether every server with PHP `version` has `module`, named as `php -m` prints it in lower case:

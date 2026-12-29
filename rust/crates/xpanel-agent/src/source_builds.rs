@@ -42,6 +42,7 @@ const MODULES: [(&str, Option<&str>); 4] = [
 /// PHP 5.4: its name, its script, and the longest its build may take, for one slow core.
 const PHP: &str = "php";
 const PHP_SCRIPT: &str = "/opt/xpanel/current/scripts/php-source/build.sh";
+const IONCUBE_SCRIPT: &str = "/opt/xpanel/current/scripts/ioncube-loader.sh";
 const PHP_UNIT: &str = "xpanel-php-build.service";
 pub(crate) const PHP_BUILD_SECS: u64 = 7200;
 
@@ -115,6 +116,25 @@ pub(crate) fn php_stop_argv() -> Vec<String> {
 pub(crate) fn php_installed(package: &str) {
     let _ = fs::remove_file(package);
     let _ = fs::remove_file(Path::new(STAMPS).join(format!("{PHP}.failed")));
+}
+
+/// The package of ionCube's Loader for one PHP version, which [`ioncube_argv`] leaves for its installation.
+pub(crate) fn ioncube_package(version: &str) -> String {
+    format!("{STAMPS}/php{version}-ioncube-loader.deb")
+}
+
+pub(crate) fn ioncube_argv(version: &str) -> Vec<String> {
+    argv([
+        "/usr/bin/bash",
+        IONCUBE_SCRIPT,
+        version,
+        &ioncube_package(version),
+    ])
+}
+
+/// Removes the package file of the Loader that was installed, where there was one.
+pub(crate) fn ioncube_installed(version: &str) {
+    let _ = fs::remove_file(ioncube_package(version));
 }
 
 /// The row of PHP 5.4 on a host that has it: its package names the build it is of.

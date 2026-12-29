@@ -2,8 +2,6 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-
 pub type Result<T> = std::result::Result<T, LifecycleError>;
 
 pub const EXIT_OK: i32 = 0;
@@ -13,16 +11,6 @@ pub const EXIT_LOCK_BUSY: i32 = 4;
 pub const EXIT_PREVIOUS_FAILURE: i32 = 5;
 pub const EXIT_ATTENTION: i32 = 6;
 pub const EXIT_BOOTSTRAP_PENDING: i32 = 7;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StructuredErrorReport {
-    pub status: String,
-    pub outcome: String,
-    pub code: String,
-    pub message: String,
-    pub exit_code: i32,
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum LifecycleError {
@@ -213,23 +201,6 @@ impl LifecycleError {
             _ => "blocked",
         }
     }
-
-    pub fn to_report(&self) -> StructuredErrorReport {
-        let exit_code = self.exit_code();
-        let outcome = self.outcome().to_string();
-        let status = if exit_code == EXIT_OK {
-            "ok".to_string()
-        } else {
-            outcome.clone()
-        };
-        StructuredErrorReport {
-            status,
-            outcome,
-            code: sanitize_machine_code(self.code(), "LIFECYCLE_ERROR"),
-            message: self.message(),
-            exit_code,
-        }
-    }
 }
 
 impl From<std::io::Error> for LifecycleError {
@@ -290,28 +261,6 @@ impl fmt::Display for ExitDisposition {
     }
 }
 
-/// Validates canonical uppercase machine error codes (`^[A-Z][A-Z0-9_]{0,95}$`).
-pub fn is_machine_code(code: &str) -> bool {
-    let bytes = code.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 96
-        && bytes[0].is_ascii_uppercase()
-        && bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
-}
-
-/// Returns `code` when it is a valid machine code, otherwise `fallback`.
-pub fn sanitize_machine_code(code: &str, fallback: &str) -> String {
-    if is_machine_code(code) {
-        code.to_string()
-    } else if is_machine_code(fallback) {
-        fallback.to_string()
-    } else {
-        "LIFECYCLE_ERROR".to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,23 +297,12 @@ mod tests {
     }
 
     #[test]
-    fn machine_code_validation_and_report_serialization() {
-        assert!(is_machine_code("TRUSTED_FILE_HASH_DRIFT"));
-        assert!(!is_machine_code(""));
-        assert!(!is_machine_code("lower_case"));
-        assert!(!is_machine_code("1_STARTS_WITH_DIGIT"));
-        assert_eq!(
-            sanitize_machine_code("bad-code", "FALLBACK_CODE"),
-            "FALLBACK_CODE"
-        );
-
+    fn an_error_can_ask_for_attention() {
         let err = LifecycleError::attention("COORDINATOR_ATTENTION", "requires inspection");
-        let report = err.to_report();
-        assert_eq!(report.status, "attention");
-        assert_eq!(report.outcome, "attention");
-        assert_eq!(report.code, "COORDINATOR_ATTENTION");
-        assert_eq!(report.message, "requires inspection");
-        assert_eq!(report.exit_code, 6);
+        assert_eq!(err.outcome(), "attention");
+        assert_eq!(err.code(), "COORDINATOR_ATTENTION");
+        assert_eq!(err.message(), "requires inspection");
+        assert_eq!(err.exit_code(), 6);
         assert_eq!(err.disposition(), ExitDisposition::Attention);
     }
 }

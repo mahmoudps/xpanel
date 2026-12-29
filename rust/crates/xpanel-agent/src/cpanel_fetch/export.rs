@@ -14,35 +14,37 @@ pub(crate) enum Method<'a> {
         domain: &'a str,
         databases: Vec<&'a str>,
     },
-    /// The source panel's own account backup; `account` is its name there.
-    Panel {
-        panel: &'a str,
-        account: &'a str,
-    },
-    /// The account as it lies on the source panel's disk, with no backup packed there first.
+    /// The account as it lies on the source panel's disk, with no backup packed there first;
+    /// `account` is its name there.
     PanelStream {
         panel: &'a str,
         account: &'a str,
     },
 }
 
-/// The panels whose own backup tool is run. cPanel and plain servers have their own methods.
-/// CyberPanel's tool is not run: its backup has no place for a site's forwarders, FTP accounts,
+/// The panels whose accounts [`PANEL_STREAM`] can send. cPanel and plain servers have their own
+/// methods; `linux` is a server without a panel.
+///
+/// No panel's own backup is run. CyberPanel's has no place for a site's forwarders, FTP accounts,
 /// cron jobs and suspension, for the mail of its child domains or for what its database users
-/// are granted. Nor is HestiaCP's, which leaves out the database users made beside the panel, in
-/// older releases the events, the settings of a site's PHP, and what the customer keeps out of
-/// backups. Nor is Plesk's, which leaves out a database that has a view whose definer is gone, the
-/// database users made beside the panel, and every file the site's own user cannot read.
-const BACKUP_PANELS: [&str; 1] = ["directadmin"];
+/// are granted. HestiaCP's leaves out the database users made beside the panel, in older releases
+/// the events, the settings of a site's PHP, and what the customer keeps out of backups. Plesk's
+/// leaves out a database that has a view whose definer is gone, the database users made beside the
+/// panel, and every file the site's own user cannot read. DirectAdmin's leaves out folders of the
+/// home by their names, what its web servers really serve and the PHP versions behind its numbers.
+/// None can say what changed since it was made.
+const STREAM_PANELS: [&str; 6] = [
+    "plesk",
+    "hestia",
+    "directadmin",
+    "cyberpanel",
+    "aapanel",
+    "linux",
+];
 
-/// The panels whose accounts [`PANEL_STREAM`] can send. DirectAdmin's come from its own backup
-/// only: no stream was measured against a DirectAdmin server.
-/// `linux` is a server without a panel.
-const STREAM_PANELS: [&str; 5] = ["plesk", "hestia", "cyberpanel", "aapanel", "linux"];
-
-/// Whether accounts of `panel` are fetched as its backup or as its stream.
+/// Whether accounts of `panel` are fetched as its stream.
 pub(super) fn is_panel(panel: &str) -> bool {
-    BACKUP_PANELS.contains(&panel) || STREAM_PANELS.contains(&panel)
+    STREAM_PANELS.contains(&panel)
 }
 
 /// Plesk, CyberPanel and aaPanel name an account by its domain; the others have logins.
@@ -65,19 +67,6 @@ pub(super) fn is_panel_account(panel: &str, name: &str) -> bool {
 }
 
 impl<'a> Method<'a> {
-    /// Where the source keeps the export until it is copied, and the mode of its folder there.
-    /// DirectAdmin writes parts of a backup as the account, which passes through no folder of
-    /// root's, so its backup goes to the disk of the homes.
-    pub(super) fn export_place(&self) -> (&'static str, &'static str) {
-        match self {
-            Method::Panel {
-                panel: "directadmin",
-                ..
-            } => ("/home", "711"),
-            _ => ("/root", "700"),
-        }
-    }
-
     pub(super) fn parse(user: &str, body: &'a Value, sync: bool) -> Result<Self> {
         match body["method"].as_str() {
             Some("site") => {
@@ -113,7 +102,8 @@ impl<'a> Method<'a> {
                     databases,
                 })
             }
-            Some(method @ ("panel" | "panelStream")) => {
+            // The records of accounts that once came as a panel's own backup say `panel`.
+            Some("panel" | "panelStream") => {
                 let panel = body["panel"]
                     .as_str()
                     .filter(|p| is_panel(p))
@@ -122,21 +112,7 @@ impl<'a> Method<'a> {
                     .as_str()
                     .filter(|a| is_panel_account(panel, a))
                     .ok_or_else(|| invalid("the source account is invalid"))?;
-                // A backup has no "changed since": a sync takes the stream, whichever way the
-                // account first came. So does a panel whose own backup is never run.
-                if method == "panel" && !sync && BACKUP_PANELS.contains(&panel) {
-                    Ok(Self::Panel { panel, account })
-                } else if STREAM_PANELS.contains(&panel) {
-                    Ok(Self::PanelStream { panel, account })
-                } else if sync {
-                    Err(invalid(
-                        "this panel only makes whole account backups; transfer the account again to a new import",
-                    ))
-                } else {
-                    Err(invalid(
-                        "accounts of this panel are transferred from its own backup only",
-                    ))
-                }
+                Ok(Self::PanelStream { panel, account })
             }
             // A final sync always sends the delta, whichever way the account came.
             _ if sync => Ok(Self::Tar),
@@ -237,75 +213,6 @@ fn with_dumps(script: &str) -> String {
         .replace("@DUMP_OPTIONS@", &xpanel_os::db::DUMP_OPTIONS.join(" "))
 }
 
-/// Runs the source panel's own backup of one account and moves the archive to the private export
-/// folder. The archive's reader tells its packing from its bytes, so one name serves all.
-pub(super) const PANEL_EXPORT: &str = r#"
-set -eu
-umask 077
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
-panel=$1 account=$2 dir=$3 out=$4
-made=$(mktemp -d "$dir/XXXXXXXXXXXX")
-one() {
-    [ "$#" -eq 1 ] || { echo "the panel made $# archives" >&2; exit 1; }
-    mv -- "$1" "$out"
-}
-case "$panel" in
-directadmin)
-    # The account passes through; nobody else knows the name, and no folder above lists it.
-    chmod 711 "$made"
-    failed=
-    said=$(umask 022; /usr/local/directadmin/directadmin admin-backup "--destination=$made" "--user=$account" 2>&1) || failed=yes
-    archive=$(find "$made" -type f \( -name "*.*.$account.tar.zst" -o -name "*.*.$account.tar.gz" \
-        -o -name "*.*.$account.tar" \))
-    # A backup it could not write ends with 0 too: only the archive tells, and what it said why.
-    if [ -n "$failed" ] || [ -z "$archive" ]; then
-        printf 'no archive was made: %s\n' "$(printf '%s\n' "$said" | tail -c 250)" >&2
-        exit 1
-    fi
-    one $archive
-    # What the server knows and this backup leaves out goes behind it as a tar of its own: the home,
-    # what the web servers really serve, the PHP versions behind the numbers in the records.
-    conf=$(/usr/local/directadmin/directadmin c 2>/dev/null) || conf=
-    setting() { printf '%s\n' "$conf" | sed -n "s/^$1=//p" | head -n 1; }
-    data=$(setting usersdir)
-    data=${data:-./data/users}
-    case $data in /*) ;; *) data=/usr/local/directadmin/${data#./} ;; esac
-    data=$data/$account
-    if [ -d "$data" ]; then
-        known=$made/known/backup/server
-        mkdir -p "$known"
-        for f in httpd.conf nginx.conf openlitespeed.conf; do
-            [ ! -f "$data/$f" ] || cp -- "$data/$f" "$known/"
-        done
-        for f in "$data"/php/php-fpm[0-9]*.conf; do
-            [ ! -f "$f" ] || cp -- "$f" "$known/"
-        done
-        awk -F: -v u="$account" '$1 == u' /etc/passwd > "$known/passwd"
-        sed -n '/^php[0-9]_\(release\|mode\)=/p' /usr/local/directadmin/custombuild/options.conf \
-            > "$known/options.conf" || :
-        setting dkim_selector > "$known/dkim_selector"
-        admins=$(setting admindir)
-        admins=${admins:-./data/admin}
-        case $admins in /*) ;; *) admins=/usr/local/directadmin/${admins#./} ;; esac
-        [ ! -f "$admins/admin.list" ] || cp -- "$admins/admin.list" "$known/"
-        tar -C "$made/known" -cf "$made/known.tar" backup/server
-        case $archive in
-        *.zst) pack='zstd -qc' ;;
-        *.gz) pack='gzip -c' ;;
-        *) pack=cat ;;
-        esac
-        # DirectAdmin packs with a program of its own: without one here the backup goes alone.
-        if command -v "${pack%% *}" >/dev/null; then
-            $pack "$made/known.tar" > "$made/known.packed"
-            cat "$made/known.packed" >> "$out"
-        fi
-    fi
-    ;;
-*) exit 1 ;;
-esac
-[ -f "$out" ] && [ ! -L "$out" ] && [ -s "$out" ]
-"#;
-
 /// [`PANEL_STREAM`] for an account of a server without a panel, which `takes` what it lists.
 pub(super) fn generic_stream(takes: &str) -> String {
     PANEL_STREAM.replacen("@GENERIC@\n", takes, 1)
@@ -345,8 +252,9 @@ pub(super) fn stream_command<'c>(
 ///
 /// Each panel's settings are taken the way its own backup takes them: HestiaCP's from the
 /// account's records as `v-backup-user` copies them, Plesk's with `pleskbackup -c`, CyberPanel's
-/// from its records in the form of its `meta.xml`. `pleskbackup` keeps its working files in
-/// Plesk's own dump folders while it runs.
+/// from its records in the form of its `meta.xml`, DirectAdmin's as the `backup/` folder of its own
+/// backup lays them out. `pleskbackup` keeps its working files in Plesk's own dump folders while it
+/// runs.
 ///
 /// A stream also carries what the server holds and the panel's backup leaves out. Every dump has
 /// the database's routines and events. HestiaCP's has `hestia/grants.sql` and
@@ -355,7 +263,12 @@ pub(super) fn stream_command<'c>(
 /// site's server files, whose PHP-FPM socket names the version behind a pool template, with the
 /// pool itself as `php-<version>.conf`; `hestia/error-pages` has the hash of every site's error
 /// pages and of the ones a new site gets; `hestia/ftp-system` names the server's FTP service.
-/// Plesk's has `grants.sql` and `grants-auth.json` with the same.
+/// Plesk's has `grants.sql` and `grants-auth.json` with the same. DirectAdmin's has them in
+/// `backup/server/`, beside what the server knows of the account: its `passwd` line, the
+/// configuration its web servers run, its PHP-FPM pools and the versions of `options.conf`, the
+/// DKIM selector, the administrators (`admin.list`), the databases of another name that its users
+/// may use (`other-databases`), and the size of the backups in the home that stay there
+/// (`left-out`).
 /// CyberPanel's has `stream.json` (the site's suspension, its user's crontab, its FTP accounts,
 /// mail forwardings and pipes, the mailboxes of its child domains, its DNS records with their
 /// times, and `SHOW GRANTS` of every database account) and `child-vmail/<domain>`, the mail folders of those child domains; its
@@ -364,8 +277,9 @@ pub(super) fn stream_command<'c>(
 /// With `part` = `settings` (the in-place read) the output holds the settings alone: no dump
 /// and no content folder. The name of each database a dump would have been made of goes to
 /// `$dir/databases`, one a line; `$dir/members` and `$dir/vhost` (Plesk), `$dir/excluded`,
-/// `$dir/childmail` and `$dir/certificates` (CyberPanel) are written as for a stream, and the
-/// caller reads the content where it lies.
+/// `$dir/childmail` and `$dir/certificates` (CyberPanel) and `$dir/mail` (DirectAdmin, where the
+/// account's mail is on another disk) are written as for a stream, and the caller reads the content
+/// where it lies.
 ///
 /// A sync runs it twice. `list` adds to those settings the file `listing`: one line a file, as
 /// tar itself names what the whole stream would hold, with the options that pack it. `named` then
@@ -400,19 +314,23 @@ rx() { printf '%s' "$1" | sed 's/[][\\.*^$,]/\\&/g'; }
 # Every account with a grant on database $1, one made beside the panel too, with all it is granted
 # and its stored password. The server keeps the name with `_` escaped. `raw` is the panel's client.
 take_grants() {
-    local users=mysql.user granted
+    local users=mysql.user stored="u.plugin, u.authentication_string" granted
     # MariaDB's `mysql.user` is a view, which nobody can read once its owner `mariadb.sys` is deleted,
     # as the installer of HestiaCP 1.4 did. The accounts themselves are in `mysql.global_priv`.
     if ! raw -e "SELECT 1 FROM mysql.user LIMIT 1" > /dev/null; then
         users="(SELECT User, Host, JSON_VALUE(Priv, '\$.plugin') plugin,
             JSON_VALUE(Priv, '\$.authentication_string') authentication_string FROM mysql.global_priv)"
         echo '@USERS_SHUT@' >> "$dir/grants"
+    # MariaDB before 10.4 and MySQL before 5.7 keep the usual password in a column of its own.
+    elif raw -e "SELECT Password FROM mysql.user LIMIT 1" > /dev/null; then
+        stored="IF(u.plugin = '', 'mysql_native_password', u.plugin),
+            COALESCE(NULLIF(u.authentication_string, ''), u.Password)"
     fi
     granted="FROM $users u JOIN mysql.db d ON d.User = u.User AND d.Host = u.Host
         WHERE REPLACE(d.Db, CHAR(92), '') = '$1'"
     raw -e "SELECT DISTINCT CONCAT('SHOW GRANTS FOR ', QUOTE(u.User), '@', QUOTE(u.Host), ';') $granted" > "$dir/show"
     raw < "$dir/show" | sed 's/$/;/' >> "$dir/grants"
-    raw -e "SELECT u.User, u.Host, u.plugin, u.authentication_string $granted" >> "$dir/auth"
+    raw -e "SELECT u.User, u.Host, $stored $granted" >> "$dir/auth"
 }
 # All that was taken, to folder $1. Only a name, a host and a hash that need no escaping are written.
 write_grants() {
@@ -540,7 +458,7 @@ plesk)
     psa() { awk -v k="$1" '$1 == k { print $2; exit }' /etc/psa/psa.conf; }
     sql() { /usr/sbin/plesk db -Ne "$1"; }
     raw() { /usr/sbin/plesk db -NBr "$@"; }
-    vhosts=$(psa HTTPD_VHOSTS_D) boxes=$(psa PLESK_MAILNAMES_D)
+    vhosts=$(psa HTTPD_VHOSTS_D) boxes=$(psa PLESK_MAILNAMES_D) lists=$(psa MAILMAN_VAR_D)
     vhosts=${vhosts:-/var/www/vhosts} boxes=${boxes:-/var/qmail/mailnames}
     vhosts=${vhosts%/} boxes=$(readlink -m -- "$boxes")
     id=$(sql "SELECT id FROM domains WHERE name = '$account' AND webspace_id = 0")
@@ -560,6 +478,8 @@ plesk)
     sql "SELECT t.name FROM Subscriptions s JOIN PlansSubscriptions p ON p.subscription_id = s.id JOIN Templates t ON t.id = p.plan_id WHERE s.object_type = 'domain' AND s.object_id = $id AND t.type = 'domain' LIMIT 1" > "$s/plan"
     # The folder as Plesk's records name it, and where it is.
     printf '%s\n' "$vhosts/$account" "$root" | tee "$dir/vhost" > "$s/vhost"
+    # The description calls every task of a suspended account off; its crontab tells them apart.
+    crontab -l -u "$owner" > "$s/crontab" 2>/dev/null || :
     root=${root#/}
     # The public address of each of the server's own, where a router stands between. A Plesk
     # that knows none has no such column.
@@ -605,6 +525,15 @@ plesk)
     domains=$(sql "SELECT name FROM domains WHERE id = $id OR webspace_id = $id")
     while IFS= read -r d; do
         plain "$d"
+        # Mailman's own file of each list: the description names only its members and owners.
+        sql "SELECT l.name FROM MailLists l JOIN domains d ON d.id = l.dom_id WHERE d.name = '$d'" < /dev/null |
+            while IFS= read -r l; do
+                case $l in ''|.*|*/*) continue ;; esac
+                f=${lists:-/var/lib/mailman}/lists/${l,,}/config.pck
+                [ ! -L "$f" ] && [ -f "$f" ] || continue
+                mkdir -p "$s/lists/$d"
+                cp -- "$f" "$s/lists/$d/$l"
+            done
         if [ -L "$boxes/$d" ]; then
             printf '%s\n' "$boxes/$d" >> "$s/left"
         elif [ -d "$boxes/$d" ]; then
@@ -620,9 +549,168 @@ plesk)
                 cp -- "$conf/$f" "$s/directives/$d/"
             fi
         done
+        # Plesk itself writes what Passenger runs into the files of its web servers.
+        for f in nginx.conf httpd.conf; do
+            if [ -f "$conf/$f" ] && grep -qiE '^[[:space:]]*passenger' "$conf/$f"; then
+                mkdir -p "$s/directives/$d"
+                grep -iE '^[[:space:]]*(passenger|SetEnv[[:space:]])' "$conf/$f" > "$s/directives/$d/passenger-$f"
+            fi
+        done
     done <<< "$domains"
     options=("--transform=s,^$(rx "$root")/,home/,rhS" "--transform=s,^$(rx "${boxes#/}")/,mail/,rhS")
     members=(--null "--files-from=$dir/members")
+    ;;
+directadmin)
+    base=/usr/local/directadmin
+    # Its program prints every setting, its file holds the changed ones.
+    conf=$("$base/directadmin" c 2>/dev/null || :; cat -- "$base/conf/directadmin.conf" 2>/dev/null || :)
+    # The value of $1 in text $2.
+    value() { awk -v k="$1=" 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }' <<< "$2"; }
+    # The folder that setting $1 names, or $2; `./` is DirectAdmin's own.
+    folder() {
+        local at
+        at=$(value "$1" "$conf")
+        at=${at:-$2}
+        case $at in ./*) at=$base/${at#./} ;; esac
+        printf '%s\n' "${at%/}"
+    }
+    data=$(folder usersdir ./data/users)/$account
+    zones=$(folder nameddir /var/named) routes=$(folder emailvirtual /etc/virtual)
+    [ -f "$data/user.conf" ] || fail "DirectAdmin has no account $account"
+    mkdir -p "$s/backup/server"
+    # Copies record file $1 to $2 of the settings, where the server has it.
+    take() {
+        [ -f "$1" ] || return 0
+        [ ! -L "$1" ] || [ "$(stat -c %u -- "$1")" = 0 ] || fail "$1 is a link that root did not make"
+        cp -- "$1" "$s/backup/$2"
+    }
+    awk -F: -v u="$account" '$1 == u' /etc/passwd > "$s/backup/server/passwd"
+    [ -s "$s/backup/server/passwd" ] || fail "the system has no user $account"
+    awk -F: -v u="$account" '$1 == u { print $2 }' /etc/shadow > "$s/backup/.shadow"
+    root=$(awk -F: '{ print $6; exit }' "$s/backup/server/passwd")
+    roots_way "$root" && root=$(readlink -e -- "$root") && [ -d "$root" ] && [ "$root" != / ] ||
+        fail "the home of $account is not there"
+    root=${root#/}
+    take "$data/user.conf" user.conf
+    take "$data/crontab.conf" crontab.conf
+    # What the web servers really serve, the pools, and the PHP versions behind the numbers of the
+    # records. The other options hold passwords.
+    for f in "$data"/{httpd,nginx,openlitespeed}.conf "$data"/php/php-fpm*.conf; do take "$f" "server/${f##*/}"; done
+    sed -n '/^php[0-9]_\(release\|mode\)=/p' "$base/custombuild/options.conf" > "$s/backup/server/options.conf" || :
+    value dkim_selector "$conf" > "$s/backup/server/dkim_selector"
+    admins=$(folder admindir ./data/admin)
+    take "$admins/admin.list" server/admin.list
+    # Every address of the server, and the errors whose page Apache takes from the site's folder.
+    { cat -- "$admins/ip.list" 2>/dev/null || :; hostname -I 2>/dev/null | tr ' ' '\n' || :; } > "$s/backup/server/addresses"
+    sed -n 's|^[[:space:]]*ErrorDocument[[:space:]]\+\([45][0-9][0-9]\)[[:space:]]\+/\1\.shtml[[:space:]]*$|\1|p' \
+        /etc/httpd/conf/httpd.conf /etc/httpd/conf/extra/*.conf 2>/dev/null > "$s/backup/server/error-pages" || :
+    while read -r d _ || [ -n "$d" ]; do
+        [ -n "$d" ] || continue
+        plain "$d"
+        own=$data/domains/$d
+        mkdir -p "$s/backup/$d/email/reply" "$s/backup/$d/email/majordomo/lists"
+        for f in "$own".{conf,subdomains.docroot.override,php.ini,ip_list,key,cert,cacert} "$own".cust_*; do
+            take "$f" "$d/domain.${f#"$own".}"
+        done
+        take "$own.subdomains" "$d/subdomain.list"
+        take "$own.pointers" "$d/domain.pointers"
+        # The line DirectAdmin's own backup adds: whether this server takes the domain's mail.
+        if [ -f "$routes/domains" ] && [ -f "$own.conf" ]; then
+            here=0
+            ! grep -qixF -- "$d" "$routes/domains" || here=1
+            printf '\nlocal_domain=%s\n' "$here" >> "$s/backup/$d/domain.conf"
+        fi
+        take "$zones/$d.db" "$d/$d.db"
+        [ ! -f "$own.pointers" ] || while IFS='=' read -r f _ || [ -n "$f" ]; do
+            [ -n "$f" ] || continue
+            plain "$f"
+            take "$zones/$f.db" "$d/$f.db"
+        done < "$own.pointers"
+        # ProFTPD reads this file, and DirectAdmin makes Pure-FTPd's own database of it.
+        [ ! -f /etc/proftpd.passwd ] || awk -F: -v u="$account" -v d="@$d" '
+            function form(v) { gsub(/%/, "%25", v); gsub(/&/, "%26", v); gsub(/[+]/, "%2B", v); return v }
+            NF > 5 && ($1 == u || substr($1, length($1) - length(d) + 1) == d) {
+                printf "%s=passwd=%s&path=%s\n", $1, form($2), form($6)
+            }
+        ' /etc/proftpd.passwd > "$s/backup/$d/ftp.passwd"
+        # DirectAdmin renames the mail folder of a domain it suspended.
+        box=$routes/$d
+        [ -d "$box" ] || box=${box}_off
+        for f in "$box"/{passwd,aliases,quota,autoresponder.conf,vacation.conf,dkim.private.key,dkim.public.key} \
+            "$box"/reply/*.{msg,headers,subject,once_time} "$box"/majordomo/lists/*; do
+            take "$f" "$d/email/${f#"$box"/}"
+        done
+        take "$box/filter.conf" "$d/email/email.conf"
+    done < "$data/domains.list"
+    # The first of the programs $@ there is: the database server may be one DirectAdmin built.
+    program() {
+        local at name
+        for at in /usr/local/mysql/bin /usr/local/bin /usr/bin; do
+            for name; do
+                if [ -x "$at/$name" ]; then printf '%s\n' "$at/$name"; return; fi
+            done
+        done
+    }
+    dump=$(program mariadb-dump mysqldump) client=$(program mariadb mysql)
+    # `:` answers nothing, as a server without databases does.
+    if grep -qsx mysql_inst=no "$base/custombuild/options.conf"; then client=${client:-:}; fi
+    [ -n "$client" ] || fail "the server has no database client"
+    login=$base/conf/my.cnf
+    if [ "$client" != : ] && [ ! -f "$login" ]; then
+        login=$dir/login
+        own=$(sed 's/\\/\\\\/g' "$(folder mysqlconf ./conf/mysql.conf)")
+        host=$(value host "$own")
+        printf "[client]\nuser='%s'\npassword='%s'\nhost='%s'\n" "$(value user "$own")" \
+            "$(value passwd "$own")" "${host:-localhost}" > "$login"
+    fi
+    # The client would take root's own login from the home it runs in over this one.
+    export HOME=$dir
+@DUMP_DATABASE@
+    raw() { "$client" "--defaults-extra-file=$login" -NBr "$@"; }
+    : > "$dir/grants"
+    : > "$dir/auth"
+    raw -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE LEFT(SCHEMA_NAME, CHAR_LENGTH('${account}_')) = BINARY '${account}_'" > "$dir/schemas"
+    while IFS= read -r db; do
+        case $db in *[!A-Za-z0-9_.-]*) printf '%s\n' "$db" >> "$s/backup/server/undumped"; continue ;; esac
+        if [ -n "$records" ]; then
+            printf '%s\n' "$db" >> "$dir/databases"
+        else
+            dump_database "$db" "--defaults-extra-file=$login" | gzip > "$s/backup/$db.sql.gz"
+        fi
+        take_grants "$db"
+    done < "$dir/schemas"
+    write_grants "$s/backup/server"
+    # The databases of another name that the account's database users may use as well.
+    raw -e "SELECT DISTINCT REPLACE(Db, CHAR(92), '') FROM mysql.db WHERE User = '$account' OR LEFT(User, CHAR_LENGTH('${account}_')) = '${account}_'" |
+        awk -v own="${account}_" 'index($0, own) != 1 && !index($0, "%")' > "$s/backup/server/other-databases"
+    # What DirectAdmin backed up into the home stays out of the copy, with its size in the review.
+    : > "$dir/excluded"
+    for f in backups user_backups admin_backups; do
+        [ "$part" != settings ] && [ -d "$root/$f" ] && [ ! -L "$root/$f" ] || continue
+        find "$root/$f" -maxdepth 2 -regextype posix-extended -type f ! -name '*[[:cntrl:]]*' \
+            -regex '.*/(backup-[A-Z][a-z]{2}-[0-9]{1,2}-[0-9]{4}-[0-9]+|(user|reseller|admin)\.[^/]+)\.tar(\.gz|\.zst)?(\.enc)?' \
+            -printf '%s\t%p\n' > "$dir/archives"
+        cut -f 2- "$dir/archives" >> "$dir/excluded"
+        awk -v f="$f" '{ n += $1 } END { if (NR) printf "%s\t%.0f\n", f, n }' "$dir/archives" >> "$s/backup/server/left-out"
+    done
+    options=(--anchored --no-wildcards "--exclude-from=$dir/excluded")
+    members=("$root")
+    # A server may keep all mail on another disk, where the home has only links to it.
+    mail=$(value mail_partition "$(cat -- "$data/user.conf")")
+    mail=${mail:-$(value mail_partition "$conf")}
+    [ -z "$mail" ] || mail=$(readlink -e -- "$mail/$account") || mail=
+    if [ -n "$mail" ] && [ "$mail" != "/$root" ]; then
+        printf '%s\n' "$mail" > "$dir/mail"
+        mail=${mail#/}
+        for f in imap Maildir; do
+            [ ! -L "$root/$f" ] || printf '%s\n' "$root/$f" >> "$dir/excluded"
+            [ -L "$mail/$f" ] || [ ! -d "$mail/$f" ] || members+=("$mail/$f")
+        done
+        options+=("--transform=s,^$(rx "$mail")/imap\(/\|\$\),imap\1,rhS"
+            "--transform=s,^$(rx "$mail")/Maildir\(/\|\$\),home/Maildir\1,rhS")
+    fi
+    options+=("--transform=s,^$(rx "$root")/\(domains\|imap\)\(/\|\$\),\1\2,rhS"
+        "--transform=s,^$(rx "$root")\(/\|\$\),home\1,rhS")
     ;;
 cyberpanel)
     # A home on another disk is a link in /home, which only root can write.
@@ -848,8 +936,78 @@ pub(crate) fn home_command(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Runs the stream script for `account` of a DirectAdmin server whose files lie below `root`,
+    /// as that server runs it from its own `/`. The database server answers a statement that holds
+    /// the first of a pair with the second.
+    pub(crate) fn directadmin_stream(
+        root: &Path,
+        answers: &[(&str, String)],
+        [account, dir, part]: [&str; 3],
+    ) -> std::process::Output {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let programs = crate::test_dir::TestDir::new("xpanel-directadmin-programs");
+        for (n, (key, rows)) in answers.iter().enumerate() {
+            std::fs::write(programs.join(format!("key.{n}")), key).expect("key");
+            std::fs::write(programs.join(format!("rows.{n}")), rows).expect("rows");
+        }
+        let client = "#!/bin/sh\nfor said; do :; done\ncase \"$*\" in *' -e '*) ;; *) said=$(cat) ;; esac\n\
+             for key in \"${0%/*}\"/key.*; do\n    [ -f \"$key\" ] || continue\n    \
+             case $said in *\"$(cat \"$key\")\"*) cat \"${0%/*}/rows.${key##*.}\"; exit ;; esac\ndone\n\
+             case $said in 'SELECT Password'*) exit 1 ;; esac\n";
+        let dump = "#!/bin/sh\nfor db; do :; done\necho \"CREATE TABLE of_$db (id int);\"\n";
+        for (name, text) in [("mysql", client), ("mysqldump", dump)] {
+            std::fs::write(programs.join(name), text).expect("program");
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(programs.join(name), mode).expect("mode");
+        }
+        let root = root.to_str().expect("utf8");
+        let mut script = PANEL_STREAM.clone();
+        for (at, here) in [
+            (
+                "base=/usr/local/directadmin\n",
+                format!("base={root}/usr/local/directadmin\n"),
+            ),
+            (
+                "case $at in ./*) at=$base/${at#./} ;; esac",
+                format!("case $at in ./*) at=$base/${{at#./}} ;; *) at={root}$at ;; esac"),
+            ),
+            (
+                "root=$(awk -F: '{ print $6; exit }'",
+                format!("root={root}$(awk -F: '{{ print $6; exit }}'"),
+            ),
+            (
+                "mail=$(readlink -e -- \"$mail/$account\")",
+                format!("mail=$(readlink -e -- \"{root}$mail/$account\")"),
+            ),
+            (
+                "/usr/local/mysql/bin /usr/local/bin /usr/bin",
+                programs.display().to_string(),
+            ),
+            ("/etc/passwd", format!("{root}/etc/passwd")),
+            ("/etc/shadow", format!("{root}/etc/shadow")),
+            ("/etc/proftpd.passwd", format!("{root}/etc/proftpd.passwd")),
+            ("/etc/httpd/conf", format!("{root}/etc/httpd/conf")),
+            ("hostname -I", "echo 192.0.2.20 172.31.0.5".to_owned()),
+        ] {
+            assert!(script.contains(at), "{at}");
+            script = script.replace(at, &here);
+        }
+        let mut ran = std::process::Command::new("/bin/bash")
+            .args(["-s", "--", "directadmin", account, dir, part])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("bash");
+        let mut input = ran.stdin.take().expect("stdin");
+        input.write_all(script.as_bytes()).expect("script");
+        drop(input);
+        ran.wait_with_output().expect("bash")
+    }
 
     #[test]
     fn plain_sites_only_take_named_databases_under_their_prefix() {
@@ -871,25 +1029,26 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_backup_names_its_account_as_the_panel_does() {
-        let body = |panel: &str, account: &str| json!({"method":"panel", "panel":panel, "sourceAccount":account});
-        assert!(matches!(
-            Method::parse("bob", &body("directadmin", "bob"), false),
-            Ok(Method::Panel { .. })
-        ));
-        assert!(PANEL_EXPORT.contains("\ndirectadmin)\n"));
-        // The own backups of CyberPanel, HestiaCP and Plesk leave much of an account behind: their
-        // tools are never run, and an account asked for that way comes as the stream.
-        for (panel, account) in [
-            ("cyberpanel", "shop.example.test"),
-            ("hestia", "bob.smith"),
-            ("plesk", "shop.example.test"),
-        ] {
-            assert!(!PANEL_EXPORT.contains(panel));
-            assert!(matches!(
-                Method::parse("bob", &body(panel, account), false),
-                Ok(Method::PanelStream { .. })
-            ));
+    fn an_account_of_a_panel_is_named_as_the_panel_does_and_always_comes_as_a_stream() {
+        let body = |method: &str, panel: &str, account: &str| json!({"method":method, "panel":panel, "sourceAccount":account});
+        for panel in STREAM_PANELS {
+            assert!(PANEL_STREAM.contains(&format!("\n{panel})\n")));
+            let account = match panel {
+                "hestia" => "bob.smith",
+                "directadmin" => "bob",
+                _ => "shop.example.test",
+            };
+            // An account that first came as the panel's own backup is synced like the others.
+            for (method, sync) in [
+                ("panelStream", false),
+                ("panelStream", true),
+                ("panel", true),
+            ] {
+                let body = body(method, panel, account);
+                assert!(
+                    matches!(Method::parse("bob", &body, sync), Ok(Method::PanelStream { panel: p, account: a }) if p == panel && a == account)
+                );
+            }
         }
         for (panel, account) in [
             ("cpanel", "bob"),
@@ -898,105 +1057,8 @@ mod tests {
             ("plesk", "bob"),
             ("cyberpanel", "shop.example.test$(id)"),
         ] {
-            assert!(Method::parse("bob", &body(panel, account), false).is_err());
+            assert!(Method::parse("bob", &body("panelStream", panel, account), false).is_err());
         }
-    }
-
-    /// The real folder script and the real export run against a stand-in that does what
-    /// DirectAdmin 1.718 did: it writes as the account, which must pass every folder above.
-    #[test]
-    fn a_directadmin_backup_is_written_where_its_account_can_pass() {
-        use std::os::unix::fs::PermissionsExt;
-        let base = crate::test_dir::TestDir::new("xpanel-export-directadmin");
-        let tool = base.join("directadmin");
-        std::fs::write(
-            &tool,
-            "#!/bin/sh\n[ \"$1\" = admin-backup ] || exit 1\nto=${2#--destination=} user=${3#--user=}\nfor f in \"$to\" \"$(dirname \"$to\")\"; do\n\
-             case $(stat -c %A \"$f\") in *x) ;; *) mkdir \"$to/backup\"; \
-             echo \"Path does not exist: $to\"; exit 0 ;; esac\ndone\n\
-             [ \"$user\" != full ] || { echo 'No space left on device'; exit 1; }\n\
-             echo packed\necho data > \"$to/user.admin.$user.tar.zst\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let script = PANEL_EXPORT.replace(
-            "/usr/local/directadmin/directadmin",
-            tool.to_str().expect("utf8"),
-        );
-        let export = |account: &str, mode: &str| {
-            let dir = base.join(format!("export-{account}-{mode}"));
-            let folder = export_folder_script(dir.to_str().expect("utf8"), mode);
-            let mut open = std::process::Command::new("sh")
-                .args(["-c", &format!("/bin/sh -c {folder}")])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("sh");
-            let mut ready = [0u8; 6];
-            std::io::Read::read_exact(open.stdout.as_mut().expect("stdout"), &mut ready)
-                .expect("ready");
-            let out = dir.join("cpmove-bob.tar.gz");
-            let ran = std::process::Command::new("sh")
-                .args(["-c", &script, "export", "directadmin", account])
-                .args([&dir, &out])
-                .output()
-                .expect("sh");
-            let made = std::fs::read_to_string(&out).ok();
-            drop(open.stdin.take());
-            assert!(open.wait().expect("end").success());
-            assert!(!dir.exists());
-            (made, String::from_utf8_lossy(&ran.stderr).into_owned())
-        };
-        let method = Method::Panel {
-            panel: "directadmin",
-            account: "bob",
-        };
-        let (place, mode) = method.export_place();
-        assert_eq!(place, "/home");
-        assert_eq!(export("bob", mode).0.as_deref(), Some("data\n"));
-        // What the tool says is told whenever no archive came of it, whatever its exit code.
-        for (account, mode, why) in [
-            ("bob", "700", "Path does not exist"),
-            ("full", mode, "No space left on device"),
-        ] {
-            let (made, said) = export(account, mode);
-            assert_eq!(made, None);
-            assert!(said.contains(why), "{said}");
-        }
-        assert_eq!(Method::Tar.export_place(), ("/root", "700"));
-    }
-
-    #[test]
-    fn a_stream_serves_the_panels_that_have_one_and_every_sync_of_their_accounts() {
-        let body = |method: &str, panel: &str| json!({"method":method, "panel":panel, "sourceAccount": if panel == "hestia" { "bob.smith" } else { "shop.example.test" }});
-        for panel in STREAM_PANELS {
-            assert!(PANEL_STREAM.contains(&format!("\n{panel})\n")));
-            for (method, sync) in [
-                ("panelStream", false),
-                ("panelStream", true),
-                ("panel", true),
-            ] {
-                let body = body(method, panel);
-                let parsed = Method::parse("bob", &body, sync);
-                assert!(
-                    matches!(parsed, Ok(Method::PanelStream { panel: p, account }) if p == panel && account == body["sourceAccount"])
-                );
-            }
-        }
-        // No stream was measured against DirectAdmin: its accounts come from its backup only.
-        for (method, sync) in [
-            ("panelStream", false),
-            ("panelStream", true),
-            ("panel", true),
-        ] {
-            let body = body(method, "directadmin");
-            let refused = Method::parse("bob", &body, sync);
-            assert!(refused.is_err_and(|e| e.message.contains("backup")));
-        }
-        assert!(Method::parse("bob", &body("panelStream", "cpanel"), false).is_err());
-        let mut odd = body("panelStream", "plesk");
-        odd["sourceAccount"] = json!("shop.example.test;id");
-        assert!(Method::parse("bob", &odd, false).is_err());
     }
 
     /// The script itself, against a panel's records in a folder of the test.
@@ -1011,6 +1073,10 @@ mod tests {
         };
         write("data/shop/public/index.php", "<?php");
         write("data/app/server.js", "js");
+        write(
+            "data/app/package.json",
+            r#"{"scripts": {"start": "node server.js"}}"#,
+        );
         write("vmail/post.example/b/cur/1", "Subject: b\n");
         write("server/nginx/sbin/nginx", "");
         write("server/nginx/conf/enable-php-74.conf", "# php 7.4\n");
@@ -1175,7 +1241,7 @@ c.commit()
         let rows: Vec<Vec<&str>> = list.lines().map(|l| l.split('\t').collect()).collect();
         assert_eq!(rows.len(), 5, "{list}");
         assert_eq!(rows[0][..3], ["account", "shop.example", "shop.example"]);
-        assert_eq!(rows[0][5..], ["yes", "yes"]);
+        assert_eq!(rows[0][5..], ["yes"]);
         assert_eq!(rows[1][..3], ["account", "app.example", "app.example"]);
         // Sites that no domain opens without a port: each has an account name of its own.
         for (row, name) in [(2, "chat-bot.internal"), (3, "chat-bot-5.internal")] {
@@ -1338,11 +1404,10 @@ c.commit()
         assert_eq!(by_port["ports"], json!(["shop.example:8081"]));
 
         let app = described("app.example");
-        assert_eq!(app["app"]["command"], "npm run start");
+        assert_eq!(app["app"]["command"], "node server.js");
         assert_eq!(app["app"]["port"], "3900");
         assert_eq!(app["firewall"], Value::Null, "off for this site");
-        assert_eq!(app["app"]["variables"], json!(["KEY"]));
-        assert!(!app.to_string().contains("secret-value"));
+        assert_eq!(app["app"]["variables"], json!({ "KEY": "secret-value" }));
         assert_eq!(shop["shared_databases"], json!([]));
         assert_eq!(app["shared_databases"], json!(["shop-live"]));
         let dumps = std::fs::read_to_string(dir.join("work/dumps")).unwrap();
@@ -1710,76 +1775,6 @@ module('websiteFunctions.models', Websites=table(shop, second))
     }
 
     /// The records of HestiaCP's domains, by the script's own lines run by bash.
-    /// What DirectAdmin's backup leaves out goes behind it, packed the same way.
-    #[test]
-    fn a_directadmin_backup_carries_what_its_server_knows_of_the_account() {
-        use std::os::unix::fs::PermissionsExt;
-        let base = crate::test_dir::TestDir::new("xpanel-export-directadmin-records");
-        let path = |rel: &str| base.join(rel).display().to_string();
-        for folder in ["users/kim/php", "out", "backup"] {
-            std::fs::create_dir_all(base.join(folder)).expect("folder");
-        }
-        for (rel, text) in [
-            ("backup/user.conf", "username=kim\n"),
-            ("users/kim/httpd.conf", "DocumentRoot /srv/kim\n"),
-            ("users/kim/php/php-fpm83.conf", "pm.max_children = 25\n"),
-            ("admin.list", "admin\nboss\n"),
-            (
-                "options.conf",
-                "php1_release=8.3\nphp1_mode=php-fpm\nmysql_pass=hidden\n",
-            ),
-            (
-                "directadmin",
-                &format!(
-                    "#!/bin/sh\nif [ \"$1\" = c ]; then printf 'usersdir={}\\nadmindir={}\\ndkim_selector=mine\\n'; exit; fi\n\
-                     tar -C '{}' -cf \"${{2#--destination=}}/user.admin.kim.tar\" backup\n",
-                    path("users"),
-                    path("").trim_end_matches('/'),
-                    path("")
-                ),
-            ),
-        ] {
-            std::fs::write(base.join(rel), text).expect("file");
-        }
-        std::fs::set_permissions(
-            base.join("directadmin"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .expect("mode");
-        let script = PANEL_EXPORT
-            .replace("/usr/local/directadmin/directadmin", &path("directadmin"))
-            .replace(
-                "/usr/local/directadmin/custombuild/options.conf",
-                &path("options.conf"),
-            );
-        let ran = std::process::Command::new("sh")
-            .args(["-c", &script, "export", "directadmin", "kim"])
-            .args([path("out"), path("kim.tar")])
-            .output()
-            .expect("sh");
-        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
-        assert!(ran.status.success(), "{said}");
-        let held = |name: &str| {
-            let ran = std::process::Command::new("tar")
-                .args(["--ignore-zeros", "-xOf", &path("kim.tar"), name])
-                .output()
-                .expect("tar");
-            String::from_utf8(ran.stdout).expect("text")
-        };
-        assert_eq!(held("backup/user.conf"), "username=kim\n");
-        assert_eq!(held("backup/server/httpd.conf"), "DocumentRoot /srv/kim\n");
-        assert_eq!(
-            held("backup/server/options.conf"),
-            "php1_release=8.3\nphp1_mode=php-fpm\n"
-        );
-        assert_eq!(
-            held("backup/server/php-fpm83.conf"),
-            "pm.max_children = 25\n"
-        );
-        assert_eq!(held("backup/server/dkim_selector"), "mine\n");
-        assert_eq!(held("backup/server/admin.list"), "admin\nboss\n");
-    }
-
     #[test]
     fn a_hestia_sites_server_files_come_with_its_record() {
         let start = PANEL_STREAM
@@ -1904,7 +1899,7 @@ module('websiteFunctions.models', Websites=table(shop, second))
     fn a_plesk_stream_finds_the_folder_and_names_what_it_leaves() {
         let start = PANEL_STREAM.find("\nplesk)\n").expect("plesk") + "\nplesk)\n".len();
         let step = &PANEL_STREAM[start..];
-        let step = &step[..step.find("    ;;\ncyberpanel)").expect("end of plesk")];
+        let step = &step[..step.find("    ;;\ndirectadmin)").expect("end of plesk")];
         let helpers = PANEL_STREAM.find("fail() {").expect("helpers");
         let helpers = &PANEL_STREAM[helpers..];
         let helpers = &helpers[..helpers
@@ -1920,8 +1915,14 @@ module('websiteFunctions.models', Websites=table(shop, second))
         };
         file(
             "psa.conf",
-            &format!("HTTPD_VHOSTS_D {base}/sites\nPLESK_MAILNAMES_D {base}/mail/\n"),
+            &format!(
+                "HTTPD_VHOSTS_D {base}/sites\nPLESK_MAILNAMES_D {base}/mail/\nMAILMAN_VAR_D {base}/mailman\n"
+            ),
         );
+        file("mailman/lists/news/config.pck", "news");
+        std::fs::create_dir_all(dir.join("mailman/lists/linked")).expect("list");
+        std::os::unix::fs::symlink("/etc/passwd", dir.join("mailman/lists/linked/config.pck"))
+            .expect("link");
         // One subscription lies behind a link, the other holds a folder of somebody else.
         file("disk2/a.example/httpdocs/index.php", "a");
         std::fs::create_dir_all(dir.join("sites/chroot/usr")).expect("chroot");
@@ -1961,6 +1962,7 @@ module('websiteFunctions.models', Websites=table(shop, second))
     "SELECT b.name"*) printf 'shop\nshop.old\nodd$name\n' ;;
     "SELECT DISTINCT SUBSTRING_INDEX"*) printf 'httpdocs\n' ;;
     "SELECT name FROM domains"*) printf '%s\nc.example\n' "$account" ;;
+    *"FROM MailLists"*"'a.example'"*) printf 'News\nlinked\ngone\n../x\n' ;;
     esac
 }
 "#;
@@ -2010,6 +2012,10 @@ module('websiteFunctions.models', Websites=table(shop, second))
         assert_eq!(read("settings/left"), format!("/{base}/mail/c.example\n"));
         assert_eq!(read("settings/quotas"), "up\t1048576\n");
         assert_eq!(read("settings/charset"), "UTF-8\n");
+        assert_eq!(read("settings/lists/a.example/News"), "news");
+        let lists = format!("a.example-{}-/settings/lists/a.example", me.trim());
+        let lists = std::fs::read_dir(dir.join(lists)).expect("lists");
+        assert_eq!(lists.count(), 1, "a link and a missing file stay behind");
         // A user made beside the panel is in no record of Plesk; MariaDB names it.
         assert_eq!(
             read("settings/grants.sql"),
@@ -2148,12 +2154,12 @@ module('websiteFunctions.models', Websites=table(shop, second))
 
     #[test]
     fn the_settings_part_alone_has_no_dump_and_no_content_and_names_the_databases() {
-        // HestiaCP, Plesk, CyberPanel and aaPanel each name a database instead of dumping it.
+        // Every panel names a database instead of dumping it.
         assert_eq!(
             PANEL_STREAM
                 .matches(r#"printf '%s\n' "$db" >> "$dir/databases""#)
                 .count(),
-            4
+            STREAM_PANELS.len() - 1
         );
         // The one tar then carries the settings folder and no member.
         assert!(PANEL_STREAM.contains("settings) members=() ;;"));

@@ -21,6 +21,7 @@ use crate::error::xpanel_err_detail;
 pub const MAX_STACKS: usize = 16;
 pub const MAX_SERVICES: usize = 16;
 pub const MAX_YAML: usize = 64 * 1024;
+pub const MAX_EXPANDED_YAML: usize = 256 * 1024;
 pub const MAX_ENV: usize = 16 * 1024;
 pub const MAX_NOTES: usize = 512;
 pub const MAX_NETWORKS: usize = 4;
@@ -150,6 +151,60 @@ fn is_env_key(k: &str) -> bool {
     (1..=64).contains(&b.len())
         && (b[0].is_ascii_alphabetic() || b[0] == b'_')
         && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+}
+
+/// Whether a container's variable may stand in the environment its Podman runs in: not a name that
+/// Podman, its helpers or their C library read.
+pub(crate) fn is_container_env_key(k: &str) -> bool {
+    const HOST: [&str; 25] = [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "PATH",
+        "TMPDIR",
+        "TZDIR",
+        "GCONV_PATH",
+        "GETCONF_DIR",
+        "HOSTALIASES",
+        "LOCALDOMAIN",
+        "LOCPATH",
+        "MALLOC_TRACE",
+        "NIS_PATH",
+        "NLSPATH",
+        "RESOLV_HOST_CONF",
+        "RES_OPTIONS",
+        "NOTIFY_SOCKET",
+        "LISTEN_PID",
+        "LISTEN_FDS",
+        "LISTEN_FDNAMES",
+        "REGISTRY_AUTH_FILE",
+        "DOCKER_HOST",
+        "CONTAINER_HOST",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ];
+    // Of `STORAGE_` Podman reads two names; others are settings of programs such as Zipkin.
+    is_env_key(k)
+        && !HOST.contains(&k)
+        && !["STORAGE_DRIVER", "STORAGE_OPTS"].contains(&k)
+        && !["LD_", "CONTAINERS_", "PODMAN_", "XDG_", "GLIBC_"]
+            .iter()
+            .any(|prefix| k.starts_with(prefix))
+}
+
+/// A new or changed stack names no variable the host's programs read; a saved one keeps its own.
+pub fn refuse_host_variables(services: &[StackService]) -> Result<()> {
+    match services
+        .iter()
+        .flat_map(|s| s.env.keys())
+        .find(|k| !is_container_env_key(k))
+    {
+        Some(k) => Err(refuse(
+            format!("environment entry {k} is read by the server's own programs"),
+            "environment",
+        )),
+        None => Ok(()),
+    }
 }
 
 // ---------------------------------------------------------------- YAML subset
@@ -349,15 +404,26 @@ fn flow_items(inner: &str) -> YamlResult<Vec<&str>> {
     Ok(out)
 }
 
-fn scalar(t: &str) -> YamlResult<Value> {
+/// How deep lists and maps may stand in one another; a real file has a few levels.
+const MAX_DEPTH: usize = 32;
+
+fn deeper(depth: usize) -> YamlResult<usize> {
+    if depth >= MAX_DEPTH {
+        return Err(format!("lists and maps are more than {MAX_DEPTH} deep"));
+    }
+    Ok(depth + 1)
+}
+
+fn scalar(t: &str, depth: usize) -> YamlResult<Value> {
     match t.as_bytes()[0] {
         b'[' => {
             let inner = t
                 .strip_suffix(']')
                 .ok_or("a flow list must close on its own line")?;
+            let depth = deeper(depth)?;
             flow_items(&inner[1..])?
                 .into_iter()
-                .map(scalar)
+                .map(|item| scalar(item, depth))
                 .collect::<YamlResult<Vec<_>>>()
                 .map(Value::Array)
         }
@@ -365,13 +431,14 @@ fn scalar(t: &str) -> YamlResult<Value> {
             let inner = t
                 .strip_suffix('}')
                 .ok_or("a flow map must close on its own line")?;
+            let depth = deeper(depth)?;
             let mut map = Map::new();
             for item in flow_items(&inner[1..])? {
                 let (k, v) = split_key(item).ok_or("a flow map item must be key: value")?;
                 let v = if v.is_empty() {
                     Value::Null
                 } else {
-                    scalar(v)?
+                    scalar(v, depth)?
                 };
                 if map.insert(k.clone(), v).is_some() {
                     return Err(format!("key {k} is listed twice"));
@@ -485,7 +552,7 @@ impl<'a> Yaml<'a> {
                 out.push(self.mapping(column)?);
             } else {
                 self.pos += 1;
-                out.push(scalar(&rest)?);
+                out.push(scalar(&rest, 0)?);
             }
         }
         if let Some(l) = self.lines.get(self.pos).filter(|l| l.indent > indent) {
@@ -520,7 +587,7 @@ impl<'a> Yaml<'a> {
             } else if value.starts_with(['|', '>']) {
                 self.block_scalar(no, indent, &value)?
             } else {
-                scalar(&value).map_err(|e| format!("line {no}: {e}"))?
+                scalar(&value, 0).map_err(|e| format!("line {no}: {e}"))?
             };
             if map.insert(key.clone(), v).is_some() {
                 return Err(format!("line {no}: key {key} is listed twice"));
@@ -633,11 +700,19 @@ pub fn parse_stack_env(text: &str) -> Result<BTreeMap<String, String>> {
 
 /// `$$`, `${NAME}`, `${NAME:-default}`, `${NAME-default}` and `$NAME`; an unset name without a
 /// default is refused, so a stack never starts with a hole in its configuration.
-fn interpolate(value: &str, vars: &BTreeMap<String, String>) -> Result<String> {
+fn interpolate(value: &str, vars: &BTreeMap<String, String>, budget: &mut usize) -> Result<String> {
     let mut out = String::with_capacity(value.len());
+    let mut push_checked = |chunk: &str| -> Result<()> {
+        if chunk.len() > *budget {
+            return Err(refuse("the compose file is too large", "yaml"));
+        }
+        *budget -= chunk.len();
+        out.push_str(chunk);
+        Ok(())
+    };
     let mut rest = value;
     while let Some(at) = rest.find('$') {
-        out.push_str(&rest[..at]);
+        push_checked(&rest[..at])?;
         let tail = &rest[at + 1..];
         let name_len = |s: &str| {
             let b = s.as_bytes();
@@ -660,7 +735,7 @@ fn interpolate(value: &str, vars: &BTreeMap<String, String>) -> Result<String> {
             }
         };
         if let Some(t) = tail.strip_prefix('$') {
-            out.push('$');
+            push_checked("$")?;
             rest = t;
         } else if let Some(inner) = tail.strip_prefix('{') {
             let n = name_len(inner);
@@ -673,40 +748,46 @@ fn interpolate(value: &str, vars: &BTreeMap<String, String>) -> Result<String> {
                         .strip_prefix(":-")
                         .or_else(|| modifier.strip_prefix('-'));
                     if !modifier.is_empty() && fallback.is_none() {
-                        out.push('$');
+                        push_checked("$")?;
                         rest = tail;
                         continue;
                     }
-                    out.push_str(&lookup(&inner[..n], fallback)?);
+                    let expanded = lookup(&inner[..n], fallback)?;
+                    push_checked(&expanded)?;
                     rest = &after[c + 1..];
                 }
                 _ => {
-                    out.push('$');
+                    push_checked("$")?;
                     rest = tail;
                 }
             }
         } else {
             let n = name_len(tail);
             if n == 0 {
-                out.push('$');
+                push_checked("$")?;
                 rest = tail;
             } else {
-                out.push_str(&lookup(&tail[..n], None)?);
+                let expanded = lookup(&tail[..n], None)?;
+                push_checked(&expanded)?;
                 rest = &tail[n..];
             }
         }
     }
-    out.push_str(rest);
+    push_checked(rest)?;
     Ok(out)
 }
 
-fn resolve(v: &Value, vars: &BTreeMap<String, String>) -> Result<Value> {
+fn resolve(v: &Value, vars: &BTreeMap<String, String>, budget: &mut usize) -> Result<Value> {
     Ok(match v {
-        Value::String(s) => Value::String(interpolate(s, vars)?),
-        Value::Array(a) => Value::Array(a.iter().map(|x| resolve(x, vars)).collect::<Result<_>>()?),
+        Value::String(s) => Value::String(interpolate(s, vars, budget)?),
+        Value::Array(a) => Value::Array(
+            a.iter()
+                .map(|x| resolve(x, vars, budget))
+                .collect::<Result<_>>()?,
+        ),
         Value::Object(o) => Value::Object(
             o.iter()
-                .map(|(k, x)| Ok((k.clone(), resolve(x, vars)?)))
+                .map(|(k, x)| Ok((k.clone(), resolve(x, vars, budget)?)))
                 .collect::<Result<_>>()?,
         ),
         other => other.clone(),
@@ -854,7 +935,7 @@ fn memory_of(raw: Option<&Value>) -> Result<Option<u64>> {
     let bad = || refuse("mem_limit must look like 512m or 1g", "mem_limit");
     let t = text_of(raw).ok_or_else(bad)?.to_ascii_lowercase();
     let t = t.strip_suffix('b').unwrap_or(&t);
-    let (digits, unit) = t.split_at(t.len().saturating_sub(1));
+    let (digits, unit) = t.split_at(t.floor_char_boundary(t.len().saturating_sub(1)));
     let n: u64 = digits
         .trim_end()
         .parse()
@@ -992,7 +1073,8 @@ pub fn parse_compose_services(stack: &str, yaml: &str, env: &str) -> Result<Vec<
     {
         return Err(refuse(format!("top-level key {k} is not supported"), k));
     }
-    let resolved = resolve(&doc, &vars)?;
+    let mut budget = MAX_EXPANDED_YAML;
+    let resolved = resolve(&doc, &vars, &mut budget)?;
     let declared: BTreeSet<String> = match resolved.get("volumes") {
         None | Some(Value::Null) => BTreeSet::new(),
         Some(Value::Object(o)) => {
@@ -1219,6 +1301,19 @@ mod tests {
         ] {
             assert!(parse_yaml(bad).is_err(), "{bad:?} must be refused");
         }
+        for (open, close) in [("[", "]"), ("{a: ", "}")] {
+            let nested = |n: usize| format!("a: {}1{}\n", open.repeat(n), close.repeat(n));
+            assert!(parse_yaml(&nested(MAX_DEPTH)).is_ok());
+            assert!(parse_yaml(&nested(MAX_YAML / 8)).is_err());
+        }
+        for (limit, mb) in [
+            ("512m", Some(512)),
+            ("1GB", Some(1024)),
+            ("512م", None),
+            ("", None),
+        ] {
+            assert_eq!(memory_of(Some(&json!(limit))).ok().flatten(), mb, "{limit}");
+        }
     }
 
     #[test]
@@ -1294,5 +1389,27 @@ mod tests {
             assert_eq!(err.detail["field"], field, "{yaml}");
         }
         assert!(parse_compose_services("shop", WORDPRESS, "VERSION=6\n").is_err());
+        for forbidden in [
+            "LD_PRELOAD=/home/alice/x.so",
+            "CONTAINERS_REGISTRIES_CONF=/home/alice/r.conf",
+            "PATH=/home/alice/bin",
+            "HOME=/home/alice/other",
+            "XDG_RUNTIME_DIR=/tmp/x",
+        ] {
+            let yaml = format!(
+                "services:\n  a:\n    image: nginx:1\n    environment:\n      - {forbidden}\n"
+            );
+            let saved = parse_compose_services("shop", &yaml, "").unwrap();
+            let err = refuse_host_variables(&saved).unwrap_err();
+            assert_eq!(err.detail["field"], "environment", "{forbidden}");
+        }
+        for allowed in ["PORT", "STORAGE_TYPE", "TZ", "MYSQL_USER"] {
+            assert!(is_container_env_key(allowed), "{allowed}");
+        }
+        let big_env = format!("A={}\n", "x".repeat(16_000));
+        let repeated = "$A".repeat(20);
+        let bomb = format!("services:\n  a:\n    image: nginx:1\n    command: \"{repeated}\"\n");
+        let bomb_err = parse_compose_services("shop", &bomb, &big_env).unwrap_err();
+        assert_eq!(bomb_err.detail["field"], "yaml");
     }
 }

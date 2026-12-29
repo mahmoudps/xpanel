@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -438,9 +439,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
               )}
 
               {previewData.evidence && (
-                <pre className="rounded-control bg-code text-code-text p-3 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-56 whitespace-pre-wrap">
-                  <Bdi>{previewData.evidence}</Bdi>
-                </pre>
+                <CodeBlock title={t('codeBlock.output')} wrap code={previewData.evidence} />
               )}
             </div>
           )}

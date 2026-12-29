@@ -1,8 +1,9 @@
-import { FolderGit2, GitBranch, Play, Plus, RefreshCw, RotateCw, Square, Terminal, Trash2 } from 'lucide-react'
+import { FolderGit2, GitBranch, Play, Plus, RefreshCw, RotateCw, Square, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -881,15 +882,12 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
         title={logDrawer ? logDrawer.name : translate(locale, 'xwhmSoftware.project.projectLogs')}
       >
         {logDrawer && (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 text-[13px] text-muted">
-              <Terminal className="size-4" aria-hidden="true" />
-              <span>{translate(locale, 'xwhmSoftware.project.serviceOutput')}</span>
-            </div>
-            <pre dir="ltr" className="rounded-card border border-line bg-sunken p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-[420px]">
-              {logDrawer.lines.length > 0 ? logDrawer.lines.join('\n') : translate(locale, 'xwhmSoftware.common.noLogLinesReturned')}
-            </pre>
-          </div>
+          <CodeBlock
+            title={translate(locale, 'xwhmSoftware.project.serviceOutput')}
+            wrap
+            code={logDrawer.lines.join('\n')}
+            empty={translate(locale, 'xwhmSoftware.common.noLogLinesReturned')}
+          />
         )}
       </Drawer>
     </div>
@@ -1317,9 +1315,7 @@ export function ComposerPage(props: WorkspacePageProps) {
         }}
         title={translate(locale, 'xwhmSoftware.project.composerJobLog')}
       >
-        <pre dir="ltr" className="rounded-card border border-line bg-sunken p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-[460px]">
-          {jobLogText || translate(locale, 'xwhmSoftware.project.noOutputRecordedYet')}
-        </pre>
+        <CodeBlock title={t('codeBlock.output')} wrap code={jobLogText ?? ''} empty={translate(locale, 'xwhmSoftware.project.noOutputRecordedYet')} />
       </Drawer>
     </div>
   )

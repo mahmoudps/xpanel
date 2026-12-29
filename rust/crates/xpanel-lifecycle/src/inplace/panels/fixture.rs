@@ -34,6 +34,7 @@ pub(crate) fn account(user: &str) -> Account {
         ftp_users: Vec::new(),
         backups: Vec::new(),
         logs: Vec::new(),
+        applications: Vec::new(),
         password: None,
         disk_bytes: 0,
     }

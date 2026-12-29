@@ -106,6 +106,7 @@ pub(super) fn settle(read: &mut ReadResult, files: &Value) {
         for (code, message) in site.named(name) {
             read.note("skipped", code, message);
         }
+        applications::add(read, name, &site);
         if own.is_empty() {
             continue;
         }

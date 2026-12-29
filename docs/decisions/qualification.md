@@ -1,5 +1,8 @@
 # Native qualification and the activation gate (2026-11-07)
 
+**No longer in use.** The scripts, the delivery publication and the drivers named here left the repository with the
+pure-Rust control plane. This record stays for the decision behind them.
+
 Owner decision 9 (2026-11-06): a tool goes live only with native proof on all five profiles (`ubuntu-22.04`,
 `ubuntu-24.04`, `almalinux-9`, `rocky-9`, `centos-stream-9`); a tool that technically cannot exist on a profile may be
 qualified on the others. Until this change `packages/catalog/src/data/delivery.ts` was empty and nothing could fill

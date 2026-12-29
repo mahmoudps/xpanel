@@ -12,16 +12,14 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use uuid::Uuid;
-use xpanel_account_files::AccountFileDispatcher;
 use xpanel_core::protocol::{
-    ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, AccountFileContextPayload, AccountFileRequest,
-    ArchiveExtraction, FileBytes, FileEntry, FileEntryKind, FileText, HelperErrorPayload,
-    HelperResponseEnvelope, HelperStdinPayload, HelperWorkerTelemetry, MAX_ARCHIVE_BYTES,
-    MAX_BINARY_BYTES, MAX_CONFINED_ACCOUNT_ID, MAX_COPY_BYTES, MAX_DIR_MODE,
-    MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDERR_BYTES, MAX_HELPER_STDIN_BYTES,
-    MAX_HELPER_STDOUT_BYTES, MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID, TrashItem,
+    ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, AccountFileRequest, ArchiveExtraction, FileBytes,
+    FileEntry, FileEntryKind, FileText, HelperErrorPayload, HelperResponseEnvelope,
+    HelperStdinPayload, HelperWorkerTelemetry, MAX_ARCHIVE_BYTES, MAX_BINARY_BYTES,
+    MAX_CONFINED_ACCOUNT_ID, MAX_COPY_BYTES, MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE,
+    MAX_HELPER_STDERR_BYTES, MAX_HELPER_STDIN_BYTES, MAX_HELPER_STDOUT_BYTES,
+    MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID, TrashItem,
 };
-use xpanel_core::{ErrorCode, Result, XpanelError};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -86,11 +84,15 @@ fn is_safe_archive_member_path(raw: &str) -> bool {
 }
 
 #[test]
-fn protocol_v2_stdin_envelopes_parse_all_17_ops() {
+fn protocol_v2_stdin_envelopes_parse_all_18_ops() {
     let requests = vec![
         (
             "list",
             json!({ "op": "list", "path": "public_html", "showHidden": true }),
+        ),
+        (
+            "browse",
+            json!({ "op": "browse", "path": "public_html", "showHidden": true, "search": "", "page": 1, "pageSize": 25 }),
         ),
         (
             "read",
@@ -177,8 +179,8 @@ fn protocol_v2_stdin_envelopes_parse_all_17_ops() {
 
     assert_eq!(
         requests.len(),
-        17,
-        "must cover all 17 protocolVersion 2 operations"
+        18,
+        "must cover all 18 protocolVersion 2 operations"
     );
 
     for (expected_op, req_json) in requests {
@@ -358,107 +360,6 @@ fn size_bounds_and_identity_limits_match_spec_4mib_128mib_512mib() {
     };
     let large_bytes = serde_json::to_vec(&over_4mib).unwrap();
     assert!(large_bytes.len() > MAX_HELPER_STDIN_BYTES);
-
-    // Verify AccountFileDispatcher enforces 4 MiB, 128 MiB, 512 MiB, and UID/GID bounds
-    struct BoundsCheckingDispatcher {
-        planned_copy_bytes: u64,
-        planned_archive_bytes: u64,
-    }
-
-    impl AccountFileDispatcher for BoundsCheckingDispatcher {
-        fn execute(
-            &self,
-            context: &AccountFileContextPayload,
-            request: &AccountFileRequest,
-        ) -> Result<serde_json::Value> {
-            if !(MIN_CONFINED_ACCOUNT_ID..=MAX_CONFINED_ACCOUNT_ID).contains(&context.uid)
-                || !(MIN_CONFINED_ACCOUNT_ID..=MAX_CONFINED_ACCOUNT_ID).contains(&context.gid)
-            {
-                return Err(XpanelError::new(
-                    ErrorCode::Validation,
-                    "confined UID/GID out of 1000..65533",
-                ));
-            }
-            let envelope = HelperStdinPayload {
-                protocol_version: ACCOUNT_FILE_HELPER_PROTOCOL_VERSION,
-                context: context.clone(),
-                request: request.clone(),
-            };
-            if serde_json::to_vec(&envelope)
-                .map_err(|e| XpanelError::new(ErrorCode::Validation, e.to_string()))?
-                .len()
-                > MAX_HELPER_STDIN_BYTES
-            {
-                return Err(XpanelError::new(
-                    ErrorCode::LimitExceeded,
-                    "stdin exceeds 4 MiB ceiling",
-                ));
-            }
-            match request {
-                AccountFileRequest::Copy { .. } if self.planned_copy_bytes > MAX_COPY_BYTES => Err(
-                    XpanelError::new(ErrorCode::LimitExceeded, "copy exceeds 128 MiB limit"),
-                ),
-                AccountFileRequest::Compress { .. } | AccountFileRequest::Extract { .. }
-                    if self.planned_archive_bytes > MAX_ARCHIVE_BYTES =>
-                {
-                    Err(XpanelError::new(
-                        ErrorCode::LimitExceeded,
-                        "archive exceeds 512 MiB limit",
-                    ))
-                }
-                _ => Ok(json!({ "ok": true })),
-            }
-        }
-    }
-
-    let ctx: AccountFileContextPayload =
-        serde_json::from_value(sample_context("/home/alice")).unwrap();
-
-    let copy_over = BoundsCheckingDispatcher {
-        planned_copy_bytes: MAX_COPY_BYTES + 1,
-        planned_archive_bytes: 0,
-    };
-    let copy_err = copy_over
-        .execute(
-            &ctx,
-            &AccountFileRequest::Copy {
-                path: "a".into(),
-                destination: "b".into(),
-            },
-        )
-        .unwrap_err();
-    assert_eq!(copy_err.code, ErrorCode::LimitExceeded);
-
-    let archive_over = BoundsCheckingDispatcher {
-        planned_copy_bytes: 0,
-        planned_archive_bytes: MAX_ARCHIVE_BYTES + 1,
-    };
-    let arch_err = archive_over
-        .execute(
-            &ctx,
-            &AccountFileRequest::Compress {
-                paths: vec!["a".into()],
-                destination: "a.tar.gz".into(),
-            },
-        )
-        .unwrap_err();
-    assert_eq!(arch_err.code, ErrorCode::LimitExceeded);
-
-    let stdin_err = copy_over.execute(&ctx, &over_4mib.request).unwrap_err();
-    assert_eq!(stdin_err.code, ErrorCode::LimitExceeded);
-
-    let mut bad_uid_ctx = ctx;
-    bad_uid_ctx.uid = 0;
-    let uid_err = copy_over
-        .execute(
-            &bad_uid_ctx,
-            &AccountFileRequest::List {
-                path: "".into(),
-                show_hidden: false,
-            },
-        )
-        .unwrap_err();
-    assert_eq!(uid_err.code, ErrorCode::Validation);
 }
 
 #[cfg(target_os = "linux")]

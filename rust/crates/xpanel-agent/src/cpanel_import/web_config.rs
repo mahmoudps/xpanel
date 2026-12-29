@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use xpanel_core::Result;
 
 use super::formats::{Walk, join, php_of, under};
-use super::{PhpPool, PlanDomain, clip, listed, re};
+use super::{Notice, PhpPool, PlanDomain, clip, re};
 use crate::directory_privacy as privacy;
 use crate::htaccess_blocks::{Htaccess, SITE_RULES, site_rules};
 
@@ -72,8 +73,17 @@ impl Directive {
 /// header a program gets, can be a secret.
 fn told(name: &str) -> usize {
     match name.to_ascii_lowercase().as_str() {
-        "set" | "setenv" | "setenvif" | "setenvifnocase" | "fastcgi_param" | "uwsgi_param"
-        | "scgi_param" | "proxy_set_header" | "grpc_set_header" => 1,
+        "set"
+        | "setenv"
+        | "setenvif"
+        | "setenvifnocase"
+        | "fastcgi_param"
+        | "uwsgi_param"
+        | "scgi_param"
+        | "proxy_set_header"
+        | "grpc_set_header"
+        | "passenger_env_var"
+        | "passenger_set_header" => 1,
         // What to do with the header comes before its name.
         "requestheader" => 2,
         _ => usize::MAX,
@@ -190,6 +200,113 @@ pub(super) struct Site {
     pub(super) rest: Vec<String>,
     /// The ones among them that kept visitors out, whom this server lets in.
     pub(super) open: Vec<String>,
+    /// What it hands on to a program of its own server.
+    pub(super) proxies: Vec<Proxy>,
+    /// What Phusion Passenger runs for it.
+    pub(super) passenger: Vec<Passenger>,
+}
+
+/// What a configuration tells Phusion Passenger of the application behind one path of a site.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Passenger {
+    pub(super) path: String,
+    /// Its settings by their names without `Passenger`, in small letters: Apache's
+    /// `PassengerAppRoot` and nginx's `passenger_app_root` are both `approot`.
+    pub(super) settings: BTreeMap<String, String>,
+    pub(super) variables: BTreeMap<String, String>,
+}
+
+impl Passenger {
+    /// What the lines of one place say, with the sections that count wherever their place does.
+    /// None where they turn it off or only tune it.
+    pub(super) fn of(block: &[Directive], path: &str) -> Option<Self> {
+        fn gather(block: &[Directive], out: &mut Passenger) {
+            for d in block {
+                match d.name.as_str() {
+                    "setenv" | "passenger_env_var" => {
+                        let value = d.args.get(1..).unwrap_or_default().join(" ");
+                        out.variables.entry(d.arg(0).to_owned()).or_insert(value);
+                    }
+                    _ if transparent(d) => gather(d.block(), out),
+                    name => {
+                        let name = name.replace('_', "");
+                        if let Some(name) = name.strip_prefix("passenger") {
+                            let value = d.args.join(" ");
+                            out.settings.entry(name.to_owned()).or_insert(value);
+                        }
+                    }
+                }
+            }
+        }
+        const NAMING: [&str; 7] = [
+            "approot",
+            "apptype",
+            "startupfile",
+            "appstartcommand",
+            "nodejs",
+            "python",
+            "ruby",
+        ];
+        let mut out = Self {
+            path: format!("/{}", path.trim_matches('/')),
+            ..Self::default()
+        };
+        gather(block, &mut out);
+        let on = match out.settings.get("enabled") {
+            Some(said) => said.eq_ignore_ascii_case("on"),
+            None => NAMING.iter().any(|n| out.settings.contains_key(*n)),
+        };
+        on.then_some(out)
+    }
+}
+
+/// Whether a directive is one of Phusion Passenger's, in Apache's or in nginx's spelling.
+fn of_passenger(name: &str) -> bool {
+    name.starts_with("passenger")
+}
+
+/// A path of a site whose requests go on, as they came, to a program of the same server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Proxy {
+    pub(super) path: String,
+    /// The port the program answers on, or the path of its socket.
+    pub(super) to: String,
+    /// Whether the web server sends a file of the site's folder itself before it asks the program.
+    pub(super) files_first: bool,
+    /// The configuration's own words.
+    pub(super) said: String,
+}
+
+impl Proxy {
+    /// None where another server answers, or where the program is asked for another path than the
+    /// visitor.
+    fn of(path: &str, target: &str, files_first: bool, said: String) -> Option<Self> {
+        let (scheme, rest) = target.split_once("://")?;
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "ws") {
+            return None;
+        }
+        let (to, uri) = match rest.strip_prefix("unix:") {
+            Some(socket) => socket.split_once([':', '|']).unwrap_or((socket, "")),
+            None => {
+                let end = rest.find(['/', '$', '%']).unwrap_or(rest.len());
+                let (host, port) = rest[..end].rsplit_once(':')?;
+                let local = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0"];
+                if !local.contains(&host) || port.parse::<u16>().is_err() {
+                    return None;
+                }
+                (port, &rest[end..])
+            }
+        };
+        let bare = |p: &str| p.trim_end_matches('/').to_owned();
+        let same = ["", "$request_uri", "%{REQUEST_URI}"].contains(&uri) || bare(uri) == bare(path);
+        same.then(|| Self {
+            path: format!("/{}", path.trim_matches('/')),
+            to: to.to_owned(),
+            files_first,
+            said,
+        })
+    }
 }
 
 /// What a reader knows of the server a configuration comes from.
@@ -1025,6 +1142,14 @@ struct At<'a> {
     inside: Option<String>,
 }
 
+impl At<'_> {
+    /// The path of the site all of whose requests come here, longer paths of its own aside.
+    fn path(&self) -> Option<&str> {
+        let whole = self.said.is_empty() || self.rank.0 == 3;
+        self.folder.as_deref().filter(|_| whole)
+    }
+}
+
 fn nginx_site(block: &[Directive], source: &Source<'_>) -> Site {
     let names = block.iter().filter(|d| d.name == "server_name");
     let mut n = Nginx {
@@ -1069,6 +1194,15 @@ fn nginx_site(block: &[Directive], source: &Source<'_>) -> Site {
     }
     site.push_rules(n.rules.into_iter().flat_map(|(_, lines)| lines));
     site.rest.dedup();
+    // A place that asks nobody else for its paths sends files.
+    let sends = block.iter().any(|d| {
+        let place = Place::of(d);
+        let whole = matches!(place, Place::Prefix("/") | Place::Named(_));
+        d.name == "location" && !whole && !place.hidden_files() && !passes(d)
+    });
+    for proxy in site.proxies.iter_mut().filter(|p| p.path == "/") {
+        proxy.files_first |= sends;
+    }
     site
 }
 
@@ -1118,12 +1252,34 @@ impl<'a> Nginx<'a> {
         }
     }
 
+    /// A request that goes on to another program: one of this server, or a line for the review.
+    fn pass(&mut self, d: &Directive, at: &At<'_>, files_first: bool, place: String) {
+        let said = if place.is_empty() {
+            d.shown()
+        } else {
+            format!("{place}: {}", d.shown())
+        };
+        // Only a path, and no expression, names all the requests that come to it.
+        let proxy = at
+            .path()
+            .filter(|_| d.name == "proxy_pass")
+            .and_then(|path| Proxy::of(path, d.arg(0), files_first, said.clone()));
+        match proxy {
+            Some(proxy) => self.site.proxies.push(proxy),
+            None => self.site.rest.push(said),
+        }
+    }
+
     fn block(&mut self, block: &'a [Directive], at: &At<'a>, depth: usize) {
         if depth > DEPTH {
             return;
         }
         self.addresses(block, at);
         self.password(block, at);
+        let runs = at.path().and_then(|path| Passenger::of(block, path));
+        if let Some(runs) = runs {
+            self.site.runs(runs);
+        }
         if let Some(d) = block.iter().find(|d| d.name == "internal") {
             // A request of the server itself comes here with the status of the one before it.
             let outside = FIRST_PASS.to_owned();
@@ -1183,7 +1339,7 @@ impl<'a> Nginx<'a> {
                 }
                 "proxy_pass" | "grpc_pass" | "uwsgi_pass" | "scgi_pass" | "memcached_pass" => {
                     if !(self.source.own)(d) {
-                        self.rest(at, &d.shown());
+                        self.pass(d, at, false, at.said.clone());
                     }
                 }
                 "error_page" => self.error_page(d, at),
@@ -1226,7 +1382,7 @@ impl<'a> Nginx<'a> {
                     }),
                     _ => self.rest(at, &d.shown()),
                 },
-                name if quiet(name) => {}
+                name if quiet(name) || at.path().is_some() && of_passenger(name) => {}
                 // A refused path needs nothing else said of it.
                 _ if refused && !own_file => {}
                 _ => self.rest(at, &d.shown()),
@@ -1541,7 +1697,8 @@ impl<'a> Nginx<'a> {
                     "rewrite" => self.rewrite(inner, at, missing().unwrap_or_default()),
                     "return" => self.answer(inner, at, missing().unwrap_or_default()),
                     "proxy_pass" if (self.source.own)(inner) => {}
-                    name if name != "proxy_pass" && quiet(name) => {}
+                    "proxy_pass" => self.pass(inner, at, true, last.clone()),
+                    name if quiet(name) => {}
                     "include" if stock_include(inner.arg(0)) => {}
                     _ => self.rest(at, &format!("{last}: {}", inner.shown())),
                 }
@@ -1811,6 +1968,25 @@ impl Site {
         new(&mut self.lines, other.lines);
         new(&mut self.rest, other.rest);
         new(&mut self.open, other.open);
+        new(&mut self.proxies, other.proxies);
+        for more in other.passenger {
+            self.runs(more);
+        }
+    }
+
+    /// Adds what Passenger runs behind a path. What was said of the path first stays.
+    pub(super) fn runs(&mut self, more: Passenger) {
+        match self.passenger.iter_mut().find(|p| p.path == more.path) {
+            Some(known) => {
+                for (name, value) in more.settings {
+                    known.settings.entry(name).or_insert(value);
+                }
+                for (name, value) in more.variables {
+                    known.variables.entry(name).or_insert(value);
+                }
+            }
+            None => self.passenger.push(more),
+        }
     }
 
     /// Whether each of `names` answers for a folder of this site as it is.
@@ -1913,14 +2089,17 @@ impl Site {
 
     /// The notices for a site whose files are read where they lie, so that nothing of its
     /// configuration becomes a line of an `.htaccess`.
-    pub(super) fn named(&self, name: &str) -> Vec<(&'static str, String)> {
-        let mut out = Vec::new();
+    pub(super) fn named(&self, name: &str) -> Vec<(&'static str, Notice)> {
+        let mut out = Vec::<(&'static str, Notice)>::new();
         for g in &self.guarded {
             let what = g.path.as_deref().unwrap_or("a part of the site");
-            out.push(("protected-directory-open", open_notice(what, name)));
+            out.push(("protected-directory-open", open_notice(what, name).into()));
         }
         if !self.open.is_empty() {
-            out.push(("protected-directory-open", let_in_notice(name, &self.open)));
+            out.push((
+                "protected-directory-open",
+                let_in_notice(name, &self.open).into(),
+            ));
         }
         let mut rest = self.rest.clone();
         rest.extend(told_lines(&self.htaccess()));
@@ -1997,6 +2176,7 @@ pub(super) fn carry(
     if site.php_pool != PhpPool::default() {
         w.s.php_pools.insert(name.to_owned(), site.php_pool);
     }
+    w.s.applications.site(name, site);
     let mut rest = site.rest.clone();
     let within = |outer: &str| -> Vec<&str> {
         let inner = places.iter().filter(|(_, own)| {
@@ -2145,7 +2325,7 @@ pub(super) fn spread(
     name: &str,
     inner: &[&str],
     lines: &[String],
-) -> Option<(&'static str, String)> {
+) -> Option<(&'static str, Notice)> {
     let all: Vec<String> = told_lines(lines)
         .filter(|l| !l.starts_with("Rewrite"))
         .collect();
@@ -2153,22 +2333,22 @@ pub(super) fn spread(
     any.then(|| ("web-config-not-imported", spread_notice(name, inner, &all)))
 }
 
-fn spread_notice(name: &str, inner: &[&str], lines: &[String]) -> String {
-    format!(
-        "the folder of {} lies in the folder of {name}, so these settings of that site now count for it too: {}; move it beside that folder if it should not have them",
-        clip(&inner.join(", "), 300),
-        clip(&lines.join("; "), 1000)
-    )
+fn spread_notice(name: &str, inner: &[&str], lines: &[String]) -> Notice {
+    let text = format!(
+        "the folder of {} lies in the folder of {name}; move it beside that folder if these settings of that site, which now count for it too, should not:",
+        clip(&inner.join(", "), 300)
+    );
+    Notice::with(text, lines, 1000)
 }
 
 /// The notice for the folders `apart` of a site whose `.htaccess` has rewrite rules of its own:
 /// there Apache passes by the `rules` that came from the server's configuration.
-fn apart_notice(name: &str, apart: &[&str], rules: &[String]) -> String {
-    format!(
-        "these rules of {name} stood in the old web server's own configuration and now stand in the .htaccess of its folder, which does not count in these folders with rewrite rules of their own: {}; write them into the .htaccess of each folder that needs them: {}",
-        clip(&apart.join(", "), 500),
-        clip(&rules.join("; "), 1000)
-    )
+fn apart_notice(name: &str, apart: &[&str], rules: &[String]) -> Notice {
+    let text = format!(
+        "the rules of {name} from the old web server's own configuration now stand in the .htaccess of its folder, which does not count in these folders with rewrite rules of their own: {}; write the rules into the .htaccess of each folder that needs them:",
+        clip(&apart.join(", "), 500)
+    );
+    Notice::with(text, rules, 1000)
 }
 
 /// The folders whose `.htaccess` Apache reads for a site in `folder` before its own.
@@ -2261,12 +2441,12 @@ fn let_in_notice(name: &str, open: &[String]) -> String {
     )
 }
 
-fn rest_notice(name: &str, rest: &[String]) -> String {
+pub(super) fn rest_notice(name: &str, rest: &[String]) -> Notice {
     let named: Vec<String> = rest.iter().map(|r| clip(r, 160)).collect();
-    format!(
-        "{name} had rules in the old web server's own configuration that are not imported: {}; set up here what the site needs of them",
-        listed(&named, "; ", 1500)
-    )
+    let text = format!(
+        "{name} had rules in the old web server's own configuration that are not imported; set up here what the site needs of them:"
+    );
+    Notice::with(text, &named, 1500)
 }
 
 /// The words of an Apache line, without their quotes.
@@ -2541,6 +2721,18 @@ const SYSTEM_PHP: [&str; 4] = [
     "file_uploads",
 ];
 
+/// The PHP settings a PHP-FPM pool gives its sites (`php_admin_value[memory_limit] = 300M`).
+pub(super) fn pool_values(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("php_")?.split_once('='))
+        .filter_map(|(name, value)| {
+            let (kind, name) = name.trim().split_once('[')?;
+            let known = matches!(kind, "value" | "flag" | "admin_value" | "admin_flag");
+            let name = name.strip_suffix(']').filter(|_| known)?.trim();
+            Some((name, value.trim().trim_matches('"')))
+        })
+}
+
 /// PHP settings a panel gives every site: this server has its own for each.
 fn panel_php_value(name: &str) -> bool {
     matches!(
@@ -2584,6 +2776,9 @@ fn apache_block(site: &mut Site, block: &[Directive], source: &Source<'_>, spot:
             title: find("authname").map_or(String::new(), |d| d.arg(0).to_owned()),
             file: file.arg(0).to_owned(),
         });
+    }
+    if let Some(runs) = folder.and_then(|path| Passenger::of(block, path)) {
+        site.runs(runs);
     }
     apache_access(site, block, spot, &rest);
     let mut conditions: Vec<String> = Vec::new();
@@ -2773,8 +2968,19 @@ fn apache_block(site: &mut Site, block: &[Directive], source: &Source<'_>, spot:
             }
             "alias" | "aliasmatch" | "scriptalias" | "scriptaliasmatch" | "proxypass"
             | "proxypassmatch" | "proxypassreverse" => {
-                if !(source.own)(d) && d.name != "proxypassreverse" {
-                    rest(site, d);
+                // In the section of a path the address stands alone.
+                let (path, target) = match d.args.as_slice() {
+                    [target] => (folder, target.as_str()),
+                    [path, target, ..] => (Some(path.as_str()), target.as_str()),
+                    [] => (None, ""),
+                };
+                let proxy = path
+                    .filter(|_| d.name == "proxypass")
+                    .and_then(|path| Proxy::of(path, target, false, spot.words(&d.shown())));
+                match proxy {
+                    _ if (source.own)(d) || d.name == "proxypassreverse" => {}
+                    Some(proxy) => site.proxies.push(proxy),
+                    None => rest(site, d),
                 }
             }
             // Read together, before the other lines.
@@ -2800,7 +3006,7 @@ fn apache_block(site: &mut Site, block: &[Directive], source: &Source<'_>, spot:
             {
                 site.open.push(spot.words(&d.shown()));
             }
-            name if apache_quiet(name) => {}
+            name if apache_quiet(name) || folder.is_some() && of_passenger(name) => {}
             _ => rest(site, d),
         }
     }
@@ -3006,6 +3212,10 @@ fn rewrite_rule(
     let target = d.arg(1);
     let mut conditions = conditions;
     let whole = whole_path(d.arg(0));
+    if let Some(proxy) = proxied_rule(d, &conditions) {
+        site.proxies.push(proxy);
+        return;
+    }
     match site.sends(target, whole, whole, &conditions) {
         Sends::ToHttps => {
             site.force_https = true;
@@ -3065,6 +3275,38 @@ fn rewrite_rule(
         }
         _ => rest(site, d),
     }
+}
+
+/// A `RewriteRule` that hands every request to a program of this server, or every one that no file
+/// answers.
+fn proxied_rule(d: &Directive, conditions: &[String]) -> Option<Proxy> {
+    let mut flags = d.arg(2).trim_matches(['[', ']']).split(',').map(str::trim);
+    if !flags.any(|f| matches!(f, "P" | "proxy")) || !whole_path(d.arg(0)) {
+        return None;
+    }
+    let target = d.arg(1);
+    let bare = ["$1", "%{REQUEST_URI}"]
+        .iter()
+        .find_map(|end| target.strip_suffix(end));
+    let of_files = |c: &&String| c.ends_with(" !-f") || c.ends_with(" !-d");
+    // A socket of the program's own page is asked for beside its pages.
+    let upgrades = |c: &&String| c.to_ascii_lowercase().contains("upgrade");
+    let files_first = conditions.iter().any(|c| of_files(&c));
+    if !conditions.iter().all(|c| of_files(&c) || upgrades(&c)) {
+        return None;
+    }
+    Proxy::of("/", bare.unwrap_or(target), files_first, d.shown())
+}
+
+/// What the lines of an `.htaccess` hand on to a program of their own server.
+pub(super) fn proxied(block: &[Directive]) -> Vec<Proxy> {
+    let mut site = Site::default();
+    let source = Source {
+        include: &|_| None,
+        own: &|_| false,
+    };
+    apache_lines(&mut site, block, &source, Reads::Folder);
+    site.proxies
 }
 
 fn apache_quiet(name: &str) -> bool {
@@ -3185,6 +3427,19 @@ pub(super) fn litespeed_site(text: &str, home: &str, name: &str) -> Site {
         })
     };
     site.guarded.extend(guard(Some("/"), &all));
+    // The address of each program that visitors are handed on to, by the name rules know it by.
+    let programs: BTreeMap<&str, &str> = all
+        .iter()
+        .filter(|d| d.name == "extprocessor")
+        .filter_map(|d| {
+            let of = |name: &str| d.block().iter().find(|x| x.name == name);
+            of("type").filter(|x| x.arg(0) == "proxy")?;
+            let address = of("address")?.arg(0);
+            let address = address.trim_start_matches("http://");
+            Some((d.arg(0), address))
+        })
+        .collect();
+    let mut used = Vec::new();
     for d in &all {
         let value = d.arg(0);
         let inside = |name: &str| {
@@ -3248,14 +3503,33 @@ pub(super) fn litespeed_site(text: &str, home: &str, name: &str) -> Site {
                     .iter()
                     .any(|x| x.name == "enable" && x.arg(0) == "0");
                 for x in d.block().iter().filter(|x| !off && x.name == "rules") {
-                    litespeed_rules(&mut site, x.arg(0), name);
+                    let mut rules = x.arg(0).to_owned();
+                    for (program, address) in &programs {
+                        let named = format!("://{program}/");
+                        if rules.contains(&named) {
+                            rules = rules.replace(&named, &format!("://{address}/"));
+                            used.push(*program);
+                        }
+                    }
+                    litespeed_rules(&mut site, &rules, name);
                 }
             }
             "context" => {
                 site.guarded.extend(guard(Some(value), d.block()));
                 let kind = inside("type");
                 let moved = !matches!(kind, "" | "null" | "NULL");
-                if !value.contains("well-known") && moved {
+                let handler = inside("handler");
+                let words = format!("context {value}: {kind} {handler}");
+                let proxy = programs
+                    .get_key_value(handler)
+                    .filter(|_| kind == "proxy")
+                    .and_then(|(program, address)| {
+                        used.push(*program);
+                        Proxy::of(value, &format!("http://{address}"), false, words)
+                    });
+                if let Some(proxy) = proxy {
+                    site.proxies.push(proxy);
+                } else if !value.contains("well-known") && moved {
                     site.rest.push(
                         format!("context {value}: {kind} {}", inside("handler"))
                             .trim()
@@ -3316,6 +3590,12 @@ pub(super) fn litespeed_site(text: &str, home: &str, name: &str) -> Site {
             _ => site.rest.push(litespeed_shown(d)),
         }
     }
+    // A program that a path of the site leads to is named with that path.
+    let named = |line: &String| {
+        used.iter()
+            .any(|name| line.starts_with(&format!("extprocessor {name}: ")))
+    };
+    site.rest.retain(|line| !named(line));
     site.rest.dedup();
     site
 }
@@ -3493,6 +3773,7 @@ fn litespeed_rules(site: &mut Site, rules: &str, name: &str) {
     site.force_https |= found.force_https;
     site.push_rules(found.rewrites());
     site.rest.extend(found.rest);
+    site.proxies.extend(found.proxies);
 }
 
 /// What [`nginx_sites`] and [`apache_site`] pass over without a word, as every panel writes it
@@ -3954,11 +4235,12 @@ mod tests {
             [
                 "limit_rate 512k",
                 "include /etc/gone.conf",
-                "location /app: proxy_pass http://127.0.0.1:3000",
                 "location /files/: alias /srv/shared/",
                 "location ~ .*\\.(jpg|png)$: if ($invalid_referer) { return 404 }",
             ]
         );
+        let handed = &sites[0].proxies[0];
+        assert_eq!((handed.path.as_str(), handed.to.as_str()), ("/app", "3000"));
         assert_eq!(
             sites[0].lines,
             [
@@ -4020,6 +4302,70 @@ mod tests {
             site.php_values
                 .contains(&("disable_functions".to_owned(), "mail".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_program_of_the_server_is_told_from_an_address_elsewhere_and_from_a_changed_path() {
+        let to = |site: &Site| -> Vec<String> {
+            let all = site.proxies.iter();
+            all.map(|p| format!("{} {} {}", p.path, p.to, p.files_first))
+                .collect()
+        };
+        let nginx = |lines: &str| {
+            to(&nginx_one(&format!(
+                "server {{ server_name a.example; root /srv/a; {lines} }}"
+            )))
+        };
+        assert_eq!(
+            nginx("location / { proxy_pass http://127.0.0.1:3000; }"),
+            ["/ 3000 false"]
+        );
+        assert_eq!(
+            nginx("location / { proxy_pass http://unix:/run/a.sock:/; }"),
+            ["/ /run/a.sock false"]
+        );
+        // Another place sends files itself, or the program is asked only where no file answers.
+        let files =
+            "location /static/ { expires 30d; } location / { proxy_pass http://localhost:3000/; }";
+        assert_eq!(nginx(files), ["/ 3000 true"]);
+        let first = "location / { try_files $uri @app; } location @app { proxy_pass http://127.0.0.1:3000; }";
+        assert_eq!(nginx(first), ["/ 3000 true"]);
+        for other in [
+            "location / { proxy_pass http://192.0.2.7:3000; }",
+            "location / { proxy_pass https://127.0.0.1:3000; }",
+            "location /api/ { proxy_pass http://127.0.0.1:3000/; }",
+            "location ~ ^/x { proxy_pass http://127.0.0.1:3000; }",
+        ] {
+            assert!(nginx(other).is_empty(), "{other}");
+        }
+        let apache = |lines: &str| {
+            to(&apache_one(&format!(
+                "<VirtualHost *:80>\nServerName a.example\nDocumentRoot /srv/a\n{lines}\n</VirtualHost>"
+            )))
+        };
+        for (lines, one) in [
+            ("ProxyPass / http://127.0.0.1:3000/", "/ 3000 false"),
+            (
+                "<Location /api>\nProxyPass http://127.0.0.1:3000/api\n</Location>",
+                "/api 3000 false",
+            ),
+            (
+                "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^/?(.*)$ http://127.0.0.1:3000/$1 [P,L]",
+                "/ 3000 true",
+            ),
+        ] {
+            assert_eq!(apache(lines), [one], "{lines}");
+        }
+        let hosts = "RewriteEngine On\nRewriteCond %{HTTP_HOST} ^b\\.example$\nRewriteRule ^(.*)$ http://127.0.0.1:3000/$1 [P,L]";
+        assert!(apache(hosts).is_empty());
+        let litespeed = litespeed_site(
+            "docRoot $VH_ROOT/public_html\nextprocessor node {\n type proxy\n address http://127.0.0.1:3000\n}\n\
+             context / {\n type proxy\n handler node\n}\n",
+            "/home/a.example",
+            "a.example",
+        );
+        assert_eq!(to(&litespeed), ["/ 3000 false"]);
+        assert!(litespeed.rest.is_empty(), "{:?}", litespeed.rest);
     }
 
     #[test]
@@ -4440,9 +4786,10 @@ mod tests {
                 "ifmodule !mod_x.c: redirect /a /b",
                 "limitexcept GET POST: require all denied",
                 "setenv KEY",
-                "passengerapproot /srv/app",
             ]
         );
+        assert_eq!(site.passenger[0].settings["approot"], "/srv/app");
+        assert_eq!(site.passenger[0].variables["APP_ENV"], "production");
         assert_eq!(
             site.lines,
             [
@@ -4451,7 +4798,7 @@ mod tests {
             ]
         );
         // Where the lines are only told, the value of a variable is not.
-        assert!(!site.named("a.example")[0].1.contains("production"));
+        assert!(!site.named("a.example")[0].1.snippet.contains("production"));
     }
 
     #[test]
@@ -4563,9 +4910,13 @@ mod tests {
         ] {
             assert_eq!(site.open, [said]);
             let named = site.named("a.example");
-            let (code, message) = named.iter().find(|(_, m)| m.contains(said)).unwrap();
+            let (code, message) = named.iter().find(|(_, m)| m.text.contains(said)).unwrap();
             assert_eq!(*code, "protected-directory-open");
-            assert!(message.starts_with("a.example let in only some visitors at the source"));
+            assert!(
+                message
+                    .text
+                    .starts_with("a.example let in only some visitors at the source")
+            );
         }
         for site in [
             nginx("ssl_verify_client off;"),

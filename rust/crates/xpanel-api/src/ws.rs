@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
+use xpanel_core::counted::Counted;
 
 use crate::AppState;
 use crate::config::is_mailbox_principal_username;
@@ -891,13 +892,15 @@ async fn handle_ws_upgrade_inner(
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
 
-    state.hub.pending_upgrades.fetch_add(1, Ordering::Relaxed);
+    let Some(pending) = Counted::below(&state.hub.pending_upgrades, WS_MAX_PENDING_UPGRADES) else {
+        return full();
+    };
     let auth_res = tokio::time::timeout(
         Duration::from_secs(10),
         authenticate_ws_subscriber(&state, &headers, &meta),
     )
     .await;
-    state.hub.pending_upgrades.fetch_sub(1, Ordering::Relaxed);
+    drop(pending);
 
     let initial_subscriber = match auth_res {
         Ok(Ok(Some(sub))) => sub,

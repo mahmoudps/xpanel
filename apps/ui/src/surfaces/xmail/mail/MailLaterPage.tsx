@@ -630,7 +630,7 @@ export function MailLaterPage({ surface, section, page }: WorkspacePageProps) {
                                           className="ds-btn ds-btn--secondary ds-btn--sm no-underline"
                                         >
                                           <Paperclip className="size-3.5" aria-hidden="true" />
-                                          <Bdi>{att.filename}</Bdi>
+                                          <bdi dir="auto" className="min-w-0 wrap-anywhere text-start">{att.filename}</bdi>
                                           <Download className="size-3.5" aria-hidden="true" />
                                         </a>
                                       </li>

@@ -150,9 +150,7 @@ export interface AttachmentManifestItem {
   readonly filename: string
   readonly contentType: string
   readonly sizeBytes: number
-  readonly sha256: string
   readonly downloadPath: string
-  readonly expiresAt: string
 }
 
 export interface AttachmentManifestResponse {

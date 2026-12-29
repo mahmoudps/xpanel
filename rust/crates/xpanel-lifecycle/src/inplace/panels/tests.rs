@@ -1318,7 +1318,7 @@ fn directadmin_server() -> Fixture {
         &["rpm", "-qa", "--qf", "[%{FILENAMES}\n]"],
         "/usr/local/bin\n/usr/sbin/nologin\n/usr/bin/rsync\n/etc/httpd/conf.d/tool.conf\n",
     )
-    .answer(&["rpm", "-qa"], "")
+    .answer(&["rpm", "-qa"], "da-exim\t4.98.1\t4096\n")
     .answer_with(&["systemctl", "list-units"], |args, _| {
         ok(match args.last().map(String::as_str) {
             Some("php-isolated-fpm82@*.socket") => {
@@ -1409,6 +1409,11 @@ fn a_directadmin_plan_moves_what_was_compiled_and_nothing_a_package_brought() {
             "redis@admin.service"
         ],
         "the web and database servers' units stop as every panel's do; an account's by its instance"
+    );
+    assert!(
+        plan.retired.packages.iter().any(|p| p == "da-exim"),
+        "the way back brings DirectAdmin's own mail server: {:?}",
+        plan.retired.packages
     );
     let said = |code: &str| {
         plan.notices
@@ -1667,6 +1672,40 @@ fn the_server_settings_come_from_the_old_panel_and_a_value_it_did_not_give_gets_
             Some("root@panel.example.test".to_owned())
         )
     );
+}
+
+#[test]
+fn the_largest_upload_of_directadmin_may_be_one_an_account_was_given() {
+    let fx = Fixture::new();
+    fx.file(
+        "/usr/local/directadmin/conf/directadmin.conf",
+        "usersdir=/srv/da/users\n",
+    )
+    .file(
+        "/usr/local/php83/lib/php.ini",
+        "upload_max_filesize = 64M\n",
+    )
+    .file(
+        "/srv/da/users/fred/php/php-fpm83.conf",
+        "[fred]\nphp_admin_value[upload_max_filesize] = 77M\n",
+    );
+    let read = |fx: &Fixture, panel| settings::read(fx, panel, &[], &[], &mut Vec::new()).upload_mb;
+    assert_eq!(read(&fx, Panel::Directadmin), Some(77));
+    fx.file(
+        "/srv/da/users/fred/domains/fred.test.php.ini",
+        "upload_max_filesize=90M\n",
+    );
+    assert_eq!(read(&fx, Panel::Directadmin), Some(90));
+    assert_eq!(
+        read(&fx, Panel::Generic),
+        Some(64),
+        "another panel's records"
+    );
+    fx.file(
+        "/opt/plesk/php/8.4/etc/php.ini",
+        "upload_max_filesize = 70M\n",
+    );
+    assert_eq!(read(&fx, Panel::Plesk), Some(70));
 }
 
 #[test]
@@ -2544,6 +2583,56 @@ fn the_accounts_own_services_are_read_from_the_administrators_unit_files() {
     );
 }
 
+/// The panel starts the program of an application itself, so its old service must not run beside it.
+#[test]
+fn the_service_of_an_application_is_switched_off_and_one_that_starts_several_is_named() {
+    let fx = Fixture::new();
+    for (name, line) in [
+        ("shop", "ExecStart=/usr/bin/node /home/bob/shop/app.js"),
+        (
+            "pm2-bob",
+            "ExecStart=/usr/lib/node_modules/pm2/bin/pm2 resurrect",
+        ),
+        ("queue", "ExecStart=/usr/bin/php /home/bob/queue.php"),
+    ] {
+        fx.file(
+            &format!("/etc/systemd/system/{name}.service"),
+            &format!("[Service]\nUser=bob\n{line}\n"),
+        );
+    }
+    let mut bob = account("bob");
+    bob.applications = [
+        ("shop.example", Some("shop.service")),
+        ("chat.example", None),
+    ]
+    .map(|(site, unit)| Application {
+        site: site.into(),
+        folder: "/home/bob/shop".into(),
+        running: true,
+        unit: unit.map(str::to_owned),
+    })
+    .into();
+    let mut notices = Vec::new();
+
+    let found = account_services(&fx, &[bob], &Retired::default(), &mut notices).unwrap();
+
+    let mut found: Vec<(&str, bool)> = found.iter().map(|s| (&*s.unit, s.outdated)).collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            ("pm2-bob.service", false),
+            ("queue.service", false),
+            ("shop.service", true)
+        ]
+    );
+    let mut said: Vec<&str> = notices.iter().map(|n| n.message.as_str()).collect();
+    said.sort_unstable();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("shop.service becomes an application of bob, for shop.example"));
+    assert!(said[1].contains("pm2-bob.service") && said[1].contains("for chat.example"));
+}
+
 #[test]
 fn a_server_without_mail_is_told_that_its_sites_begin_to_send() {
     let codes = |fx: &Fixture, options: &[&str]| {
@@ -2816,7 +2905,7 @@ fn the_plan_names_the_sites_whose_php_no_conversion_builds() {
     let said = named(Panel::Hestia, ubuntu).expect("the sites are named");
     assert!(
         said.starts_with("PHP 5.6 will run old.example, older.example, whose PHP is 5.4 or older:")
-            && said.contains("after the conversion, xwhmapi php install 5.4 builds it"),
+            && said.ends_with("once this command has built it: xwhmapi php install 5.4"),
         "{said}"
     );
     let said = named(Panel::Plesk, "ID=almalinux\nVERSION_ID=\"9.4\"\n").expect("named");

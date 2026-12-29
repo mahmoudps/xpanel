@@ -21,7 +21,7 @@ use super::formats::{
     unlimited_account, unpacked,
 };
 use super::live::{Layout, Root, Settings, client, login, starts};
-use super::web_config::{self, Above, Directive, Guarded, Site, carry, places};
+use super::web_config::{self, Above, Directive, Guarded, Passenger, Proxy, Site, carry, places};
 use super::{
     Held, Kind, PhpPool, Planned, ReadResult, Services, build_databases, build_db_users, clip,
     invalid, is_domain, mail_route,
@@ -143,6 +143,10 @@ struct Served {
     rest: Vec<String>,
     #[serde(default)]
     open: Vec<String>,
+    #[serde(default)]
+    proxies: Vec<Proxy>,
+    #[serde(default)]
+    passenger: Vec<Passenger>,
 }
 
 /// One account of the server, which is also the document it travels with.
@@ -508,6 +512,8 @@ impl Server {
                 lines: site.lines,
                 rest: site.rest,
                 open: site.open,
+                proxies: site.proxies,
+                passenger: site.passenger,
             });
         }
         let above = parent(folder).filter(|up| user.is_none() && !shared(up));
@@ -776,7 +782,8 @@ impl Server {
                 }
                 (None, _) if site.root.is_some() => sites.push(site),
                 (None, _) => {
-                    let what = site.rest.first().map(|r| format!(" ({r})"));
+                    let what = site.rest.first().or(site.proxies.first().map(|p| &p.said));
+                    let what = what.map(|r| format!(" ({r})"));
                     left.push(site.names.join(", ") + &what.unwrap_or_default());
                 }
             }
@@ -814,19 +821,22 @@ impl Server {
             include: &include,
             own: &nothing,
         };
-        let Some(all) = web_config::whole(&set(text), &source, web.apache) else {
+        let Some(mut all) = web_config::whole(&set(text), &source, web.apache) else {
             left.push(format!("{main} (too large to read)"));
             return Vec::new();
         };
+        let mut upstreams = Found::default();
+        upstreams.walk(&all, &defined);
+        let upstreams = upstreams.upstreams;
+        name_programs(&mut all, &upstreams);
         let mut found = Found::default();
         found.walk(&all, &defined);
         ports.extend(found.ports);
         left.extend(found.macros);
-        // Requests go on to Apache by its port, or by the name of an `upstream` that leads there.
+        // Requests go on to Apache by its port.
         let own = |d: &Directive| {
             let to = d.args.first().and_then(|a| a.split_once("://"));
             let to = to.map_or("", |(_, to)| to.split('/').next().unwrap_or(to));
-            let to = found.upstreams.get(to).map_or(to, String::as_str);
             let local = to
                 .rsplit_once(':')
                 .filter(|(host, _)| matches!(*host, "127.0.0.1" | "localhost" | "[::1]"));
@@ -971,6 +981,25 @@ impl<'a> Found<'a> {
                 _ => {}
             }
         }
+    }
+}
+
+/// Writes the first server of each `upstream` where a `proxy_pass` has its name.
+fn name_programs(all: &mut [Directive], upstreams: &BTreeMap<String, String>) {
+    for d in all {
+        if d.name == "proxy_pass"
+            && let Some(to) = d.args.first_mut()
+            && let Some((scheme, rest)) = to.split_once("://")
+        {
+            let (name, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            if let Some(server) = upstreams.get(name) {
+                *to = match server.starts_with('/') {
+                    true => format!("{scheme}://unix:{server}:{path}"),
+                    false => format!("{scheme}://{server}{path}"),
+                };
+            }
+        }
+        name_programs(d.inner.as_deref_mut().unwrap_or_default(), upstreams);
     }
 }
 
@@ -1192,6 +1221,8 @@ impl Served {
             lines: self.lines.clone(),
             rest: self.rest.clone(),
             open: self.open.clone(),
+            proxies: self.proxies.clone(),
+            passenger: self.passenger.clone(),
             ..Site::default()
         };
         site.push_rules(self.rewrites.iter().cloned());
@@ -1573,6 +1604,7 @@ fn finish(
             for (code, message) in site.site().named(&site.name) {
                 w.s.warn(code, message, None);
             }
+            w.s.applications.site(&site.name, &site.site());
         } else {
             let users = |file: &str| passwords.get(file).cloned();
             carry(&mut w, &site.name, &folder, &site.site(), &places, &users)?;

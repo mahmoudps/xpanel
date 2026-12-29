@@ -2820,6 +2820,13 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
         return false;
     }
 
+    if pathname == "/api/account/terminal"
+        || pathname.starts_with("/api/account/terminal/")
+        || pathname == "/api/terminal/ws"
+    {
+        return false;
+    }
+
     if roles.contains(&TeamRole::Administrator) {
         if pathname == "/api/account/team-audit"
             || pathname.starts_with("/api/account/collaboration")
@@ -2858,7 +2865,7 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
     {
         Some(("email-accounts", "email"))
     } else if pathname.starts_with("/api/domains")
-        || pathname.starts_with("/api/accounts/")
+        || is_account_files_path(pathname)
         || pathname.starts_with("/api/account/domains")
         || pathname.starts_with("/api/account/proxy-projects")
         || pathname.starts_with("/api/account/php")
@@ -2889,6 +2896,16 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
     route_group.is_some_and(|(tool_id, group_id)| {
         team_roles_allow_tool(roles, tool_id, "xpanel", group_id, false)
     })
+}
+
+fn is_account_files_path(pathname: &str) -> bool {
+    let Some(rest) = pathname.strip_prefix("/api/accounts/") else {
+        return false;
+    };
+    let Some((account, tail)) = rest.split_once('/') else {
+        return false;
+    };
+    !account.is_empty() && (tail == "files" || tail.starts_with("files/"))
 }
 
 pub fn assert_team_request_allowed(
@@ -3098,5 +3115,44 @@ mod tests {
             &format!("{job}/cancel"),
             "POST"
         ));
+        // Web role can use account files, but cannot read SSL keys or manage certificates.
+        assert!(team_route_allowed(
+            &[TeamRole::Web],
+            "/api/accounts/alice/files",
+            "POST"
+        ));
+        for ssl_path in [
+            "/api/accounts/alice/ssl",
+            "/api/accounts/alice/ssl/keys/k1",
+            "/api/accounts/alice/certificates",
+            "/api/accounts/alice/certificates/install",
+        ] {
+            assert!(
+                !team_route_allowed(&[TeamRole::Web], ssl_path, "GET"),
+                "{ssl_path}"
+            );
+            assert!(
+                !team_route_allowed(&[TeamRole::Web], ssl_path, "POST"),
+                "{ssl_path}"
+            );
+            assert!(
+                team_route_allowed(&[TeamRole::Administrator], ssl_path, "GET"),
+                "{ssl_path}"
+            );
+        }
+        // Account terminal belongs strictly to the account owner, never to any team role.
+        for role in TEAM_ROLES {
+            for (method, path) in [
+                ("GET", "/api/account/terminal"),
+                ("POST", "/api/account/terminal"),
+                ("DELETE", "/api/account/terminal"),
+                ("GET", "/api/terminal/ws"),
+            ] {
+                assert!(
+                    !team_route_allowed(&[role], path, method),
+                    "{role:?} {method} {path}"
+                );
+            }
+        }
     }
 }

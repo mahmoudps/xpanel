@@ -31,6 +31,7 @@ pub fn is_download_path(path_and_query: &str) -> bool {
         || clean.starts_with("/files/share/")
         || clean.starts_with("/transfers/packages/")
         || clean.ends_with("/dump")
+        || clean.contains("/attachment-download/")
         || clean == "/host/support/bundle"
         || (clean.starts_with("/accounts/") && clean.ends_with("/files"))
 }

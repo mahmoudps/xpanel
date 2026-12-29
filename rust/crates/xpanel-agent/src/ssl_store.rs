@@ -197,15 +197,18 @@ fn single_block(text: &str, labels: &[&str], reason: &str) -> Result<String> {
     }
 }
 
-/// SHA-256 of the DER SubjectPublicKeyInfo inside a `PUBLIC KEY` PEM block of openssl output.
+/// SHA-256 of the DER SubjectPublicKeyInfo inside a `PUBLIC KEY` PEM block of openssl output. The
+/// block's marks are whole lines: a name in the certificate may hold the same words.
 fn spki_sha256(output: &str) -> Option<String> {
-    let start = output.find("-----BEGIN PUBLIC KEY-----")?;
-    let end = output.find("-----END PUBLIC KEY-----")?;
-    let body: String = output[start + 26..end]
-        .chars()
-        .filter(|c| !c.is_whitespace())
+    let body: String = output
+        .lines()
+        .skip_while(|l| *l != "-----BEGIN PUBLIC KEY-----")
+        .skip(1)
+        .take_while(|l| *l != "-----END PUBLIC KEY-----")
         .collect();
-    base64_decode(&body).map(|der| sha256_hex(&der))
+    base64_decode(&body)
+        .filter(|der| !der.is_empty())
+        .map(|der| sha256_hex(&der))
 }
 
 // ---- Parsing -------------------------------------------------------------------------------
@@ -1700,6 +1703,20 @@ pub(crate) mod tests {
         assert_eq!(key_bits("x\nPublic-Key: (2048 bit)\nModulus:"), Some(2048));
         assert_eq!(key_bits("x\nRSA Public-Key: (4096 bit)\n"), Some(4096));
         assert_eq!(key_bits("Modulus:"), None);
+    }
+
+    #[test]
+    fn the_key_is_read_from_its_own_block_whatever_a_name_holds() {
+        let block = "-----BEGIN PUBLIC KEY-----\nAAEC\nAwQF\n-----END PUBLIC KEY-----\n";
+        let key = Some(sha256_hex(&[0, 1, 2, 3, 4, 5]));
+        assert_eq!(
+            spki_sha256(&format!("subject=CN=example.com\n{block}")),
+            key
+        );
+        for name in ["-----END PUBLIC KEY-----", "-----BEGIN PUBLIC KEY-----"] {
+            assert_eq!(spki_sha256(&format!("subject=CN={name}\n{block}")), key);
+        }
+        assert_eq!(spki_sha256("subject=CN=-----END PUBLIC KEY-----\n"), None);
     }
 
     #[test]

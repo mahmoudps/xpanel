@@ -15,11 +15,12 @@ In the lab each held ten sites of different kinds with their mail, databases, FT
 
 | Panel | Systems, and the versions of the panel that were converted |
 |---|---|
-| HestiaCP | Ubuntu 22.04 (1.6.14, 1.7.8), Ubuntu 24.04 (1.9.9), Ubuntu 26.04 (1.10.11), Debian 12 (1.8.12), Debian 13 (1.10.0) |
+| HestiaCP | Ubuntu 22.04 (1.6.14, 1.7.8), Ubuntu 24.04 (1.9.9, 1.10.11), Ubuntu 26.04 (1.10.11), Debian 12 (1.8.12), Debian 13 (1.10.0) |
 | CyberPanel | Ubuntu 22.04 (2.4.3), Ubuntu 24.04 (2.4.9), Ubuntu 26.04 (3.0.22), AlmaLinux 8 (2.3.1), Rocky Linux 8 (2.3.4), AlmaLinux 9 and AlmaLinux 10 (3.0.22) |
+| DirectAdmin | AlmaLinux 9 (1.718), with Apache, PHP-FPM, Exim, Dovecot, ProFTPD, BIND and MariaDB; its other servers were not tried |
 | aaPanel | Ubuntu 22.04 (7.65.0), Ubuntu 24.04 (8.0.2), Debian 12 and Rocky Linux 9 (8.0.9), see [section 5](#5-aapanel) |
 
-On any other system, and for cPanel & WHM, Plesk, DirectAdmin and a server without a panel, this release only plans: `--dry-run`
+On any other system, and for cPanel & WHM, Plesk and a server without a panel, this release only plans: `--dry-run`
 shows every step and what it would refuse, and changes nothing. Move those accounts from xWHM → Transfers. On a machine you can lose,
 `XPANEL_CONVERSION_TRIAL=1` in root's own shell opens the real run.
 
@@ -128,6 +129,13 @@ shows every step and what it would refuse, and changes nothing. Move those accou
 - A service you wrote in `/etc/systemd/system` for an account's own program stops while the account's files change. It
   runs again after the conversion where its file still fits. One that names a login or a home folder the account has no
   more is switched off, and the plan names the file and what to write in it. A rollback starts every one that ran.
+- A Node.js, Python or Ruby program that answers a site becomes an application of the account, on the **Applications**
+  page, and the panel starts it from then on. Its own service in `/etc/systemd/system` is switched off. A service that
+  starts several programs, such as pm2's, goes on: the plan names it, and you take the site's program out of its list.
+  The program goes on with the packages that lie in its folder (`node_modules`, `.venv`, `vendor/bundle`). Where it has
+  none, they are installed, and a rollback moves aside what was installed.
+  A program of another kind (Java, Go, .NET) keeps its files, the line above says what becomes of its service, and the
+  plan names its site.
 - CyberPanel's watchdogs, which start its web server and MariaDB again each minute, stop with its services. A rollback
   starts those that ran. The cleanup takes their two lines out of `/etc/rc.local` and leaves every other line there.
 - What the accounts used at the old panel and xPanel does not give them by itself is named in the plan. After HestiaCP
@@ -182,9 +190,10 @@ that folder there until the clean-up is done: every later command comes from it.
    passed`, the two commands for what can come next, the return and the clean-up, with the id of the run, and the
    command of step 3; or with the reason and `the server is as it was`.
 
-   The checks open the first page of every name, look for every table, look at the services and write a file as each
-   account. They do not open the other pages: open some of them in a browser before the conversion and again after it,
-   with a form and a page behind a sign-in among them.
+   The checks open the first page of every name and up to six of the pages and files it names, look for every table,
+   look at the services and write a file as each account. One inner page that no longer answers is named as a warning;
+   when most of a site's do not, the old panel comes back. No check fills in a form or signs in: try one of each in a
+   browser before the conversion and again after it.
 3. **Get the panel its certificate.** The sites answer already; ports 2083, 2087 and 2096 answer only with the
    certificate. Give `$NAME` an A record with `$ADDRESS` and no AAAA record that names
    another machine, let port 80 in, and run the command the log ends with:

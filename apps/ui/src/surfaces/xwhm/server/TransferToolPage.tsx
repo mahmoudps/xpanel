@@ -1,5 +1,5 @@
 import { Download, RefreshCw, Square, Trash2, Upload } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import {
   Bdi,
@@ -55,8 +55,8 @@ import { TransferInbox } from './TransferInbox.tsx'
 import { AccountSignInDialog, TransferAccountSource, type AccountFetch, type SignIn } from './TransferAccountSource.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
-import { downloadReport, type SourceService } from './transfer-report.ts'
-import { TransferServices } from './TransferServices.tsx'
+import { downloadReport, manualWork, type ReportNotice, type SourceService } from './transfer-report.ts'
+import { TransferApplications, TransferLost, TransferServices, TransferWork, type SourceApplication } from './TransferServices.tsx'
 import './messages.ts'
 
 interface ImportConflict {
@@ -92,7 +92,7 @@ interface CpanelImportRecord {
   readonly sourceLeftover?: string | null
   readonly state: 'uploading' | 'queued' | 'fetching' | 'inspecting' | 'review' | 'importing' | 'imported' | 'syncing' | 'failed'
   readonly targetUsername: string | null
-  /** Set once the account can be synced; another panel only makes whole backups. */
+  /** Set once the account can be synced: it was fetched from its source, not uploaded. */
   readonly sourceFetchedAt?: number | null
   readonly lastSync?: { readonly at: string } | null
   readonly syncError?: string | null
@@ -100,11 +100,12 @@ interface CpanelImportRecord {
   readonly bytes: number | null
   readonly sha256: string | null
   readonly conflicts: readonly ImportConflict[]
-  readonly unmapped: readonly { readonly tag: string; readonly code: string; readonly message: string }[]
+  readonly unmapped: readonly ReportNotice[]
   readonly error: string | null
   readonly plan?: {
     readonly format?: string
     readonly services?: readonly SourceService[]
+    readonly applications?: readonly SourceApplication[]
     readonly cleanup?: readonly CleanupRow[]
     readonly mail?: readonly DomainMail[]
     readonly mailboxes?: readonly {
@@ -181,7 +182,8 @@ export function ArchiveUploadProgress({ locale, received, total }: UploadProgres
 }
 
 const mainInbox = (item: CpanelImportRecord) => item.plan?.mailboxes?.find(mailbox => mailbox.mainInbox)
-const hasImportChoices = (item: CpanelImportRecord) => Boolean(item.plan?.cleanup?.length || item.plan?.mail?.length || mainInbox(item))
+
+const hasChoices = (item: CpanelImportRecord) => Boolean(item.plan?.mail?.length || item.plan?.cleanup?.length)
 
 // The panel that made the archive, as the agent read it from the archive itself.
 const SOURCE_PANELS: Readonly<Record<string, string>> = {
@@ -246,17 +248,6 @@ function importStateTone(state: CpanelImportRecord['state']): 'ok' | 'warn' | 'b
 
 export function ArchiveState({ locale, state }: { locale: LocaleCode; state: CpanelImportRecord['state'] }) {
   return <StatusBadge tone={importStateTone(state)} label={stateLabel(locale, state)} />
-}
-
-function unmappedTag(tag: string, locale: LocaleCode): string {
-  switch (tag) {
-    case 'paused': return translate(locale, 'xwhmServer.transferTool.paused')
-    case 'reset': return translate(locale, 'xwhmServer.transferTool.newPassword')
-    case 'partial': return translate(locale, 'xwhmServer.transferTool.partial')
-    case 'changed': return translate(locale, 'xwhmServer.transferTool.changedHere')
-    case 'skipped': return translate(locale, 'xwhmServer.transferTool.skipped')
-    default: return tag
-  }
 }
 
 export default function TransferToolPage(props: WorkspacePageProps) {
@@ -660,34 +651,38 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       description: translate(locale, 'xwhmServer.transferTool.inspectUnmappedWarningsNameDomain'),
       content: (
         <div className="ds-form">
-          <Field label={translate(locale, 'xwhmServer.transferTool.archiveImportRecord')}>
-            {({ id }) => (
-              <Select
-                id={id}
-                value={activeImport?.id ?? ''}
-                onValueChange={setSelectedImportId}
-                disabled={(workspace?.cpanelImports.length ?? 0) === 0}
-                options={(workspace?.cpanelImports ?? []).map(item => ({
-                  value: item.id,
-                  label: `${item.filename} (${stateLabel(locale, item.state)})`,
-                }))}
-              />
-            )}
-          </Field>
-
-          <Field label={translate(locale, 'xwhmServer.common.targetHostingPlan')} required>
-            {({ id }) => (
-              <Select
-                id={id}
-                value={selectedPlanId}
-                onValueChange={setSelectedPlanId}
-                options={[
-                  { value: SOURCE_PLAN, label: translate(locale, 'xwhmServer.transferTool.planArchiveNamesMadeHere') },
-                  ...plans.map(p => ({ value: p.id, label: p.name })),
-                ]}
-              />
-            )}
-          </Field>
+          <div className="grid gap-4 @min-[40rem]/wizard:grid-cols-2">
+            <Field
+              label={translate(locale, 'xwhmServer.transferTool.archiveImportRecord')}
+              hint={activeImport && sourcePanel(activeImport) ? translate(locale, 'xwhmServer.transferTool.sourcePanelSourcepanel', { sourcePanel: sourcePanel(activeImport) ?? '' }) : undefined}
+            >
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={activeImport?.id ?? ''}
+                  onValueChange={setSelectedImportId}
+                  disabled={(workspace?.cpanelImports.length ?? 0) === 0}
+                  options={(workspace?.cpanelImports ?? []).map(item => ({
+                    value: item.id,
+                    label: `${item.filename} (${stateLabel(locale, item.state)})`,
+                  }))}
+                />
+              )}
+            </Field>
+            <Field label={translate(locale, 'xwhmServer.common.targetHostingPlan')} required>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={selectedPlanId}
+                  onValueChange={setSelectedPlanId}
+                  options={[
+                    { value: SOURCE_PLAN, label: translate(locale, 'xwhmServer.transferTool.planArchiveNamesMadeHere') },
+                    ...plans.map(p => ({ value: p.id, label: p.name })),
+                  ]}
+                />
+              )}
+            </Field>
+          </div>
 
           {readyImports.length > 1 && (
             <div className="flex flex-wrap items-center gap-4">
@@ -703,33 +698,26 @@ export default function TransferToolPage(props: WorkspacePageProps) {
           )}
 
           {activeImport && (
-            <div className="space-y-3 rounded-control bg-subtle border border-line p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono text-[13px] font-semibold text-text">
-                  <Bdi>{activeImport.filename}</Bdi>
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {sourcePanel(activeImport) && (
-                    <StatusBadge
-                      tone="neutral"
-                      label={translate(locale, 'xwhmServer.transferTool.sourcePanelSourcepanel', { sourcePanel: sourcePanel(activeImport) ?? '' })}
-                    />
-                  )}
-                  <ArchiveState locale={locale} state={activeImport.state} />
-                </div>
-              </div>
-              {activeImport.error && <p className="wrap-anywhere text-[13px] text-bad">{activeImport.error}</p>}
-              {activeImport.conflicts.length > 0 && (
-                <div className="space-y-1">
-                  <p className="text-[13px] font-semibold text-bad">{translate(locale, 'xwhmServer.transferTool.conflictsDetected')}</p>
+            <div className="mt-2 grid min-w-0 gap-8 border-t border-line pt-6">
+              {(activeImport.error || activeImport.conflicts.length > 0) && (
+                <div className="grid min-w-0 gap-2 rounded-control border border-bad-line bg-bad-soft p-4 text-[13px] leading-(--ds-lh-13) text-bad wrap-anywhere">
+                  {activeImport.error && <p>{activeImport.error}</p>}
+                  {activeImport.conflicts.length > 0 && <p className="font-semibold">{translate(locale, 'xwhmServer.transferTool.conflictsDetected')}</p>}
                   {activeImport.conflicts.map((c, idx) => (
-                    <p key={idx} className="wrap-anywhere text-[13px] text-bad">
+                    <p key={idx}>
                       {translate(locale, CONFLICT_KIND[c.kind])}: <Bdi className="font-mono">{c.value}</Bdi>
                       {c.pending && <> ({translate(locale, 'xwhmServer.transferTool.conflictPending')})</>}
                       {c.heldBy && <> ({translate(locale, 'xwhmServer.transferTool.conflictHeldBy', { name: c.heldBy })})</>}
                     </p>
                   ))}
                 </div>
+              )}
+              {Boolean(activeImport.plan?.services?.length) && (
+                <TransferServices services={activeImport.plan?.services ?? []} notices={activeImport.unmapped} />
+              )}
+              <TransferLost notices={activeImport.unmapped} />
+              {Boolean(activeImport.plan?.applications?.length) && (
+                <TransferApplications applications={activeImport.plan?.applications ?? []} />
               )}
               {mailbox && (
                 <div className="grid min-w-0 gap-4">
@@ -748,25 +736,29 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                   )}
                 </div>
               )}
-              {canImport(activeImport) && hasImportChoices(activeImport) && (
-                <div className="grid min-w-0 gap-4">
-                  {Boolean(activeImport.plan?.mail?.length) && <TransferMailRouting
-                    rows={activeImport.plan?.mail ?? []}
-                    selection={mailRouting[activeImport.revision]}
-                    disabled={submitting}
-                    onChange={choice => {
-                      setMailRouting(prev => ({ ...prev, [activeImport.revision]: choice }))
-                    }}
-                  />}
-                  {Boolean(activeImport.plan?.cleanup?.length) && <TransferCleanup
-                    rows={activeImport.plan?.cleanup ?? []}
-                    selected={cleanup[activeImport.revision]}
-                    disabled={submitting}
-                    onChange={selection => {
-                      setCleanup(prev => ({ ...prev, [activeImport.revision]: selection }))
-                    }}
-                  />}
-                </div>
+              {canImport(activeImport) && hasChoices(activeImport) && (
+                <Columns>
+                  {Boolean(activeImport.plan?.mail?.length) && (
+                    <TransferMailRouting
+                      rows={activeImport.plan?.mail ?? []}
+                      selection={mailRouting[activeImport.revision]}
+                      disabled={submitting}
+                      onChange={choice => {
+                        setMailRouting(prev => ({ ...prev, [activeImport.revision]: choice }))
+                      }}
+                    />
+                  )}
+                  {Boolean(activeImport.plan?.cleanup?.length) && (
+                    <TransferCleanup
+                      rows={activeImport.plan?.cleanup ?? []}
+                      selected={cleanup[activeImport.revision]}
+                      disabled={submitting}
+                      onChange={selection => {
+                        setCleanup(prev => ({ ...prev, [activeImport.revision]: selection }))
+                      }}
+                    />
+                  )}
+                </Columns>
               )}
               {activeImport.sourceLeftover && (
                 <p className="text-sm text-warn">
@@ -779,19 +771,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
               {activeImport.result?.cleanupTrashId && (
                 <p className="text-sm">{translate(locale, 'xwhmServer.transferTool.originalsAccountsTrash')}</p>
               )}
-              {Boolean(activeImport.plan?.services?.length) && (
-                <TransferServices services={activeImport.plan?.services ?? []} notices={activeImport.unmapped} />
-              )}
-              {activeImport.unmapped.length > 0 && (
-                <div className="space-y-1">
-                  <p className="text-[13px] font-semibold text-warn">{translate(locale, 'xwhmServer.transferTool.unmappedItems')}</p>
-                  <ul className="ps-5 space-y-1 text-[12px] text-text-2">
-                    {activeImport.unmapped.map((item, idx) => (
-                      <li key={idx}>[{unmappedTag(item.tag, locale)}] {item.message}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              {activeImport.unmapped.length > 0 && <TransferWork key={activeImport.id} notices={activeImport.unmapped} />}
             </div>
           )}
         </div>
@@ -800,18 +780,25 @@ export default function TransferToolPage(props: WorkspacePageProps) {
     {
       id: 'import',
       title: translate(locale, 'xwhmServer.transferTool.executeImport'),
+      description: translate(locale, 'xwhmServer.transferTool.checkChoicesThenStart'),
       blockedReason: activeImport && canImport(activeImport) ? undefined : translate(locale, 'xwhmServer.transferTool.onlyArchiveUnderReviewImports'),
-      content: (
-        <div className="space-y-3 text-[14px] text-text-2">
-          <p>
-            {translate(locale, 'xwhmServer.transferTool.selectedArchive')}{' '}
-            <strong className="font-mono text-text"><Bdi>{activeImport?.filename ?? '—'}</Bdi></strong>
-          </p>
-          <p>
-            {translate(locale, 'xwhmServer.transferTool.state')}{' '}
-            {activeImport ? <ArchiveState locale={locale} state={activeImport.state} /> : '—'}
-          </p>
-        </div>
+      content: activeImport && (
+        <dl className="grid grid-cols-1 gap-x-6 gap-y-4 @min-[32rem]/wizard:grid-cols-2 @min-[48rem]/wizard:grid-cols-3">
+          {([
+            ['xwhmServer.transferTool.selectedArchive', <span className="inline-flex flex-wrap items-center gap-2"><Bdi className="font-mono wrap-anywhere">{activeImport.filename}</Bdi><ArchiveState locale={locale} state={activeImport.state} /></span>],
+            ['xwhmServer.transferTool.accountHere', <Bdi className="font-mono wrap-anywhere">{activeImport.targetUsername ?? '—'}</Bdi>],
+            ['xwhmServer.transferTool.plan', selectedPlanId === SOURCE_PLAN ? translate(locale, 'xwhmServer.transferTool.planArchiveNamesMadeHere') : <Bdi>{plans.find(plan => plan.id === selectedPlanId)?.name ?? '—'}</Bdi>],
+            ['xwhmServer.transferTool.mailRules', translate(locale, !activeImport.plan?.mail?.length ? 'xwhmServer.transferTool.mailRulesNone'
+              : mailRouting[activeImport.revision] ? 'xwhmServer.transferMailRouting.applyMailRules' : 'xwhmServer.transferMailRouting.skipRulesRejectUnknownRecipients')],
+            ['xwhmServer.transferTool.conflicts', formatCount(activeImport.conflicts.length, locale)],
+            ['xwhmServer.transferTool.leftByHand', formatCount(manualWork({ state: 'review', notices: activeImport.unmapped, checks: [] }).length, locale)],
+          ] satisfies [string, ReactNode][]).map(([label, value]) => (
+            <div key={label} className="grid min-w-0 content-start gap-2">
+              <dt className="text-[13px] leading-(--ds-lh-13) text-muted">{translate(locale, label)}</dt>
+              <dd className="text-[14px] leading-(--ds-lh-14) font-medium text-text">{value}</dd>
+            </div>
+          ))}
+        </dl>
       ),
     },
   ], [locale, archiveFile, upload, cpanelTargetUser, submitting, workspace, activeImport, plans, selectedPlanId, cleanup, mailRouting])
@@ -1001,26 +988,12 @@ export default function TransferToolPage(props: WorkspacePageProps) {
           items={[
             {
               value: 'cpanel',
-              label: translate(locale, 'xwhmServer.transferTool.cpanelArchiveImport'),
+              label: translate(locale, 'xwhmServer.transferTool.accountBackupImport'),
               content: (
                 <div className="space-y-6">
                   {stale && <p role="alert" className="text-warn">{translate(locale, 'xwhmServer.transferTool.couldNotRefreshArchiveList')}</p>}
                   <Wizard
                     steps={cpanelSteps}
-                    dryRunPlan={
-                      activeImport
-                        ? [
-                            `${activeImport.filename} (${stateLabel(locale, activeImport.state)})`,
-                            `${translate(locale, 'xwhmServer.transferTool.conflicts')} ${formatCount(activeImport.conflicts.length, locale)}`,
-                            `${translate(locale, 'xwhmServer.transferTool.unmappedNotices')} ${formatCount(activeImport.unmapped.length, locale)}`,
-                          ]
-                        : []
-                    }
-                    summaryItems={[
-                      { label: translate(locale, 'xwhmServer.transferTool.adapter'), value: workspace?.capabilities.cpanelImport ? t('states.verified') : t('states.hostGated') },
-                      { label: translate(locale, 'xwhmServer.transferTool.activeArchive'), value: activeImport ? <Bdi>{activeImport.filename}</Bdi> : '—' },
-                      { label: translate(locale, 'xwhmServer.transferTool.imports'), value: formatCount(workspace?.cpanelImports.length ?? 0, locale) },
-                    ]}
                     submitting={submitting}
                     submitLabel={translate(locale, 'xwhmServer.transferTool.startImport')}
                     onSubmit={handleExecuteImport}

@@ -117,7 +117,7 @@ pub const FACTS: PanelFacts = PanelFacts {
     mail_roots: &["/var/qmail/mailnames"],
     backups: &["/var/lib/psa/dumps"],
     logs: &["/var/www/vhosts/system/{domain}/logs"],
-    webmail: &["/usr/share/psa-roundcube"],
+    webmail: &["/usr/share/psa-roundcube", "/etc/psa-webmail"],
     unmount: None,
     settings: &[
         "/etc/psa/psa.conf",

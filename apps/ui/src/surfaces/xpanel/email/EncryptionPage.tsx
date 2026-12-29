@@ -1,6 +1,7 @@
 import { Download, Eye, KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Button } from '../../../components/Button.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
@@ -17,7 +18,6 @@ import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import {
-  CopyButton,
   EmailPageShell,
   getErrorDetail,
   LtrCode,
@@ -494,9 +494,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
         description={exportKey?.fingerprint}
         footer={
           exportArmor && exportKey ? (
-            <div className="flex flex-wrap gap-2">
-              <CopyButton value={exportArmor} label={t('xpanelEmail.encryption.copyPublicKey')} size="md" />
-              <a
+            <a
                 href={`/api/account/pgp/${encodeURIComponent(exportKey.fingerprint)}/public`}
                 download={`openpgp-${exportKey.fingerprint}.asc`}
                 className="ds-btn ds-btn--primary"
@@ -504,7 +502,6 @@ export function EncryptionPage(props: WorkspacePageProps) {
                 <Download className="size-4" aria-hidden="true" />
                 <span>{t('xpanelEmail.encryption.downloadAsc')}</span>
               </a>
-            </div>
           ) : undefined
         }
       >
@@ -513,13 +510,7 @@ export function EncryptionPage(props: WorkspacePageProps) {
         ) : exportError ? (
           <ErrorState message={exportError} />
         ) : (
-          <pre
-            tabIndex={0}
-            dir="ltr"
-            className="rounded-control bg-code text-code-text p-3 text-[12px] leading-[18px] font-mono overflow-x-auto"
-          >
-            <LtrCode>{exportArmor}</LtrCode>
-          </pre>
+          <CodeBlock title={t('xpanelEmail.encryption.publicKey')} language="PGP" code={exportArmor ?? ''} />
         )}
       </Drawer>
 

@@ -4473,6 +4473,7 @@ async fn account_files_exec(
     })?;
     const ALLOWED_OPS: &[&str] = &[
         "list",
+        "browse",
         "read",
         "write",
         "write-checked",

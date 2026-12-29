@@ -7,6 +7,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  CodeBlock,
   ConfirmDialog,
   DataTable,
   Dialog,
@@ -669,12 +670,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             </Button>
 
             {createdKey?.publicKey && (
-              <div className="rounded-control bg-subtle border border-line p-3 space-y-1">
-                <p className="text-[12px] font-semibold text-text">{createdKey.label}</p>
-                <code dir="ltr" className="block text-[12px] font-mono wrap-anywhere text-text-2">
-                  {createdKey.publicKey}
-                </code>
-              </div>
+              <CodeBlock title={createdKey.label} language="authorized_keys" wrap code={createdKey.publicKey} />
             )}
           </section>
 
@@ -749,9 +745,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
                       </div>
                     </div>
                     {prof.publicKey && (
-                      <code dir="ltr" className="block text-[12px] font-mono wrap-anywhere text-muted">
-                        {prof.publicKey}
-                      </code>
+                      <CodeBlock title={t('codeBlock.publicKey')} language="authorized_keys" wrap code={prof.publicKey} />
                     )}
                   </div>
                 ))}

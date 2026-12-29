@@ -1,11 +1,11 @@
 //! The in-place read: the import plan of one account from the live server, with no archive,
 //! and what the in-place apply needs to adopt the account where it lies (`adopt`).
 //!
-//! The panel's records are laid out as its own backup lays them (`settings`) and read by the
-//! reader of that backup: HestiaCP's, Plesk's and CyberPanel's by the stream script's settings
-//! part, cPanel's, DirectAdmin's and those of a server with no panel here. The account's files are
-//! walked where they lie, never through a link, and given to the reader as a backup's entries
-//! would be; where the copy would write an entry otherwise, the read records an edit instead.
+//! The panel's records are laid out as its own backup lays them (`settings`) and read by the reader
+//! of that backup: cPanel's and those of a server with no panel here, every other panel's by the
+//! stream script's settings part. The account's files are walked where they lie, never through a
+//! link, and given to the reader as a backup's entries would be; where the copy would write an
+//! entry otherwise, the read records an edit instead.
 //! Databases are listed from the running server, never dumped. Nothing on the server changes:
 //! the plan and the new bytes of rewritten files are written below the folder of `--out`, each
 //! file mode 0600.
@@ -35,8 +35,8 @@ use xpanel_lifecycle::safe_path;
 
 use super::formats::{self, Entry, Origin, Source, Walk};
 use super::{
-    HomeEntry, Kind, Limits, ReadResult, ReadState, Rehomed, SqlRef, clip, invalid, is_domain,
-    mail_route, maildir_on_disk, server_facts, source_php, unreadable, webmail,
+    HomeEntry, Kind, Limits, ReadResult, ReadState, Rehomed, SqlRef, applications, clip, invalid,
+    is_domain, mail_route, maildir_on_disk, server_facts, source_php, unreadable, webmail,
 };
 use crate::cpanel_fetch::facts;
 use crate::error::xpanel_err;
@@ -904,8 +904,11 @@ fn cpanel(host: &dyn Host, user: &str) -> Result<Layout> {
     for db in named("PGSQL", "dbs") {
         t.add(&format!("{top}/psql/{db}.tar"), b"")?;
     }
-    for list in names_of_lists(host, &domains) {
-        t.add(&format!("{top}/mm/{list}"), b"")?;
+    for (list, file) in lists_of(host, &domains) {
+        // One that is missing or too large is named by the reader.
+        let bytes = record(host, &file, RECORD_CAP).ok().flatten();
+        let path = format!("{top}/mm/{list}/config.pck");
+        t.add(&path, &bytes.unwrap_or_default())?;
     }
     let server = cpanel_server(host, user, &domains)?;
     // pkgacct's own archive beside the homes, and the backups cPanel writes into the home.
@@ -965,13 +968,19 @@ fn cpanel_databases(host: &dyn Host, user: &str) -> Result<Value> {
         .map_err(|e| invalid(format!("the database list of {user} is not readable: {e}")))
 }
 
-/// The Mailman lists on `domains`, which Mailman keeps as `<list>_<domain>`.
-fn names_of_lists(host: &dyn Host, domains: &[String]) -> Vec<String> {
-    names(host, "/usr/local/cpanel/3rdparty/mailman/lists")
-        .into_iter()
-        .filter(|n| {
-            n.rsplit_once('_')
-                .is_some_and(|(_, d)| domains.iter().any(|own| own == d))
+/// The Mailman lists on `domains`, which cPanel names `<list>_<domain>`, each with its file.
+/// Those of a suspended account lie apart.
+fn lists_of(host: &dyn Host, domains: &[String]) -> Vec<(String, String)> {
+    let own = |n: &String| {
+        let domain = n.rsplit_once('_').map(|(_, d)| d);
+        domain.is_some_and(|d| domains.iter().any(|own| own == d))
+    };
+    ["lists", "suspended.lists"]
+        .iter()
+        .flat_map(|folder| {
+            let folder = format!("/usr/local/cpanel/3rdparty/mailman/{folder}");
+            let lists = names(host, &folder).into_iter().filter(own);
+            lists.map(move |n| (n.clone(), format!("{folder}/{n}/config.pck")))
         })
         .collect()
 }
@@ -1044,285 +1053,10 @@ fn da_settings(host: &dyn Host) -> Result<BTreeMap<String, String>> {
     Ok(set)
 }
 
-/// DirectAdmin: the account's records as its user backup lays them out (`backup/`), from the
-/// folders its settings name, and what the server knows beside them (`backup/server/`); its home
-/// where it lies.
-fn directadmin(host: &dyn Host, user: &str) -> Result<Layout> {
-    let set = da_settings(host)?;
-    // A folder of the settings, `./` being DirectAdmin's own.
-    let folder = |key: &str, usual: &str| {
-        let named = set.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
-        let named = named.unwrap_or(usual).trim_end_matches('/');
-        match named.strip_prefix("./") {
-            Some(own) => format!("{DIRECTADMIN}/{own}"),
-            None => named.to_owned(),
-        }
-    };
-    let data = format!("{}/{user}", folder("usersdir", "./data/users"));
-    let mut t = Settings::new();
-    let Some(conf) = record_text(host, &format!("{data}/user.conf"))? else {
-        return Err(invalid(format!(
-            "DirectAdmin has no account {}",
-            clip(user, 64)
-        )));
-    };
-    t.add("backup/user.conf", conf.as_bytes())?;
-    let admins = da_admins(host, &folder("admindir", "./data/admin"))?;
-    t.add("backup/server/admin.list", admins.as_bytes())?;
-    let login = login(host, user)?
-        .ok_or_else(|| invalid(format!("the system has no user {}", clip(user, 64))))?;
-    let home = login.home.clone();
-    t.add(
-        "backup/server/passwd",
-        format!(
-            "{user}:x:{}:{}::{}:{}\n",
-            login.uid,
-            login.gid,
-            home.display(),
-            login.shell
-        )
-        .as_bytes(),
-    )?;
-    for file in super::directadmin::GENERATED {
-        if let Some(text) = record(host, &format!("{data}/{file}"), super::GRANTS_CAP)? {
-            t.add(&format!("backup/server/{file}"), &text)?;
-        }
-    }
-    for file in names(host, &format!("{data}/php")) {
-        if file.starts_with("php-fpm") && file.ends_with(".conf") {
-            t.copy(
-                host,
-                &format!("backup/server/{file}"),
-                &format!("{data}/php/{file}"),
-            )?;
-        }
-    }
-    let options = format!("{DIRECTADMIN}/custombuild/options.conf");
-    t.copy(host, "backup/server/options.conf", &options)?;
-    if let Some(selector) = set.get("dkim_selector") {
-        t.add("backup/server/dkim_selector", selector.as_bytes())?;
-    }
-    t.copy(host, "backup/crontab.conf", &format!("{data}/crontab.conf"))?;
-    if let Some(hash) = shadow_hash(host, user)? {
-        t.add("backup/.shadow", hash.as_bytes())?;
-    }
-    // ProFTPD reads this file, and DirectAdmin makes Pure-FTPd's own database of it.
-    let ftp = record_text(host, "/etc/proftpd.passwd")?.unwrap_or_default();
-    let zones_dir = folder("nameddir", "/var/named");
-    let mail_dir = folder("emailvirtual", "/etc/virtual");
-    let local_mail: Option<BTreeSet<String>> = record_text(host, &format!("{mail_dir}/domains"))?
-        .map(|t| {
-            t.lines()
-                .map(|l| l.trim().to_ascii_lowercase())
-                .filter(|l| !l.is_empty())
-                .collect()
-        });
-    let domains: Vec<String> = record_text(host, &format!("{data}/domains.list"))?
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.trim().to_ascii_lowercase())
-        .filter(|d| is_domain(d))
-        .collect();
-    let own_files = names(host, &format!("{data}/domains"));
-    let mut certificates = Vec::new();
-    for d in &domains {
-        let own = format!("{data}/domains/{d}");
-        if let Some(mut conf) = record_text(host, &format!("{own}.conf"))? {
-            // The line DirectAdmin's backup adds: whether this server takes the domain's mail.
-            if let Some(local) = &local_mail {
-                let here = u8::from(local.contains(d));
-                conf.push_str(&format!("\nlocal_domain={here}\n"));
-            }
-            t.add(&format!("backup/{d}/domain.conf"), conf.as_bytes())?;
-        }
-        let custom = own_files
-            .iter()
-            .filter_map(|n| n.strip_prefix(&format!("{d}.")))
-            .filter(|n| n.starts_with("cust_"));
-        let kept = [
-            "subdomains.docroot.override",
-            "php.ini",
-            "ip_list",
-            "key",
-            "cacert",
-        ];
-        for f in kept.into_iter().chain(custom) {
-            t.copy(
-                host,
-                &format!("backup/{d}/domain.{f}"),
-                &format!("{own}.{f}"),
-            )?;
-        }
-        t.copy(
-            host,
-            &format!("backup/{d}/subdomain.list"),
-            &format!("{own}.subdomains"),
-        )?;
-        let pointers = record_text(host, &format!("{own}.pointers"))?.unwrap_or_default();
-        t.add(&format!("backup/{d}/domain.pointers"), pointers.as_bytes())?;
-        let zones = pointers
-            .lines()
-            .filter_map(|l| l.split_once('='))
-            .map(|(name, _)| name.trim().to_ascii_lowercase());
-        for zone in zones.filter(|z| is_domain(z)).chain([d.clone()]) {
-            t.copy(
-                host,
-                &format!("backup/{d}/{zone}.db"),
-                &format!("{zones_dir}/{zone}.db"),
-            )?;
-        }
-        t.add(
-            &format!("backup/{d}/ftp.passwd"),
-            da_ftp_logins(&ftp, user, d).as_bytes(),
-        )?;
-        if t.copy(
-            host,
-            &format!("backup/{d}/domain.cert"),
-            &format!("{own}.cert"),
-        )? {
-            certificates.push(PathBuf::from(format!("{own}.cert")));
-        }
-        // DirectAdmin renames the mail folder of a domain it suspended.
-        let mail = [format!("{mail_dir}/{d}"), format!("{mail_dir}/{d}_off")]
-            .into_iter()
-            .find(|dir| host.path(Path::new(dir)).is_dir())
-            .unwrap_or_else(|| format!("{mail_dir}/{d}"));
-        let in_folder = |folder: &str, wanted: &dyn Fn(&str) -> bool| -> Vec<String> {
-            names(host, &format!("{mail}/{folder}"))
-                .into_iter()
-                .filter(|n| wanted(n))
-                .map(|n| format!("{folder}/{n}"))
-                .filter(|f| {
-                    std::fs::symlink_metadata(host.path(Path::new(&format!("{mail}/{f}"))))
-                        .is_ok_and(|m| m.is_file())
-                })
-                .collect()
-        };
-        let replies = in_folder("reply", &|n| {
-            super::directadmin::REPLY_FILES
-                .iter()
-                .any(|end| n.ends_with(end))
-        });
-        let lists = in_folder("majordomo/lists", &|_| true);
-        let files = [
-            "passwd",
-            "aliases",
-            "quota",
-            "autoresponder.conf",
-            "vacation.conf",
-            "dkim.private.key",
-            "dkim.public.key",
-        ];
-        for f in files
-            .map(str::to_owned)
-            .into_iter()
-            .chain(replies)
-            .chain(lists)
-        {
-            t.copy(
-                host,
-                &format!("backup/{d}/email/{f}"),
-                &format!("{mail}/{f}"),
-            )?;
-        }
-        // A backup keeps the filters with the address for everyone else.
-        t.copy(
-            host,
-            &format!("backup/{d}/email/email.conf"),
-            &format!("{mail}/filter.conf"),
-        )?;
-    }
-    let mut client = client(host, Panel::Directadmin);
-    let own_login = format!("{DIRECTADMIN}/conf/my.cnf");
-    if host.path(Path::new(&own_login)).exists() {
-        client.insert(1, format!("--defaults-extra-file={own_login}"));
-    }
-    let databases = prefixed_databases(host, &client, user)?;
-    for db in &databases {
-        t.add(
-            &format!("backup/{db}.conf"),
-            da_database_conf(host, &client, db)?.as_bytes(),
-        )?;
-    }
-    let mut notices = Vec::new();
-    let other = da_other_databases(host, &client, user)?;
-    if !other.is_empty() {
-        notices.push((
-            "databases-unassigned",
-            format!("the account's database users may also use these databases, whose names are not the account's; move each one that belongs to its sites by hand: {}", clip(&other.join(", "), 400)),
-        ));
-    }
-    let rest = Root::new("home", &home).leaving(|rel| {
-        matches!(rel.split('/').next(), Some("domains" | "imap")).then_some(Left::Elsewhere)
-    });
-    let logs = [
-        folder("apachelogdir", "/var/log/httpd/domains"),
-        folder("nginxlogdir", "/var/log/nginx/domains"),
-    ]
-    .iter()
-    .flat_map(|dir| {
-        domains
-            .iter()
-            .map(|d| (dir.clone(), starts(format!("{d}."))))
-    })
-    .collect();
-    let mut backups: Vec<(String, NameTest)> = vec![(
-        home.join("backups").to_string_lossy().into_owned(),
-        Box::new(|_: &str| true) as NameTest,
-    )];
-    for dir in da_backup_folders(host, &folder("admindir", "./data/admin"))? {
-        let owner = user.to_owned();
-        backups.push((
-            dir,
-            Box::new(move |n: &str| n.contains(&format!(".{owner}.tar"))) as NameTest,
-        ));
-    }
-    Ok(Layout {
-        reader: Some(Origin::DirectAdmin),
-        settings: t.finish()?,
-        roots: vec![
-            Root::new("domains", home.join("domains")),
-            Root::new("imap", home.join("imap")),
-            rest,
-        ],
-        home,
-        databases,
-        client,
-        certificates,
-        backups,
-        logs,
-        notices,
-        server: Value::Null,
-    })
-}
-
-/// The databases outside the account's own prefix that its database users are granted.
-fn da_other_databases(host: &dyn Host, client: &[String], user: &str) -> Result<Vec<String>> {
-    let own = format!("{user}_");
-    let rows = sql(
-        host,
-        client,
-        &format!(
-            "SELECT DISTINCT REPLACE(Db, CHAR(92), '') FROM mysql.db WHERE User = {} OR User LIKE {}",
-            literal(user)?,
-            prefix_pattern(user)?
-        ),
-    )?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|r| r.into_iter().next())
-        .filter(|db| !db.starts_with(&own) && !db.contains('%'))
-        .collect())
-}
-
-/// The names of DirectAdmin's administrators, one on each line.
-fn da_admins(host: &dyn Host, admin: &str) -> Result<String> {
-    Ok(record_text(host, &format!("{admin}/admin.list"))?.unwrap_or_else(|| "admin".to_owned()))
-}
-
 /// Where the administrators keep the backups they make of accounts: the folders of their scheduled
 /// backups, and the usual ones in their homes.
 fn da_backup_folders(host: &dyn Host, admin: &str) -> Result<BTreeSet<String>> {
+    let admins = record_text(host, &format!("{admin}/admin.list"))?;
     let mut out: BTreeSet<String> = record_text(host, &format!("{admin}/backup_crons.list"))?
         .unwrap_or_default()
         .lines()
@@ -1334,8 +1068,7 @@ fn da_backup_folders(host: &dyn Host, admin: &str) -> Result<BTreeSet<String>> {
         .filter(|(name, dir)| name == "local_path" && dir.starts_with('/'))
         .map(|(_, dir)| dir.trim_end_matches('/').to_owned())
         .collect();
-    for name in da_admins(host, admin)?
-        .lines()
+    for name in (admins.as_deref().unwrap_or("admin").lines())
         .map(str::trim)
         .filter(|n| !n.is_empty())
     {
@@ -1343,95 +1076,6 @@ fn da_backup_folders(host: &dyn Host, admin: &str) -> Result<BTreeSet<String>> {
         for folder in ["admin_backups", "user_backups"] {
             out.insert(home.join(folder).to_string_lossy().into_owned());
         }
-    }
-    Ok(out)
-}
-
-/// The logins of account `user` and of its domain `d` in ProFTPD's
-/// `<login>:<hash>:<uid>:<gid>:<type>:<folder>:<shell>` lines, as a backup's `ftp.passwd` writes
-/// them.
-fn da_ftp_logins(passwd: &str, user: &str, d: &str) -> String {
-    let own = format!("@{d}");
-    passwd
-        .lines()
-        .map(|l| l.split(':').collect::<Vec<_>>())
-        .filter(|f| f.len() >= 6 && (f[0] == user || f[0].ends_with(&own)))
-        .map(|f| {
-            let fields = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("passwd", f[1])
-                .append_pair("path", f[5])
-                .finish();
-            format!("{}={fields}\n", f[0])
-        })
-        .collect()
-}
-
-/// A database's `backup/<db>.conf` as DirectAdmin writes it: its hosts and each user's grants
-/// with its stored password.
-fn da_database_conf(host: &dyn Host, client: &[String], db: &str) -> Result<String> {
-    const PRIVILEGES: [&str; 19] = [
-        "Select",
-        "Insert",
-        "Update",
-        "Delete",
-        "Create",
-        "Drop",
-        "Grant",
-        "References",
-        "Index",
-        "Alter",
-        "Create_tmp_table",
-        "Lock_tables",
-        "Create_view",
-        "Show_view",
-        "Create_routine",
-        "Alter_routine",
-        "Execute",
-        "Event",
-        "Trigger",
-    ];
-    let d = literal(db)?;
-    let columns: Vec<String> = PRIVILEGES.iter().map(|p| format!("d.{p}_priv")).collect();
-    let rows = sql(
-        host,
-        client,
-        &format!(
-            "SELECT d.User, d.Host, u.authentication_string, {} FROM mysql.db d JOIN mysql.user u ON u.User = d.User AND u.Host = d.Host WHERE REPLACE(d.Db, CHAR(92), '') = {d}",
-            columns.join(", ")
-        ),
-    )?;
-    let mut hosts = BTreeSet::new();
-    let mut out = String::new();
-    for r in &rows {
-        let (Some(user), Some(at)) = (r.first(), r.get(1)) else {
-            continue;
-        };
-        if literal(user).is_err() {
-            continue;
-        }
-        hosts.insert(at.clone());
-        let mut fields: Vec<String> = PRIVILEGES
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let on = r.get(3 + i).is_some_and(|v| v == "Y");
-                format!(
-                    "{}_priv={}",
-                    p.to_ascii_lowercase(),
-                    if on { "Y" } else { "N" }
-                )
-            })
-            .collect();
-        let hash = r.get(2).cloned().unwrap_or_default();
-        fields.push(
-            url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("passwd", &hash)
-                .finish(),
-        );
-        out.push_str(&format!("{user}={}\n", fields.join("&")));
-    }
-    for (i, at) in hosts.iter().enumerate() {
-        out.push_str(&format!("accesshosts={i}={at}\n"));
     }
     Ok(out)
 }
@@ -1445,13 +1089,14 @@ impl Drop for Scratch {
     }
 }
 
-/// HestiaCP, Plesk, CyberPanel and aaPanel: the records by the stream script's settings part, run on this
-/// server with its scratch folder below `folder`; the content where the stream would take it.
+/// Every panel but cPanel: the records by the stream script's settings part, run on this server with
+/// its scratch folder below `folder`; the content where the stream would take it.
 fn streamed(host: &dyn Host, panel: Panel, account: &str, folder: &Path) -> Result<Layout> {
     let name = match panel {
         Panel::Hestia => "hestia",
         Panel::Plesk => "plesk",
         Panel::Aapanel => "aapanel",
+        Panel::Directadmin => "directadmin",
         _ => "cyberpanel",
     };
     let scratch = Scratch(folder.join(format!("stream-{}", uuid::Uuid::new_v4().simple())));
@@ -1546,6 +1191,85 @@ fn streamed(host: &dyn Host, panel: Panel, account: &str, folder: &Path) -> Resu
                 logs: site_logs("/var/log/apache2/domains")
                     .chain(site_logs("/var/log/nginx/domains"))
                     .collect(),
+                settings,
+                notices: Vec::new(),
+                server: Value::Null,
+            }
+        }
+        Panel::Directadmin => {
+            let set = da_settings(host)?;
+            // A folder of the settings, `./` being DirectAdmin's own.
+            let folder = |key: &str, usual: &str| {
+                let named = set.get(key).map(|v| v.trim()).filter(|v| !v.is_empty());
+                let named = named.unwrap_or(usual).trim_end_matches('/');
+                match named.strip_prefix("./") {
+                    Some(own) => format!("{DIRECTADMIN}/{own}"),
+                    None => named.to_owned(),
+                }
+            };
+            let home = login(host, account)?
+                .ok_or_else(|| invalid(format!("the system has no user {}", clip(account, 64))))?
+                .home;
+            let data = format!("{}/{account}", folder("usersdir", "./data/users"));
+            let domains: Vec<String> = record_text(host, &format!("{data}/domains.list"))?
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.trim().to_ascii_lowercase())
+                .filter(|d| is_domain(d))
+                .collect();
+            certificates.extend(
+                (domains.iter())
+                    .map(|d| PathBuf::from(format!("{data}/domains/{d}.cert")))
+                    .filter(|file| host.path(file).is_file()),
+            );
+            let mut own_login = client(host, panel);
+            let file = format!("{DIRECTADMIN}/conf/my.cnf");
+            if host.path(Path::new(&file)).exists() {
+                own_login.insert(1, format!("--defaults-extra-file={file}"));
+            }
+            // A server may keep all mail on another disk, where the home has links to it.
+            let mail = listed("mail", b'\n').pop().map(PathBuf::from);
+            let apart = mail.is_some();
+            let rest = Root::new("home", &home).leaving(move |rel| {
+                let part = rel.split('/').next();
+                let elsewhere =
+                    matches!(part, Some("domains" | "imap")) || (apart && rel == "Maildir");
+                elsewhere.then_some(Left::Elsewhere)
+            });
+            let store = mail.as_ref().unwrap_or(&home);
+            let mut roots = vec![
+                Root::new("domains", home.join("domains")),
+                Root::new("imap", store.join("imap")),
+                rest,
+            ];
+            roots.extend(mail.map(|m| Root::new("home/Maildir", m.join("Maildir"))));
+            let logs = [
+                folder("apachelogdir", "/var/log/httpd/domains"),
+                folder("nginxlogdir", "/var/log/nginx/domains"),
+            ]
+            .iter()
+            .flat_map(|dir| (domains.iter()).map(|d| (dir.clone(), starts(format!("{d}.")))))
+            .collect();
+            let mut backups: Vec<(String, NameTest)> = vec![(
+                home.join("backups").to_string_lossy().into_owned(),
+                Box::new(|_: &str| true) as NameTest,
+            )];
+            for dir in da_backup_folders(host, &folder("admindir", "./data/admin"))? {
+                let packed = format!(".{account}.tar");
+                backups.push((
+                    dir,
+                    Box::new(move |n: &str| n.contains(&packed)) as NameTest,
+                ));
+            }
+            Layout {
+                reader: Some(Origin::DirectAdmin),
+                roots,
+                home,
+                databases,
+                client: own_login,
+                certificates,
+                backups,
+                logs,
                 settings,
                 notices: Vec::new(),
                 server: Value::Null,
@@ -2380,6 +2104,8 @@ pub struct Request {
     pub user: Option<String>,
     /// The plan file; its folder must exist, and holds the new bytes of rewritten files.
     pub out: PathBuf,
+    /// The answer of [`programs`] from before the server's programs were stopped.
+    pub programs: Option<PathBuf>,
 }
 
 fn panel_of(name: &str) -> Option<Panel> {
@@ -2463,6 +2189,20 @@ fn php_facts(host: &dyn Host, account: &str, home: &Path) -> Result<Value> {
     Ok(facts)
 }
 
+fn programs_unread(e: impl std::fmt::Display) -> xpanel_core::XpanelError {
+    invalid(format!("the server's programs were not read: {e}"))
+}
+
+/// The programs of this server that wait for visitors ([`facts::LISTENS`]), with what is secret in
+/// their environments.
+fn programs(host: &dyn Host) -> Result<Value> {
+    let script = facts::listens_script();
+    let said = host
+        .run(&["/bin/bash", "-s"], Some(script.as_bytes()))
+        .map_err(programs_unread)?;
+    Ok(facts::listeners(&String::from_utf8_lossy(&said.stdout)))
+}
+
 /// Reads one account and writes its plan, with `adopt`, to `req.out` (mode 0600). Returns what
 /// may be shown: counts, never a hash.
 pub fn read(
@@ -2484,13 +2224,16 @@ pub fn read(
         .map_err(|e| invalid(format!("{} cannot be made: {e}", sidecars.display())))?;
     let layout = match req.panel {
         Panel::Cpanel => cpanel(host, &req.account)?,
-        Panel::Directadmin => directadmin(host, &req.account)?,
-        Panel::Hestia | Panel::Plesk | Panel::Cyberpanel | Panel::Aapanel => {
+        Panel::Directadmin | Panel::Hestia | Panel::Plesk | Panel::Cyberpanel | Panel::Aapanel => {
             streamed(host, req.panel, &req.account, folder)?
         }
         Panel::Generic => super::generic::layout(host, &req.account)?,
     };
-    let facts = php_facts(host, &req.account, &layout.home)?;
+    let mut facts = php_facts(host, &req.account, &layout.home)?;
+    if let Some(file) = &req.programs {
+        let text = std::fs::read(file).map_err(programs_unread)?;
+        facts["listens"] = serde_json::from_slice(&text).map_err(programs_unread)?;
+    }
     let mut databases = BTreeMap::new();
     for db in &layout.databases {
         databases.insert(db.clone(), database_facts(host, &layout.client, db)?);
@@ -2599,11 +2342,12 @@ pub fn read(
     }
     // The largest upload of the old server becomes this server's own limit.
     source_php::inherit(&mut read, &facts["php"], MAX_UPLOAD_MB);
-    source_php::encoded(&mut read, &facts);
     source_php::extensions(&mut read, &facts);
+    source_php::encoded(&mut read, &facts);
     // The database server that goes on, or takes over, keeps the character set of the old one.
     source_php::connections(&mut read, &facts, None);
     server_facts::unstarted(&mut read, &facts);
+    applications::settle(&mut read, &facts);
     // The versions of the sites are installed before their tasks run.
     let sites: BTreeSet<String> = read.plan["domains"]
         .as_array()
@@ -2770,8 +2514,9 @@ fn aapanel_accounts(host: &dyn Host) -> Result<String> {
     Ok(String::from_utf8_lossy(&said.stdout).into_owned())
 }
 
-const USAGE: &str = "usage: xpanel-agent inplace-read --panel <cpanel|directadmin|plesk|hestia|cyberpanel|aapanel|generic> --account <name> [--user <name here>] [--root DIR] --out FILE
-       xpanel-agent inplace-read --panel aapanel --list";
+const USAGE: &str = "usage: xpanel-agent inplace-read --panel <cpanel|directadmin|plesk|hestia|cyberpanel|aapanel|generic> --account <name> [--user <name here>] [--programs FILE] [--root DIR] --out FILE
+       xpanel-agent inplace-read --panel aapanel --list
+       xpanel-agent inplace-read --list-programs";
 
 /// `xpanel-agent inplace-read ...`: prints the read's counts, or its error on standard error.
 /// Exit status 0 when the plan was written, 1 when the read failed, 2 for a usage error.
@@ -2781,11 +2526,24 @@ pub fn main(args: &[String]) -> u8 {
     let mut user = None;
     let mut root = PathBuf::from("/");
     let mut out = None;
+    let mut programs_file = None;
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     if words == ["--panel", panel_name(Panel::Aapanel), "--list"] {
         return match aapanel_accounts(&LocalHost { root }) {
             Ok(names) => {
                 print!("{names}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{}", e.message);
+                1
+            }
+        };
+    }
+    if words == ["--list-programs"] {
+        return match programs(&LocalHost { root }) {
+            Ok(list) => {
+                println!("{list}");
                 0
             }
             Err(e) => {
@@ -2803,6 +2561,7 @@ pub fn main(args: &[String]) -> u8 {
             ("--user", Some(v)) => user = Some(v.clone()),
             ("--root", Some(v)) => root = PathBuf::from(v),
             ("--out", Some(v)) => out = Some(PathBuf::from(v)),
+            ("--programs", Some(v)) => programs_file = Some(PathBuf::from(v)),
             _ => {
                 eprintln!("{USAGE}");
                 return 2;
@@ -2840,6 +2599,7 @@ pub fn main(args: &[String]) -> u8 {
             account,
             user,
             out,
+            programs: programs_file,
         },
         &now,
         &ask,

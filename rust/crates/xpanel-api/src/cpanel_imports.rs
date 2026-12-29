@@ -5,6 +5,7 @@
 //! as a job of the agent, whose end this module records. A failed import removes only the account
 //! it created.
 
+mod applications;
 mod carry;
 mod cleanup;
 mod mail;
@@ -282,6 +283,11 @@ fn project(rec: &Value) -> Value {
     // inspected yet keeps its plan as it is (`null`).
     if let Some(plan) = out.get_mut("plan").and_then(Value::as_object_mut) {
         plan.remove("siteLines");
+        // The values of an application's variables can be secrets; their names are shown.
+        let apps = plan.get_mut("applications").and_then(Value::as_array_mut);
+        for app in apps.into_iter().flatten().filter_map(Value::as_object_mut) {
+            app.remove("env");
+        }
         for list in ["dbUsers", "mailboxes", "ftpAccounts"] {
             for user in plan
                 .get_mut(list)
@@ -301,6 +307,8 @@ fn project(rec: &Value) -> Value {
     if out["domain"].is_null() {
         out["domain"] = rec["plan"]["account"]["primaryDomain"].clone();
     }
+    let notices = out.get_mut("unmapped").and_then(Value::as_array_mut);
+    report::name_missing(notices.into_iter().flatten());
     out["revision"] = json!(revision(rec));
     out["running"] = json!(rec["id"].as_str().is_some_and(running));
     out
@@ -1651,7 +1659,8 @@ pub(crate) fn import(store: &StateStore, params: &Value) -> xpanel_core::Result<
         BTreeMap::new()
     };
     if from_source {
-        let unstated = carry::unstated(&chosen_plan.resources, &chosen_plan.caps, &limits);
+        let unstated =
+            carry::unstated(&chosen_plan.resources, &chosen_plan.caps, &limits).to_string();
         if !unstated.is_empty() {
             let note = format!(
                 "limits-not-stated: the old server states no value for these limits; they are those of the plan {}",
@@ -2168,14 +2177,17 @@ fn php_installed(rec: &mut Value, outcomes: &[crate::transfer_runs::PhpInstall])
             return true;
         }
         let message = note["message"].as_str().unwrap_or_default().to_owned();
-        let failed = outcomes.iter().find(|o| {
+        // One version can have two: the ionCube Loader is installed apart from the other extensions.
+        let failed = outcomes.iter().filter(|o| {
             let own = |v: &String| message.starts_with(&format!("PHP {v} "));
             note["code"] == o.code && o.missing.is_some() && o.version.as_ref().is_none_or(own)
         });
-        if let Some(outcome) = failed {
-            note["message"] = json!(outcome.line);
+        let lines: Vec<&str> = failed.map(|o| o.line.as_str()).collect();
+        let left = !lines.is_empty();
+        if left {
+            note["message"] = json!(lines.join(". "));
         }
-        failed.is_some()
+        left
     };
     for list in ["/plan/warnings", "/unmapped"] {
         if let Some(notes) = rec.pointer_mut(list).and_then(Value::as_array_mut) {
@@ -2186,12 +2198,22 @@ fn php_installed(rec: &mut Value, outcomes: &[crate::transfer_runs::PhpInstall])
 
 pub(crate) fn review_lines(read: &mut Value, lines: Vec<(&str, String)>) {
     for (code, message) in lines {
-        if let Some(a) = read["plan"]["warnings"].as_array_mut() {
-            a.push(json!({ "code": code, "message": message }));
-        }
-        if let Some(a) = read["unmapped"].as_array_mut() {
-            a.push(json!({ "tag": "partial", "code": code, "message": message }));
-        }
+        review_line(read, code, &message, None);
+    }
+}
+
+/// A line of the review, with the command or settings it speaks of.
+fn review_line(read: &mut Value, code: &str, message: &str, snippet: Option<&str>) {
+    let mut notice = json!({ "code": code, "message": message });
+    if let Some(snippet) = snippet {
+        notice["snippet"] = json!(snippet);
+    }
+    if let Some(a) = read["plan"]["warnings"].as_array_mut() {
+        a.push(notice.clone());
+    }
+    if let Some(a) = read["unmapped"].as_array_mut() {
+        notice["tag"] = json!("partial");
+        a.push(notice);
     }
 }
 
@@ -2237,14 +2259,15 @@ fn limits_warning(store: &StateStore, read: &mut Value) -> xpanel_core::Result<(
         |p| (p.resources, p.caps),
     );
     let stated = carry::stated_limits(&read["plan"], caps.php_workers);
-    let unstated = carry::unstated(&resources, &caps, &stated);
+    let unstated = carry::unstated(&resources, &caps, &stated).arguments();
     if unstated.is_empty() {
         return Ok(());
     }
     let line = format!(
-        "the old server states no value for these limits, so they are those of the plan {name} here: {unstated}; change them in the plan, or for this account alone with xwhmapi account set-limits {user}"
+        "the old server states no value for some limits, so they are those of the plan {name} here; change them in the plan, or for this account alone with this command:"
     );
-    review_lines(read, vec![("limits-not-stated", line)]);
+    let command = format!("xwhmapi account set-limits {user} {unstated}");
+    review_line(read, "limits-not-stated", &line, Some(&command));
     Ok(())
 }
 
@@ -3140,10 +3163,8 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
     }
     let rec = update(store, &id, |rec| {
         rec["state"] = json!("imported");
-        // Without a source clock there is no sync.
-        if syncs(rec) {
-            rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
-        }
+        // Without a source clock there is no sync: an upload has none.
+        rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
         if rec["result"]["certificates"].is_null() {
             rec["result"]["certificates"] = json!(0);
         }
@@ -3341,6 +3362,11 @@ async fn restore_steps(
     let mut report = carry::Report::new(username);
     carry::webmail(state, &rec, &mut report).await;
     carry::error_pages(state, caller, &rec, &mut report).await;
+    let from = match rec["importWith"].is_object() {
+        true => applications::From::Server,
+        false => applications::From::Upload,
+    };
+    applications::register(state, caller, &rec, from, &mut report).await;
     let mut mapping = json!({});
     report.append_to(&mut mapping);
     let mut restored = restored.clone();
@@ -3378,15 +3404,6 @@ async fn add_sites(state: &AppState, caller: &CallerContext, rec: &Value, done: 
     }
 }
 
-/// Whether the source of an import can send what changed since its fetch: an account sign-in, a
-/// cPanel or plain server, or a panel whose accounts are streamed as they lie on its disk. A
-/// panel that only packs whole backups cannot.
-fn syncs(rec: &Value) -> bool {
-    let panel = &rec["ssh"]["panel"];
-    rec["account"].is_object()
-        || (rec["ssh"].is_object() && (panel.is_null() || source_plan::streams(panel)))
-}
-
 /// `transfers.cpanel_imports.sync`: marks an account imported over SSH for a sync of what
 /// changed on the source since its last successful restore ([`start_sync`]). The record asks for
 /// a review from here on: a crash or a lost end of the job must not allow another extraction into
@@ -3413,13 +3430,7 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
             "only an imported account that is not running can be synced",
         ));
     }
-    if rec["ssh"].is_object() && !syncs(rec) {
-        return Err(unchanged(
-            ErrorCode::PreconditionFailed,
-            "this account came from the source panel's own backup, which cannot tell what changed since; it cannot be synced",
-        ));
-    }
-    if !(rec["ssh"].is_object() || rec["account"].is_object()) || !rec["sourceFetchedAt"].is_u64() {
+    if !rec["sourceFetchedAt"].is_u64() {
         return Err(unchanged(
             ErrorCode::PreconditionFailed,
             "only an account fetched from its source server can be synced",
@@ -3504,6 +3515,7 @@ pub(crate) async fn synced(state: AppState, caller: CallerContext, id: String, s
                 .unwrap_or_default(),
         );
         carry::webmail(&state, &rec, &mut report).await;
+        applications::synced(&state, &caller, &rec, &mut report).await;
         report.append_to(&mut done);
         add_sites(&state, &caller, &rec, &mut done).await;
         Ok(done)
@@ -3565,8 +3577,14 @@ async fn settle_sync(state: &AppState, id: &str, outcome: std::result::Result<Va
                     if let Some(rows) = rec["result"]["mapping"].as_array_mut()
                         && let Some(new) = done["mapping"].as_array()
                     {
+                        let told = |row: &Value| {
+                            new.iter()
+                                .any(|n| n["kind"] == "app" && n["subject"] == row["subject"])
+                        };
                         rows.retain(|row| {
-                            row["kind"] != "webmail" && row["kind"] != "webmail-details"
+                            row["kind"] != "webmail"
+                                && row["kind"] != "webmail-details"
+                                && !(row["kind"] == "app" && told(row))
                         });
                         rows.extend_from_slice(new);
                     }
@@ -3963,9 +3981,17 @@ mod tests {
         let read = project(&json!({ "id": "x", "plan": {
             "account": { "user": "bob", "authString": "$6$a" },
             "mailboxes": [{ "address": "a@b.test", "authString": "$6$b" }],
+            "applications": [{ "name": "shop", "variables": ["API_KEY"], "env": { "API_KEY": "word1" } }],
             "dbUsers": [], "ftpAccounts": null, "siteLines": [{ "folder": "", "lines": "SetEnv KEY x" }] },
-            "sourceFacts": { "webFiles": [{ "path": "/x", "text": "SetEnv KEY x" }] } }));
+            "sourceFacts": { "webFiles": [{ "path": "/x", "text": "SetEnv KEY x" }] },
+            "unmapped": [{ "code": "database-skipped", "message": "old" }, { "code": "cron-paused", "message": "3" }] }));
         assert!(!read.to_string().contains("SetEnv"));
+        assert_eq!(read["unmapped"][0]["missing"], true);
+        assert!(read["unmapped"][1].get("missing").is_none());
+        assert_eq!(
+            read["plan"]["applications"],
+            json!([{ "name": "shop", "variables": ["API_KEY"] }])
+        );
         assert!(read["plan"]["account"].get("authString").is_none());
         assert!(read["plan"]["mailboxes"][0].get("authString").is_none());
         assert_eq!(read["plan"]["mailboxes"][0]["address"], "a@b.test");
@@ -4010,22 +4036,6 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_account_syncs_where_the_panel_can_be_streamed() {
-        let from = |ssh: Value| json!({ "ssh": ssh });
-        for panel in ["hestia", "plesk", "cyberpanel", "aapanel", "linux"] {
-            for method in ["panel", "panelStream"] {
-                assert!(syncs(&from(json!({"method": method, "panel": panel}))));
-            }
-        }
-        assert!(!syncs(&from(
-            json!({"method": "panel", "panel": "directadmin"})
-        )));
-        assert!(syncs(&from(json!({"method": "tar"}))));
-        assert!(syncs(&json!({"account": {"host": "source.example.test"}})));
-        assert!(!syncs(&json!({"origin": "upload"})));
-    }
-
-    #[test]
     fn an_extension_the_old_php_had_and_this_one_lacks_is_named_until_it_is_installed() {
         use crate::transfer_runs::{PHP_EXTENSIONS, PhpInstall};
         let observed = json!({ "state": "read", "installable": ["7.4"], "versions": [
@@ -4052,14 +4062,14 @@ mod tests {
         // After the installation only what no package source offers is left.
         php_installed(
             &mut read,
-            &[PhpInstall {
+            &["no package has it", "ionCube did not answer"].map(|line| PhpInstall {
                 code: PHP_EXTENSIONS,
                 version: Some("8.3".to_owned()),
-                line: "no package has it".to_owned(),
-                missing: Some("no package has it".to_owned()),
-            }],
+                line: line.to_owned(),
+                missing: Some(line.to_owned()),
+            }),
         );
-        assert_eq!(lines(&read), ["no package has it"]);
+        assert_eq!(lines(&read), ["no package has it. ionCube did not answer"]);
     }
 
     #[test]

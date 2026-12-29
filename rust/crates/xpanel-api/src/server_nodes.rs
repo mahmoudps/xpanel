@@ -788,7 +788,10 @@ pub(crate) async fn mint(
         {
             return Err(refuse(
                 ErrorCode::PreconditionFailed,
-                "set a new password for root first, in xWHM or with xwhmapi root set-password; until then another server cannot use a code of this one",
+                &format!(
+                    "another server can use a code of this one only after root has a new password; set one in xWHM, or on this server with this command: {}",
+                    xpanel_core::protocol::ROOT_PASSWORD_COMMAND
+                ),
                 Some("password_change_required"),
             ));
         }

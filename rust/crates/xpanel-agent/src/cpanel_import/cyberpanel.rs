@@ -1493,10 +1493,7 @@ pub(super) mod tests {
     fn message(plan: &Value, code: &str) -> String {
         let w = plan["warnings"].as_array().unwrap();
         let w = w.iter().find(|w| w["code"] == code);
-        w.unwrap_or_else(|| panic!("{code} in {:?}", codes(plan)))["message"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        super::super::whole(w.unwrap_or_else(|| panic!("{code} in {:?}", codes(plan))))
     }
 
     #[test]

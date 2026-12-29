@@ -143,12 +143,15 @@ fn new_job(host: &dyn Host, run: &RunCtx, plan: &Plan, account: &Account) -> Res
     private_dir(host, &folder)?;
     private_dir(host, &read)?;
     let answer = read.join("plan.json");
+    let programs = run.snapshot.join(snapshot::PROGRAMS);
+    let programs = exists(host, &programs).then(|| host.path(&programs));
     panels::run_reader(
         host,
         panel,
         &reader_id(panel, account)?,
         // The plan settled a name that no other account has.
         account.shared_login.is_some().then_some(&account.user),
+        programs.as_deref(),
         &host.path(&answer),
     )?;
     let user = account
@@ -1296,6 +1299,7 @@ mod tests {
             "T\t1001\t1001\t/home/bob\nU\t1001\t1001\t/var/spool/cron/crontabs/bob\n\
              U\t1001\t1001\t/tmp/bob\nU\t1001\t1001\t/tmp/bob/sess\nU\t1000\t1000\t/var/mail/al\n",
         );
+        fx.file("/s/programs.json", "[]");
         let root = fx.root_path();
         fx.answer_with(&["xpanel-agent", "inplace-read"], |call, _| {
             std::fs::write(after(call, "--out"), "{}").expect("write the plan");
@@ -1360,6 +1364,10 @@ mod tests {
         );
         let reader = &fx.calls()[0];
         assert_eq!(after(reader, "--account"), "bob");
+        assert_eq!(
+            after(reader, "--programs"),
+            root.join("s/programs.json").to_string_lossy()
+        );
         assert_eq!(
             after(reader, "--out"),
             root.join("w/accounts/bob/read/plan.json").to_string_lossy()

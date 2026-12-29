@@ -2274,6 +2274,7 @@ async fn save_stack(
         .or_else(|| current.as_ref().map(|c| c.env.clone()))
         .unwrap_or_default();
     let services = parse_compose_services(&input.name, &input.yaml, &env)?;
+    crate::ctr_compose::refuse_host_variables(&services)?;
     for s in &services {
         assert_trusted_image(policy, &s.image)?;
         let unit_name = service_container(&input.name, &s.name);

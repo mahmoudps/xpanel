@@ -119,3 +119,17 @@ fn guard_refuses_bad_usage_and_reports_a_missing_program() {
         .unwrap();
     assert_eq!(out.status.code(), Some(127));
 }
+
+#[test]
+fn a_linker_variable_reaches_the_program_and_not_the_guard() {
+    use xpanel_os::systemd::guarded_name;
+    assert_eq!(guarded_name("NODE_ENV"), "NODE_ENV");
+    let out = Command::new(GUARD)
+        .args(["--", "/usr/bin/env"])
+        .env(guarded_name("LD_BIND_NOW"), "1")
+        .output()
+        .unwrap();
+    let env = String::from_utf8(out.stdout).unwrap();
+    assert!(env.lines().any(|l| l == "LD_BIND_NOW=1"), "{env}");
+    assert!(!env.contains(&guarded_name("LD_BIND_NOW")), "{env}");
+}

@@ -1,32 +1,24 @@
 use crate::client::Db;
 use crate::errors::{SqliteResultExt, fail_conflict, fail_precondition, fail_validation};
 use crate::repos::official_references::{
-    ReferenceOrigin, require_operational_identity, require_operational_identity_tx,
-    reserve_official_job_reference_tx,
+    ReferenceOrigin, require_operational_identity_tx, reserve_official_job_reference_tx,
 };
 use crate::repos::util::{clamp_limit, must_exist};
 use crate::validation::{
     assert_abs_path, assert_id, assert_id_or_null, assert_int_range, assert_line,
-    canonicalize_json, clean_log, format_iso_ms, is_uuid, now_iso, parse_iso_ms, redact_secrets,
-    sha256_hex,
+    canonicalize_json, clean_log, is_uuid, now_iso, redact_secrets, sha256_hex,
 };
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
-use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use xpanel_core::i18n::msgctxt;
 use xpanel_core::{Id, Locale, Result, StoredMessage, translator};
 
 static JOB_KIND_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_.:-]{0,127}$").unwrap());
-
-pub const DEFAULT_LEASE_MS: i64 = 30_000;
-pub const MIN_LEASE_MS: i64 = 50;
-pub const MAX_LEASE_MS: i64 = 3_600_000;
-pub const UPGRADE_JOB_KIND: &str = "lifecycle.upgrade";
 /// The detail key of the message a job's summary was written from. `summary` keeps its English
 /// rendering for logs and searches; a reader is served the message in their own language.
 pub const SUMMARY_MESSAGE_KEY: &str = "summaryMessage";
@@ -167,15 +159,6 @@ pub struct EnqueueDurableJobInput {
     pub request_fingerprint: Option<String>,
     pub target_revision: Option<i64>,
     pub max_attempts: Option<i64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AcquireJobLeaseInput {
-    pub job_id: Option<Id>,
-    pub kind: Option<String>,
-    pub worker_id: String,
-    pub lease_duration_ms: Option<i64>,
-    pub now: Option<String>,
 }
 
 fn parse_status(s: &str) -> JobStatus {
@@ -321,30 +304,6 @@ fn query_durable_job_tx(conn: &Connection, id: &str) -> Result<Option<DurableJob
     )
     .optional()
     .map_db()
-}
-
-fn ensure_job_lease_row_tx(conn: &Connection, job_id: &str) -> Result<()> {
-    let job = must_exist(query_durable_job_tx(conn, job_id)?, "job", job_id)?;
-    assert_generic_job(&job.kind)?;
-    let Some(ref ref_code) = job.reference_code else {
-        return Err(fail_precondition(
-            "legacy job requires explicit audited reference repair before execution",
-        ));
-    };
-    let lease_ref: Option<String> = conn
-        .query_row(
-            "SELECT reference_code FROM job_runtime_leases WHERE job_id = ?1",
-            params![job_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_db()?;
-    if lease_ref.as_deref() != Some(ref_code.as_str()) {
-        return Err(fail_precondition(
-            "job reference/runtime metadata requires explicit repair",
-        ));
-    }
-    Ok(())
 }
 
 /// The kinds whose work runs inside the agent's own process, outside the host job runner: a row
@@ -955,246 +914,9 @@ pub fn host_operation_in_flight(db: &Db) -> Result<bool> {
     Ok(false)
 }
 
-fn lease_clock(now_opt: Option<&str>, lease_duration_ms: i64) -> Result<(String, String)> {
-    let dt = match now_opt {
-        Some(s) => parse_iso_ms(s, "now")?,
-        None => OffsetDateTime::now_utc(),
-    };
-    let now = format_iso_ms(dt);
-    let exp = format_iso_ms(dt + Duration::milliseconds(lease_duration_ms));
-    Ok((now, exp))
-}
-
-pub fn acquire_job_lease(
-    db: &Db,
-    input: &AcquireJobLeaseInput,
-) -> Result<Option<DurableJobRecord>> {
-    require_operational_identity(db)?;
-    let worker_id = assert_line(&input.worker_id, 128, "workerId", false)?;
-    if input.kind.as_deref() == Some("host.reconcile") {
-        assert_generic_job("host.reconcile")?;
-    }
-    let lease_ms = match input.lease_duration_ms {
-        None => DEFAULT_LEASE_MS,
-        Some(ms) => assert_int_range(ms, MIN_LEASE_MS, MAX_LEASE_MS, "leaseDurationMs")?,
-    };
-    let job_id_filter = input
-        .job_id
-        .as_deref()
-        .map(|id| assert_id(id, "jobId"))
-        .transpose()?;
-    let kind_filter = input
-        .kind
-        .as_deref()
-        .map(|k| assert_line(k, 128, "kind", false))
-        .transpose()?;
-
-    enum Outcome {
-        Acquired(Box<DurableJobRecord>),
-        None,
-        CancelledBeforeLease,
-        Exhausted(String),
-    }
-
-    let outcome = db.transaction(|tx| {
-        let (now, lease_expiry) = lease_clock(input.now.as_deref(), lease_ms)?;
-
-        let target_job_id: Id = if let Some(ref jid) = job_id_filter {
-            ensure_job_lease_row_tx(tx, jid)?;
-            let current = must_exist(query_durable_job_tx(tx, jid)?, "job", jid)?;
-            if matches!(
-                current.status,
-                JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled
-            ) {
-                return Err(fail_precondition(format!(
-                    "job is already {}",
-                    current.status.as_str()
-                )));
-            }
-            if current.needs_attention {
-                return Err(fail_precondition(
-                    "job is flagged needs_attention and requires operator review",
-                ));
-            }
-            if current.cancel_requested {
-                tx.execute(
-                    "UPDATE jobs SET status = 'cancelled', finished_at = ?1, updated_at = ?1 WHERE id = ?2",
-                    params![now, jid],
-                )
-                .map_db()?;
-                tx.execute(
-                    "UPDATE job_runtime_leases SET lease_owner = NULL, lease_expires_at = NULL, updated_at = ?1 WHERE job_id = ?2",
-                    params![now, jid],
-                )
-                .map_db()?;
-                return Ok(Outcome::CancelledBeforeLease);
-            }
-            if current.status == JobStatus::Running
-                && current.lease_owner.is_some()
-                && current
-                    .lease_expires_at
-                    .as_deref()
-                    .is_some_and(|exp| exp > now.as_str())
-            {
-                return Err(fail_conflict("job already has an active lease"));
-            }
-            if current.attempt >= current.max_attempts {
-                let msg = format!(
-                    "job exceeded maxAttempts ({}) after lease expiry",
-                    current.max_attempts
-                );
-                tx.execute(
-                    "UPDATE jobs SET status = 'failed', error = ?1, finished_at = ?2, updated_at = ?2 WHERE id = ?3",
-                    params![msg, now, jid],
-                )
-                .map_db()?;
-                tx.execute(
-                    "UPDATE job_runtime_leases
-                     SET lease_owner = NULL, lease_expires_at = NULL, failure_class = 'unknown_outcome', needs_attention = 1, updated_at = ?1
-                     WHERE job_id = ?2",
-                    params![now, jid],
-                )
-                .map_db()?;
-                return Ok(Outcome::Exhausted(msg));
-            }
-            jid.clone()
-        } else {
-            let cand: Option<String> = tx
-                .query_row(
-                    "SELECT j.id
-                     FROM jobs j
-                     LEFT JOIN job_runtime_leases l ON l.job_id = j.id
-                     JOIN official_reference_ledger r
-                       ON r.entity_id=j.id AND r.kind='job' AND r.publication_state='issued' AND r.tombstoned_at IS NULL
-                     WHERE j.kind != 'host.reconcile' AND (?1 IS NULL OR j.kind = ?1)
-                       AND COALESCE(l.cancel_requested, 0) = 0
-                       AND COALESCE(l.needs_attention, 0) = 0
-                       AND COALESCE(l.attempt, 0) < COALESCE(l.max_attempts, 3)
-                       AND (
-                         j.status = 'queued'
-                         OR (j.status = 'running' AND l.lease_expires_at IS NOT NULL AND l.lease_expires_at <= ?2)
-                       )
-                     ORDER BY j.created_at ASC, j.id ASC
-                     LIMIT 1",
-                    params![kind_filter, now],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_db()?;
-            let Some(cid) = cand else {
-                return Ok(Outcome::None);
-            };
-            ensure_job_lease_row_tx(tx, &cid)?;
-            cid
-        };
-
-        let current = must_exist(query_durable_job_tx(tx, &target_job_id)?, "job", &target_job_id)?;
-        let next_fencing_token = current.fencing_token + 1;
-        let next_attempt = current.attempt + 1;
-        let started_at = current.started_at.unwrap_or_else(|| now.clone());
-
-        tx.execute(
-            "UPDATE jobs SET status = 'running', started_at = ?1, updated_at = ?2 WHERE id = ?3",
-            params![started_at, now, target_job_id],
-        )
-        .map_db()?;
-        tx.execute(
-            "UPDATE job_runtime_leases
-             SET lease_owner = ?1, fencing_token = ?2, lease_expires_at = ?3, attempt = ?4, updated_at = ?5
-             WHERE job_id = ?6",
-            params![
-                worker_id,
-                next_fencing_token,
-                lease_expiry,
-                next_attempt,
-                now,
-                target_job_id,
-            ],
-        )
-        .map_db()?;
-        let acquired = must_exist(
-            query_durable_job_tx(tx, &target_job_id)?,
-            "job",
-            &target_job_id,
-        )?;
-        Ok(Outcome::Acquired(Box::new(acquired)))
-    })?;
-
-    match outcome {
-        Outcome::None => Ok(None),
-        Outcome::Acquired(job) => Ok(Some(*job)),
-        Outcome::CancelledBeforeLease => Err(fail_precondition(
-            "job cancellation was requested before lease acquisition",
-        )),
-        Outcome::Exhausted(msg) => Err(fail_precondition(msg)),
-    }
-}
-
-fn cancel_queued_job_tx(
-    tx: &Connection,
-    job_id: &str,
-    summary: &str,
-    reason: &str,
-    now: &str,
-) -> Result<()> {
-    tx.execute(
-        "UPDATE jobs SET status = 'cancelled', summary = ?1, finished_at = ?2, updated_at = ?2 WHERE id = ?3",
-        params![summary, now, job_id],
-    )
-    .map_db()?;
-    tx.execute(
-        "UPDATE job_runtime_leases
-         SET cancel_requested = 1, cancel_reason = ?1, lease_owner = NULL, lease_expires_at = NULL, updated_at = ?2
-         WHERE job_id = ?3",
-        params![reason, now, job_id],
-    )
-    .map_db()?;
-    Ok(())
-}
-
-/// Close a queue record for which the lifecycle coordinator has no queue worker.
-/// Check the actual lease row under the same immediate transaction as the write.
-/// A missing lease looks idle in the read model and cannot establish inactivity.
-pub fn cancel_unstarted_upgrade(db: &Db, id: &str, actor: &str) -> Result<DurableJobRecord> {
-    let id = assert_id(id, "jobId")?;
-    let actor = assert_line(actor, 255, "actor", false)?;
-    let mode = db.migration_mode();
-    db.transaction(|tx| {
-        require_operational_identity_tx(tx, mode)?;
-        let summary: Option<String> = tx
-            .query_row(
-                "SELECT j.summary FROM jobs j JOIN job_runtime_leases l ON l.job_id = j.id
-                 WHERE j.id = ?1 AND j.kind = ?2 AND j.account_id IS NULL
-                   AND j.status = 'queued' AND j.progress = 0 AND j.updated_at = j.created_at
-                   AND j.started_at IS NULL AND j.finished_at IS NULL AND j.error IS NULL
-                   AND j.log_path IS NULL AND json_type(j.detail, '$.runner') IS NULL
-                   AND json_type(j.detail, '$.steps') IS NULL AND json_type(j.detail, '$.log') IS NULL
-                   AND l.target_revision IS NULL AND l.attempt = 0 AND l.fencing_token = 0
-                   AND l.lease_owner IS NULL AND l.lease_expires_at IS NULL
-                   AND l.checkpoint_step IS NULL AND json(l.checkpoint_json) = '{}'
-                   AND json(l.completed_steps_json) = '[]' AND l.failure_class IS NULL
-                   AND l.needs_attention = 0 AND l.cancel_requested = 0 AND l.cancel_reason IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM upgrades WHERE status IN ('pending', 'running'))",
-                params![id, UPGRADE_JOB_KIND],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_db()?;
-        let Some(summary) = summary else {
-            return Err(fail_precondition("operation cannot be cancelled in this state"));
-        };
-        cancel_queued_job_tx(tx, &id, &summary, &format!("cancelled by {actor}"), &now_iso())?;
-        must_exist(query_durable_job_tx(tx, &id)?, "job", &id)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repos::upgrades::{
-        CreateUpgradeInput, UpgradePhase, create_upgrade, set_upgrade_phase,
-    };
-    use xpanel_core::ErrorCode;
 
     #[test]
     fn a_job_without_output_has_the_log_of_its_record() {
@@ -1254,26 +976,6 @@ mod tests {
         assert_eq!(kept["target"], "a\\u000ab");
     }
 
-    fn queued(db: &Db) -> DurableJobRecord {
-        enqueue_durable_job(
-            db,
-            &EnqueueDurableJobInput {
-                kind: UPGRADE_JOB_KIND.into(),
-                actor: "requester".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .job
-    }
-
-    fn assert_refused(db: &Db, id: &str) {
-        let before = get_durable_job(db, id).unwrap().unwrap();
-        let err = cancel_unstarted_upgrade(db, id, "operator").unwrap_err();
-        assert_eq!(err.code, ErrorCode::PreconditionFailed);
-        assert_eq!(get_durable_job(db, id).unwrap().unwrap(), before);
-    }
-
     #[test]
     fn a_change_of_the_release_waits_for_the_running_jobs_it_would_cut() {
         let db = Db::open_test().unwrap();
@@ -1299,94 +1001,5 @@ mod tests {
             Ok(())
         })
         .unwrap();
-    }
-
-    #[test]
-    fn unstarted_upgrade_cancellation_requires_positive_evidence_of_an_idle_queue_record() {
-        let db = Db::open_test().unwrap();
-        for change in [
-            "UPDATE jobs SET kind='host.reconcile' WHERE id=?1",
-            "UPDATE jobs SET kind='account.provision' WHERE id=?1",
-            "UPDATE jobs SET account_id=id WHERE id=?1",
-            "UPDATE jobs SET status='running' WHERE id=?1",
-            "UPDATE jobs SET status='succeeded' WHERE id=?1",
-            "UPDATE jobs SET progress=1 WHERE id=?1",
-            "UPDATE jobs SET started_at=created_at WHERE id=?1",
-            "UPDATE jobs SET finished_at=created_at WHERE id=?1",
-            "UPDATE jobs SET updated_at='2000-01-01T00:00:00.000Z' WHERE id=?1",
-            "UPDATE jobs SET error='interrupted' WHERE id=?1",
-            "UPDATE jobs SET log_path='/logs/job' WHERE id=?1",
-            r#"UPDATE jobs SET detail='{"runner":"worker"}' WHERE id=?1"#,
-            r#"UPDATE jobs SET detail='{"runner":null}' WHERE id=?1"#,
-            r#"UPDATE jobs SET detail='{"steps":[]}' WHERE id=?1"#,
-            r#"UPDATE jobs SET detail='{"log":"started"}' WHERE id=?1"#,
-            "UPDATE job_runtime_leases SET target_revision=1 WHERE job_id=?1",
-            "UPDATE job_runtime_leases SET lease_owner='worker' WHERE job_id=?1",
-            "UPDATE job_runtime_leases SET lease_expires_at='2000-01-01T00:00:00.000Z' WHERE job_id=?1",
-            "UPDATE job_runtime_leases SET attempt=1 WHERE job_id=?1",
-            "UPDATE job_runtime_leases SET fencing_token=1 WHERE job_id=?1",
-            "UPDATE job_runtime_leases SET checkpoint_step='precheck' WHERE job_id=?1",
-            r#"UPDATE job_runtime_leases SET checkpoint_json='{"ok":true}' WHERE job_id=?1"#,
-            r#"UPDATE job_runtime_leases SET completed_steps_json='["precheck"]' WHERE job_id=?1"#,
-            "UPDATE job_runtime_leases SET failure_class='retryable' WHERE job_id=?1",
-            "UPDATE job_runtime_leases SET needs_attention=1 WHERE job_id=?1",
-            "UPDATE job_runtime_leases SET cancel_requested=1 WHERE job_id=?1",
-            "UPDATE job_runtime_leases SET cancel_reason='prior request' WHERE job_id=?1",
-        ] {
-            let job = queued(&db);
-            assert_eq!(
-                db.with_conn(|tx| tx.execute(change, [&job.id]).map_db())
-                    .unwrap(),
-                1
-            );
-            assert_refused(&db, &job.id);
-        }
-
-        let id = Uuid::new_v4().to_string();
-        db.with_conn(|tx| {
-            tx.execute(
-                "INSERT INTO jobs (id,kind,actor) VALUES (?1,?2,'requester')",
-                params![id, UPGRADE_JOB_KIND],
-            )
-            .map_db()
-        })
-        .unwrap();
-        assert_refused(&db, &id);
-    }
-
-    #[test]
-    fn unstarted_upgrade_cancellation_rechecks_a_claim_and_an_active_lifecycle_transaction() {
-        let db = Db::open_test().unwrap();
-        let job = queued(&db);
-        acquire_job_lease(
-            &db,
-            &AcquireJobLeaseInput {
-                job_id: Some(job.id.clone()),
-                kind: None,
-                worker_id: "worker".into(),
-                lease_duration_ms: None,
-                now: None,
-            },
-        )
-        .unwrap()
-        .unwrap();
-        assert_refused(&db, &job.id);
-
-        let waiting = queued(&db);
-        let upgrade = create_upgrade(
-            &db,
-            &CreateUpgradeInput {
-                id: None,
-                from_version: "1.0.0".into(),
-                to_version: "1.1.0".into(),
-                actor: "operator".into(),
-                from_schema_version: None,
-                snapshot_path: None,
-            },
-        )
-        .unwrap();
-        assert_refused(&db, &waiting.id);
-        set_upgrade_phase(&db, &upgrade.id, UpgradePhase::Precheck, None).unwrap();
-        assert_refused(&db, &waiting.id);
     }
 }

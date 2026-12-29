@@ -3,7 +3,7 @@
 //! sessions, API tokens, and `/api/auth/*`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -15,6 +15,7 @@ use rand::RngExt;
 use serde_json::{Map, Value, json};
 use tokio::sync::{RwLock, Semaphore};
 use totp_rs::{Algorithm as TotpAlgorithm, Builder as TotpBuilder};
+use xpanel_core::counted::Counted;
 use xpanel_core::{AccountStatus, AuditOutcome, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
@@ -42,6 +43,7 @@ use xpanel_db::repos::{
 
 use crate::csrf::{constant_time_eq, derive_csrf_token};
 use crate::handoff::{issue_xmail_handoff, issue_xpanel_handoff};
+use crate::ingress_gate::FailureCounts;
 use crate::routes::{ApiError, CallerContext, json_response, json_status};
 use crate::session::{
     cidr_contains, clear_session_cookie, extract_session_token_from_headers_with_secure,
@@ -77,6 +79,8 @@ struct RateBucket {
 #[derive(Debug, Default)]
 pub struct AuthRuntimeCache {
     context_rate: RwLock<HashMap<String, RateBucket>>,
+    /// Wrong answers to the prompts inside an open session, by session.
+    prompt_failures: FailureCounts,
     pub(crate) external_flows: external_sign_in::Flows,
 }
 
@@ -199,24 +203,27 @@ async fn run_bounded_argon2(
     parallelism: u32,
     out_len: usize,
 ) -> Result<Vec<u8>, ApiError> {
-    let pending = PENDING_PASSWORD_DERIVATIONS.fetch_add(1, Ordering::SeqCst);
-    if pending >= MAX_PENDING_PASSWORD_DERIVATIONS {
-        PENDING_PASSWORD_DERIVATIONS.fetch_sub(1, Ordering::SeqCst);
-        return Err(ApiError::unchanged(
+    let waiting = Counted::below(
+        &PENDING_PASSWORD_DERIVATIONS,
+        MAX_PENDING_PASSWORD_DERIVATIONS,
+    )
+    .ok_or_else(|| {
+        ApiError::unchanged(
             ErrorCode::ServiceUnavailable,
             "password derivation capacity reached; retry later",
-        ));
-    }
-    let permit = PASSWORD_SEMAPHORE.acquire().await;
-    PENDING_PASSWORD_DERIVATIONS.fetch_sub(1, Ordering::SeqCst);
-    let _guard = permit.map_err(|_| {
+        )
+    })?;
+    let permit = PASSWORD_SEMAPHORE.acquire().await.map_err(|_| {
         ApiError::unchanged(
             ErrorCode::ServiceUnavailable,
             "password derivation semaphore closed",
         )
     })?;
+    drop(waiting);
 
     tokio::task::spawn_blocking(move || {
+        // The work goes on when its request is dropped, and keeps its place until it ends.
+        let _permit = permit;
         let params =
             Params::new(memory_kib, time_cost, parallelism, Some(out_len)).map_err(|e| {
                 ApiError::unchanged(ErrorCode::Validation, format!("invalid argon2 params: {e}"))
@@ -1258,17 +1265,64 @@ pub(crate) async fn record_failed_login(
     .await;
 }
 
-/// Confirms the caller's own password before a change to its sign-in settings, under the sign-in
-/// lockout: a wrong one counts like a failed sign-in.
+/// What a session's wrong answers are counted under. The sign-in lockout is not asked inside a session:
+/// a stranger who fails to sign in as the same user would block its owner's own changes.
+fn prompt_key(caller: &CallerContext) -> &str {
+    caller
+        .session_id
+        .as_deref()
+        .unwrap_or_else(|| caller.principal_id())
+}
+
+/// Refuses a session that answered as often wrongly as the sign-in policy allows.
+pub(crate) async fn check_prompt_limit(
+    state: &AppState,
+    caller: &CallerContext,
+) -> Result<(), ApiError> {
+    let limit = lockout_rules(state).await.username;
+    let failures = &state.auth_cache.prompt_failures;
+    if failures
+        .reached(prompt_key(caller), limit.attempts as usize)
+        .await
+    {
+        return Err(ApiError::with_detail(
+            ErrorCode::Forbidden,
+            "too many failed sign-in attempts; try again later",
+            BTreeMap::from([("lockedOut".to_owned(), Value::Bool(true))]),
+        ));
+    }
+    Ok(())
+}
+
+/// Counts one wrong answer inside a session and keeps it in the sign-in history.
+pub(crate) async fn record_failed_prompt(state: &AppState, caller: &CallerContext, reason: &str) {
+    let window_ms = i64::from(lockout_rules(state).await.username.window_min) * 60_000;
+    let failures = &state.auth_cache.prompt_failures;
+    failures.add(prompt_key(caller), window_ms).await;
+    let Some(db) = state.db.clone() else {
+        return;
+    };
+    let mailbox = caller.mailbox.clone().filter(|_| caller.is_mailbox);
+    let (surface, username) = match mailbox {
+        Some(mailbox) => (LoginSurface::Webmail, mailbox),
+        None => (LoginSurface::Panel, caller.username().to_owned()),
+    };
+    let ip = caller.ip.clone().unwrap_or_else(|| "127.0.0.1".to_owned());
+    let reason = reason.to_owned();
+    let _ = tokio::task::spawn_blocking(move || {
+        record_login_attempt(&db, surface, &username, &ip, false, Some(&reason), None)
+    })
+    .await;
+}
+
+/// Confirms the caller's own password before a change to its sign-in settings.
 pub(crate) async fn confirm_own_password(
     state: &AppState,
-    headers: &HeaderMap,
     caller: &CallerContext,
     password: Option<&str>,
     reason: &str,
 ) -> Result<PrincipalRecord, ApiError> {
-    let ip = client_ip_or_loopback(state, headers);
-    check_login_lockout(state, caller.username(), &ip).await?;
+    check_prompt_limit(state, caller).await?;
     let password = password.filter(|p| !p.is_empty()).ok_or_else(|| {
         ApiError::unchanged(ErrorCode::Validation, "the current password is required")
     })?;
@@ -1280,7 +1334,7 @@ pub(crate) async fn confirm_own_password(
         .map_err(ApiError::from_xpanel)?
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Unauthenticated, "principal unavailable"))?;
     if !verify_password_argon2id(password, &principal.password_hash).await? {
-        record_failed_login(state, LoginSurface::Panel, caller.username(), &ip, reason).await;
+        record_failed_prompt(state, caller, reason).await;
         return Err(ApiError::unchanged(
             ErrorCode::Unauthenticated,
             "the current password is incorrect",
@@ -1355,8 +1409,17 @@ pub async fn handle_auth_op(
 ) -> Result<Response, ApiError> {
     match op {
         "context" => handle_auth_context(state, headers, query).await,
-        "login" => handle_auth_login(state, headers, &body).await,
-        "team-password" => handle_team_password_set(state, headers, &body).await,
+        // These two open the browser's session or a member's password before any cookie is there to
+        // bind the request to this panel.
+        "login" | "team-password" => {
+            let uri = axum::http::Uri::from_static("/api/auth/login");
+            state.assert_own_origin(headers, &uri, state.is_verified_https(headers))?;
+            if op == "login" {
+                handle_auth_login(state, headers, &body).await
+            } else {
+                handle_team_password_set(state, headers, &body).await
+            }
+        }
         "logout" => handle_auth_logout(state, headers).await,
         "me" => handle_auth_me(state, headers).await,
         "2fa-setup" | "mfa-setup" => handle_2fa_setup(state, headers, &body).await,
@@ -1786,8 +1849,36 @@ pub(crate) async fn check_panel_second_factor(
     ip: &str,
     body: &Map<String, Value>,
 ) -> Result<(), ApiError> {
-    if !panel_second_factor_enrolled(state, principal) {
+    let Some((reason, refused)) = wrong_second_factor(state, principal, body).await? else {
         return Ok(());
+    };
+    record_failed_login(state, LoginSurface::Panel, login, ip, reason).await;
+    Err(refused)
+}
+
+/// The same check for a change inside an open session.
+pub(crate) async fn confirm_own_second_factor(
+    state: &AppState,
+    caller: &CallerContext,
+    principal: &PrincipalRecord,
+    body: &Map<String, Value>,
+) -> Result<(), ApiError> {
+    let Some((reason, refused)) = wrong_second_factor(state, principal, body).await? else {
+        return Ok(());
+    };
+    record_failed_prompt(state, caller, reason).await;
+    Err(refused)
+}
+
+/// Why the second factor of `body` is wrong, for the history and for its reader; an error where the
+/// principal has one and `body` names none.
+async fn wrong_second_factor(
+    state: &AppState,
+    principal: &PrincipalRecord,
+    body: &Map<String, Value>,
+) -> Result<Option<(&'static str, ApiError)>, ApiError> {
+    if !panel_second_factor_enrolled(state, principal) {
+        return Ok(None);
     }
     let sealed = principal.totp_secret_enc.as_deref().unwrap_or_default();
     let text = |key: &str| {
@@ -1809,15 +1900,15 @@ pub(crate) async fn check_panel_second_factor(
     }
     let db = state.require_db()?;
     if consume_second_factor(state, &db, &principal.id, sealed, code, recovery).await? {
-        return Ok(());
+        return Ok(None);
     }
     let (reason, message) = if code.is_some() {
         ("bad_totp", "invalid two-factor authentication code")
     } else {
         ("bad_recovery", "invalid recovery code")
     };
-    record_failed_login(state, LoginSurface::Panel, login, ip, reason).await;
-    Err(ApiError::unchanged(ErrorCode::Unauthenticated, message))
+    let refused = ApiError::unchanged(ErrorCode::Unauthenticated, message);
+    Ok(Some((reason, refused)))
 }
 
 /// Opens the session of a principal whose sign-in factors were all accepted.
@@ -2274,23 +2365,29 @@ async fn handle_auth_logout(state: &AppState, headers: &HeaderMap) -> Result<Res
         Err(e) => return Err(e),
     };
     if let Some(caller) = caller {
-        if let Some(sid) = caller.session_id.clone()
-            && let Some(db) = state.db.as_ref()
-        {
-            let db = db.clone();
-            let is_team = caller.team.is_some();
-            let is_mailbox = caller.is_mailbox;
-            let _ = tokio::task::spawn_blocking(move || {
-                if is_team {
-                    let _ = revoke_team_session(&db, &sid, None);
-                } else {
-                    if is_mailbox {
-                        let _ = delete_mailbox_session(&db, &sid);
+        if let Some(sid) = caller.session_id.clone() {
+            state
+                .terminal_registry
+                .revoke(&crate::terminal_ws::TerminalRevocation {
+                    panel_session_id: Some(sid.clone()),
+                    ..Default::default()
+                });
+            if let Some(db) = state.db.as_ref() {
+                let db = db.clone();
+                let is_team = caller.team.is_some();
+                let is_mailbox = caller.is_mailbox;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if is_team {
+                        let _ = revoke_team_session(&db, &sid, None);
+                    } else {
+                        if is_mailbox {
+                            let _ = delete_mailbox_session(&db, &sid);
+                        }
+                        let _ = revoke_session(&db, &sid);
                     }
-                    let _ = revoke_session(&db, &sid);
-                }
-            })
-            .await;
+                })
+                .await;
+            }
         }
         let _ = state
             .emit_audit(
@@ -2374,35 +2471,31 @@ pub(crate) async fn handle_change_password(
         ));
     }
     let db = state.require_db()?;
-    let pid = caller.principal_id().to_owned();
-    let rec = tokio::task::spawn_blocking({
-        let db = db.clone();
-        let pid_c = pid.clone();
-        move || get_principal(&db, &pid_c)
-    })
-    .await
-    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal read failed"))?
-    .map_err(ApiError::from_xpanel)?
-    .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "principal not found"))?;
-
-    if let Some((_, current)) = &proof {
-        if !verify_password_argon2id(current, &rec.password_hash).await? {
+    let rec = if let Some((_, current)) = &proof {
+        confirm_own_password(state, &caller, Some(current), "bad_password_change").await?
+    } else {
+        let rec = tokio::task::spawn_blocking({
+            let (db, pid) = (db.clone(), caller.principal_id().to_owned());
+            move || get_principal(&db, &pid)
+        })
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal read failed"))?
+        .map_err(ApiError::from_xpanel)?
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "principal not found"))?;
+        // The password the installer wrote to a file is not root's own.
+        if verify_password_argon2id(next, &rec.password_hash).await? {
             return Err(ApiError::unchanged(
-                ErrorCode::Unauthenticated,
-                "currentPassword is incorrect",
+                ErrorCode::Validation,
+                "newPassword must differ from currentPassword",
             ));
         }
-    } else if verify_password_argon2id(next, &rec.password_hash).await? {
-        // The password the installer wrote to a file is not root's own.
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "newPassword must differ from currentPassword",
-        ));
-    }
+        rec
+    };
     let replacement = hash_password_argon2id(next).await?;
+    let kept_sid = proof.as_ref().map(|(sid, _)| sid.clone());
     let ok = tokio::task::spawn_blocking({
         let db = db.clone();
-        let sid = proof.map(|(sid, _)| sid);
+        let sid = kept_sid.clone();
         move || {
             let Some(session_id) = sid else {
                 return set_password_hash(&db, &rec.id, &replacement, false, false, None)
@@ -2429,6 +2522,13 @@ pub(crate) async fn handle_change_password(
             "principal state changed concurrently; retry",
         ));
     }
+    state
+        .terminal_registry
+        .revoke(&crate::terminal_ws::TerminalRevocation {
+            principal_id: Some(caller.principal_id().to_owned()),
+            except_panel_session_id: kept_sid,
+            ..Default::default()
+        });
     let _ = state
         .emit_audit(
             NewAuditEntry {
@@ -2474,26 +2574,12 @@ async fn handle_2fa_setup(
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Forbidden, "interactive session required"))?;
     let db = state.require_db()?;
     let pid = caller.principal_id().to_owned();
-    let rec = tokio::task::spawn_blocking({
-        let db = db.clone();
-        let pid_c = pid.clone();
-        move || get_principal(&db, &pid_c)
-    })
-    .await
-    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
-    .map_err(ApiError::from_xpanel)?
-    .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "principal not found"))?;
+    let password = req_str(require_obj(body)?, "password")?;
+    let rec = confirm_own_password(state, &caller, Some(password), "bad_two_factor_setup").await?;
     if rec.totp_enabled {
         return Err(ApiError::unchanged(
             ErrorCode::Conflict,
             "two-factor authentication is already enabled",
-        ));
-    }
-    let password = req_str(require_obj(body)?, "password")?;
-    if !verify_password_argon2id(password, &rec.password_hash).await? {
-        return Err(ApiError::unchanged(
-            ErrorCode::Unauthenticated,
-            "current password is required for two-factor enrollment",
         ));
     }
 
@@ -2655,7 +2741,11 @@ async fn handle_2fa_verify(
     } else {
         (Some(code), None)
     };
+    let ip = client_ip_or_loopback(state, headers);
+    check_login_lockout(state, caller.username(), &ip).await?;
     if !consume_second_factor(state, &db, &pid, sealed, totp, recovery).await? {
+        let reason = "invalid_two_factor_code";
+        record_failed_login(state, LoginSurface::Panel, caller.username(), &ip, reason).await;
         return Err(ApiError::unchanged(
             ErrorCode::Unauthenticated,
             "two-factor verification failed",
@@ -2732,21 +2822,8 @@ async fn handle_2fa_disable(
     let password = req_str(obj, "password")?;
     let db = state.require_db()?;
     let pid = caller.principal_id().to_owned();
-    let rec = tokio::task::spawn_blocking({
-        let db = db.clone();
-        let pid_c = pid.clone();
-        move || get_principal(&db, &pid_c)
-    })
-    .await
-    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "principal lookup failed"))?
-    .map_err(ApiError::from_xpanel)?
-    .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "principal not found"))?;
-    if !verify_password_argon2id(password, &rec.password_hash).await? {
-        return Err(ApiError::unchanged(
-            ErrorCode::Unauthenticated,
-            "invalid password",
-        ));
-    }
+    let rec =
+        confirm_own_password(state, &caller, Some(password), "bad_two_factor_disable").await?;
     let sealed = rec.totp_secret_enc.ok_or_else(|| {
         ApiError::unchanged(
             ErrorCode::Conflict,
@@ -2756,6 +2833,7 @@ async fn handle_2fa_disable(
     let code = obj.get("code").and_then(Value::as_str);
     let recovery = obj.get("recoveryCode").and_then(Value::as_str);
     if !consume_second_factor(state, &db, &pid, &sealed, code, recovery).await? {
+        record_failed_prompt(state, &caller, "invalid_two_factor_code").await;
         return Err(ApiError::unchanged(
             ErrorCode::Unauthenticated,
             "a fresh two-factor code is required",
@@ -2828,9 +2906,6 @@ async fn handle_sessions_revoke(
     query: &str,
     body: &Option<Value>,
 ) -> Result<Response, ApiError> {
-    let caller = state
-        .authenticate(headers, &axum::http::Method::DELETE, "/api/auth/sessions")
-        .await?;
     let q = query_map(query);
     let sid = q
         .get("id")
@@ -2841,9 +2916,20 @@ async fn handle_sessions_revoke(
                 .and_then(Value::as_str)
         })
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Validation, "session id is required"))?;
+    if !xpanel_core::validation::is_uuid(sid) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "session not found",
+        ));
+    }
+    let auth_path = format!("/api/auth/sessions/{sid}");
+    let caller = state
+        .authenticate(headers, &axum::http::Method::DELETE, &auth_path)
+        .await?;
     let db = state.require_db()?;
     let pid = caller.principal_id().to_owned();
     let sid_c = sid.to_owned();
+    let sid_term = sid.to_owned();
     tokio::task::spawn_blocking(move || {
         let sessions = list_sessions_for_principal(&db, &pid)?;
         if !sessions.iter().any(|s| s.id == sid_c) {
@@ -2857,6 +2943,13 @@ async fn handle_sessions_revoke(
     .await
     .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "revoke failed"))?
     .map_err(ApiError::from_xpanel)?;
+    state
+        .terminal_registry
+        .revoke(&crate::terminal_ws::TerminalRevocation {
+            principal_id: Some(caller.principal_id().to_owned()),
+            panel_session_id: Some(sid_term),
+            ..Default::default()
+        });
     Ok(json_response(json!({ "ok": true })))
 }
 
@@ -2877,6 +2970,7 @@ async fn handle_sessions_revoke_others(
         .ok_or_else(|| ApiError::unchanged(ErrorCode::Forbidden, "interactive session required"))?;
     let db = state.require_db()?;
     let pid = caller.principal_id().to_owned();
+    let kept_sid = sid.clone();
     let count =
         tokio::task::spawn_blocking(move || revoke_other_sessions_for_principal(&db, &pid, &sid))
             .await
@@ -2884,6 +2978,13 @@ async fn handle_sessions_revoke_others(
                 ApiError::unchanged(ErrorCode::ServiceUnavailable, "revoke-others failed")
             })?
             .map_err(ApiError::from_xpanel)?;
+    state
+        .terminal_registry
+        .revoke(&crate::terminal_ws::TerminalRevocation {
+            principal_id: Some(caller.principal_id().to_owned()),
+            except_panel_session_id: Some(kept_sid),
+            ..Default::default()
+        });
     Ok(json_response(json!({ "ok": true, "revoked": count })))
 }
 

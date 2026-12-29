@@ -35,6 +35,7 @@ const PHP_ROOTS: &[&str] = &[
     "/usr/local/php*",
     "/usr/local/lib/php.ini",
     "/usr/local/lsws/lsphp*",
+    "/opt/plesk/php/*/etc",
     "/www/server/php/*/etc",
 ];
 
@@ -120,7 +121,7 @@ pub(super) fn read(
             email
         });
 
-    let upload_mb = largest_upload(host, notices);
+    let upload_mb = largest_upload(host, panel, notices);
     if upload_mb.is_none() {
         notices.push(notice(
             "server-setting-default",
@@ -165,14 +166,22 @@ fn name_servers(names: &[String]) -> Option<Vec<String>> {
 
 /// The largest upload any web server or PHP settings file allows, in MiB rounded up. A limit
 /// that is off, or above xPanel's largest, gives xPanel's largest and says so.
-fn largest_upload(host: &dyn Host, notices: &mut Vec<Notice>) -> Option<u64> {
+fn largest_upload(host: &dyn Host, panel: Panel, notices: &mut Vec<Notice>) -> Option<u64> {
     let mut largest: Option<(Limit, String)> = None;
     let mut files = 0;
+    // DirectAdmin keeps the pools of its accounts, and what their sites set, with its own records.
+    let own = match panel {
+        Panel::Directadmin => ["php", "domains"]
+            .map(|folder| format!("{}/*/{folder}", directadmin::users(host)))
+            .to_vec(),
+        _ => Vec::new(),
+    };
+    let own: Vec<&str> = own.iter().map(String::as_str).collect();
     let roots = existing(host, WEB_ROOTS.iter())
         .into_iter()
         .map(|p| (p, true))
         .chain(
-            existing(host, PHP_ROOTS.iter())
+            existing(host, PHP_ROOTS.iter().chain(&own))
                 .into_iter()
                 .map(|p| (p, false)),
         );

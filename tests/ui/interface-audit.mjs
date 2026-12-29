@@ -74,7 +74,7 @@ function urlFor(base, route, { lang, theme, ui }) {
 // The pages list and read an account's files with a POST.
 function readsFiles(req, url) {
   return req.method() === 'POST' && /^\/api\/accounts\/[^/]+\/files$/.test(url.pathname)
-    && ['list', 'list-trash', 'read', 'get-bytes'].includes(req.postDataJSON()?.op)
+    && ['list', 'browse', 'list-trash', 'read', 'get-bytes'].includes(req.postDataJSON()?.op)
 }
 
 async function localContext(browser, base, settings, storageState) {

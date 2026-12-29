@@ -717,6 +717,19 @@ pub(crate) fn parse_api_env_origins() -> Result<(Vec<PanelRedirect>, Vec<String>
     Ok((redirects, excluded_hosts, panel_host))
 }
 
+/// The name and port browsers open xPanel at: the panel's own address, which need not be the
+/// server's host name, or that name on a server without one.
+pub(crate) fn panel_address(hostname: &str, port: u16) -> Result<(String, u16)> {
+    let (_, _, panel_host) = parse_api_env_origins()?;
+    Ok(panel_host.map_or_else(
+        || (hostname.to_owned(), port),
+        |at| match at.split_once(':') {
+            Some((name, port)) => (name.to_owned(), port.parse().unwrap_or(443)),
+            None => (at, 443),
+        },
+    ))
+}
+
 /// The server's own names: its host name, the panel's addresses and the domain forwards.
 pub(crate) fn server_names(
     hostname: Option<&String>,
@@ -4993,10 +5006,7 @@ pub fn compile_full_generation(
         files.push(conf);
     }
     files.extend(crate::ctr_policy::render_network_conf(os));
-    let live = match fs::read_to_string(crate::ctr_policy::STORAGE_CONF) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        text => Some(text.unwrap_or_default()),
-    };
+    let live = crate::ctr_policy::live_storage_conf();
     files.extend(crate::ctr_policy::render_storage_conf(os, live.as_deref()));
 
     // 1. Symlink & kernel hardening + home base permissions
@@ -5410,11 +5420,13 @@ server {{\n\
         }
 
         // phpMyAdmin access: rendered only where the package and a PHP-FPM are present.
+        let (panel_name, panel_port) = panel_address(&settings.hostname, settings.panel_port)?;
         let phpmyadmin = state_root.and_then(|root| {
             crate::phpmyadmin::observe(
                 &os_prof,
                 root,
-                Some((settings.hostname.as_str(), settings.panel_port)),
+                Some((panel_name.as_str(), panel_port)),
+                crate::phpmyadmin::certificate(snapshot, &panel_name),
             )
         });
         let mut firewall_ports = crate::panel_binding::saved_firewall_ports()?;

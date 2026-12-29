@@ -3,9 +3,11 @@ import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffe
 import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router'
 import { onChangeSent, onHostWarnings } from '../lib/api-client.ts'
+import { splitCommand } from '../lib/commands.ts'
 import { hostWarningToast } from '../lib/host-warnings.ts'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
+import { CodeBlock } from './CodeBlock.tsx'
 
 export type ToastTone = 'ok' | 'warn' | 'bad' | 'info'
 
@@ -65,14 +67,17 @@ function Toast({ item, dismiss }: { item: ToastEntry; dismiss: (id: string) => v
   const pending = undo === 'pending'
   const tone = failed ? 'bad' : item.tone
   const { icon: Icon, border, color } = tones[tone]
+  const { text, command } = splitCommand(item.description ?? '')
 
   useEffect(() => {
     if (hovering || focused || undo !== 'idle') return
-    const duration = item.durationMs ?? (item.onUndo ? 7000 : item.tone === 'bad' ? 0 : 4500)
+    // A message that gives a command stays until its reader closes it.
+    const stays = item.tone === 'bad' || command
+    const duration = item.durationMs ?? (item.onUndo ? 7000 : stays ? 0 : 4500)
     if (duration <= 0) return
     const timer = window.setTimeout(() => dismiss(item.id), duration)
     return () => window.clearTimeout(timer)
-  }, [item, dismiss, hovering, focused, undo])
+  }, [item, command, dismiss, hovering, focused, undo])
 
   const close = () => {
     const current = document.activeElement
@@ -98,7 +103,7 @@ function Toast({ item, dismiss }: { item: ToastEntry; dismiss: (id: string) => v
   return (
     <div
       data-toast=""
-      className={`pointer-events-auto shrink-0 rounded-card border p-4 shadow-[var(--shadow)] bg-surface flex items-start gap-3 wrap-anywhere ${border}`}
+      className={`pointer-events-auto shrink-0 rounded-card border p-4 shadow-[var(--shadow)] bg-surface flex flex-wrap items-start gap-3 wrap-anywhere ${border}`}
       onMouseEnter={() => setHovering(true)}
       onMouseLeave={() => setHovering(false)}
       onFocus={event => {
@@ -124,9 +129,9 @@ function Toast({ item, dismiss }: { item: ToastEntry; dismiss: (id: string) => v
             {failed ? t('states.undoUnconfirmed') : item.title}
           </p>
           {(failed || item.description) && (
-            <p className="text-[13px] leading-(--ds-lh-13) text-text-2">
-              {failed ? t('states.unknownOutcomeBody') : item.description}
-            </p>
+            <div className="text-[13px] leading-(--ds-lh-13) text-text-2">
+              {failed ? t('states.unknownOutcomeBody') : text}
+            </div>
           )}
         </div>
         {item.onUndo && !failed && (
@@ -139,6 +144,7 @@ function Toast({ item, dismiss }: { item: ToastEntry; dismiss: (id: string) => v
         disabled={pending} onClick={close} aria-label={t('common.close')} aria-describedby={titleId}>
         <X className="size-4" aria-hidden="true" />
       </Button>
+      {command && !failed && <div className="basis-full"><CodeBlock code={command} /></div>}
     </div>
   )
 }

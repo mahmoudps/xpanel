@@ -4,6 +4,7 @@ export { Bdi, DateCell, IsolatedText, type BdiProps, type IsolatedTextProps } fr
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from './Button.tsx'
 export { Card, CardBody, CardFooter, CardHeader, type CardHeaderProps, type CardProps } from './Card.tsx'
 export { CodeBlock, type CodeBlockProps } from './CodeBlock.tsx'
+export { MessageText } from './MessageText.tsx'
 export { Column, Columns, type ColumnSplit, type ColumnsProps } from './Columns.tsx'
 export { Combobox, type ComboboxOption, type ComboboxProps } from './Combobox.tsx'
 export { CommandPalette, type CommandPaletteProps } from './CommandPalette.tsx'

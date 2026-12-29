@@ -38,6 +38,11 @@ async function measure(page, label, widths) {
   }
 }
 
+const files = ['تقرير المبيعات السنوي 2026.pdf', 'a-long-file-name-without-any-space-that-has-to-be-cut-on-a-phone.tar.gz'].map((filename, place) => ({
+  filename, contentType: 'application/octet-stream', sizeBytes: 20480 * (place + 1),
+  downloadPath: '/api/webmail/attachment-download/2-7-' + place + '?folder=INBOX',
+}))
+
 async function exercise(browser, language, theme) {
   const ar = language === 'ar'
   const context = await browser.newContext({
@@ -59,6 +64,7 @@ async function exercise(browser, language, theme) {
     '/api/webmail/folders': { mailbox, folders: [] },
   }
   let blocked = true
+  let filesRefused = true
   let rows = sampleRows
   let movable = null
   let listDue = null
@@ -118,7 +124,13 @@ async function exercise(browser, language, theme) {
             opened.push(row.uid)
             return route.fulfill({ json: { mailbox, folder, message: {
               ...row, body: 'Example text ' + 'x'.repeat(160), hasRemoteImages: true,
+              ...(row.uid === 2 && { attachments: files.map(file => ({ name: file.filename, sizeBytes: file.sizeBytes })) }),
             } } })
+          }
+          if (path === '/api/webmail/attachment-workspace') {
+            assert.equal(url.search, '?uid=2&folder=INBOX&uidValidity=7')
+            if (filesRefused) return route.fulfill({ status: 503, json: { code: 'SERVICE_UNAVAILABLE', message: 'Mailbox reader unavailable' } })
+            return route.fulfill({ json: { context: { mailbox, folder, uid: 2, uidValidity: 7 }, attachments: files } })
           }
         }
       }
@@ -196,6 +208,22 @@ async function exercise(browser, language, theme) {
     for (const name of ar ? ['الأرشيف', 'حذف'] : ['Archive', 'Delete']) await expect(button(main.locator('[data-bulk-bar]'), name)).toBeEnabled()
     await page.goto(origin + '/mail/inbox?uid=2')
     await expect(article).toHaveAccessibleName('Subject #2')
+    // The files of a message are links; when they cannot be read, the page says why and tries again.
+    await expect(article).toContainText('Mailbox reader unavailable')
+    filesRefused = false
+    await button(article, ar ? 'تحميل المرفقات' : 'Load attachments').click()
+    for (const file of files) {
+      const link = article.getByRole('link', { name: file.filename })
+      await expect(link).toHaveAttribute('href', file.downloadPath)
+      await expect(link).toHaveAttribute('download', file.filename)
+    }
+    await expect(button(article, ar ? 'تحميل المرفقات' : 'Load attachments')).toHaveCount(0)
+    await injectTestScript(page, axe)
+    await measure(page, language + ' ' + theme + ' attachments', [320, 390, 1280])
+    if (process.env.XPANEL_SHOTS) for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 })
+      await article.screenshot({ path: `${process.env.XPANEL_SHOTS}/files-${language}-${theme}-${width}.png` })
+    }
     await button(list, ar ? 'تحديث' : 'Refresh').click()
     await expect(article).toHaveAccessibleName('Subject #2')
     rows = rows.filter(row => row.uid !== 2)

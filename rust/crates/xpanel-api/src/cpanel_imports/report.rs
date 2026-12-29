@@ -130,13 +130,26 @@ fn missing(notice: &Value) -> bool {
         .is_some_and(|c| MISSING.contains(&c))
 }
 
+/// Marks the notices of data that does not come, for the review and for the report.
+pub(super) fn name_missing<'a>(notices: impl Iterator<Item = &'a mut Value>) {
+    for notice in notices.filter(|n| missing(n)) {
+        notice["missing"] = json!(true);
+    }
+}
+
 /// The notices of the archive's review, then the mapping rows that are not here or changed form.
 /// A change named in both is listed once.
 fn notices(rec: &Value) -> Vec<Value> {
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let mut out: Vec<Value> = list(&rec["unmapped"])
         .iter()
-        .map(|n| json!({ "code": n["code"], "message": n["message"], "path": n["path"] }))
+        .map(|n| {
+            let mut row = json!({ "code": n["code"], "message": n["message"], "path": n["path"] });
+            if n["snippet"].is_string() {
+                row["snippet"] = n["snippet"].clone();
+            }
+            row
+        })
         .collect();
     let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
     for row in list(&rec["result"]["mapping"]) {
@@ -149,10 +162,21 @@ fn notices(rec: &Value) -> Vec<Value> {
             out.push(json!({ "code": code, "message": text, "path": subject }));
         }
     }
-    for notice in out.iter_mut().filter(|n| missing(n)) {
-        notice["missing"] = json!(true);
-    }
+    name_missing(out.iter_mut());
     out
+}
+
+/// The account's applications, each with what ran it at the source and here.
+fn applications(rec: &Value) -> Vec<Value> {
+    let rows = rec["result"]["mapping"].as_array().into_iter().flatten();
+    rows.filter(|row| row["kind"] == "app")
+        .map(|row| {
+            json!({
+                "site": row["subject"], "source": row["source"], "here": row["xpanel"],
+                "state": row["state"],
+            })
+        })
+        .collect()
 }
 
 /// What the last run of an import checked: its last sync, else the import itself.
@@ -211,6 +235,7 @@ pub(crate) fn report(store: &StateStore, params: &Value) -> xpanel_core::Result<
                 "checks": checks(r),
                 "notices": notices(r),
                 "services": r["plan"]["services"],
+                "applications": applications(r),
                 "mailboxes": r["plan"]["mailboxes"].as_array().map_or(0, Vec::len),
             })
         })
@@ -267,6 +292,7 @@ mod tests {
             "unmapped": [
                 { "tag": "skipped", "code": "database-skipped", "message": "a_old: no dump" },
                 { "tag": "skipped", "code": "duplicate-entry", "message": "twice", "path": "a/homedir/x" },
+                { "tag": "partial", "code": "no-limits", "message": "run:", "snippet": "xwhmapi x" },
             ],
             "result": { "mapping": [
                 { "subject": "a@a.test", "state": "same" },
@@ -281,6 +307,7 @@ mod tests {
             vec![
                 json!({ "code": "database-skipped", "message": "a_old: no dump", "path": null, "missing": true }),
                 json!({ "code": "duplicate-entry", "message": "twice", "path": "a/homedir/x" }),
+                json!({ "code": "no-limits", "message": "run:", "path": null, "snippet": "xwhmapi x" }),
                 json!({ "code": "grant-converted", "message": "ALL", "path": "a_shop" }),
                 json!({ "code": "app-not-carried", "message": "set it up again", "path": "Ruby app" }),
                 json!({ "code": "", "message": "a note: without a code", "path": "old" }),

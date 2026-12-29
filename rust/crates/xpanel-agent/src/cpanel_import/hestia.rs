@@ -23,6 +23,7 @@ use super::web_config::{self, Directive, Guarded, Site};
 use super::{
     Held, Kind, Limit, MB, PlanDomain, Planned, ReadResult, ReadState, Services, build_databases,
     build_mailboxes, clip, granted_db_users, invalid, is_address, is_domain, mail_route,
+    off_notice,
 };
 
 type Record = BTreeMap<String, String>;
@@ -445,15 +446,9 @@ fn pool_values(text: &str) -> BTreeMap<String, String> {
         "open_basedir" => value.contains("/public_shtml"),
         _ => false,
     };
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("php_")?.split_once('='))
-        .filter_map(|(name, value)| {
-            let (kind, name) = name.trim().split_once('[')?;
-            let known = matches!(kind, "value" | "flag" | "admin_value" | "admin_flag");
-            let name = name.strip_suffix(']').filter(|_| known)?.trim();
-            let value = value.trim().trim_matches('"');
-            (!templates(name, value)).then(|| (name.to_owned(), value.to_owned()))
-        })
+    web_config::pool_values(text)
+        .filter(|(name, value)| !templates(name, value))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect()
 }
 
@@ -1111,14 +1106,7 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             .collect();
         s.cron = Some(lines.join("\n"));
         if !off.is_empty() {
-            s.warn(
-                "cron-off-at-source",
-                format!(
-                    "these scheduled tasks were switched off at the source; leave them paused: {}",
-                    clip(&off.join("; "), 400)
-                ),
-                None,
-            );
+            s.warn("cron-off-at-source", off_notice(&off), None);
         }
     }
     let places = web_config::places(&domains);
@@ -1659,10 +1647,9 @@ mod tests {
             .unwrap()
             .iter()
             .filter(|w| w["code"] == "web-config-not-imported")
-            .map(|w| w["message"].as_str().unwrap())
+            .map(|w| w["snippet"].as_str().unwrap())
             .collect();
-        assert_eq!(left.len(), 1, "{left:?}");
-        assert!(left[0].contains("location /live: proxy_pass http://127.0.0.1:3000;"));
+        assert_eq!(left, ["location /live: proxy_pass http://127.0.0.1:3000"]);
         assert!(
             !codes(plan)
                 .iter()
@@ -1753,7 +1740,7 @@ mod tests {
             assert!(
                 warnings
                     .iter()
-                    .any(|w| w["code"] == code && w["message"].as_str().unwrap().contains(part)),
+                    .any(|w| w["code"] == code && super::super::whole(w).contains(part)),
                 "{code} {part}: {warnings:?}"
             );
         }

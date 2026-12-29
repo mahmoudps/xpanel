@@ -79,7 +79,7 @@
     "cert_expiring": "Expires soon",
     "cert_expired": "Expired",
     "cert_lost": "Its files are lost or damaged, so its sites show browsers the self-signed certificate of this server. AutoSSL orders its own certificates again; upload any other one again",
-    "panel_cert_lost": "The files of the panel's own certificate are lost or damaged, so browsers refuse the panel. This server orders a new one by itself; if none comes, xpanel-ctl tls renew says why",
+    "panel_cert_lost": "The files of the panel's own certificate are lost or damaged, so browsers refuse the panel. This server orders a new one by itself; if none comes, this command says why: xpanel-ctl tls renew",
     "cert_unread": "The expiry date could not be read",
     "reboot_required": "An installed update waits for a restart",
     "reboot_not_required": "No restart needed",

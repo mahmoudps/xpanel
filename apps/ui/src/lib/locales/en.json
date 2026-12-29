@@ -77,7 +77,6 @@
     "noSearchMatches": "No matching tools or actions.",
     "searchHint": "Use Arrow keys to navigate, Enter to open, Escape to close.",
     "quickActions": "Quick actions",
-    "destinations": "Destinations",
     "wsConnected": "Live updates connected",
     "wsReconnecting": "Reconnecting live updates...",
     "wsOffline": "Live updates offline",
@@ -191,6 +190,7 @@
     "renderFailedTitle": "Could not show this section",
     "renderFailedBody": "It stopped with an unexpected error. The rest of the panel keeps working.",
     "noAnswer": "The server did not answer. Check your connection, then try again.",
+    "closedEntrance": "The panel no longer admits this browser. Open it at its private address again, then sign in.",
     "requestRefused": "The request could not be completed (HTTP {status}).",
     "partNotApplied": "Saved, but a part of the account does not work",
     "diskLimitNotInForce": "Saved, but the disk limit is not in force",
@@ -607,6 +607,13 @@
     "changedUnderneath": "These settings changed on the server while you were editing. Saving now is refused until you load the latest values.",
     "loadLatest": "Discard edits and load latest"
   },
+  "codeBlock": {
+    "terminal": "Terminal",
+    "code": "Code",
+    "details": "Details",
+    "output": "Output",
+    "publicKey": "Public key"
+  },
   "apiAccess": {
     "title": "API & integrations",
     "copy": "Copy",
@@ -678,7 +685,6 @@
     }
   },
   "progress": {
-    "label": "Progress",
     "status": {
       "queued": "Waiting to start",
       "running": "In progress",
@@ -1047,10 +1053,8 @@
       "deleteFailed": "The channel could not be deleted",
       "keyTitle": "Signing key for {name}",
       "keyBody": "Copy it now: it is shown only once. The receiver checks the X-Xpanel-Signature header with it.",
-      "copy": "Copy key",
-      "copied": "Key copied",
-      "copyFailed": "The key could not be copied",
-      "keyDone": "Done"
+      "keyDone": "Done",
+      "key": "Signing key"
     },
     "form": {
       "titleNew": "Add channel",

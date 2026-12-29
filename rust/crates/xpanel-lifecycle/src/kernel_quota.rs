@@ -1109,12 +1109,6 @@ fn module_index_contains(module_index: &str, module_name: &str) -> bool {
     })
 }
 
-/// Returns true when a kernel's `modules.builtin` + `modules.dep` index lacks `quota_v2` or `quota_tree`.
-pub fn kernel_lacks_quota_format(module_index: &str) -> bool {
-    !module_index_contains(module_index, "quota_v2")
-        || !module_index_contains(module_index, "quota_tree")
-}
-
 fn run_clean_command(program: &str, args: &[&str]) -> CommandOutput {
     match Command::new(program)
         .args(args)
@@ -2313,12 +2307,6 @@ pub fn observe_fstab_quota(fstab: &str, mountpoint: &str) -> Result<FstabQuotaOb
     })
 }
 
-/// Adds journaled user quota (`usrjquota=aquota.user,jqfmt=vfsv1`) to `mountpoint`'s `/etc/fstab` line.
-/// Returns `Ok(None)` when user quota is already configured.
-pub fn fstab_with_user_quota(fstab: &str, mountpoint: &str) -> Result<Option<String>> {
-    fstab_with_quota(fstab, mountpoint, false)
-}
-
 /// Adds journaled user quota (and optionally `grpjquota=aquota.group`) to `mountpoint`'s `/etc/fstab` line.
 /// Returns `Ok(None)` when the requested quota options are already present.
 pub fn fstab_with_quota(
@@ -2732,14 +2720,14 @@ mod tests {
     #[test]
     fn fstab_quota_edits_and_idempotency() {
         let fstab = "# /etc/fstab\nUUID=1111 / ext4 errors=remount-ro 0 1\nUUID=2222 /home ext4 defaults 0 2\n";
-        let updated = fstab_with_user_quota(fstab, "/home")
+        let updated = fstab_with_quota(fstab, "/home", false)
             .expect("valid fstab")
             .expect("should update");
         assert!(
             updated.contains("UUID=2222 /home ext4 defaults,usrjquota=aquota.user,jqfmt=vfsv1 0 2")
         );
         assert!(
-            fstab_with_user_quota(&updated, "/home")
+            fstab_with_quota(&updated, "/home", false)
                 .expect("valid fstab")
                 .is_none()
         );
@@ -2761,12 +2749,12 @@ mod tests {
     fn fstab_rejects_missing_or_duplicate_mountpoints() {
         let empty = "UUID=1111 / ext4 defaults 0 1\n";
         assert_eq!(
-            fstab_with_user_quota(empty, "/home").unwrap_err().code(),
+            fstab_with_quota(empty, "/home", false).unwrap_err().code(),
             "QUOTA_FSTAB_ENTRY_INVALID"
         );
         let dup = "UUID=1 /home ext4 defaults 0 2\nUUID=2 /home ext4 defaults 0 2\n";
         assert_eq!(
-            fstab_with_user_quota(dup, "/home").unwrap_err().code(),
+            fstab_with_quota(dup, "/home", false).unwrap_err().code(),
             "QUOTA_FSTAB_ENTRY_INVALID"
         );
     }
@@ -2830,15 +2818,18 @@ mod tests {
     }
 
     #[test]
-    fn kernel_lacks_quota_format_checks_builtin_and_dep_indexes() {
+    fn a_module_index_names_the_quota_format_as_built_in_or_as_a_module() {
+        let lacks = |index| {
+            !module_index_contains(index, "quota_v2") || !module_index_contains(index, "quota_tree")
+        };
         let complete = "kernel/fs/quota/quota_v2.ko.zst: kernel/fs/quota/quota_tree.ko.zst\nkernel/fs/quota/quota_tree.ko.zst:\n";
-        assert!(!kernel_lacks_quota_format(complete));
+        assert!(!lacks(complete));
 
         let builtin = "kernel/fs/quota/quota_v2.ko\nkernel/fs/quota/quota_tree.ko\n";
-        assert!(!kernel_lacks_quota_format(builtin));
+        assert!(!lacks(builtin));
 
         let missing_format = "kernel/fs/quota/quota_tree.ko:\n";
-        assert!(kernel_lacks_quota_format(missing_format));
+        assert!(lacks(missing_format));
     }
 
     #[test]

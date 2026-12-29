@@ -51,6 +51,12 @@ describe('security questions', () => {
     expect(html).toContain('First pet name?')
     expect(html).toContain('City of birth?')
     expect(html.match(/<input[^>]*type="password"/g)).toHaveLength(2)
+
+    const externalHtml = render(
+      <SecurityQuestionsChallenge username="" password="" externalSignIn questions={questions} onCancel={vi.fn()} onSuccess={vi.fn()} />,
+    )
+    expect(externalHtml).toContain('First pet name?')
+    expect(externalHtml.match(/<input[^>]*type="password"/g)).toHaveLength(2)
   })
 
   it('offers the fewest questions a set can hold and never invents an answer', () => {

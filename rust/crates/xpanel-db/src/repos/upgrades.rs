@@ -1,11 +1,9 @@
 use crate::client::Db;
-use crate::errors::{SqliteResultExt, fail_conflict, fail_precondition, fail_validation};
-use crate::repos::util::{clamp_limit, must_exist};
-use crate::validation::{assert_abs_path, assert_id, assert_line, assert_semver, is_uuid, now_iso};
-use rusqlite::{Connection, OptionalExtension, params};
+use crate::errors::SqliteResultExt;
+use crate::repos::util::clamp_limit;
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use uuid::Uuid;
 use xpanel_core::{Id, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -75,16 +73,6 @@ pub struct UpgradeRecord {
     pub finished_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CreateUpgradeInput {
-    pub id: Option<Id>,
-    pub from_version: String,
-    pub to_version: String,
-    pub actor: String,
-    pub from_schema_version: Option<i64>,
-    pub snapshot_path: Option<String>,
-}
-
 const UPGRADE_COLS: &str = "id, from_version, to_version, from_schema_version, to_schema_version, status, phase, health_report, snapshot_path, error, actor, created_at, started_at, finished_at";
 
 fn parse_status(s: &str) -> UpgradeStatus {
@@ -129,132 +117,6 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UpgradeRecord> {
         created_at: row.get(11)?,
         started_at: row.get(12)?,
         finished_at: row.get(13)?,
-    })
-}
-
-fn get_upgrade_tx(conn: &Connection, id: &str) -> Result<Option<UpgradeRecord>> {
-    if !is_uuid(id) {
-        return Ok(None);
-    }
-    let uid = assert_id(id, "id")?;
-    conn.query_row(
-        &format!("SELECT {UPGRADE_COLS} FROM upgrades WHERE id = ?1"),
-        params![uid],
-        from_row,
-    )
-    .optional()
-    .map_db()
-}
-
-fn in_flight_upgrade_tx(conn: &Connection) -> Result<Option<UpgradeRecord>> {
-    conn.query_row(
-        &format!(
-            "SELECT {UPGRADE_COLS} FROM upgrades WHERE status IN ('pending', 'running') LIMIT 1"
-        ),
-        [],
-        from_row,
-    )
-    .optional()
-    .map_db()
-}
-
-pub fn create_upgrade(db: &Db, input: &CreateUpgradeInput) -> Result<UpgradeRecord> {
-    let from_version = assert_semver(&input.from_version, "fromVersion")?;
-    let to_version = assert_semver(&input.to_version, "toVersion")?;
-    if from_version == to_version {
-        return Err(fail_validation("fromVersion and toVersion are the same"));
-    }
-    let id = match input.id.as_deref() {
-        Some(raw) => assert_id(raw, "upgrade id")?,
-        None => Uuid::new_v4().to_string(),
-    };
-    let actor = assert_line(&input.actor, 255, "actor", false)?;
-    if let Some(sv) = input.from_schema_version
-        && sv < 0
-    {
-        return Err(fail_validation("fromSchemaVersion must be >= 0"));
-    }
-    let snapshot_path = input
-        .snapshot_path
-        .as_deref()
-        .map(|p| assert_abs_path(p, "snapshotPath"))
-        .transpose()?;
-    let now = now_iso();
-
-    db.transaction(|tx| {
-        if let Some(in_flight) = in_flight_upgrade_tx(tx)? {
-            return Err(fail_conflict(format!(
-                "another upgrade is in progress ({})",
-                in_flight.id
-            )));
-        }
-        tx.query_row(
-            &format!(
-                "INSERT INTO upgrades (
-                   id, from_version, to_version, from_schema_version, status, snapshot_path, actor, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7)
-                 RETURNING {UPGRADE_COLS}"
-            ),
-            params![
-                id,
-                from_version,
-                to_version,
-                input.from_schema_version,
-                snapshot_path,
-                actor,
-                now,
-            ],
-            from_row,
-        )
-        .map_db()
-    })
-}
-
-pub fn set_upgrade_phase(
-    db: &Db,
-    id: &str,
-    phase: UpgradePhase,
-    snapshot_path: Option<&str>,
-) -> Result<UpgradeRecord> {
-    let uid = assert_id(id, "id")?;
-    let clean_snapshot = snapshot_path
-        .map(|p| assert_abs_path(p, "snapshotPath"))
-        .transpose()?;
-    let now = now_iso();
-
-    db.transaction(|tx| {
-        let current = must_exist(get_upgrade_tx(tx, &uid)?, "upgrade", id)?;
-        if current.status != UpgradeStatus::Pending && current.status != UpgradeStatus::Running {
-            return Err(fail_precondition(format!(
-                "upgrade is already {}",
-                current.status.as_str()
-            )));
-        }
-        let started_at = current.started_at.unwrap_or_else(|| now.clone());
-        let next_snapshot = clean_snapshot.or(current.snapshot_path);
-        let updated = tx
-            .query_row(
-                &format!(
-                    "UPDATE upgrades
-                     SET status = 'running', phase = ?1, started_at = ?2, snapshot_path = ?3
-                     WHERE id = ?4 AND status IN ('pending', 'running')
-                     RETURNING {UPGRADE_COLS}"
-                ),
-                params![phase.as_str(), started_at, next_snapshot, current.id],
-                from_row,
-            )
-            .optional()
-            .map_db()?;
-        match updated {
-            Some(row) => Ok(row),
-            None => {
-                let latest = must_exist(get_upgrade_tx(tx, &uid)?, "upgrade", id)?;
-                Err(fail_precondition(format!(
-                    "upgrade is already {}",
-                    latest.status.as_str()
-                )))
-            }
-        }
     })
 }
 

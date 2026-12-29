@@ -2,6 +2,7 @@ import { AlertTriangle, Info, RotateCw } from 'lucide-react'
 import { createContext, useContext, useId, useState, type ReactNode } from 'react'
 import { useI18n } from '../lib/i18n.tsx'
 import { Button } from './Button.tsx'
+import { MessageText } from './MessageText.tsx'
 
 /** The title of the dialog or drawer around the error: the action a failure in it belongs to. */
 export const ActionTitleContext = createContext<string | null>(null)
@@ -75,7 +76,7 @@ export function ErrorState({
         <div id={detail} className="min-w-0 space-y-1" role={hostGated ? 'status' : 'alert'}>
           <p className="text-[14px] leading-(--ds-lh-14) font-semibold">{heading}</p>
           {message && message !== heading && (
-            <p className="text-[13px] leading-(--ds-lh-13) text-text-2">{message}</p>
+            <div className="text-[13px] leading-(--ds-lh-13) text-text-2"><MessageText message={message} /></div>
           )}
           {!hostGated && unknownOutcome && message !== t('states.unknownOutcomeBody') && (
             <p className="text-[13px] leading-(--ds-lh-13) font-medium">{t('states.unknownOutcomeBody')}</p>

@@ -31,11 +31,6 @@ pub fn now_iso_utc() -> String {
     format_iso_utc(OffsetDateTime::now_utc())
 }
 
-/// Returns the Unix epoch formatted as `1970-01-01T00:00:00.000Z`.
-pub fn epoch_iso_utc() -> String {
-    format_iso_utc(OffsetDateTime::UNIX_EPOCH)
-}
-
 /// Formats a UTC `OffsetDateTime` with millisecond precision.
 pub fn format_iso_utc(dt: OffsetDateTime) -> String {
     dt.to_offset(time::UtcOffset::UTC)

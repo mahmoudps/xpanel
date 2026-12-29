@@ -2,6 +2,7 @@ import { useNavigate } from 'react-router'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
+import { MessageText } from '../../../components/MessageText.tsx'
 import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
@@ -56,7 +57,7 @@ export function HealthChecks({ report }: { readonly report: Pick<ServerHealthRep
             <div className="text-[13px] leading-(--ds-lh-13) font-medium text-text">{healthCheckLabel(check.id, locale)}</div>
             <StatusBadge tone={badge.tone} label={badge.label} />
             {check.state !== 'ok' && (
-              <div className="text-[13px] leading-(--ds-lh-13) text-muted">{healthReasonLabel(check.reason, locale)}</div>
+              <div className="text-[13px] leading-(--ds-lh-13) text-muted"><MessageText message={healthReasonLabel(check.reason, locale)} /></div>
             )}
           </li>
         )

@@ -27,8 +27,9 @@ fn card(id: u64, name: &str, email: &str, vcard: &str, groups: &[u64]) -> Card {
 /// One mailbox with a card of each kind and two groups, as a server's Roundcube has it.
 fn book() -> Webmail {
     Webmail {
-        store: "roundcube".to_owned(),
+        stores: BTreeSet::from(["roundcube".to_owned()]),
         users: vec![User {
+            store: "roundcube".to_owned(),
             login: MAILBOX.to_owned(),
             contacts: 3,
             groups: 2,
@@ -474,10 +475,11 @@ fn the_plan_holds_counts_and_the_review_names_what_stays() {
         ..User::default()
     });
     for (what, detail) in [
-        ("webmail", "Horde"),
+        ("webmail", "SnappyMail"),
         ("others", "2"),
         ("collected", "3"),
         ("remote", "db.example.net"),
+        ("horde", "4"),
     ] {
         found.left.push((what.to_owned(), detail.to_owned()));
     }
@@ -507,7 +509,7 @@ fn the_plan_holds_counts_and_the_review_names_what_stays() {
         "without a mailbox in the account stay there: 1"
     ));
     for words in [
-        "Horde",
+        "SnappyMail",
         "another mail server stay there: 2",
         "such addresses: 3",
         "db.example.net",
@@ -518,6 +520,7 @@ fn the_plan_holds_counts_and_the_review_names_what_stays() {
         );
     }
     assert!(names("webmail-settings-not-carried", "the old webmail: 1;"));
+    assert!(names("webmail-calendars-not-imported", "who have some: 4"));
     let plan = read.plan.to_string();
     assert!(
         !plan.contains("laila") && !plan.contains("The Shop"),
@@ -653,6 +656,31 @@ fn the_webmail_of_a_directadmin_backup_is_read() {
     );
     assert_eq!(kept(&dir, &id).unwrap().unwrap(), out);
     assert!(notes(&read).is_empty());
+
+    // The backup holds Roundcube's alone: what the server said of another webmail comes beside it, and what it said of
+    // Roundcube itself is the newer one.
+    let own = |store: &str| User {
+        store: store.to_owned(),
+        login: MAILBOX.to_owned(),
+        contacts: 5,
+        whole: true,
+        ..User::default()
+    };
+    for (stores, contacts) in [
+        (vec!["snappymail"], 7),
+        (vec!["roundcube", "snappymail"], 10),
+    ] {
+        let said = Webmail {
+            users: stores.iter().map(|s| own(s)).collect(),
+            stores: stores.iter().map(|s| (*s).to_owned()).collect(),
+            left: Vec::new(),
+        };
+        beside::keep(&dir, &id, beside::WEBMAIL, &json!(said)).unwrap();
+        let mut read = plan_with(json!([{ "address": MAILBOX }]));
+        read.plan[IN_PLAN] = json!(out);
+        settle(&mut read, &dir, &id).unwrap();
+        assert_eq!(read.plan["webmail"][0]["contacts"], contacts, "{stores:?}");
+    }
 }
 
 /// A webmail file as cPanel's Roundcube makes it.
@@ -1028,7 +1056,7 @@ impl Server {
             ),
             (
                 "mariadb",
-                "said=$(cat); printf '%s\\n' \"$*\" >> \"$ROOT/asked\"; printf '%s\\n' \"$MYSQL_PWD\" > \"$ROOT/pass\"; printf '%s\\n' \"$said\" >> \"$ROOT/statements\"\ncase $said in\n*collected_addresses*) cat \"$ROOT/collected\" ;;\n*'u.mail_host'*) cat \"$ROOT/users\" ;;\n*\"'contact'\"*) cat \"$ROOT/rows\" ;;\n*\"'identity'\"*) cat \"$ROOT/senders\" ;;\nesac 2>/dev/null\n[ -e \"$ROOT/cut\" ] || echo end",
+                "said=$(cat); printf '%s\\n' \"$*\" >> \"$ROOT/asked\"; printf '%s\\n' \"$MYSQL_PWD\" > \"$ROOT/pass\"; printf '%s\\n' \"$said\" >> \"$ROOT/statements\"\ncase $said in\n*information_schema.TABLES*) printf '%s\\n' turba_objects turba_sharesng kronolith_events ;;\n*information_schema.COLUMNS*) printf '%s\\n' object_id object_firstname object_email object_photo\\' ;;\n*'GROUP BY name'*) cat \"$ROOT/horde-users\" ;;\n*kronolith_events*) echo AA; echo AA; echo BB ;;\n*SHA2*) cat \"$ROOT/horde-rows\" ;;\n*'SHOW TABLES'*) echo rainloop_ab_contacts ;;\n*rainloop_users*) cat \"$ROOT/snappy-users\" ;;\n*rainloop_ab_*) cat \"$ROOT/snappy-rows\" ;;\n*collected_addresses*) cat \"$ROOT/collected\" ;;\n*'u.mail_host'*) cat \"$ROOT/users\" ;;\n*\"'contact'\"*) cat \"$ROOT/rows\" ;;\n*\"'identity'\"*) cat \"$ROOT/senders\" ;;\nesac 2>/dev/null\n[ -e \"$ROOT/cut\" ] || echo end",
             ),
         ] {
             let at = format!("bin/{name}");
@@ -1094,6 +1122,8 @@ impl Server {
             "/usr/local/vesta",
             "/var/lib/xpanel-inplace",
             "/etc/roundcube",
+            "/etc/psa-webmail",
+            "/var/lib/snappymail",
             "/usr/bin/mariadb",
             "/usr/bin/mysql",
         ] {
@@ -1124,7 +1154,7 @@ fn roundcube_on_a_server_is_asked_as_the_user_who_owns_its_settings() {
     let server = Server::new();
     server.file("collected", "2\n");
     let found = parse(&server.said(None, &["hestia", "bob", "whole"])).unwrap();
-    assert_eq!(found.store, "roundcube");
+    assert_eq!(found.stores, BTreeSet::from(["roundcube".to_owned()]));
     let [info, big] = &found.users[..] else {
         panic!("{:?}", found.users)
     };
@@ -1356,6 +1386,323 @@ fn a_cyberpanel_that_a_conversion_moved_away_is_still_asked() {
     assert_eq!(found.left, [("others".to_owned(), base.to_owned())]);
 }
 
+/// A SQLite file that a webmail's own programs made, from its text in the fixtures.
+fn made_of(sql: &str, at: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(at).unwrap();
+    db.execute_batch(sql).unwrap();
+}
+const HORDE_FILE: &str = include_str!("../../../tests/fixtures/webmail/horde.sql");
+/// The same address books as the script reads them from Plesk's database.
+const HORDE_ROWS: &str = include_str!("../../../tests/fixtures/webmail/horde.rows");
+const SNAPPYMAIL_FILE: &str = include_str!("../../../tests/fixtures/webmail/snappymail.sql");
+
+/// The lines of the vCards of `user`, by the first address of each.
+fn lines_of(user: &User) -> BTreeMap<String, Vec<String>> {
+    let of = |card: &Card| {
+        let entry = contact(card, MAILBOX, &[]).unwrap().0;
+        let lines = card.vcard.lines().map(str::to_owned).collect();
+        (entry["email"].as_str().unwrap().to_owned(), lines)
+    };
+    user.cards.iter().map(of).collect()
+}
+
+#[test]
+fn hordes_address_books_are_the_same_from_plesks_database_and_from_cpanels_file() {
+    let server = Server::new();
+    server.file(
+        "keeper",
+        " drwxr-xr-x root root horde\n -rw-r----- root horde_sysgroup .horde.shadow\n",
+    );
+    server.file("etc/psa-webmail/horde/.horde.shadow", "p@ss\n");
+    server.file(
+        "etc/psa-webmail/horde/horde/conf.php",
+        "<?php\n$conf['sql']['username'] = 'horde'; // default: 'horde'\n$conf['sql']['protocol'] = 'unix';\n$conf['sql']['socket'] = '/run/my.sock';\n$conf['sql']['port'] = null;\n$conf['sql']['database'] = 'horde';\n",
+    );
+    let h = |text: &str| hex::encode_upper(text);
+    let big = h("big@shop.example");
+    server.file(
+        "horde-users",
+        &format!("{0}\t4\t2\t900\n{big}\t70000\t0\t99999999\n", h(MAILBOX)),
+    );
+    let mine = |line: &&str| !line.contains(&h("both@shop.example"));
+    let rows: Vec<&str> = HORDE_ROWS.lines().filter(mine).collect();
+    server.file("horde-rows", &(rows.join("\n") + "\n"));
+    let domains = ["shop.example".to_owned()];
+    let said = server.said(Some(&domains), &["plesk", "shop.example", "whole"]);
+    let found = parse(&said).unwrap();
+    assert_eq!(found.left, [("horde".to_owned(), "2".to_owned())]);
+    let [info, big] = &found.users[..] else {
+        panic!("{:?}", found.users)
+    };
+    assert_eq!((big.contacts, big.whole), (70_000, false));
+    assert_eq!((info.contacts, info.groups, info.whole), (4, 2, true));
+
+    let of = lines_of(info);
+    let laila = &of["laila@elsewhere.example"];
+    for line in [
+        "FN:Laila \u{62e}\u{644}\u{64a}\u{644}",
+        "N:\u{62e}\u{644}\u{64a}\u{644};Laila;;;",
+        "EMAIL;TYPE=INTERNET:laila@elsewhere.example",
+        "TEL;TYPE=CELL:+970 59 000 0001",
+        "TEL;TYPE=WORK:02 111 2222",
+        "TITLE:\u{645}\u{62f}\u{64a}\u{631}\u{629}",
+        "ORG:\u{634}\u{631}\u{643}\u{629} \u{627}\u{644}\u{645}\u{62b}\u{627}\u{644};\u{627}\u{644}\u{645}\u{628}\u{64a}\u{639}\u{627}\u{62a}",
+        "ADR;TYPE=HOME:;;\u{634}\u{627}\u{631}\u{639} 1;\u{631}\u{627}\u{645} \u{627}\u{644}\u{644}\u{647};;;",
+        "BDAY:1990-02-03",
+        "URL:https://elsewhere.example/",
+    ] {
+        assert!(laila.iter().any(|l| l == line), "{line} in {laila:?}");
+    }
+    let note = laila.iter().find(|l| l.starts_with("NOTE:")).unwrap();
+    assert!(note.contains("\\n") && note.contains("\\,") && note.contains("\\;"));
+    // Without a name the company says who it is.
+    assert!(of["co@two.example"].contains(&"FN:Only Company".to_owned()));
+    // The members of a group are the contacts it names, and a second address book is a group.
+    let groups = |user: &User| {
+        let mut all: Vec<(String, usize)> = (user.names.iter())
+            .map(|(id, name)| {
+                let within = user.cards.iter().filter(|c| c.groups.contains(id));
+                (name.clone(), within.count())
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let two = [
+        (
+            "\u{627}\u{644}\u{639}\u{645}\u{644}\u{627}\u{621}".to_owned(),
+            1,
+        ),
+        ("\u{641}\u{631}\u{64a}\u{642}".to_owned(), 2),
+    ];
+    assert_eq!(groups(info), two);
+
+    let (asked, ran) = (server.read("asked"), server.read("ran"));
+    assert!(
+        asked
+            .lines()
+            .all(|l| l.contains("--socket=/run/my.sock --user=horde "))
+    );
+    assert!(
+        !asked.contains("p@ss") && ran.is_empty(),
+        "root asks: {ran}"
+    );
+    let statements = server.read("statements");
+    assert!(statements.contains("o.object_firstname") && !statements.contains("o.object_photo"));
+
+    // cPanel's file holds the same tables.
+    let dir = TestDir::new("xpanel-webmail-horde");
+    let home = dir.join("home");
+    made_of(HORDE_FILE, &home.join(horde::FILE));
+    let uid = nix::unistd::getuid().as_raw();
+    let read = |logins: &[&str]| {
+        let logins: Vec<String> = logins.iter().map(|l| (*l).to_owned()).collect();
+        horde::read(&home, uid, &dir, &logins)
+    };
+    let own = read(&[MAILBOX]).unwrap();
+    assert_eq!((own.contacts, own.groups), (4, 2));
+    assert_eq!((lines_of(&own), groups(&own)), (of, two.to_vec()));
+    assert_eq!(read(&["both@shop.example"]).unwrap().contacts, 3);
+    assert_eq!(read(&["new@shop.example"]).unwrap().contacts, 0);
+    // An address book of nobody's is of the account's own login.
+    let db = rusqlite::Connection::open(home.join(horde::FILE)).unwrap();
+    db.execute(
+        "INSERT INTO turba_objects (object_id, owner_id, object_firstname) VALUES ('x', 'lostbook', 'Lost')",
+        (),
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(read(&["fred@shop.example", "fred"]).unwrap().contacts, 1);
+    assert_eq!(read(&[MAILBOX]).unwrap().contacts, 4);
+    // cPanel put them into its calendar server when it left Horde, and they come from there.
+    let there = home.join(".caldav").join(MAILBOX).join("addressbook/a.vcf");
+    std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+    std::fs::write(there, "BEGIN:VCARD\r\nEND:VCARD\r\n").unwrap();
+    assert_eq!(read(&[MAILBOX]).err().unwrap().kind(), ErrorKind::NotFound);
+}
+
+/// The settings of a SnappyMail as its own program writes them.
+fn snappymail(server: &Server, contacts: &str) -> PathBuf {
+    let data = "var/lib/snappymail/data/_data_/_default_";
+    let text = format!(
+        "[webmail]\ntitle = \"x\"\ntype = \"no\"\n\n[contacts]\n; Enable contacts\nenable = On\n{contacts}\n[security]\npdo_user = \"no\"\n"
+    );
+    server.file(&format!("{data}/configs/application.ini"), &text);
+    server.0.join(data)
+}
+
+#[test]
+fn the_contacts_of_snappymail_are_read_from_its_files() {
+    let server = Server::new();
+    std::fs::remove_dir_all(server.0.join("etc/roundcube")).unwrap();
+    let data = snappymail(&server, "type = \"sqlite\"\nsqlite_global = Off");
+    let global = data.join("AddressBook.sqlite");
+    made_of(SNAPPYMAIL_FILE, &global);
+    let said = |part: &[&str]| {
+        let words = [&["hestia", "bob"], part].concat();
+        parse(&server.said(None, &words)).unwrap()
+    };
+    assert!(said(&["whole"]).users.is_empty(), "no file of a user's");
+
+    snappymail(&server, "type = \"sqlite\"\nsqlite_global = On");
+    let found = said(&["whole"]);
+    assert_eq!(found.stores, BTreeSet::from(["snappymail".to_owned()]));
+    assert_eq!(found.users.len(), 2, "the account's own domains only");
+    let info = found.users.iter().find(|u| u.login == MAILBOX).unwrap();
+    assert_eq!((info.contacts, info.cards.len()), (3, 3), "none deleted");
+    let of = lines_of(info);
+    let laila = &of["laila@elsewhere.example"];
+    for line in [
+        "FN:\u{644}\u{64a}\u{644}\u{649} \u{62e}\u{644}\u{64a}\u{644}",
+        "N:\u{62e}\u{644}\u{64a}\u{644};\u{644}\u{64a}\u{644}\u{649};;;",
+        "EMAIL;TYPE=home:laila@elsewhere.example",
+        "EMAIL;TYPE=work:laila@work.example",
+        "TEL;TYPE=cell:+970 599 000001",
+        "ORG:\u{634}\u{631}\u{643}\u{629} \u{627}\u{644}\u{645}\u{62b}\u{627}\u{644};\u{627}\u{644}\u{645}\u{628}\u{64a}\u{639}\u{627}\u{62a}",
+    ] {
+        assert!(laila.iter().any(|l| l == line), "{line} in {laila:?}");
+    }
+    assert!(
+        laila
+            .iter()
+            .any(|l| l.starts_with("NOTE:") && l.contains("\\n"))
+    );
+    assert_eq!(laila.iter().filter(|l| l.starts_with("VERSION")).count(), 1);
+    assert!(
+        server
+            .read("ran")
+            .lines()
+            .all(|l| l.starts_with("hestiamail "))
+    );
+
+    // One file for each user, and one page of it.
+    snappymail(&server, "type = \"sqlite\"\nsqlite_global = Off");
+    let own = data.join("storage/Shop.example/info/AddressBook.sqlite");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::rename(&global, &own).unwrap();
+    let counted = said(&["count"]);
+    assert_eq!(counted.users.len(), 1, "a file is of its own user");
+    assert_eq!(
+        (counted.users[0].contacts, counted.users[0].cards.len()),
+        (3, 0)
+    );
+    let last = (SNAPPYMAIL + 1).to_string();
+    let page = said(&["page", MAILBOX, &last, "1"]);
+    let ids: Vec<u64> = page.users[0].cards.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [2]);
+    let page = Page::of(page, &[MAILBOX.to_owned()], SNAPPYMAIL + 1);
+    let first = &page.cards[0];
+    assert_eq!(
+        (first.id, first.key.as_str()),
+        (SNAPPYMAIL + 2, "snappymail:2")
+    );
+    std::fs::write(&own, "no database").unwrap();
+    let damaged = said(&["whole"]);
+    assert_eq!(
+        damaged.left,
+        [("database".to_owned(), "SnappyMail".to_owned())]
+    );
+    assert!(damaged.failed());
+}
+
+#[test]
+fn the_contacts_of_snappymail_are_read_from_its_database() {
+    let server = Server::new();
+    std::fs::remove_dir_all(server.0.join("etc/roundcube")).unwrap();
+    let dsn = |address: &str| {
+        format!(
+            "type = \"mysql\"\npdo_dsn = \"{address}\"\npdo_user = \"snappy\"\npdo_password = \"p@ss\""
+        )
+    };
+    let h = |text: &str| hex::encode_upper(text);
+    server.file("snappy-users", &format!("7\t{}\t2\t90\n", h(MAILBOX)));
+    // RainLoop keeps no jCard.
+    let field = |id: u64, kind: u64, types: &str, value: &str| {
+        format!("field\t7\t{id}\t{kind}\t{}\t{}\n", h(types), h(value))
+    };
+    let rows = [
+        format!(
+            "contact\t7\t3\t{}\t\t\t\t\t0\ncontact\t7\t4\t{}\t\t\t\t\t1\n",
+            h("Bob B"),
+            h("Large")
+        ),
+        field(3, 15, "", "Bob"),
+        field(3, 16, "", "B"),
+        field(3, 30, "Home", "bob@one.example"),
+        field(3, 31, "Mobile,Work", "+1 555"),
+        field(3, 110, "", "one, two\r\nthree"),
+        field(4, 30, "", "large@one.example"),
+    ];
+    server.file("snappy-rows", &rows.concat());
+    snappymail(
+        &server,
+        &dsn("mysql:host=127.0.0.1;port=3306;dbname=snappymail"),
+    );
+    let found = parse(&server.said(None, &["hestia", "bob", "whole"])).unwrap();
+    assert!(found.left.is_empty(), "{:?}", found.left);
+    let cards = &found.users[0].cards;
+    assert_eq!(
+        cards[0].vcard,
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Bob B\r\nN:B;Bob;;;\r\nEMAIL;TYPE=HOME:bob@one.example\r\nTEL;TYPE=CELL,WORK:+1 555\r\nNOTE:one\\, two\\nthree\r\nEND:VCARD\r\n"
+    );
+    let (large, whole) = contact(&cards[1], MAILBOX, &[]).unwrap();
+    assert_eq!(
+        (&large["email"], whole),
+        (&json!("large@one.example"), false)
+    );
+    let asked = server.read("asked");
+    assert!(asked.contains("--host=127.0.0.1 --protocol=tcp --port=3306 --user=snappy "));
+    assert!(!asked.contains("p@ss"));
+
+    for (what, settings) in [
+        (
+            "elsewhere",
+            dsn("host=db.example.net;port=3306;dbname=snappymail"),
+        ),
+        ("PostgreSQL", "type = \"pgsql\"".to_owned()),
+        ("no name", dsn("host=127.0.0.1;dbname=a b")),
+    ] {
+        std::fs::remove_file(server.0.join("asked")).unwrap_or_default();
+        snappymail(&server, &settings);
+        let found = parse(&server.said(None, &["hestia", "bob", "whole"])).unwrap();
+        assert_eq!(
+            found.left,
+            [("webmail".to_owned(), "SnappyMail".to_owned())],
+            "{what}"
+        );
+        assert!(server.read("asked").is_empty() && !found.failed(), "{what}");
+    }
+}
+
+#[test]
+fn a_page_goes_through_the_webmails_one_after_the_other() {
+    let row = |store: &str, id: u64| {
+        format!(
+            "store\t{store}\nuser\t1\t{}\t1\t1\t0\t0\t1\ncontact\t1\t{id}\t61\t\t\t\t\t0\ngroup\t1\t{id}\t62\nmember\t{id}\t{id}\n",
+            hex::encode(MAILBOX)
+        )
+    };
+    // The same numbers in each of them.
+    let all = row("snappymail", 5) + &row("horde", 5) + &row("roundcube", 5) + "read\n";
+    let found = parse(&all).unwrap();
+    assert!(found.users.iter().all(|u| u.cards[0].groups == [5]));
+    let logins = [MAILBOX.to_owned()];
+    let page = Page::of(found.clone(), &logins, 0);
+    let ids: Vec<u64> = page.cards.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [5, SNAPPYMAIL + 5, HORDE + 5]);
+    for card in &page.cards {
+        assert_eq!(card.groups, [card.id]);
+        assert!(
+            page.names
+                .iter()
+                .any(|(id, key, _)| (*id, key) == (card.id, &card.key))
+        );
+    }
+    assert_eq!(Page::of(found, &logins, SNAPPYMAIL).cards.len(), 2);
+    const { assert!(HORDE + (1 << 52) < CALENDARS) };
+}
+
 /// CyberPanel's tables in a SQLite file, asked through stand-ins for Django.
 const CYBERPANEL: &str = r#"
 import sqlite3, sys, types
@@ -1423,7 +1770,7 @@ fn the_webmail_of_cyberpanel_is_read_from_its_own_tables() {
     )
     .unwrap();
     let found = said("whole", all);
-    assert_eq!(found.store, "cyberpanel");
+    assert_eq!(found.stores, BTreeSet::from(["cyberpanel".to_owned()]));
     let info = found.users.iter().find(|u| u.login == MAILBOX).unwrap();
     assert_eq!(found.users.len(), 2, "its own domains only");
     assert_eq!((info.contacts, info.groups, info.identities), (1, 1, 1));

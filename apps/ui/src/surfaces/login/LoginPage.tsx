@@ -50,6 +50,7 @@ export function LoginPage() {
   const [questionStep, setQuestionStep] = useState<{
     username: string
     password: string
+    externalSignIn?: boolean
     questions: readonly SecurityQuestionPrompt[]
   } | null>(null)
   const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
@@ -108,6 +109,8 @@ export function LoginPage() {
         if (!active) return
         if (err instanceof ApiError && err.mfaRequired) {
           setMfaStep({ username: '', password: '', external: true })
+        } else if (err instanceof ApiError && err.securityQuestions) {
+          setQuestionStep({ username: '', password: '', externalSignIn: true, questions: err.securityQuestions })
         } else if (err instanceof ApiError) {
           setError({ message: err.message, unknownOutcome: err.unknownOutcome })
         } else {

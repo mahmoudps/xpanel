@@ -51,6 +51,8 @@ const FAMILIES: &[&str] = &[
     "lsphp",
     "managesieve",
     "php",
+    // Each program that pm2 keeps running is named itself.
+    "PM2 v",
     "pop3",
     "sftp",
     "sshd",
@@ -208,9 +210,13 @@ pub(super) fn database_mode(read: &mut ReadResult, facts: &Value, here: Option<&
     read.note(
         "partial",
         "database-sql-mode",
-        format!(
-            "the two database servers differ in {}, so this one can refuse a statement of a site that the old one took; where a page shows a database error, have its code run SET SESSION sql_mode = '{there}' after it connects",
-            differs.join(", ")
+        Notice::with(
+            format!(
+                "the two database servers differ in {}, so this one can refuse a statement of a site that the old one took; where a page shows a database error, have its code run this after it connects:",
+                differs.join(", ")
+            ),
+            &[format!("SET SESSION sql_mode = '{there}';")],
+            1000,
         ),
     );
 }
@@ -258,8 +264,9 @@ pub(super) fn unstarted(read: &mut ReadResult, facts: &Value) {
     );
 }
 
-/// `facts` is the answer the fetch kept, or null for an archive alone.
-pub(super) fn note(read: &mut ReadResult, facts: &Value) {
+/// `facts` is the answer the fetch kept, or null for an archive alone. `carried` are the processes
+/// of the applications that the import registers here.
+pub(super) fn note(read: &mut ReadResult, facts: &Value, carried: &BTreeSet<String>) {
     unstarted(read, facts);
     let left = facts["left"].as_array().into_iter().flatten();
     let left: Vec<&str> = left.filter_map(Value::as_str).collect();
@@ -273,7 +280,7 @@ pub(super) fn note(read: &mut ReadResult, facts: &Value) {
             ),
         );
     }
-    if facts["programs"].is_array()
+    if facts["programs"].is_object()
         && let Some(rows) = read.plan["services"].as_array_mut()
         && let Some(row) = rows.iter_mut().find(|r| r["service"] == "programs")
     {
@@ -293,8 +300,14 @@ pub(super) fn note(read: &mut ReadResult, facts: &Value) {
         let rest = FAMILIES.iter().find_map(|f| p.strip_prefix(f));
         rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphabetic()))
     };
-    let of_the_account = |p: &str| !OF_THE_SERVER.contains(&p) && !of_a_family(p);
-    if let Some(names) = named("programs", &of_the_account) {
+    let programs = facts["programs"].as_object().into_iter().flatten();
+    let programs: BTreeSet<&str> = programs
+        .filter(|(pid, _)| !carried.contains(*pid))
+        .filter_map(|(_, name)| name.as_str())
+        .filter(|p| !OF_THE_SERVER.contains(p) && !of_a_family(p))
+        .collect();
+    if !programs.is_empty() {
+        let names = listed(&programs.into_iter().collect::<Vec<_>>(), ", ", 1000);
         read.note(
             "skipped",
             "programs-not-carried",
@@ -330,11 +343,14 @@ pub(super) fn note(read: &mut ReadResult, facts: &Value) {
         .filter_map(|l| Some(task_of(l.as_str()?)))
         .collect();
     if !tasks.is_empty() {
-        let tasks = listed(&tasks, ", ", 1000);
         read.note(
             "skipped",
             "system-cron-not-carried",
-            format!("the old server's administrator runs these tasks for the account from the system's own cron files; add the ones it needs under Cron Jobs: {tasks}"),
+            Notice::with(
+                "the old server's administrator runs these tasks for the account from the system's own cron files; add the ones it needs under Cron Jobs:",
+                &tasks,
+                1000,
+            ),
         );
     }
 }
@@ -449,9 +465,7 @@ mod tests {
                 user_ini: Vec::new(),
             };
             database_mode(&mut read, &json!({ "databaseMode": there }), here);
-            read.unmapped
-                .first()
-                .map(|n| n["message"].as_str().unwrap().to_owned())
+            read.unmapped.first().map(whole)
         };
         let strict = "STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION";
         let here = Some(strict);
@@ -459,7 +473,7 @@ mod tests {
         let line = said(json!(""), here, one.clone()).unwrap();
         assert!(
             line.contains("differ in ERROR_FOR_DIVISION_BY_ZERO, STRICT_TRANS_TABLES,")
-                && line.contains("sql_mode = ''"),
+                && line.ends_with("\nSET SESSION sql_mode = '';"),
             "{line}"
         );
         // Quotes that mean a name on one side only are named whichever side it is.
@@ -513,26 +527,52 @@ mod tests {
             dkim: BTreeMap::new(),
             user_ini: Vec::new(),
         };
+        let programs = |names: &[&str]| -> Value {
+            let all = names.iter().enumerate();
+            json!(
+                all.map(|(at, name)| ((at + 1).to_string(), *name))
+                    .collect::<BTreeMap<_, _>>()
+            )
+        };
+        let note = |read: &mut ReadResult, facts: &Value| {
+            note(read, facts, &BTreeSet::from(["2".to_owned()]));
+        };
         note(&mut read, &Value::Null);
+        let of_the_server = programs(&[
+            "bash",
+            "node",
+            "crond",
+            "php-fpm",
+            "php8.2",
+            "lsphp82",
+            "ea-php74",
+            "exim4",
+            "imap-login",
+            "sshd",
+            "sshd-session",
+            "sftp-server",
+            "cpsrvd (SSL) - w",
+            "(sd-pam)",
+            "PM2 v7.1.4: God",
+        ]);
         note(
             &mut read,
-            &json!({ "programs": ["bash", "crond", "php-fpm", "php8.2", "lsphp82", "ea-php74", "exim4", "imap-login",
-                "sshd", "sshd-session", "sftp-server", "cpsrvd (SSL) - w", "(sd-pam)"], "cron": [], "disks": [] }),
+            &json!({ "programs": of_the_server, "cron": [], "disks": [] }),
         );
         assert!(read.unmapped.is_empty());
         note(
             &mut read,
-            &json!({ "programs": ["lsphp", "node", "redis-server", "shiny-server", "tarantool", "cronicle", "imapsync"], "cron": [], "disks": ["/home/bob/media"],
+            &json!({ "programs": programs(&["lsphp", "ruby", "node", "redis-server", "shiny-server", "imapsync"]), "cron": [], "disks": ["/home/bob/media"],
                 "caches": ["public_html/wp-config.php"], "containers": ["bob-shop"] }),
         );
         let said = read.plan["warnings"].to_string();
         assert_eq!(read.unmapped.len(), 4);
         assert!(said.contains("public_html/wp-config.php") && said.contains("bob-shop"));
         assert!(
-            said.contains("node, redis-server, shiny-server, tarantool, cronicle, imapsync")
+            said.contains("imapsync, node, redis-server, shiny-server")
                 && said.contains("/home/bob/media")
         );
-        assert!(!said.contains("lsphp"));
+        assert!(!said.contains("lsphp") && !said.contains("ruby"));
         note(
             &mut read,
             &json!({ "cron": ["/etc/cron.d/bob: 5 4 * * * bob KEY=word1 /bin/send --token word2 x", "/etc/crontab: @daily root sh /home/bob/job.sh"] }),
@@ -551,6 +591,7 @@ mod tests {
                 .contains("/home/bob/php-fpm, /srv/db/mysqld")
         );
         let said = read.plan["warnings"].to_string();
-        assert!(said.contains("/etc/cron.d/bob: 5 4 * * * bob /bin/send …, /etc/crontab: @daily root sh /home/bob/job.sh"), "{said}");
+        let tasks = "/etc/cron.d/bob: 5 4 * * * bob /bin/send …\\n/etc/crontab: @daily root sh /home/bob/job.sh";
+        assert!(said.contains(tasks), "{said}");
     }
 }

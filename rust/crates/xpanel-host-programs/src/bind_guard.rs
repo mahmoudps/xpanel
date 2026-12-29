@@ -12,6 +12,8 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
+use xpanel_os::systemd::LATE_VARIABLE;
+
 /// The first Landlock ABI that controls TCP bind.
 pub const NET_ABI: i64 = 4;
 
@@ -161,7 +163,15 @@ pub fn cli_main() -> i32 {
         eprintln!("xpanel-bind-guard: cannot restrict TCP bind: {e}");
         return 1;
     }
-    let e = Command::new(&program).args(args).exec();
+    let mut command = Command::new(&program);
+    for (name, value) in std::env::vars_os() {
+        if let Some(own) = name.to_str().and_then(|n| n.strip_prefix(LATE_VARIABLE))
+            && own.starts_with("LD_")
+        {
+            command.env(own, value).env_remove(&name);
+        }
+    }
+    let e = command.args(args).exec();
     eprintln!(
         "xpanel-bind-guard: cannot execute {}: {e}",
         program.to_string_lossy()

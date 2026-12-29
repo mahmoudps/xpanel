@@ -2,6 +2,7 @@ import { FileText, RefreshCw, XOctagon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Bdi, DateCell, IsolatedText } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
@@ -355,18 +356,16 @@ export default function JobsPage(props: WorkspacePageProps) {
               </div>
             )}
 
-            <div className="space-y-2">
-              <h3 className="text-[14px] leading-[22px] font-semibold text-text">
-                {translate(locale, 'xwhmMonitoring.jobs.outputLog')}
-              </h3>
-              {logResource.error ? (
-                <ErrorState message={logResource.error.message} onRetry={refreshSelectedJob} />
-              ) : (
-                <pre className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] leading-[18px] overflow-x-auto max-h-80 whitespace-pre-wrap wrap-anywhere">
-                  <Bdi>{logText || translate(locale, 'xwhmMonitoring.jobs.noOutputRecordedYet')}</Bdi>
-                </pre>
-              )}
-            </div>
+            {logResource.error ? (
+              <ErrorState message={logResource.error.message} onRetry={refreshSelectedJob} />
+            ) : (
+              <CodeBlock
+                title={translate(locale, 'xwhmMonitoring.jobs.outputLog')}
+                wrap
+                code={logText}
+                empty={translate(locale, 'xwhmMonitoring.jobs.noOutputRecordedYet')}
+              />
+            )}
           </div>
         )}
       </Drawer>

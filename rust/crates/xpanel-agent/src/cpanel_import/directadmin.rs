@@ -3,10 +3,12 @@
 //! `domains/` is `~/domains`, `imap/<domain>/<user>/Maildir` the mail (DirectAdmin 1.51 and
 //! later; older backups keep it in `backup/<domain>/email/data/imap`), and
 //! `backup/home.tar.gz` the rest of the home, with the account's own inbox in `Maildir`.
-//! `backup/server/` is no part of DirectAdmin's backup: the export script and the in-place read
-//! put there what the server knows and the backup leaves out: the account's `passwd` line, the
-//! configuration its web servers run, the PHP versions of `options.conf`, the DKIM selector and
-//! the administrators (`admin.list`).
+//!
+//! The stream of an account and the in-place read bring the same records with the rest of the home
+//! in `home/`, and in `backup/server/` what the server knows and the backup leaves out: the
+//! account's `passwd` line, the configuration its web servers run, the PHP versions of
+//! `options.conf`, the DKIM selector, the administrators (`admin.list`) and what its database users
+//! are granted.
 
 mod sites;
 
@@ -22,12 +24,14 @@ use super::formats::{
     name_account, note_features, note_limits, password_notices, php_of, remote_notice,
     set_redirect, under, unpacked,
 };
+use super::mailing_lists::{self, List};
 use super::web_config::{self, Site};
 use super::{
     Held, Kind, Planned, ReadResult, ReadState, Services, build_databases, build_mail,
-    build_mailboxes, build_zones, clip, invalid, is_domain, is_local_part, mail_route,
+    build_mailboxes, build_zones, clip, granted_db_users, invalid, is_domain, is_local_part,
+    mail_route, not_for_sites,
 };
-pub(super) use sites::{GENERATED, read_first};
+pub(super) use sites::read_first;
 
 type Record = BTreeMap<String, String>;
 
@@ -93,6 +97,9 @@ struct Da {
     options: Record,
     /// The account's PHP-FPM pool of each PHP version (`83`).
     pools: BTreeMap<String, String>,
+    /// The errors whose page `<code>.shtml` the web server shows from the folder of each site;
+    /// `None` when nothing says it.
+    error_pages: Option<BTreeSet<u16>>,
     /// The PHP settings a domain has of its own.
     php_ini: BTreeMap<String, Record>,
     /// The mail filters of each domain, as `email.conf` lists them.
@@ -104,7 +111,7 @@ struct Da {
     selector: Option<String>,
     /// The names of the server's administrators, one on each line.
     admins: Option<String>,
-    /// The addresses the account's domains answer at.
+    /// The addresses the account's domains answer at, then the server's others.
     addresses: Vec<String>,
     /// What the webmail holds, as the backup has it for each mail domain.
     webmail: Option<super::webmail::Webmail>,
@@ -151,14 +158,23 @@ fn home_place(inbox: Option<&str>, rel: &str) -> String {
     }
 }
 
-/// One entry of the home outside `domains/` and `imap/`.
+/// Where the content at `path` of an archive goes in the new home.
+fn place(inbox: Option<&str>, path: &str) -> Option<String> {
+    if under(path, "domains").is_some() {
+        return Some(path.to_owned());
+    }
+    let rest = under(path, "home").map(|rel| home_place(inbox, rel));
+    rest.or_else(|| mail_rel(path))
+}
+
+/// One entry of the home outside `domains/` and `imap/`; `place` is where another one goes.
 fn on_home(
     h: &mut Da,
     w: &mut Walk<'_>,
     rel: &str,
     e: &Entry,
     body: &mut dyn Read,
-    inner: &dyn Fn(&str) -> Option<String>,
+    place: &dyn Fn(&str) -> Option<String>,
 ) -> Result<()> {
     let inbox = h.inbox.clone();
     let folder = rel.rsplit('/').nth(1);
@@ -173,8 +189,20 @@ fn on_home(
     {
         h.inbox_used = true;
     }
-    let place = |t: &str| inner(t).map(|t| home_place(inbox.as_deref(), &t));
-    w.home(&home_place(inbox.as_deref(), rel), e, body, &place)
+    if rel == ".spamassassin/user_prefs" && e.kind == Kind::File && e.size <= super::RESPONDER_CAP {
+        let mut kept = Vec::new();
+        body.read_to_end(&mut kept).map_err(super::unreadable)?;
+        // What DirectAdmin writes for every account is no choice of this one.
+        const USUAL: [&str; 2] = ["required_score 5.0", "report_safe 1"];
+        let text = String::from_utf8_lossy(&kept);
+        let lines = text
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
+        let chosen: Vec<String> = lines.filter(|l| !USUAL.contains(&l.as_str())).collect();
+        w.s.spam.read(&chosen.join("\n"));
+        return w.home(rel, e, &mut std::io::Cursor::new(kept), place);
+    }
+    w.home(&home_place(inbox.as_deref(), rel), e, body, place)
 }
 
 /// The address of the mailbox whose folder is `mail/<domain>/<local>`.
@@ -194,8 +222,9 @@ fn is_sieve(rel: &[&str]) -> bool {
 
 fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Result<()> {
     let path = e.path.as_str();
+    let inbox = h.inbox.clone();
+    let place = |other: &str| place(inbox.as_deref(), other);
     if let Some(rel) = under(path, "domains") {
-        let same = |t: &str| under(t, "domains").map(|_| t.to_owned());
         if let Some((d, rest)) = rel.split_once('/')
             && e.kind == Kind::File
             && !h.server_known
@@ -212,18 +241,19 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
             let text = String::from_utf8_lossy(&kept).into_owned();
             h.passwords.insert(path.to_owned(), text);
             let mut whole = std::io::Cursor::new(kept).chain(&mut *body);
-            return w.home(path, e, &mut whole, &same);
+            return w.home(path, e, &mut whole, &place);
         }
-        return w.home(path, e, body, &same);
+        return w.home(path, e, body, &place);
     }
-    // The rest of the home as the in-place read walks it where it lies: what
-    // `backup/home.tar.gz` holds in a backup.
+    if path == "domains" {
+        return w.home(path, e, body, &place);
+    }
+    // The rest of the home as it lies at the source: what `backup/home.tar.gz` holds in a backup.
     if let Some(rel) = under(path, "home") {
-        let inner = |t: &str| under(t, "home").map(str::to_owned);
-        return on_home(h, w, rel, e, body, &inner);
+        return on_home(h, w, rel, e, body, &place);
     }
     if let Some(rel) = mail_rel(path) {
-        return w.home(&rel, e, body, &mail_rel);
+        return w.home(&rel, e, body, &place);
     }
     let seg: Vec<&str> = path.split('/').collect();
     if let ["imap", d, local, rest @ ..] = seg.as_slice()
@@ -270,8 +300,8 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                 if matches!(top, "domains" | "imap") {
                     return Ok(());
                 }
-                let same = |t: &str| Some(t.to_owned());
-                on_home(h, w, &e.path, e, body, &same)
+                let place = |other: &str| Some(home_place(inbox.as_deref(), other));
+                on_home(h, w, &e.path, e, body, &place)
             })?;
         }
         // `read` took it from the survey.
@@ -305,7 +335,8 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                     }
                 }
                 "email/data/roundcube.xml" => {
-                    super::webmail::read_directadmin(h.webmail.get_or_insert_default(), body)?;
+                    let webmail = h.webmail.get_or_insert_default();
+                    w.s.holds(super::webmail::read_directadmin(webmail, body)?)?;
                 }
                 "email/aliases" => {
                     if let Some(t) = text(w, body)? {
@@ -437,6 +468,7 @@ pub(super) fn read(
     if let Some((_, shell)) = sites::login(docs) {
         w.s.shell = Some(clip(shell.trim(), 200));
     }
+    sites::read_server(&mut w.s, docs);
     for root in h.roots.values() {
         w.hold_htaccess(root);
     }
@@ -450,7 +482,7 @@ pub(super) fn read(
 }
 
 /// The files of `reply/` that make an answer: its text, headers, subject and pause.
-pub(super) const REPLY_FILES: [&str; 4] = [".msg", ".headers", ".subject", ".once_time"];
+const REPLY_FILES: [&str; 4] = [".msg", ".headers", ".subject", ".once_time"];
 
 /// `name=value&name=value`, each part percent-encoded.
 fn form_values(text: &str) -> Record {
@@ -522,62 +554,30 @@ fn add_lists(s: &mut ReadState, own: &BTreeSet<String>, h: &Da) {
                 .find(|(k, _)| k.trim() == key)
                 .map_or("", |(_, v)| v.trim())
         };
-        let address = format!("{list}@{d}");
-        let shown = clip(&address, 100);
-        let mut members: Vec<String> = Vec::new();
-        let mut taken = |name: String| {
-            let before = members.len();
-            for line in file(d, name).into_iter().flat_map(|t| t.lines()) {
-                // `address`, `address (Name)` or `Name <address>`.
+        let taken = |name: String| -> Vec<String> {
+            // `address`, `address (Name)` or `Name <address>`.
+            let one = |line: &str| {
                 let named = line.split_once('<').and_then(|(_, a)| a.split_once('>'));
                 let one = named.map_or(line, |(a, _)| a).split_whitespace().next();
-                let Some(one) = one.map(str::to_ascii_lowercase) else {
-                    continue;
-                };
-                if !super::is_address(&one) {
-                    s.warn(
-                        "mailing-list-changed",
-                        format!(
-                            "{} of mailing list {shown} is no address and is not a member here",
-                            clip(&one, 100)
-                        ),
-                        None,
-                    );
-                } else if !members.contains(&one) {
-                    members.push(one);
-                }
-            }
-            members.len() - before
-        };
-        taken(list.to_owned());
-        let digest = taken(format!("{list}-digest"));
-        if digest > 0 {
-            s.warn(
-                "mailing-list-changed",
-                format!("{digest} members of mailing list {shown} got a digest at the source; here they get each message"),
-                None,
-            );
-        }
-        if !set("subject_prefix").is_empty() {
-            s.warn(
-                "mailing-list-changed",
-                format!("mailing list {shown} put a prefix before each subject at the source; lists here add none"),
-                None,
-            );
-        }
-        let moderation = match (set("moderate"), set("restrict_post")) {
-            ("yes", _) => "moderated",
-            (_, "") => "open",
-            _ => "members",
+                one.map(str::to_owned)
+            };
+            let lines = file(d, name).into_iter().flat_map(|t| t.lines());
+            lines.filter_map(one).collect()
         };
         let joining = set("subscribe_policy");
-        let open = joining.starts_with("open") || joining.starts_with("auto");
-        s.mailing_lists.push(json!({
-            "address": address,
-            "members": members,
-            "moderation": moderation,
-            "selfSubscription": if open { "open" } else { "closed" },
-        }));
+        let described = List {
+            members: taken(list.to_owned()),
+            digest: taken(format!("{list}-digest")),
+            prefix: !set("subject_prefix").is_empty(),
+            posting: match (set("moderate"), set("restrict_post")) {
+                ("yes", _) => "moderated",
+                (_, "") => "open",
+                _ => "members",
+            },
+            joins: joining.starts_with("open") || joining.starts_with("auto"),
+            ..List::default()
+        };
+        mailing_lists::add(s, &format!("{list}@{d}"), described);
     }
 }
 
@@ -691,8 +691,7 @@ fn db_conf(s: &mut super::ReadState, text: &str) -> (Vec<String>, Vec<ConfUser>)
                 continue;
             }
             match privilege_of(&k) {
-                // MariaDB's newer ones, which DirectAdmin gives every user of a database.
-                Some(p) if matches!(p.as_str(), "DELETE HISTORY" | "SHOW CREATE ROUTINE") => {}
+                Some(p) if not_for_sites(&p) => {}
                 Some(p) if p == "GRANT" => s.warn(
                     "grant-dropped",
                     format!("GRANT OPTION for {} is not imported", clip(key, 80)),
@@ -933,17 +932,17 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                 version,
             );
             if kind != "alias" && domains.iter().any(|p| p.name == *pointer) {
-                // The server's configuration names the address, else DirectAdmin's usual one.
-                let line = h.sites.get(pointer).and_then(|site| {
-                    let to = |l: &String| {
-                        let to = l.strip_prefix("RewriteRule ^/?(.*)$ ")?;
-                        to.strip_suffix("/$1 [R=301,L]").map(str::to_owned)
-                    };
-                    site.rewrites().iter().find_map(to)
-                });
-                let to = line.unwrap_or_else(|| format!("http://www.{d}"));
-                let to = to.trim_end_matches('/');
-                set_redirect(s, &mut domains, pointer, to, "301", true);
+                // The server's configuration names the address of each port, else it is
+                // DirectAdmin's usual one, which keeps the visitor's http or https.
+                let lines = h.sites.get(pointer).map(Site::rewrites).unwrap_or_default();
+                let sent: Vec<&str> = lines
+                    .iter()
+                    .filter_map(|l| l.strip_prefix("RewriteRule ^/?(.*)$ "))
+                    .filter_map(|to| to.strip_suffix("/$1 [R=301,L]"))
+                    .map(|to| to.trim_end_matches('/'))
+                    .collect();
+                let to = one_address(&sent).unwrap_or_else(|| format!("//www.{d}"));
+                set_redirect(s, &mut domains, pointer, &to, "301", true);
             }
         }
     }
@@ -1050,6 +1049,12 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
 
     let (databases, db_map) = build_databases(s);
     let mut remote = super::formats::RemoteHosts::new();
+    // Every account granted one of them as the server has it, or as a backup says.
+    let mut db_users = if s.grants.is_some() {
+        granted_db_users(s, &db_map, &mut remote)
+    } else {
+        Vec::new()
+    };
     let mut grouped: BTreeMap<String, (Vec<String>, Option<String>, super::formats::DbGrants)> =
         BTreeMap::new();
     for (db, text) in &h.confs {
@@ -1067,7 +1072,6 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             entry.2.push((mapped.clone(), privileges));
         }
     }
-    let mut db_users = Vec::new();
     for (user, (hosts, hash, grants)) in grouped {
         let raw = if hosts.is_empty() {
             vec!["localhost".to_owned()]
@@ -1123,6 +1127,10 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let mut f = line.split(':');
             let local = f.next().unwrap_or_default().trim().to_ascii_lowercase();
+            // Newer servers list the account itself in every domain, with its own inbox.
+            if local == source && line.split(':').nth(5) == Some(old_home.as_str()) {
+                continue;
+            }
             s.mail_passwd
                 .entry(d.clone())
                 .or_default()
@@ -1294,10 +1302,20 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let places = web_config::places(&domains);
     for d in domains.iter().filter(|d| d.kind != "alias") {
         let named = d.parent.as_ref().filter(|_| d.kind == "subdomain");
-        let own = h.php_ini.get(named.unwrap_or(&d.name));
-        let pool = h.php_ini.get(default_domain).filter(|_| pooled);
-        if let Some(values) = own.or(pool).filter(|v| !v.is_empty()) {
-            php_ini.insert(d.name.clone(), values.clone());
+        let named = named.unwrap_or(&d.name);
+        let own = h.php_ini.get(named);
+        let shared = h.php_ini.get(default_domain).filter(|_| pooled);
+        let version = d.php_version.as_deref().unwrap_or_default();
+        let pool = h.pools.get(&version.replace('.', "")).filter(|_| pooled);
+        // The pool's file has the text an administrator added to it too.
+        let mut values = own.or(shared).cloned().unwrap_or_default();
+        for (name, value) in pool.iter().flat_map(|text| sites::pool_settings(text)) {
+            if own.is_none() || named == default_domain || !values.contains_key(name) {
+                values.insert(name.to_owned(), value.to_owned());
+            }
+        }
+        if !values.is_empty() {
+            php_ini.insert(d.name.clone(), values);
         }
         if d.redirect.is_some() {
             continue;
@@ -1306,8 +1324,6 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             let set = php_ini.get(&d.name);
             site.php_values
                 .retain(|(name, _)| set.is_none_or(|s| !s.contains_key(name)));
-            let version = d.php_version.as_deref().unwrap_or_default();
-            let pool = h.pools.get(&version.replace('.', "")).filter(|_| pooled);
             for line in pool.iter().flat_map(|text| text.lines()) {
                 let (name, value) = line.split_once('=').unwrap_or_default();
                 site.php_pool.set(name.trim(), value.trim());
@@ -1318,6 +1334,24 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         }
     }
     w.own_php(&domains, |name| php_ini.get(name));
+    // DirectAdmin's own configuration of Apache names the page of 404 alone.
+    let shown = h.error_pages.unwrap_or_else(|| [404].into());
+    let mut error_pages = Vec::new();
+    for d in domains
+        .iter()
+        .filter(|d| d.kind != "alias" && d.redirect.is_none())
+    {
+        let page = |code: &u16| (*code, format!("/{code}.shtml"));
+        let mut pages: Vec<(u16, String)> = shown.iter().map(page).collect();
+        pages.retain(|(_, page)| w.below(&d.doc_root).any(|rel| rel == &page[1..]));
+        // An account converted where it lies has no later step that sets its Error Pages.
+        if w.s.recorder.is_some() {
+            w.error_pages(&d.doc_root, "", pages);
+        } else if !pages.is_empty() {
+            let codes: Vec<u16> = pages.iter().map(|(code, _)| *code).collect();
+            error_pages.push(json!({ "domain": d.name, "codes": codes }));
+        }
+    }
     w.release_htaccess()?;
     let open: Vec<&str> = h
         .domains
@@ -1382,6 +1416,7 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         },
     };
     let mut read = w.finish(planned, now_iso)?;
+    read.plan["errorPages"] = json!(error_pages);
     for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
         let values = d["name"].as_str().and_then(|n| php_ini.get(n));
         super::own_php_ini(d, values.into_iter().flatten());
@@ -1411,6 +1446,16 @@ fn leftover(rel: &str, e: &Entry) -> Option<(String, &'static str)> {
     }
 }
 
+/// The one address of a pointer that is sent on at both ports: without `http:` and `https:` where
+/// it keeps the visitor's, otherwise the first.
+fn one_address(sent: &[&str]) -> Option<String> {
+    let (first, more) = sent.split_first()?;
+    let kept = first
+        .strip_prefix("http:")
+        .filter(|to| matches!(more, [other] if other.strip_prefix("https:") == Some(to)));
+    Some(kept.unwrap_or(first).to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1420,10 +1465,29 @@ mod tests {
     };
 
     #[test]
+    fn a_pointer_keeps_the_address_its_lines_name() {
+        for (sent, to) in [
+            (
+                &["http://a.example", "https://a.example"][..],
+                "//a.example",
+            ),
+            (
+                &["http://a.example", "https://b.example"],
+                "http://a.example",
+            ),
+            // An archive can hold any text.
+            (&["éhttp:", "éhttps:"], "éhttp:"),
+        ] {
+            assert_eq!(super::one_address(sent).as_deref(), Some(to));
+        }
+        assert_eq!(super::one_address(&[]), None);
+    }
+
+    #[test]
     fn reads_a_directadmin_backup_into_a_plan() {
         let hash = format!("$6$salt${}", "d".repeat(86));
         let passwd = format!(
-            "info:{hash}:500:12::/home/fred/imap/fred.example/info:/bin/false\nold:$1$abc$def:500:12::/home/fred/imap/fred.example/old:/bin/false:userdb_quota_rule=*:bytes=52428800\n"
+            "fred:{hash}:500:12::/home/fred:/bin/false:userdb_quota_rule=*:bytes=0M userdb_quota_storage_size=0M\ninfo:{hash}:500:12::/home/fred/imap/fred.example/info:/bin/false\nold:$1$abc$def:500:12::/home/fred/imap/fred.example/old:/bin/false:userdb_quota_rule=*:bytes=52428800\n"
         );
         // The owner's own login, one login into a folder of the site, one with an old hash and
         // one whose folder is not the account's.
@@ -1527,10 +1591,7 @@ mod tests {
         );
         let moved = d.iter().find(|x| x["name"] == "fred.org").unwrap();
         assert_eq!(moved["kind"], "alias");
-        assert_eq!(
-            moved["redirect"]["to"], "http://www.fred.example",
-            "{moved}"
-        );
+        assert_eq!(moved["redirect"]["to"], "//www.fred.example", "{moved}");
         assert!(
             d.iter()
                 .any(|x| x["name"] == "shop.example" && x["kind"] == "addon")
@@ -1543,6 +1604,13 @@ mod tests {
         assert!(privs.iter().any(|p| p == "CREATE TEMPORARY TABLES"));
         assert!(!privs.iter().any(|p| p == "UPDATE"));
         let m = plan["mailboxes"].as_array().unwrap();
+        let mut boxes: Vec<&str> = m.iter().filter_map(|x| x["address"].as_str()).collect();
+        boxes.sort();
+        assert_eq!(
+            boxes,
+            ["fred@fred.example", "info@fred.example", "old@fred.example"],
+            "the account's own line names the inbox it has already"
+        );
         let info = m
             .iter()
             .find(|x| x["address"] == "info@fred.example")
@@ -1718,6 +1786,10 @@ mod tests {
             ),
             Item::File("backup/fred.example/email/aliases", b"fred: fred\n"),
             Item::File(
+                "backup/fred.example/email/passwd",
+                b"fred:$6$salt$hash:500:12::/home/fred:/bin/false\n",
+            ),
+            Item::File(
                 "backup/crontab.conf",
                 b"MAILTO=\nPATH=/usr/local/php83/bin:/bin\n",
             ),
@@ -1777,7 +1849,7 @@ mod tests {
 
     /// The records behind a backup say what the server really does: they win over the usual places.
     #[test]
-    fn the_servers_own_records_behind_a_backup_say_where_everything_is() {
+    fn the_servers_own_records_say_where_everything_is() {
         let home = "/home2/fred";
         let app = format!("{home}/domains/fred.example/app/public");
         let own =
@@ -1798,7 +1870,16 @@ mod tests {
                 "ServerAlias *.shop.example\n",
             );
         }
-        httpd += "<VirtualHost 192.0.2.20:80 >\nServerName fred.org\nServerAlias www.fred.org\nRedirect 301 / http://www.fred.example/new/\n</VirtualHost>\n";
+        for (port, name, to) in [
+            (80, "fred.org", "http://www.fred.example/new/"),
+            (443, "fred.org", "https://www.fred.example/new/"),
+            (80, "fred.info", "http://www.fred.example/"),
+            (443, "fred.info", "https://shop.example/"),
+        ] {
+            httpd += &format!(
+                "<VirtualHost 192.0.2.20:{port} >\nServerName {name}\nServerAlias www.{name}\nRedirect 301 / {to}\n</VirtualHost>\n"
+            );
+        }
         let filters = b"catchall=:fail:\n1=type=domain&value=spam.example\n2=type=word&value=casino\n3=type=size&value=2048\n4=type=email&value=bad%40other.example\nhigh_score=15\nhigh_score_block=yes\nwhere=userspamfolder\n";
         let key = b"-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
         let zone = |name: &str| {
@@ -1809,32 +1890,7 @@ mod tests {
         let (zone_one, zone_two) = (zone("fred.example"), zone("fred.net"));
         let script = b"require \"fileinto\";\nif header :contains \"subject\" \"news\" { fileinto \"News\"; }\n";
         let dump = gz(b"CREATE TABLE t (id int);\n");
-        let backup = tar_of(&[
-            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\nip=192.0.2.20\nssh=OFF\ncreator=boss\n"),
-            Item::File("backup/fred.example/domain.conf", b"domain=fred.example\ndefaultdomain=yes\nopen_basedir=OFF\nphp1_select=2\nlocal_domain=1\n"),
-            Item::File("backup/fred.example/domain.php.ini", b"memory_limit=\"512M\"\nupload_max_filesize=64M\n"),
-            Item::File("backup/fred.example/domain.pointers", b"fred.net=type=alias\nfred.org=type=pointer\n"),
-            Item::File("backup/fred.example/domain.ip_list", b"192.0.2.20\n192.0.2.21\n"),
-            Item::File("backup/fred.example/email/passwd", b"info:$1$a$b:500:12::/home2/fred/imap/fred.example/info:/bin/false:userdb_quota_rule=*:bytes=50M\n"),
-            Item::File("backup/fred.example/email/email.conf", filters),
-            Item::File("backup/fred.example/email/dkim.private.key", key),
-            Item::File("backup/fred.example/email/dkim.public.key", b"-----BEGIN PUBLIC KEY-----\nMIIBAAAA\nBBBBCCCC\n-----END PUBLIC KEY-----\n"),
-            Item::File("backup/fred.example/fred.example.db", zone_one.as_bytes()),
-            Item::File("backup/fred.example/fred.net.db", zone_two.as_bytes()),
-            Item::File("backup/shop.example/domain.conf", b"domain=shop.example\nphp1_select=9\nlocal_domain=0\n"),
-            Item::File("backup/shop.example/domain.pointers", b"shop.net=type=alias\n"),
-            Item::File("backup/shop.example/subdomain.list", b"any\n"),
-            Item::File("backup/shop.example/email/aliases", b"sales: boss@other.example\n"),
-            Item::File("backup/fred_wp.sql.gz", &dump),
-            Item::File("backup/crontab.conf", b"1=5 * * * * /usr/bin/php /home2/fred/run.php\n"),
-            Item::File("domains/fred.example/app/public/index.php", b"<?php"),
-            Item::File("domains/fred.example/app/public/.htaccess", b"Options -Indexes\n"),
-            Item::File("domains/shop.example/public_html/index.php", b"<?php"),
-            Item::File("domains/shop.example/private_html/index.php", b"<?php"),
-            Item::File("imap/fred.example/info/sieve/rules.sieve", script),
-            Item::Symlink("imap/fred.example/info/.dovecot.sieve", "sieve/rules.sieve"),
-        ]);
-        let server = tar_of(&[
+        let archive = tar_of(&[
             Item::File(
                 "backup/server/passwd",
                 b"fred:x:1001:1001::/home2/fred:/bin/false\n",
@@ -1846,17 +1902,51 @@ mod tests {
             ),
             Item::File(
                 "backup/server/php-fpm81.conf",
-                b"[fred]\npm = ondemand\npm.max_children = 25\nrequest_terminate_timeout = 300s\n",
+                b"[fred]\npm = ondemand\npm.max_children = 25\nrequest_terminate_timeout = 300s\n\
+                php_admin_value[sendmail_path] = /usr/sbin/sendmail -t -i -f fred@fred.example\n\
+                php_value[session.save_path] = /home2/fred/tmp\n\
+                php_admin_value[open_basedir] = /home2/fred/:/tmp/:/usr/local/lib/php/\n\
+                php_admin_value[mail.log] = /home2/fred/.php/php-mail.log\n\
+                php_admin_value[memory_limit] = 512M\nphp_admin_value[memory_limit] = 768M\n\
+                php_flag[short_open_tag] = On\n",
             ),
+            Item::File(
+                "backup/server/php-fpm83.conf",
+                b"[fred]\nphp_admin_value[memory_limit] = 512M\nphp_admin_value[max_input_vars] = 5000\n",
+            ),
+            Item::File("backup/server/addresses", b"192.0.2.20\n172.31.0.5\n"),
+            Item::File("backup/server/error-pages", b"404\n"),
             Item::File("backup/server/dkim_selector", b"x\n"),
             Item::File("backup/server/admin.list", b"admin\nboss\n"),
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\nip=192.0.2.20\nssh=OFF\ncreator=boss\n"),
+            Item::File("backup/fred.example/domain.conf", b"domain=fred.example\ndefaultdomain=yes\nopen_basedir=OFF\nphp1_select=2\nlocal_domain=1\n"),
+            Item::File("backup/fred.example/domain.php.ini", b"memory_limit=\"512M\"\nupload_max_filesize=64M\n"),
+            Item::File("backup/fred.example/domain.pointers", b"fred.net=type=alias\nfred.org=type=pointer\nfred.info=type=pointer\n"),
+            Item::File("backup/fred.example/domain.ip_list", b"192.0.2.20\n192.0.2.21\n"),
+            Item::File("backup/fred.example/email/passwd", b"info:$1$a$b:500:12::/home2/fred/imap/fred.example/info:/bin/false:userdb_quota_rule=*:bytes=50M\n"),
+            Item::File("backup/fred.example/email/email.conf", filters),
+            Item::File("backup/fred.example/email/dkim.private.key", key),
+            Item::File("backup/fred.example/email/dkim.public.key", b"-----BEGIN PUBLIC KEY-----\nMIIBAAAA\nBBBBCCCC\n-----END PUBLIC KEY-----\n"),
+            Item::File("backup/fred.example/fred.example.db", zone_one.as_bytes()),
+            Item::File("backup/fred.example/fred.net.db", zone_two.as_bytes()),
+            Item::File("backup/shop.example/domain.conf", b"domain=shop.example\nphp1_select=9\nlocal_domain=0\n"),
+            Item::File("backup/shop.example/domain.pointers", b"shop.net=type=alias\n"),
+            Item::File("backup/shop.example/domain.php.ini", b"memory_limit=64M\n"),
+            Item::File("backup/shop.example/subdomain.list", b"any\n"),
+            Item::File("backup/shop.example/email/aliases", b"sales: boss@other.example\n"),
+            Item::File("backup/fred_wp.sql.gz", &dump),
+            Item::File("backup/crontab.conf", b"1=5 * * * * /usr/bin/php /home2/fred/run.php\n"),
+            Item::File("domains/fred.example/app/public/index.php", b"<?php"),
+            Item::File("domains/fred.example/app/public/.htaccess", b"Options -Indexes\n"),
+            Item::File("domains/shop.example/public_html/index.php", b"<?php"),
+            Item::File("domains/shop.example/public_html/404.shtml", b"lost"),
+            Item::File("domains/shop.example/public_html/500.shtml", b"broken"),
+            Item::File("domains/shop.example/private_html/index.php", b"<?php"),
+            Item::File("imap/fred.example/info/sieve/rules.sieve", script),
+            Item::Symlink("imap/fred.example/info/.dovecot.sieve", "sieve/rules.sieve"),
         ]);
-        reads_in_any_order(&[gz(&backup), gz(&server)].concat(), &["domains", "imap"]);
-        for packed in [
-            [backup.clone(), server.clone()].concat(),
-            [gz(&backup), gz(&server)].concat(),
-            [zst(&backup), zst(&server)].concat(),
-        ] {
+        reads_in_any_order(&gz(&archive), &["domains", "imap"]);
+        for packed in [gz(&archive), zst(&archive)] {
             let (read, files) = staged(&packed);
             let plan = &read.plan;
             let site = |name: &str| {
@@ -1869,9 +1959,10 @@ mod tests {
             assert_eq!(main["docRoot"], root);
             assert_eq!(main["phpVersion"], "8.1");
             assert_eq!(main["phpWorkers"], 25);
+            // What the pool runs with wins: an administrator's own text stands at its end.
             assert_eq!(
                 main["phpIni"],
-                json!({ "memory_limit": "512M", "upload_max_filesize": "64M" })
+                json!({ "memory_limit": "768M", "short_open_tag": "On", "upload_max_filesize": "64M" })
             );
             let shop = site("shop.example");
             assert_eq!(shop["docRoot"], "domains/shop.example/public_html");
@@ -1879,18 +1970,27 @@ mod tests {
                 shop["phpVersion"], "8.3",
                 "a place that is off runs the first"
             );
-            assert_eq!(shop["phpIni"], main["phpIni"], "one pool serves both sites");
-            assert!(shop["phpWorkers"].is_null(), "its version has no pool file");
+            assert_eq!(
+                shop["phpIni"],
+                json!({ "max_input_vars": "5000", "memory_limit": "64M" }),
+                "its own setting, then those of its version's pool"
+            );
+            assert_eq!(
+                plan["errorPages"],
+                json!([{ "domain": "shop.example", "codes": [404] }]),
+                "the server shows a page of the site for this error alone"
+            );
             assert_eq!(shop["wildcard"], true);
             let any = "domains/shop.example/public_html/any";
             assert_eq!(shop["wildcardDocRoot"], any);
             assert_eq!(site("any.shop.example")["docRoot"], any);
             assert_eq!(site("fred.net")["redirect"], json!(null));
-            let moved = &site("fred.org")["redirect"];
-            assert_eq!(moved["to"], "http://www.fred.example/new", "{moved}");
+            let sent = |name: &str| site(name)["redirect"]["to"].clone();
+            assert_eq!(sent("fred.org"), "//www.fred.example/new");
+            assert_eq!(sent("fred.info"), "http://www.fred.example");
             assert_eq!(
                 plan["account"]["sourceIps"],
-                json!(["192.0.2.20", "192.0.2.21"])
+                json!(["192.0.2.20", "172.31.0.5", "192.0.2.21"])
             );
             assert_eq!(plan["mailboxes"][0]["quotaMb"], 50);
             assert_eq!(
@@ -2100,5 +2200,244 @@ mod tests {
         assert_eq!(super::reply_hours("7200s"), Some(2));
         assert_eq!(super::reply_hours("1d"), Some(24));
         assert_eq!(super::reply_hours("x"), None);
+    }
+
+    /// The stream script itself over the files of a server, read as the import reads its output.
+    #[test]
+    fn a_stream_brings_the_account_as_it_lies_at_the_source_and_a_sync_the_files_it_names() {
+        use crate::cpanel_fetch::export::tests::directadmin_stream;
+        let server = crate::test_dir::TestDir::new("xpanel-directadmin-server");
+        let work = crate::test_dir::TestDir::new("xpanel-directadmin-stream");
+        let file = |path: &str, text: &str| {
+            let at = server.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        let da = "usr/local/directadmin";
+        let users = format!("{da}/data/users/kim");
+        let native = format!("*{}", "B".repeat(40));
+        let vhost = "<VirtualHost 192.0.2.20:80 >\nServerName www.kim.example\nServerAlias www.kim.example kim.example\nDocumentRoot \"/srv/kim/domains/kim.example/app\"\n</VirtualHost>\n";
+        for (path, text) in [
+            ("etc/passwd", "kim:x:1010:1010::/srv/kim:/bin/bash\n"),
+            ("etc/shadow", "kim:$6$salt$hash:20000:0:99999:7:::\n"),
+            (
+                "etc/proftpd.passwd",
+                "dev@kim.example:$6$salt$a+b&c:1010:1010:custom:/srv/kim/domains/kim.example/app/dev:/bin/false\ndev@notkim.example:x:1011:1011:custom:/srv/sam:/bin/false\n",
+            ),
+            ("etc/virtual/domains", "kim.example\n"),
+            (
+                "etc/virtual/kim.example/passwd",
+                "info:$6$salt$hash:1010:12::/srv/kim/imap/kim.example/info:/bin/false\n",
+            ),
+            (
+                "etc/virtual/kim.example/aliases",
+                "sales: info@kim.example\n",
+            ),
+            (
+                "var/named/kim.example.db",
+                "$TTL 300\n@ IN SOA ns1.kim.example. root.kim.example. 1 7200 3600 1209600 3600\n@ IN NS ns1.kim.example.\n@ IN A 192.0.2.20\n",
+            ),
+            (
+                &format!("{da}/conf/mysql.conf"),
+                "user=da_admin\npasswd=pass'word\nhost=localhost\n",
+            ),
+            (
+                &format!("{da}/custombuild/options.conf"),
+                "php1_release=8.3\nphp1_mode=php-fpm\nmysql_pass=hidden\n",
+            ),
+            (&format!("{da}/data/admin/admin.list"), "admin\nboss\n"),
+            (&format!("{da}/data/admin/ip.list"), "198.51.100.7\n"),
+            (
+                "etc/httpd/conf/extra/httpd-multilang-errordoc.conf",
+                "#ErrorDocument 500 /500.shtml\n  ErrorDocument 404 /404.shtml\nErrorDocument 403 /error/no.html\n",
+            ),
+            (
+                &format!("{users}/user.conf"),
+                "username=kim\ndomain=kim.example\ncreator=boss\n",
+            ),
+            (&format!("{users}/domains.list"), "kim.example"),
+            (&format!("{users}/httpd.conf"), vhost),
+            (
+                &format!("{users}/domains/kim.example.conf"),
+                "domain=kim.example\n",
+            ),
+            ("srv/kim/.bashrc", "x"),
+            (
+                "srv/kim/.spamassassin/user_prefs",
+                "required_score 4\n\nreport_safe     1\nwhitelist_from friend@example.net\n#SAFE AREA start\n",
+            ),
+            ("srv/kim/domains/kim.example/app/index.php", "<?php echo 1;"),
+            ("srv/kim/domains/kim.example/app/403.shtml", "no"),
+            ("srv/kim/domains/kim.example/app/404.shtml", "lost"),
+            ("srv/kim/pictures/photo.jpg", "photo"),
+            (
+                "srv/kim/imap/kim.example/info/Maildir/cur/1",
+                "Subject: hi\n",
+            ),
+            ("srv/kim/Maildir/cur/2", "Subject: cron\n"),
+            ("srv/kim/backups/backup-Dec-01-2026-1.tar.gz", "packed"),
+            ("srv/kim/backups/notes.txt", "mine"),
+            ("srv/kim/user_backups/user.kim.sam.tar.zst", "packed"),
+        ] {
+            file(path, text);
+        }
+        // One file under two names, in the two folders the archive has apart.
+        std::fs::hard_link(
+            server.join("srv/kim/pictures/photo.jpg"),
+            server.join("srv/kim/domains/kim.example/app/photo.jpg"),
+        )
+        .unwrap();
+        let answers = [
+            ("LEFT(SCHEMA_NAME", "kim_wp\nkim_a`b\n".to_owned()),
+            (
+                "SELECT DISTINCT CONCAT('SHOW GRANTS",
+                "SHOW GRANTS FOR 'shopper'@'localhost';\n".to_owned(),
+            ),
+            (
+                "SHOW GRANTS FOR 'shopper'",
+                "GRANT SELECT, DELETE HISTORY ON `kim\\_wp`.* TO `shopper`@`localhost`\n"
+                    .to_owned(),
+            ),
+            // An old server keeps the usual password in a column of its own.
+            ("SELECT Password FROM mysql.user", String::new()),
+            (
+                "COALESCE(NULLIF(u.authentication_string, ''), u.Password)",
+                format!("shopper\tlocalhost\tmysql_native_password\t{native}\n"),
+            ),
+            (
+                "SELECT DISTINCT REPLACE(Db",
+                "kim_wp\nshared\nkim\\_%\n".to_owned(),
+            ),
+        ];
+        let run = |name: &str, part: &str| {
+            let dir = work.join(name);
+            let ran = directadmin_stream(&server, &answers, ["kim", dir.to_str().unwrap(), part]);
+            let said = std::fs::read_to_string(dir.join("log")).unwrap();
+            assert!(ran.status.success(), "{said}");
+            ran.stdout
+        };
+        let whole = run("whole", "whole");
+        let (read, files) = staged(&whole);
+        let plan = &read.plan;
+        assert_eq!(plan["format"], "directadmin");
+        assert_eq!(plan["account"]["owner"], json!(null));
+        assert_eq!(plan["domains"][0]["docRoot"], "domains/kim.example/app");
+        assert_eq!(plan["domains"][0]["phpVersion"], "8.3");
+        assert_eq!(plan["dnsZones"][0]["zone"], "kim.example");
+        assert_eq!(
+            plan["account"]["sourceIps"],
+            json!(["198.51.100.7", "192.0.2.20", "172.31.0.5"])
+        );
+        assert_eq!(
+            plan["errorPages"],
+            json!([{ "domain": "kim.example", "codes": [404] }])
+        );
+        let boxes = plan["mailboxes"].as_array().unwrap();
+        assert!(boxes.iter().any(|m| m["address"] == "kim@kim.example"));
+        assert_eq!(plan["mail"][0]["forwarders"][0]["local"], "sales");
+        assert_eq!(plan["ftpAccounts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            plan["ftpAccounts"][0]["ftpDir"],
+            "domains/kim.example/app/dev"
+        );
+        // A user of any name comes with what it is granted there and its password.
+        assert_eq!(plan["databases"][0]["sourceName"], "kim_wp");
+        let user = &plan["dbUsers"][0];
+        assert_eq!(user["sourceName"], "shopper");
+        assert_eq!(user["authString"], native);
+        assert_eq!(user["grants"][0]["privileges"], json!(["SELECT"]));
+        assert_eq!(
+            files
+                .keys()
+                .map(String::as_str)
+                .filter(|name| !name.ends_with('/'))
+                .collect::<Vec<_>>(),
+            [
+                ".bashrc",
+                ".spamassassin/user_prefs",
+                "backups/notes.txt",
+                "domains/kim.example/app/403.shtml",
+                "domains/kim.example/app/404.shtml",
+                "domains/kim.example/app/index.php",
+                "domains/kim.example/app/photo.jpg",
+                "mail/kim.example/info/cur/1",
+                "mail/kim.example/kim/cur/2",
+                "pictures/photo.jpg",
+            ]
+        );
+        assert!(files.contains_key("domains/"), "with the mode it had");
+        assert_eq!(plan["spam"], json!({ "allowlist": ["friend@example.net"] }));
+        let said = plan["warnings"].to_string();
+        for part in [
+            "whose names are not the account's; move each one that belongs to its sites by hand: shared\"",
+            "do not become files of the account: backups (1 MB), user_backups (1 MB)",
+            "so choose them in Spam Filters: required_score 4\"",
+            "kim_a`b",
+        ] {
+            assert!(said.contains(part), "{part} in {said}");
+        }
+        for code in ["grant-dropped", "hardlink-skipped", "unsupported-item"] {
+            assert!(!said.contains(code), "{said}");
+        }
+        reads_in_any_order(&whole, &["home", "domains", "imap"]);
+
+        // The list a sync chooses from, and the files it then names.
+        let held = |archive: &[u8]| {
+            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+            let mut out = std::collections::BTreeMap::new();
+            for entry in tar.entries().unwrap() {
+                let mut entry = entry.unwrap();
+                let name = entry.path().unwrap().to_string_lossy().into_owned();
+                let mut text = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut text).unwrap();
+                out.insert(name, String::from_utf8_lossy(&text).into_owned());
+            }
+            out
+        };
+        let list = held(&run("list", "list"));
+        assert!(!list.contains_key("./backup/kim_wp.sql.gz"));
+        let root = server.to_str().unwrap().trim_start_matches('/');
+        let names = &list["./listing"];
+        for (here, there) in [
+            ("home/.bashrc", ".bashrc"),
+            (
+                "domains/kim.example/app/index.php",
+                "domains/kim.example/app/index.php",
+            ),
+            (
+                "imap/kim.example/info/Maildir/cur/1",
+                "imap/kim.example/info/Maildir/cur/1",
+            ),
+        ] {
+            let line = format!("\"{here}//{root}/srv/kim/{there}\"");
+            assert!(names.contains(&line), "{line} in {names}");
+        }
+        assert!(!names.contains("backup-Dec"), "{names}");
+        std::fs::create_dir(work.join("named")).unwrap();
+        std::fs::write(
+            work.join("named/names"),
+            format!("{root}/srv/kim/domains/kim.example/app/index.php\0"),
+        )
+        .unwrap();
+        let named = held(&run("named", "named"));
+        assert!(named.contains_key("./backup/kim_wp.sql.gz"));
+        let content = named.keys().filter(|name| !name.starts_with("./"));
+        assert_eq!(
+            content.collect::<Vec<_>>(),
+            ["domains/kim.example/app/index.php"]
+        );
+
+        // The mail of the whole server on another disk, with links in the home.
+        file(
+            &format!("{da}/conf/directadmin.conf"),
+            "mail_partition=/mail\n",
+        );
+        std::fs::create_dir_all(server.join("mail/kim")).unwrap();
+        for folder in ["imap", "Maildir"] {
+            let (old, new) = (format!("srv/kim/{folder}"), format!("mail/kim/{folder}"));
+            std::fs::rename(server.join(&old), server.join(&new)).unwrap();
+            std::os::unix::fs::symlink(format!("/{new}"), server.join(&old)).unwrap();
+        }
+        assert_eq!(staged(&run("apart", "whole")).1, files);
     }
 }

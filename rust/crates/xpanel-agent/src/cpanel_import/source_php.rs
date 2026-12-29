@@ -476,16 +476,38 @@ pub(super) fn phtml(read: &mut ReadResult, ran: Option<bool>) {
     );
 }
 
-/// Names the encoded PHP files. `facts` is what the source server said, or null: it knows whether a
-/// PHP program there runs them. In doubt the files of Zend Guard ran there, since nobody makes its
-/// loader for a PHP version that is still maintained.
+/// The PHP versions of the sites that get ionCube's Loader with the account: it has files that need
+/// it, and the source did not say that no PHP there runs them.
+fn ioncube_versions(read: &ReadResult, facts: &Value) -> BTreeSet<String> {
+    let refused = facts["loaders"]
+        .as_array()
+        .is_some_and(|l| l.iter().all(|name| name != php_directives::IONCUBE));
+    if refused || read.plan["phpEncoded"][php_directives::IONCUBE].is_null() {
+        return BTreeSet::new();
+    }
+    let domains = read.plan["domains"].as_array().into_iter().flatten();
+    domains
+        .filter_map(|d| d["phpVersion"].as_str())
+        .filter(|version| v::ioncube_loader_made_for(version))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Names the encoded PHP files that no loader comes with the account for ([`extensions`], which runs
+/// first). `facts` is what the source server said, or null: it knows whether a PHP program there runs
+/// them. In doubt the files of Zend Guard ran there, since nobody makes its loader for a PHP version
+/// that is still maintained.
 pub(super) fn encoded(read: &mut ReadResult, facts: &Value) {
+    let loader_comes = !ioncube_versions(read, facts).is_empty();
     let found = read
         .plan
         .as_object_mut()
         .and_then(|p| p.remove("phpEncoded"));
     let loaders = facts["loaders"].as_array();
     for (encoder, found) in found.iter().filter_map(Value::as_object).flatten() {
+        if loader_comes && encoder == php_directives::IONCUBE {
+            continue;
+        }
         let ran = loaders.map_or(encoder == php_directives::ZEND_GUARD, |l| {
             l.iter().any(|name| name == encoder)
         });
@@ -527,7 +549,8 @@ const DEBUGGERS: &[&str] = &[
 ];
 
 /// `phpExtensions` of the plan: for each PHP version its sites ran on, the extensions of the old
-/// server's PHP that not every PHP has. The API installs those this server lacks with the version.
+/// server's PHP that not every PHP has, and ionCube's Loader where files of the account need it. The
+/// API installs those this server lacks with the version.
 pub(crate) fn extensions(read: &mut ReadResult, facts: &Value) {
     let newest = v::SUPPORTED_PHP_VERSIONS
         .last()
@@ -539,9 +562,10 @@ pub(crate) fn extensions(read: &mut ReadResult, facts: &Value) {
         .flatten()
         .filter_map(|d| d["phpVersion"].as_str())
         .collect();
+    let ioncube = ioncube_versions(read, facts);
     let mut out = serde_json::Map::new();
     for version in ran {
-        let names: BTreeSet<&str> = facts["phpModules"][version]
+        let mut names: BTreeSet<&str> = facts["phpModules"][version]
             .as_array()
             .into_iter()
             .flatten()
@@ -550,6 +574,9 @@ pub(crate) fn extensions(read: &mut ReadResult, facts: &Value) {
             // The web server's own part, and a loader, which is named with the files that need it.
             .filter(|m| !matches!(*m, "litespeed" | "sourceguardian"))
             .collect();
+        if ioncube.contains(version) {
+            names.insert(v::IONCUBE_LOADER);
+        }
         if !names.is_empty() {
             out.insert(version.to_owned(), json!(names));
         }
@@ -582,9 +609,13 @@ pub(super) fn connections(read: &mut ReadResult, facts: &Value, here: Option<&st
     read.note(
         "partial",
         "database-connection-charset",
-        format!(
-            "PHP code in {} opens its database without naming a character set; the old server then used {there}, this one uses {here}, so letters other than English ones can come out wrong until the code runs SET NAMES {there} after it connects",
-            clip(&sites.join(", "), 600)
+        Notice::with(
+            format!(
+                "PHP code in {} opens its database without naming a character set; the old server then used {there}, this one uses {here}, so letters other than English ones can come out wrong until the code runs this after it connects:",
+                clip(&sites.join(", "), 600)
+            ),
+            &[format!("SET NAMES {there};")],
+            100,
         ),
     );
 }
@@ -740,6 +771,35 @@ mod tests {
     }
 
     #[test]
+    fn files_of_ioncube_bring_its_loader_for_the_versions_it_is_made_for() {
+        let read = |encoded: Value, facts: Value| {
+            let mut read = ReadResult {
+                plan: json!({ "phpEncoded": encoded, "domains": [
+                    { "name": "a.example", "phpVersion": "8.3" }, { "name": "b.example", "phpVersion": "8.0" },
+                    { "name": "static.example", "phpVersion": null },
+                ] }),
+                unmapped: Vec::new(),
+                certificates: Vec::new(),
+                dkim: BTreeMap::new(),
+                user_ini: Vec::new(),
+            };
+            extensions(&mut read, &facts);
+            super::encoded(&mut read, &facts);
+            (read.plan["phpExtensions"].clone(), read.unmapped.len())
+        };
+        let files = json!({ "ionCube": [["public_html/billing"], 636] });
+        let there = json!({ "loaders": ["ionCube"], "phpModules": { "8.3": ["core", "imagick"] } });
+        let comes = json!({ "8.3": ["imagick", "ioncube_loader"] });
+        assert_eq!(read(files.clone(), there.clone()), (comes, 0));
+        // An archive says nothing about its server, whose sites may have run them.
+        let asked_nobody = read(files.clone(), Value::Null);
+        assert_eq!(asked_nobody, (json!({ "8.3": ["ioncube_loader"] }), 0));
+        // The old server did not run them, or has none: nothing comes for them.
+        assert_eq!(read(files, json!({ "loaders": [] })), (json!({}), 1));
+        assert_eq!(read(Value::Null, there).0, json!({ "8.3": ["imagick"] }));
+    }
+
+    #[test]
     fn a_connection_that_names_no_character_set_is_named_where_the_servers_differ() {
         let named = |there: Value, here: Option<&str>| {
             let mut read = ReadResult {
@@ -751,11 +811,11 @@ mod tests {
             };
             connections(&mut read, &json!({ "databaseCharset": there }), here);
             assert!(read.plan.get("phpNoCharset").is_none());
-            read.unmapped.first().map(|u| u["message"].to_string())
+            read.unmapped.first().map(whole)
         };
         let said = named(json!("latin1"), Some("utf8mb4")).unwrap();
         assert!(
-            said.contains("in public_html opens") && said.contains("SET NAMES latin1"),
+            said.contains("in public_html opens") && said.ends_with("\nSET NAMES latin1;"),
             "{said}"
         );
         assert_eq!(named(json!("utf8mb4"), Some("utf8mb4")), None);

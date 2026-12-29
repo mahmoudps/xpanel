@@ -505,14 +505,14 @@ async fn foreign_dump_edits(exec: &LinuxHostExecutor) -> Result<String> {
     Ok(edits)
 }
 
-/// One load into a database at a time: its definer has one password.
-struct Loading(String);
+/// One load into a database at a time: the user or role it signs in as has one password.
+pub(crate) struct Loading(String);
 
 static LOADING: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 impl Loading {
-    fn claim(db: &str) -> Result<Self> {
+    pub(crate) fn claim(db: &str) -> Result<Self> {
         let mut busy = LOADING.lock().unwrap_or_else(|e| e.into_inner());
         if !busy.insert(db.to_owned()) {
             return Err(xpanel_err(

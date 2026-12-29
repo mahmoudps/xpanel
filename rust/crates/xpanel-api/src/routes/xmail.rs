@@ -2,7 +2,7 @@
 //!
 //! Covers:
 //! - `/api/webmail/context` & `/api/webmail/compose-draft`
-//! - `/api/webmail/inbox*`, `/api/webmail/messages*`, `/api/webmail/attachments*`,
+//! - `/api/webmail/inbox*`, `/api/webmail/messages*`,
 //!   `/api/webmail/attachment-workspace`, `/api/webmail/attachment-download/{token}`
 //! - `/api/webmail/drafts`, `/api/webmail/send`, `/api/webmail/search*`,
 //!   `/api/webmail/track-delivery`
@@ -64,11 +64,6 @@ pub fn router() -> Router<AppState> {
             "/api/webmail/messages/{id}",
             get(webmail_message_item).delete(webmail_message_item),
         )
-        .route(
-            "/api/webmail/messages/{id}/attachments/{filename}",
-            get(webmail_message_attachment),
-        )
-        .route("/api/webmail/attachments", get(webmail_attachments))
         .route(
             "/api/webmail/attachment-workspace",
             get(webmail_attachment_workspace),
@@ -363,21 +358,6 @@ fn validate_safe_folder_name(folder: &str) -> Result<(), ApiError> {
         return Err(ApiError::unchanged(
             ErrorCode::Validation,
             "folder must be a valid non-empty mailbox folder path",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_safe_filename(filename: &str) -> Result<(), ApiError> {
-    if !is_safe_bounded_text(filename, 255)
-        || filename.contains('/')
-        || filename.contains('\\')
-        || filename == "."
-        || filename == ".."
-    {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "attachment filename is invalid",
         ));
     }
     Ok(())
@@ -1094,69 +1074,6 @@ async fn webmail_message_item(
         )
         .await?;
     }
-    Ok(json_response(result))
-}
-
-async fn webmail_message_attachment(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    Path((id, filename)): Path<(String, String)>,
-    OriginalUri(uri): OriginalUri,
-) -> Result<Response, ApiError> {
-    let path = format!("/api/webmail/messages/{id}/attachments/{filename}");
-    let (caller, ctx) = require_mailbox(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &path,
-        &["webmail-read"],
-    )
-    .await?;
-    validate_resource_id(&id, "message")?;
-    validate_safe_filename(&filename)?;
-    let suffix = uri
-        .query()
-        .filter(|q| !q.is_empty())
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
-    let agent_path = format!(
-        "/accounts/{}/webmail/{}/messages/{id}/attachments/{filename}{suffix}",
-        ctx.account.username, ctx.mailbox
-    );
-    state
-        .forward_agent_raw(Some(&caller), Method::GET, &agent_path, None, None)
-        .await
-}
-
-async fn webmail_attachments(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    OriginalUri(uri): OriginalUri,
-) -> Result<Response, ApiError> {
-    let (caller, ctx) = require_mailbox(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/webmail/attachments",
-        &["webmail-read"],
-    )
-    .await?;
-    let query = query_map_json(uri.query());
-    let result = state
-        .mailbox_op(
-            Some(&caller),
-            "webmail.attachments.list",
-            json!({
-                "mailbox": ctx.mailbox,
-                "accountId": ctx.account_id,
-                "query": Value::Object(query),
-            }),
-        )
-        .await?;
     Ok(json_response(result))
 }
 
@@ -2323,14 +2240,40 @@ async fn webmail_mailing_lists_moderation(
         meta.as_deref(),
         &method,
         "/api/webmail/mailing-lists/moderation",
-        &["mailing-lists"],
+        &["mailing-lists", "webmail-read"],
     )
     .await?;
-    let parsed = if matches!(method, Method::POST | Method::PUT) {
+    let parsed = if method == Method::POST {
         parse_json_value(&body)?
     } else {
         Value::Null
     };
+    let query = Value::Object(query_map_json(uri.query()));
+    let target_list = parsed
+        .get("address")
+        .or_else(|| parsed.get("list"))
+        .or_else(|| query.get("address").or_else(|| query.get("list")))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let op = parsed
+        .get("call")
+        .and_then(|c| c.get("op"))
+        .or_else(|| parsed.get("op").or_else(|| query.get("op")))
+        .and_then(Value::as_str)
+        .unwrap_or("queue")
+        .to_owned();
+    // The agent takes the operation from the address too: a link must not change a held message.
+    let changes = !matches!(op.as_str(), "status" | "queue" | "message");
+    if changes {
+        if method != Method::POST {
+            return Err(ApiError::unchanged(
+                ErrorCode::Validation,
+                "a change to held messages needs a POST request",
+            ));
+        }
+        state.authorize_mailbox(&caller, &["webmail-send"]).await?;
+    }
     let result = state
         .mailbox_op(
             Some(&caller),
@@ -2339,11 +2282,23 @@ async fn webmail_mailing_lists_moderation(
                 "mailbox": ctx.mailbox,
                 "accountId": ctx.account_id,
                 "method": method.as_str(),
-                "query": Value::Object(query_map_json(uri.query())),
+                "query": query,
                 "body": parsed,
             }),
         )
         .await?;
+    if changes {
+        emit_mailbox_audit(
+            &state,
+            &caller,
+            &ctx,
+            "webmail.mailing_list.moderated",
+            &target_list,
+            "ok",
+            Some(json!({ "op": op })),
+        )
+        .await?;
+    }
     Ok(json_response(result))
 }
 
@@ -2557,7 +2512,7 @@ async fn webmail_security_2fa_setup(
         &["password"],
     )
     .await?;
-    let setup = crate::mailbox_security::setup(&state, &headers, &caller, &ctx, &map).await?;
+    let setup = crate::mailbox_security::setup(&state, &caller, &ctx, &map).await?;
     Ok(json_response(setup))
 }
 
@@ -2609,7 +2564,7 @@ async fn webmail_security_2fa_disable(
         &["password", "code", "recoveryCode"],
     )
     .await?;
-    let result = crate::mailbox_security::disable(&state, &headers, &caller, &ctx, &map).await?;
+    let result = crate::mailbox_security::disable(&state, &caller, &ctx, &map).await?;
     emit_mailbox_audit(
         &state,
         &caller,

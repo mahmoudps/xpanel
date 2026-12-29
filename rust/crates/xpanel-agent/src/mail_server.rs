@@ -21,7 +21,7 @@ const MAX_SERVICES: usize = 64;
 
 /// doveconf(1) -h prints only the named value; none of these holds a secret, and the certificate
 /// and key settings (2.3 names, then the 2.4 renames) keep only a file reference.
-pub const DOVECOT_SETTINGS: [&str; 13] = [
+pub const DOVECOT_SETTINGS: [&str; 12] = [
     "protocols",
     "listen",
     "ssl",
@@ -33,7 +33,6 @@ pub const DOVECOT_SETTINGS: [&str; 13] = [
     "ssl_key",
     "ssl_server_cert_file",
     "ssl_server_key_file",
-    "mail_location",
     "auth_mechanisms",
 ];
 const DOVECOT_PATHS: [&str; 4] = [
@@ -335,7 +334,7 @@ pub async fn observe(executor: &LinuxHostExecutor) -> Observation {
         .and_then(|t| parse_master(&t));
     let mut dovecot = BTreeMap::new();
     for name in DOVECOT_SETTINGS {
-        // An unknown setting (mail_location on Dovecot 2.4) exits non-zero and stays unread.
+        // A setting this Dovecot does not know (each version names its TLS settings its own way) exits non-zero and stays unread.
         let value = stdout(executor, &[DOVECONF, "-h", name])
             .await
             .map(|v| v.strip_suffix('\n').unwrap_or(&v).to_owned())

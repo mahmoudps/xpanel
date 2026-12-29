@@ -368,7 +368,7 @@ test('the settings packages of the servers that stay come before the old panel s
   try {
     const fetch = (family, script) => spawnSync('bash', ['-c', `set -euo pipefail
 OS_FAMILY=${family} AFTER_REMOVAL=(--without-the-old) PACKAGES_GONE=(dovecot-old) PATHS_GONE=(${root}/etc/dovecot)
-mkdir -p ${root}/etc/postfix ${root}/etc/dovecot ${root}/etc/pdns ${root}/etc/powerdns ${root}/etc/mysql
+mkdir -p ${root}/etc/postfix ${root}/etc/dovecot ${root}/etc/pdns ${root}/etc/powerdns ${root}/etc/mysql/conf.d
 touch ${root}/etc/postfix/main.cf ${root}/etc/dovecot/dovecot.conf ${root}/etc/pdns/pdns.conf ${root}/etc/powerdns/pdns.conf ${root}/etc/mysql/mariadb.cnf
 die() { echo "die $*"; exit 1; }
 test_downloads() { echo "test $*"; }
@@ -393,9 +393,11 @@ dnf_command() { [[ "$*" != *repoquery* ]] || { echo '${newer}'; return; }; echo 
 
 test('a server that stays gets the settings of its own package back, and one that is not installed is left out', { skip: process.platform !== 'linux' }, () => {
   const restore = serverSettings('restore_server_settings')
-  const root = mkdtempSync(join(tmpdir(), 'xpanel-server-settings-'))
-  try {
-    const script = `set -euo pipefail
+  // A panel that builds MariaDB itself has the package of the folder alone, which holds no mariadb.cnf.
+  for (const mariadb of ['ii  mariadb-common', '']) {
+    const root = mkdtempSync(join(tmpdir(), 'xpanel-server-settings-'))
+    try {
+      const script = `set -euo pipefail
 OS_FAMILY=debian
 mkdir -p ${root}/etc/postfix ${root}/etc/dovecot/private ${root}/etc/powerdns ${root}/etc/mysql/mariadb.conf.d ${root}/usr/share/postfix
 touch ${root}/etc/powerdns/pdns.conf ${root}/etc/dovecot/private/dovecot.pem; echo dist > ${root}/usr/share/postfix/master.cf.dist
@@ -403,24 +405,27 @@ mkdir -p ${root}/usr/sbin; printf '#!/bin/sh\necho "certificate $*"\n' > ${root}
 die() { echo "die $*"; exit 1; }
 install() { cp -- "\${@: -2:1}" "\${@: -1}"; }
 debconf-set-selections() { cat > /dev/null; }
-dpkg-query() { case "$*" in *dovecot*) printf 'ii  dovecot-core\\nrc  dovecot-lmtpd\\nii  dovecot-imapd\\n' ;; *pure-ftpd*) echo 'rc  pure-ftpd' ;; *mysql*) printf 'ii  mysql-common\\nii  mariadb-common\\n' ;; *) echo 'ii  postfix' ;; esac; }
-apt_get() { echo "\${UCF_FORCE_CONFFMISS:-} $*"; case "$*" in *dovecot*) touch ${root}/etc/dovecot/dovecot.conf ;; *) touch ${root}/etc/mysql/mariadb.cnf ;; esac; }
+dpkg-query() { case "$*" in *dovecot*) printf 'ii  dovecot-core\\nrc  dovecot-lmtpd\\nii  dovecot-imapd\\n' ;; *pure-ftpd*) echo 'rc  pure-ftpd' ;; *mysql-common*) echo 'ii  mysql-common' ;; *mariadb-common*) echo '${mariadb}' ;; *) echo 'ii  postfix' ;; esac; }
+apt_get() { echo "\${UCF_FORCE_CONFFMISS:-} $*"; case "$*" in *dovecot*) touch ${root}/etc/dovecot/dovecot.conf ;; *mysql-common) mkdir ${root}/etc/mysql/conf.d ;; *mariadb-common) touch ${root}/etc/mysql/mariadb.cnf ;; esac; }
 package_command() { echo "$* with $(cat ${root}/etc/postfix/master.cf)"; touch ${root}/etc/postfix/main.cf; }
 ${below(root, restore)}
 restore_server_settings
 restore_server_settings`
-    const run = spawnSync('bash', ['-c', script], { encoding: 'utf8' })
-    assert.equal(run.status, 0, run.stdout + run.stderr)
-    const certificate = 'certificate generate-default-snakeoil --no-overwrite'
-    assert.deepEqual(run.stdout.trim().split('\n'), [
-      certificate,
-      '1 install -y --no-install-recommends --reinstall -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold dovecot-core dovecot-imapd',
-      '1 install -y --no-install-recommends --reinstall -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold mysql-common mariadb-common',
-      'dpkg-reconfigure --frontend=noninteractive postfix with dist',
-      certificate
-    ])
-  } finally {
-    rmSync(root, { recursive: true, force: true })
+      const run = spawnSync('bash', ['-c', script], { encoding: 'utf8' })
+      assert.equal(run.status, 0, run.stdout + run.stderr)
+      const certificate = 'certificate generate-default-snakeoil --no-overwrite'
+      const again = '1 install -y --no-install-recommends --reinstall -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold'
+      assert.deepEqual(run.stdout.trim().split('\n'), [
+        certificate,
+        `${again} dovecot-core dovecot-imapd`,
+        `${again} mysql-common`,
+        ...(mariadb ? [`${again} mariadb-common`] : []),
+        'dpkg-reconfigure --frontend=noninteractive postfix with dist',
+        certificate
+      ])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   }
 })
 

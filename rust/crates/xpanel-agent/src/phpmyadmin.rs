@@ -18,12 +18,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use xpanel_core::{ErrorCode, OsFamily, Result};
+use xpanel_os::mail::MailTls;
 use xpanel_os::types::XpanelOsProfile;
 use xpanel_os::validate::PANEL_TOOL_PHP_VERSIONS;
 
 use crate::crypto_util::{base64url_encode, hex_encode, sha256_hex};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{HostAction, LinuxHostExecutor};
+use crate::ports::StateSnapshot;
 use crate::reconciler::RenderedConfigFile;
 use crate::server_health::iso_millis;
 
@@ -188,6 +190,33 @@ pub struct HostView {
     pub binary: String,
     pub hostname: Option<String>,
     pub panel_port: Option<u16>,
+    pub tls: MailTls,
+}
+
+/// The certificate of the name a browser opens phpMyAdmin under, or the server's self-signed one.
+pub fn certificate(snapshot: &StateSnapshot, name: &str) -> MailTls {
+    crate::mail_certificate::covering(snapshot, name).unwrap_or_else(|| MailTls {
+        cert_file: xpanel_os::web::DEFAULT_TLS_CERT.to_owned(),
+        key_file: xpanel_os::web::DEFAULT_TLS_KEY.to_owned(),
+    })
+}
+
+/// The pair the written site names, where there is one.
+pub fn served_certificate(profile: &XpanelOsProfile) -> Option<MailTls> {
+    let site = std::fs::read_to_string(site_path(profile)).ok()?;
+    let named = |directive: &str| {
+        let mut lines = site.lines().map(str::trim);
+        let value = lines.find_map(|l| l.strip_prefix(directive)?.strip_suffix(';'));
+        value.map(str::to_owned)
+    };
+    Some(MailTls {
+        cert_file: named("ssl_certificate ")?,
+        key_file: named("ssl_certificate_key ")?,
+    })
+}
+
+fn site_path(profile: &XpanelOsProfile) -> String {
+    format!("{}/xpanel-phpmyadmin.conf", profile.paths.nginx_vhost_dir)
 }
 
 /// `None` without the package or a PHP-FPM it runs on.
@@ -195,6 +224,7 @@ pub fn observe(
     profile: &XpanelOsProfile,
     state_root: &Path,
     server: Option<(&str, u16)>,
+    tls: MailTls,
 ) -> Option<HostView> {
     if !installed(profile.family) {
         return None;
@@ -211,6 +241,7 @@ pub fn observe(
         binary,
         hostname: server.map(|s| s.0.to_owned()),
         panel_port: server.map(|s| s.1),
+        tls,
     })
 }
 
@@ -228,11 +259,8 @@ pub fn render_nginx(view: &HostView) -> String {
     lines.push(format!("    listen [::]:{} ssl;", access.https_port));
     lines.extend([
         "    server_name _;".to_owned(),
-        format!("    ssl_certificate {};", xpanel_os::web::DEFAULT_TLS_CERT),
-        format!(
-            "    ssl_certificate_key {};",
-            xpanel_os::web::DEFAULT_TLS_KEY
-        ),
+        format!("    ssl_certificate {};", view.tls.cert_file),
+        format!("    ssl_certificate_key {};", view.tls.key_file),
         format!("    root {};", view.root),
         "    index index.php;".to_owned(),
     ]);
@@ -461,12 +489,7 @@ pub fn compile(
 ) -> (Vec<RenderedConfigFile>, Vec<HostAction>, Vec<HostAction>) {
     let unit_path = format!("{}/{UNIT}", profile.paths.systemd_dir);
     let mut files = vec![
-        root_file(
-            format!("{}/xpanel-phpmyadmin.conf", profile.paths.nginx_vhost_dir),
-            render_nginx(view),
-            0o644,
-            "root",
-        ),
+        root_file(site_path(profile), render_nginx(view), 0o644, "root"),
         root_file(FPM_CONF, render_fpm(profile, upload_mb), 0o644, "root"),
         root_file(unit_path.clone(), render_unit(&view.binary), 0o644, "root"),
     ];
@@ -1383,9 +1406,16 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, CREATE TEMPORA
             binary: "/usr/sbin/php-fpm8.3".into(),
             hostname: Some("host.example".into()),
             panel_port: Some(2083),
+            tls: MailTls {
+                cert_file: "/c/fullchain.pem".into(),
+                key_file: "/c/privkey.pem".into(),
+            },
         };
         let nginx = render_nginx(&view);
         assert!(nginx.contains("    listen 8009 ssl;\n"));
+        assert!(nginx.contains(
+            "    ssl_certificate /c/fullchain.pem;\n    ssl_certificate_key /c/privkey.pem;\n"
+        ));
         assert!(!nginx.contains("deny all;"));
         assert!(nginx.contains(&format!("auth_basic_user_file {HTPASSWD};")));
         assert!(

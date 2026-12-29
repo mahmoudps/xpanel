@@ -21,13 +21,9 @@ const MEMORY_RESERVE: u64 = 128 << 20;
 /// What an account of unknown size is counted as. Its copy still stops before the disk is full.
 const UNKNOWN_BYTES: u64 = 50 << 30;
 
-/// Whether the agent can send an account of `panel` as it lies on the source disk, with no
-/// backup packed there first: such an account needs no room on the source and can be synced.
-pub(super) fn streams(panel: &Value) -> bool {
-    ["plesk", "hestia", "cyberpanel", "aapanel", "linux"]
-        .iter()
-        .any(|p| *panel == *p)
-}
+/// The other panels the agent moves accounts of. It sends each as it lies on the source disk, with
+/// no backup packed there first, so an account needs no room of its size on the source.
+const PANELS: [&str; 5] = ["directadmin", "plesk", "hestia", "cyberpanel", "aapanel"];
 
 pub(super) const PLAN_CHANGED: &str = "the transfer plan changed; review it again";
 
@@ -142,12 +138,6 @@ fn too_large(about: &str, limit: u64) -> String {
     )
 }
 
-fn no_backup(about: &str) -> String {
-    format!(
-        "the source panel can make no backup of {about}: raise its backup limit there or lift its suspension, or upload a backup made elsewhere"
-    )
-}
-
 /// Why the account in `row` cannot be moved as it is, whatever the others do.
 fn cannot_come(source: &Value, row: &Value, choice: Option<&Value>, limit: u64) -> Option<String> {
     let user = row["user"].as_str().unwrap_or_default();
@@ -171,11 +161,9 @@ fn cannot_come(source: &Value, row: &Value, choice: Option<&Value>, limit: u64) 
         Some(0)
     };
     let bytes = row["diskBytes"].as_u64().zip(databases);
-    if bytes.is_some_and(|(files, databases)| files.saturating_add(databases) > limit) {
-        return Some(too_large(user, limit));
-    }
-    let own_backup = !plain && source["panel"] != "cpanel" && !streams(&source["panel"]);
-    (own_backup && row["exportable"] != true).then(|| no_backup(user))
+    bytes
+        .is_some_and(|(files, databases)| files.saturating_add(databases) > limit)
+        .then(|| too_large(user, limit))
 }
 
 /// A plain site contributes only explicitly selected schemas from the live inventory.
@@ -246,10 +234,8 @@ pub(crate) fn review(mut selection: Selection, inventory: &Value) -> Result<Revi
     let tools = source["tools"].as_array().ok_or_else(bad)?;
     let has = |tool: &str| tools.iter().any(|name| name == tool);
     let plain = source["panel"] == "linux";
-    let own_backup = ["directadmin", "plesk", "hestia", "cyberpanel", "aapanel"]
-        .iter()
-        .any(|p| source["panel"] == *p);
-    if !plain && !own_backup && source["panel"] != "cpanel" {
+    let other_panel = PANELS.iter().any(|p| source["panel"] == *p);
+    if !plain && !other_panel && source["panel"] != "cpanel" {
         return Err(unchanged(
             ErrorCode::PreconditionFailed,
             "use an account archive or a linked server for this panel",
@@ -271,7 +257,7 @@ pub(crate) fn review(mut selection: Selection, inventory: &Value) -> Result<Revi
         blocking.entry("sourceSpace").or_default();
     }
     let mut needed_tools = vec!["tar", "gzip", "sha256sum", "nice", "ionice"];
-    needed_tools.extend(match (plain, own_backup) {
+    needed_tools.extend(match (plain, other_panel) {
         (true, _) if selection.sites.is_some() => &["runuser"][..],
         (true, _) => &[],
         (_, true) => &["account-backup"],
@@ -360,22 +346,11 @@ pub(crate) fn review(mut selection: Selection, inventory: &Value) -> Result<Revi
             bytes = bytes.zip(db_bytes).map(|(a, b)| a.saturating_add(b));
             databases = json!(names);
             "panelStream"
-        } else if own_backup {
+        } else if other_panel {
             job["panel"] = source["panel"].clone();
             job["sourceAccount"] = row["sourceAccount"].clone();
-            // The backups of these panels leave much of an account behind (`BACKUP_PANELS` of the
-            // agent names what), so the server sends it as it lies there: only the settings and
-            // the database dumps are staged on the source.
-            if streams(&source["panel"]) {
-                "panelStream"
-            } else {
-                if row["exportable"] != true {
-                    blocking.entry("panelBackup").or_default().push(user);
-                }
-                // The panel gathers the account first and packs it afterwards.
-                export_bytes = bytes.unwrap_or_default().saturating_mul(2);
-                "panel"
-            }
+            // Only the settings and the database dumps are staged on the source.
+            "panelStream"
         } else {
             "tar"
         };
@@ -472,7 +447,6 @@ pub(crate) fn review(mut selection: Selection, inventory: &Value) -> Result<Revi
                     format!("the PHP services of the chosen accounts need {needed} MiB of free memory here and this server has {free} MiB: add memory or choose fewer accounts")
                 }
                 "limit" => too_large(&about, limit),
-                "panelBackup" => no_backup(&about),
                 "tools" => format!("the source lacks {about}: install what is missing there"),
                 "databaseList" => "the database server of the source refused the list of its databases: let root sign in to it there without a password".to_owned(),
                 "dump" => "the source has no tool that dumps databases: install mariadb-dump there or leave the databases out".to_owned(),
@@ -701,8 +675,6 @@ mod tests {
         panel["source"]["panel"] = json!("hestia");
         panel["accounts"][0]["sourceAccount"] = json!("bob");
         assert!(told(&one, &panel).contains("the source lacks v-backup-user: "));
-        panel["source"]["panel"] = json!("directadmin");
-        assert!(told(&one, &panel).contains("the source panel can make no backup of bob: "));
 
         let mut plain = inventory();
         plain["source"]["panel"] = json!("linux");
@@ -763,79 +735,30 @@ mod tests {
     }
 
     #[test]
-    fn another_panel_exports_through_its_own_backup() {
+    fn an_account_of_another_panel_is_streamed_with_any_room_on_the_source() {
         let mut request = request();
         let mut inventory = inventory();
         request["cpanelUsers"] = json!(["shop"]);
-        inventory["source"]["panel"] = json!("directadmin");
-        inventory["source"]["tools"] = json!([
-            "tar",
-            "gzip",
-            "nice",
-            "ionice",
-            "sha256sum",
-            "account-backup"
-        ]);
-        inventory["accounts"] = json!([{"user":"shop","sourceAccount":"shop","domain":"shop.example.test",
-            "plan":"default","diskBytes":5_000_000u64,"suspended":false,"exportable":true}]);
-        let plan = |inv: &Value| review(Selection::parse(&request).unwrap(), inv).unwrap();
-        let ready = plan(&inventory);
-        assert_eq!(ready.view["blocking"], json!([]));
-        let job = &ready.queue["sources"][0];
-        assert_eq!(job["method"], "panel");
-        assert_eq!(job["panel"], "directadmin");
-        assert_eq!(job["sourceAccount"], "shop");
-        inventory["accounts"][0]["exportable"] = json!(false);
-        assert_eq!(plan(&inventory).view["blocking"], json!(["panelBackup"]));
-        inventory["source"]["tools"] = json!(["tar", "gzip", "nice", "ionice", "sha256sum"]);
-        assert_eq!(
-            plan(&inventory).view["blocking"],
-            json!(["panelBackup", "tools"])
-        );
-    }
-
-    #[test]
-    fn an_account_is_streamed_with_any_room_where_the_panel_allows() {
-        let mut request = request();
-        let mut inventory = inventory();
-        request["cpanelUsers"] = json!(["shop"]);
-        inventory["source"]["tools"] = json!([
-            "tar",
-            "gzip",
-            "nice",
-            "ionice",
-            "sha256sum",
-            "account-backup"
-        ]);
+        let tools = ["tar", "gzip", "nice", "ionice", "sha256sum"];
         inventory["accounts"] = json!([{"user":"shop","sourceAccount":"shop.example.test","domain":"shop.example.test",
-            "plan":"default","diskBytes":50_000_000u64,"suspended":false,"exportable":true}]);
-        let method = |inv: &Value| {
-            let plan = review(Selection::parse(&request).unwrap(), inv).unwrap();
-            (
-                plan.queue["sources"][0]["method"].clone(),
-                plan.view["blocking"].clone(),
-            )
-        };
-        // Their own backups leave much of an account behind, and aaPanel has none of a whole
-        // site: with all the room a backup could ask for, or without room for twice the account,
-        // and whether or not the panel could pack it.
-        for panel in ["cyberpanel", "hestia", "aapanel", "plesk"] {
+            "plan":"default","diskBytes":50_000_000u64,"suspended":false}]);
+        for panel in PANELS {
             inventory["source"]["panel"] = json!(panel);
-            for (free, exportable) in [
-                (10_000_000_000, true),
-                (10_000_000_000, false),
-                (RESERVE + 99_000_000, true),
-            ] {
+            inventory["source"]["tools"] = json!([&tools[..], &["account-backup"]].concat());
+            // With all the room a packed backup could ask for, and without room for the account.
+            for free in [10_000_000_000, RESERVE + 9_000_000] {
                 inventory["source"]["freeBytes"] = json!(free);
-                inventory["accounts"][0]["exportable"] = json!(exportable);
-                assert_eq!(method(&inventory), (json!("panelStream"), json!([])));
+                let plan = review(Selection::parse(&request).unwrap(), &inventory).unwrap();
+                assert_eq!(plan.view["blocking"], json!([]), "{panel}");
+                let job = &plan.queue["sources"][0];
+                assert_eq!(job["method"], "panelStream");
+                assert_eq!(job["panel"], panel);
+                assert_eq!(job["sourceAccount"], "shop.example.test");
             }
+            inventory["source"]["tools"] = json!(tools);
+            let plan = review(Selection::parse(&request).unwrap(), &inventory).unwrap();
+            assert_eq!(plan.view["blocking"], json!(["tools"]), "{panel}");
         }
-        inventory["source"]["panel"] = json!("directadmin");
-        inventory["source"]["freeBytes"] = json!(10_000_000_000u64);
-        assert_eq!(method(&inventory), (json!("panel"), json!([])));
-        inventory["source"]["freeBytes"] = json!(RESERVE + 99_000_000);
-        assert_eq!(method(&inventory), (json!("panel"), json!(["sourceSpace"])));
     }
 
     #[test]
@@ -860,7 +783,6 @@ mod tests {
         assert!(left(&plan(&request, &inventory)).starts_with("dave exceeds "));
 
         inventory["accounts"][1]["diskBytes"] = json!(2000);
-        inventory["source"]["panel"] = json!("directadmin");
         inventory["source"]["tools"] = json!([
             "tar",
             "gzip",
@@ -869,10 +791,6 @@ mod tests {
             "sha256sum",
             "account-backup"
         ]);
-        inventory["accounts"][0]["exportable"] = json!(true);
-        inventory["accounts"][1]["exportable"] = json!(false);
-        assert!(left(&plan(&request, &inventory)).contains("no backup of dave"));
-
         // A user without a domain can have no account here, one with only a further domain can.
         inventory["source"]["panel"] = json!("hestia");
         inventory["accounts"][1]["domain"] = Value::Null;
@@ -902,7 +820,7 @@ mod tests {
             "account-backup"
         ]);
         inventory["accounts"] = json!([{"user":"bob","sourceAccount":"bob","domain":"bob.example.test",
-            "plan":"default","diskBytes":5_000_000u64,"suspended":true,"exportable":true}]);
+            "plan":"default","diskBytes":5_000_000u64,"suspended":true}]);
         let plan = review(Selection::parse(&request).unwrap(), &inventory).unwrap();
         assert_eq!(plan.queue["sources"][0]["method"], "panelStream");
         assert_eq!(plan.view["blocking"], json!([]));
@@ -939,7 +857,7 @@ mod tests {
             json!(["tar", "gzip", "nice", "ionice", "sha256sum", "mysqldump"]);
         inventory["accounts"] = json!([
             {"user":"shop","sourceAccount":"shop.example.test","domain":"shop.example.test","diskBytes":1000,
-             "databases":[{"name":"shop_live","bytes":500}],"suspended":false,"exportable":true},
+             "databases":[{"name":"shop_live","bytes":500}],"suspended":false},
             {"user":"bob","uid":1002,"diskBytes":10,"databases":[]}]);
         request["cpanelUsers"] = json!(["shop"]);
         let plan = |body: &Value, i: &Value| review(Selection::parse(body).unwrap(), i);

@@ -215,6 +215,7 @@ fn judge_mailbox(address: &str, files: Option<u64>, served: Option<u64>) -> Valu
 /// hold a tab or a line break.
 async fn tables_here(
     executor: &LinuxHostExecutor,
+    account: &AccountRecord,
     postgresql: bool,
     target: &str,
 ) -> Result<BTreeMap<Table, u64>> {
@@ -272,8 +273,15 @@ async fn tables_here(
     if tables.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let counts: Vec<u64> = run(&sql)
-        .await?
+    // The account can change a table between the two reads, so the rows are read with its rights.
+    // A policy that hides rows is an error here, not a smaller count.
+    let counted = if postgresql {
+        let sql = format!("SET row_security = off;\n{sql}");
+        crate::postgres::query_as_account(executor, account, target, &sql).await?
+    } else {
+        run(&sql).await?
+    };
+    let counts: Vec<u64> = counted
         .lines()
         .filter_map(|l| l.trim().parse().ok())
         .collect();
@@ -286,11 +294,12 @@ async fn tables_here(
 /// Checks database `target` right after `dump` was loaded into it.
 pub(crate) async fn database(
     executor: &LinuxHostExecutor,
+    account: &AccountRecord,
     engine: &str,
     dump: &Dump,
     target: &str,
 ) -> Value {
-    let here = tables_here(executor, engine == "postgresql", target).await;
+    let here = tables_here(executor, account, engine == "postgresql", target).await;
     judge_database(target, dump, here.ok().as_ref())
 }
 

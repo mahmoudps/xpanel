@@ -547,6 +547,10 @@ fn nginx_http2_detection_and_management_rendering() {
             "{any}"
         );
         assert!(main.contains("ssl;\n    server_name panel.example.com;"));
+        // Only xMail shows pictures of other servers, and only the setup program its own page.
+        let pictures = main.contains("img-src 'self' https: data: blob:;");
+        assert_eq!(pictures, port == 2096, "{port}");
+        assert!(main.contains("location = /setup.html {\n        return 404;"));
         assert!(main.contains(&format!(
             "if ($called != \"panel.example.com:{port}\") {{ return {to} }}"
         )));
@@ -624,6 +628,18 @@ fn nginx_http2_detection_and_management_rendering() {
     assert!(conf.contains("location ^~ /fonts/ {"));
     assert!(conf.contains("location /api/ {"));
     assert!(conf.contains("location = /login/handoff {"));
+    // What only this server's own web servers ask is closed to a visitor on every panel port.
+    let inner = "location ~ ^/api/(?:internal|dav)/ {\n        return 404;\n    }";
+    assert_eq!(conf.matches(inner).count(), 3);
+    // The gate hears the visitor's address from nginx alone, as every other request does.
+    let own = "proxy_set_header X-Forwarded-For $remote_addr;";
+    let asks = conf.matches("proxy_set_header X-Forwarded-For").count();
+    assert_eq!(conf.matches(own).count(), asks);
+    assert_eq!(
+        conf.matches("proxy_set_header X-Real-IP $remote_addr;")
+            .count(),
+        asks
+    );
     assert!(conf.contains("location ~ ^/(?:login/temporary|api/account/git/webhook)/ {"));
     // The public unsubscribe page skips the panel gate, reaches the API and leaves no token in
     // the access log.
@@ -644,6 +660,11 @@ fn nginx_http2_detection_and_management_rendering() {
     // Every document and asset the panel serves itself carries the same set of headers.
     let policies = conf.matches("add_header Content-Security-Policy").count();
     assert!(policies > 0);
+    // A page may talk to its own address and to no other host.
+    let own = "connect-src 'self' wss://$host:$server_port; ";
+    let named = conf.matches(own).count();
+    assert!(named > 0);
+    assert_eq!(conf.matches("connect-src").count(), named);
     for header in [
         r#"add_header Permissions-Policy "camera=(), geolocation=(), microphone=(), payment=(), usb=()" always;"#,
         r#"add_header Cross-Origin-Opener-Policy "same-origin" always;"#,
@@ -659,6 +680,20 @@ fn nginx_http2_detection_and_management_rendering() {
         "try_files $uri /xmail.html /index.html =404;",
     ] {
         assert_eq!(conf.matches(shell).count(), 1, "{shell}");
+    }
+    // A form of a page goes to its own address, or to the ports of the names it hands a sign-in to.
+    let named = format!("'self' https://{}:*", state.config.hostname);
+    for (shell, forms) in [
+        ("$uri /index.html", named.as_str()),
+        ("$uri /xwhm.html", named.as_str()),
+        ("$uri /xmail.html", "'self'"),
+    ] {
+        let mut servers = conf.split("\nserver {");
+        let server = servers.find(|s| s.contains(shell)).unwrap();
+        let policies = server.split("frame-ancestors 'self'; form-action ").skip(1);
+        let said: Vec<_> = policies.map(|p| p.split(';').next().unwrap()).collect();
+        assert!(!said.is_empty(), "{shell}");
+        assert!(said.iter().all(|p| *p == forms), "{shell}: {said:?}");
     }
     let files = r"location ~ ^/(?!api/).*\. {";
     assert_eq!(conf.matches(files).count(), 3);
@@ -676,6 +711,16 @@ fn nginx_http2_detection_and_management_rendering() {
     assert!(!any.contains("admin.example.net"), "{any}");
     assert!(own.contains(r#"if ($called != "admin.example.net:2087") { return 403; }"#));
     assert!(!own.contains("(?:whm)"));
+
+    // xPanel under a name of its own: phpMyAdmin has a port of that name.
+    let mut own_xpanel = state.clone();
+    own_xpanel.access.as_mut().unwrap().hosts.xpanel = Some("cp.example.net".to_string());
+    let own_xpanel = render_management_nginx("/opt/xpanel/current", &own_xpanel).unwrap();
+    let forms = "form-action 'self' https://cp.example.net:* https://panel.example.com:*;";
+    for shell in ["$uri /index.html", "$uri /xwhm.html"] {
+        let mut servers = own_xpanel.split("\nserver {");
+        assert!(servers.find(|s| s.contains(shell)).unwrap().contains(forms));
+    }
 
     // The agent's servers for the names of the sites are read from this text.
     let tls = xpanel_os::mail::MailTls {

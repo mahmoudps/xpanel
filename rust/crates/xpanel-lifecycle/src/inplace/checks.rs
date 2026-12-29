@@ -15,7 +15,7 @@ use xpanel_state::paths::{STATE_ROOT, account_cron};
 use crate::error::{LifecycleError, Result};
 use crate::inplace::model::{
     Account, Check, CheckState, CronJob, DatabaseUser, Domain, Host, Mapping, MappingState, Notice,
-    Pass, Plan,
+    Panel, Pass, Plan,
 };
 use crate::inplace::panels::stack;
 use crate::inplace::panels::{
@@ -37,6 +37,24 @@ const XPANEL_DB_SIGN_IN: &str = "--defaults-extra-file=/etc/xpanel/mariadb-admin
 /// A name no server hosts (RFC 2606).
 const UNKNOWN_SITE: &str = "unknown.invalid";
 
+/// How many inner pages of a site are asked besides its first page, and how many of the files that page is shown with.
+const INNER_PAGES: usize = 4;
+const INNER_FILES: usize = 2;
+
+/// Words of a link that does something, or that differs for each visitor.
+const ACTING_LINKS: [&str; 8] = [
+    "logout", "delete", "remove", "cart", "action=", "do=", "nonce=", "token=",
+];
+
+/// Prints the status and the address of `$0`, a page of one of the server's sites, as the first of the server's
+/// addresses in `$@` that answers gives it.
+const ASK_STATUS: &str = r#"n=${0#*://}; n=${n%%[/?]*}
+for a do
+  s=$(curl -g -s -k -o /dev/null --connect-timeout 5 -m 20 -w "%{http_code}" --resolve "$n:80:$a" --resolve "$n:443:$a" "$0")
+  [ "$s" = 000 ] || break
+done
+echo "$s $0""#;
+
 pub(super) const XWHMAPI: &str = "/usr/local/bin/xwhmapi";
 const XUAPI: &str = "/usr/local/bin/xuapi";
 
@@ -47,7 +65,8 @@ const PORTALS: [(u16, u16, &str); 3] = [
     (2096, 12096, "xMail"),
 ];
 
-/// The checks of one pass. Before the cutover: each site's answers over HTTP and HTTPS and the certificate it serves,
+/// The checks of one pass. Before the cutover: each site's answers over HTTP and HTTPS, the certificate it serves and how
+/// many of its inner pages answer (which [`inner_pages_again`] asks later),
 /// each mailbox's message count and each database's tables and rows, as the old panel serves them. After it, and after
 /// `cleanup`: the same as xPanel serves them, and what only xPanel answers.
 pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
@@ -77,6 +96,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
     let default = (pass == Pass::Before)
         .then(|| given_certificate(host, &addresses, UNKNOWN_SITE))
         .flatten();
+    let mut inner: Vec<(&str, Vec<String>)> = Vec::new();
     for a in &plan.inventory.accounts {
         let principals = match pass {
             Pass::Before | Pass::BeforeAgain => BTreeMap::new(),
@@ -84,8 +104,13 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
         };
         for d in (a.domains.iter()).filter(|d| !d.name.starts_with("*.") && !d.without_site) {
             let closed = matches!(pass, Pass::After | Pass::Final) && is_suspended(a, d);
-            let site = |kind: &str, scheme: &str, critical: bool| {
-                let answer = site_answer(host, &addresses, scheme, &d.name);
+            let mut links = Vec::new();
+            let mut site = |kind: &str, scheme: &str, critical: bool| {
+                let given = site_answer(host, &addresses, scheme, &d.name, pass == Pass::Before);
+                let (answer, page) = given.unzip();
+                if let Some((url, page)) = page.flatten() {
+                    links = inner_links(&url, &page);
+                }
                 let mut c = answered(pass, kind, &d.name, critical, answer);
                 if closed && let Some(answer) = &c.after {
                     let stays = answer.starts_with("503 ");
@@ -116,6 +141,10 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
                 .and_then(|pem| read_certificate(host, &pem))
                 .is_some_and(|(names, _)| names.iter().any(|n| covers(n, &d.name)));
             out.push(site("https", "https", own));
+            // An alias shows the pages of its site.
+            if d.kind != "alias" && !is_suspended(a, d) && !links.is_empty() {
+                inner.push((&d.name, links));
+            }
         }
         for c in &a.certificates {
             let served = served_certificate(host, &addresses, &c.domain);
@@ -182,6 +211,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
             ));
         }
     }
+    out.extend(inner_pages(host, &addresses, &inner));
     let wanted: Vec<(String, String)> = plan
         .inventory
         .accounts
@@ -500,6 +530,10 @@ pub fn compare(pass: Pass, before: &[Check], now: Vec<Check>) -> Vec<Check> {
                     Change::Less => (c.state, c.critical) = (CheckState::Failed, false),
                     Change::Fine => {}
                 }
+                if let Some(own) = c.detail.take() {
+                    detail.push_str(": ");
+                    detail.push_str(&own);
+                }
                 c.detail = Some(detail);
             }
         }
@@ -551,7 +585,7 @@ enum Change {
 
 /// Visitors and senders write while the run goes on: a mailbox, a webmail store or a database with
 /// more in it is as it was, and one with less is named, unless a table or all of its content is
-/// gone. A site that gives the same status after other redirects serves: one without a certificate
+/// gone. Of a site's inner pages one can be gone by itself, and most of them cannot. A site that gives the same status after other redirects serves: one without a certificate
 /// goes to HTTPS only once AutoSSL issued it. One the old web server failed to serve by itself is
 /// better off here. HTTPS differs only where it is worse.
 fn change(kind: &str, was: &str, is: &str, again: bool) -> Change {
@@ -574,6 +608,11 @@ fn change(kind: &str, was: &str, is: &str, again: bool) -> Change {
             ([tables, _], [now, _]) if now < tables => Change::Differs,
             ([.., held], [.., now]) if now < held => Change::Less,
             ([.., _], [.., _]) => Change::Fine,
+            _ => Change::Differs,
+        },
+        "pages" => match (&counts(was)[..], &counts(is)[..]) {
+            ([held], [now]) if now >= held => Change::Fine,
+            ([held], [now]) if *held < 2 || now * 2 >= *held => Change::Less,
             _ => Change::Differs,
         },
         // Every entry comes into a store of its own here, where a device may have added one since.
@@ -644,48 +683,238 @@ pub(super) fn server_addresses(host: &dyn Host) -> Vec<String> {
 }
 
 /// The status of `<scheme>://<domain>/` and the redirects before it, asked on each of the server's
-/// addresses in turn: some web servers listen on the server's own address only.
+/// addresses in turn: some web servers listen on the server's own address only. With `page`, also
+/// the address the answer came from and the page itself.
 fn site_answer(
     host: &dyn Host,
     addresses: &[String],
     scheme: &str,
     domain: &str,
-) -> Option<String> {
+    page: bool,
+) -> Option<(String, Option<(String, String)>)> {
+    let (out, write) = if page {
+        (
+            "-",
+            "\n%{url_effective}\n%{http_code} after %{num_redirects} redirects",
+        )
+    } else {
+        ("/dev/null", "%{http_code} after %{num_redirects} redirects")
+    };
     for address in addresses {
         let (http, https) = (
             format!("{domain}:80:{address}"),
             format!("{domain}:443:{address}"),
         );
         let url = format!("{scheme}://{domain}/");
+        // The rate keeps a page without an end from filling the memory in the time it has.
         let argv = [
             "curl",
+            "-g",
             "-s",
             "-k",
             "-L",
+            "--limit-rate",
+            "2M",
             "--max-redirs",
             "3",
             "-o",
-            "/dev/null",
+            out,
             "--connect-timeout",
             "5",
             "-m",
             "20",
             "-w",
-            "%{http_code} after %{num_redirects} redirects",
+            write,
             "--resolve",
             &http,
             "--resolve",
             &https,
             &url,
         ];
-        let answer = run_quiet(host, &argv)
+        let said = run_quiet(host, &argv)
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
             .unwrap_or_default();
+        let mut parts = said.rsplitn(3, '\n');
+        let answer = parts.next().unwrap_or_default().to_owned();
         if !answer.is_empty() && !answer.starts_with("000") {
-            return Some(answer);
+            let from = parts.next().map(str::to_owned);
+            let page = from.map(|url| (url, parts.next().unwrap_or_default().to_owned()));
+            return Some((answer, page));
         }
     }
     None
+}
+
+/// The inner pages that `page`, a site's first page at `base`, links to on the same name, and the files it is shown with:
+/// a few of each, of different parts and kinds first. A link that does something is left out.
+fn inner_links(base: &str, page: &str) -> Vec<String> {
+    let Some((scheme, rest)) = base.split_once("://") else {
+        return Vec::new();
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (name, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let folder = path.rfind('/').map_or("", |end| &path[..=end]);
+    let (mut pages, mut files) = (Vec::new(), Vec::new());
+    for tag in page.split('<').skip(1) {
+        let tag = tag.split('>').next().unwrap_or(tag);
+        let lower = tag.to_ascii_lowercase();
+        let (attribute, list, kinds) = match lower.split_ascii_whitespace().next() {
+            Some("a") => ("href=", &mut pages, &["", "php", "html", "htm"][..]),
+            Some("link") => ("href=", &mut files, &["css"][..]),
+            Some("script" | "img") => (
+                "src=",
+                &mut files,
+                &["js", "png", "jpg", "jpeg", "gif", "svg", "webp"][..],
+            ),
+            _ => continue,
+        };
+        // Not `data-src=`.
+        let Some(value) = lower
+            .match_indices(attribute)
+            .find(|(i, _)| lower[..*i].ends_with(|c: char| c.is_ascii_whitespace()))
+            .map(|(i, _)| &tag[i + attribute.len()..])
+        else {
+            continue;
+        };
+        let value = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
+            _ => value.split_ascii_whitespace().next(),
+        };
+        let value = value.unwrap_or_default().trim();
+        let value = value.replace("&amp;", "&").replace("&#038;", "&");
+        let value = value.split('#').next().unwrap_or_default();
+        let link = if let Some(rest) = value.strip_prefix("//") {
+            format!("{scheme}://{rest}")
+        } else if value.contains("://") {
+            value.to_owned()
+        } else if value.starts_with('/') {
+            format!("{scheme}://{name}{value}")
+        } else if value.starts_with('?') {
+            format!("{scheme}://{name}/{path}{value}")
+        } else if value.is_empty() || value.split('/').next().is_some_and(|f| f.contains(':')) {
+            continue; // `mailto:`, `javascript:`, `data:`
+        } else {
+            format!("{scheme}://{name}/{folder}{value}")
+        };
+        let Some((of, at)) = link
+            .strip_prefix("http://")
+            .or(link.strip_prefix("https://"))
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            continue;
+        };
+        let file = at.split('?').next().unwrap_or(at).rsplit('/').next();
+        let kind = file.and_then(|f| f.rsplit_once('.')).map_or("", |(_, k)| k);
+        let acts = link.to_ascii_lowercase();
+        if of != name
+            || at.is_empty()
+            || link == base
+            || link.len() > 500
+            || link.contains(|c: char| c.is_whitespace() || c.is_control())
+            || !kinds.contains(&kind.to_ascii_lowercase().as_str())
+            || ACTING_LINKS.iter().any(|word| acts.contains(word))
+            || list.iter().any(|(_, known)| *known == link)
+        {
+            continue;
+        }
+        let part = at.split(['/', '?']).next().unwrap_or(at);
+        let sort = if attribute == "href=" && kind != "css" {
+            part
+        } else {
+            kind
+        };
+        list.push((sort.to_owned(), link));
+    }
+    let few = |list: Vec<(String, String)>, most: usize| {
+        let mut seen = BTreeSet::new();
+        let (first, more): (Vec<_>, Vec<_>) =
+            (list.into_iter()).partition(|(sort, _)| seen.insert(sort.clone()));
+        first
+            .into_iter()
+            .chain(more)
+            .take(most)
+            .map(|(_, link)| link)
+    };
+    few(pages, INNER_PAGES)
+        .chain(few(files, INNER_FILES))
+        .collect()
+}
+
+/// The status each of `urls` answers, four of them asked at once. One without an answer is missing.
+fn statuses(host: &dyn Host, addresses: &[String], urls: &[&str]) -> BTreeMap<String, String> {
+    if urls.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut argv = vec![
+        "xargs", "-d", "\\n", "-P", "4", "-I", "{}", "sh", "-c", ASK_STATUS, "{}",
+    ];
+    argv.extend(addresses.iter().map(String::as_str));
+    // xargs ends with an error when one of the pages gives none.
+    let said = host.run(&argv, Some(urls.join("\n").as_bytes()));
+    let said = said.map(|o| o.stdout).unwrap_or_default();
+    String::from_utf8_lossy(&said)
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(status, _)| *status != "000")
+        .map(|(status, url)| (url.to_owned(), status.to_owned()))
+        .collect()
+}
+
+/// Whether a page answers: with itself, or by leading to another, as one behind a sign-in does.
+fn page_answers(status: &str) -> bool {
+    status.starts_with(['2', '3'])
+}
+
+/// The inner pages of each site that answer before the cutover: their number, and in `detail` their addresses.
+fn inner_pages(host: &dyn Host, addresses: &[String], sites: &[(&str, Vec<String>)]) -> Vec<Check> {
+    let all: Vec<&str> = (sites.iter().flat_map(|(_, urls)| urls))
+        .map(String::as_str)
+        .collect();
+    let said = statuses(host, addresses, &all);
+    let answers = |url: &&String| said.get(*url).is_some_and(|status| page_answers(status));
+    (sites.iter())
+        .filter_map(|(site, urls)| {
+            let served: Vec<&str> = urls.iter().filter(answers).map(String::as_str).collect();
+            let (n, list) = (served.len(), served.join(" "));
+            let mut c = answered(
+                Pass::Before,
+                "pages",
+                site,
+                true,
+                Some(format!("{n} answer")),
+            );
+            c.detail = Some(list);
+            (n > 0).then_some(c)
+        })
+        .collect()
+}
+
+/// Asks the inner pages that answered before the cutover again: how many do now, and in `detail` those that do not.
+pub fn inner_pages_again(host: &dyn Host, pass: Pass, before: &[Check]) -> Vec<Check> {
+    let sites: Vec<(&str, Vec<&str>)> = (before.iter())
+        .filter(|c| c.kind == "pages")
+        .filter_map(|c| {
+            Some((
+                c.subject.as_str(),
+                c.detail.as_deref()?.split(' ').collect(),
+            ))
+        })
+        .collect();
+    let all: Vec<&str> = sites.iter().flat_map(|(_, urls)| urls).copied().collect();
+    let said = statuses(host, &server_addresses(host), &all);
+    (sites.iter())
+        .map(|(site, urls)| {
+            let lost: Vec<String> = (urls.iter())
+                .map(|url| (url, said.get(*url).map_or("no answer", String::as_str)))
+                .filter(|(_, status)| !page_answers(status))
+                .map(|(url, status)| format!("{url} {status}"))
+                .collect();
+            let n = urls.len() - lost.len();
+            let mut c = answered(pass, "pages", site, true, Some(format!("{n} answer")));
+            c.detail = (!lost.is_empty()).then(|| lost.join(", "));
+            c
+        })
+        .collect()
 }
 
 /// Message files of a Maildir: those in `cur` and `new`, its own and those of its folders
@@ -721,8 +950,9 @@ fn present(host: &dyn Host, path: &Path) -> bool {
 }
 
 /// The contacts each mailbox holds at the source, store by store: Roundcube's databases
-/// (`<database>.contacts`), CyberPanel's `cyberpanel.wm_contacts`, a cPanel mailbox's own
-/// `~/etc/<d>/<l>.rcube.db` and its address books in cPanel's calendar server, `~/.caldav`.
+/// (`<database>.contacts`), Plesk's Horde and HestiaCP's SnappyMail ([`own_store`]), CyberPanel's
+/// `cyberpanel.wm_contacts`, a cPanel mailbox's own `~/etc/<d>/<l>.rcube.db` and its address books
+/// in cPanel's calendar server, `~/.caldav`.
 /// The panel's databases stay until `cleanup`, so after the cutover these are still the source.
 #[derive(Debug, Default)]
 struct Contacts {
@@ -772,6 +1002,21 @@ impl Contacts {
                 }
                 if let (Some(user), Some(n)) = (user, n) {
                     add(user, format!("{db}.contacts"), n);
+                }
+            }
+        }
+        if let Some((db, table, statement)) = own_store(plan.detection.panel) {
+            let store = format!("{db}.{table}");
+            let rows = sql(host, client, statement);
+            if rows.is_none() && has_table(host, client, db, table) {
+                let why = "the database gives no number of its contacts".to_owned();
+                c.unread.push((store.clone(), why));
+            }
+            for r in rows.unwrap_or_default() {
+                let user = r.first().and_then(|h| unhex(h));
+                let n = r.get(1).and_then(|n| n.parse::<u64>().ok());
+                if let (Some(user), Some(n)) = (user, n) {
+                    add(user, store.clone(), n);
                 }
             }
         }
@@ -862,6 +1107,24 @@ impl Contacts {
         self.stores
             .get(&address.to_ascii_lowercase())
             .map(|s| s.iter().map(|(_, n)| n).sum())
+    }
+}
+
+/// The database and table of the second webmail that `panel` installs beside Roundcube, and the statement for the
+/// contacts of each of its users. A row of Horde's names an address book, or its user in an old one.
+fn own_store(panel: Panel) -> Option<(&'static str, &'static str, &'static str)> {
+    match panel {
+        Panel::Plesk => Some((
+            "horde",
+            "turba_objects",
+            "SELECT HEX(COALESCE(s.share_owner, o.owner_id)), COUNT(*) FROM horde.turba_objects o LEFT JOIN (SELECT share_name, MAX(share_owner) AS share_owner FROM horde.turba_sharesng GROUP BY share_name) s ON s.share_name = o.owner_id WHERE COALESCE(o.object_type, '') <> 'Group' GROUP BY 1",
+        )),
+        Panel::Hestia => Some((
+            "snappymail",
+            "rainloop_ab_contacts",
+            "SELECT HEX(u.rl_email), COUNT(c.id_contact) FROM snappymail.rainloop_users u LEFT JOIN snappymail.rainloop_ab_contacts c ON c.id_user = u.id_user AND c.deleted = 0 GROUP BY u.id_user, u.rl_email",
+        )),
+        _ => None,
     }
 }
 

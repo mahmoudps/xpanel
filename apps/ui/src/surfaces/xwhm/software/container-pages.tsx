@@ -1,8 +1,9 @@
-import { Box, Play, Plus, RefreshCw, RotateCw, Square, Terminal, Trash2, Wrench } from 'lucide-react'
+import { Box, Play, Plus, RefreshCw, RotateCw, Square, Trash2, Wrench } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { Columns } from '../../../components/Columns.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
@@ -1249,15 +1250,12 @@ export function ContainersPage(props: WorkspacePageProps) {
                 </ul>
               </div>
             )}
-            <div className="space-y-2">
-              <h3 className="text-[15px] font-semibold text-text flex items-center gap-2">
-                <Terminal className="size-4" aria-hidden="true" />
-                <span>{translate(locale, 'xwhmSoftware.container.recentLogs')}</span>
-              </h3>
-              <pre dir="ltr" className="rounded-card border border-line bg-sunken p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-[260px]">
-                {detailTarget.logs.length > 0 ? detailTarget.logs.join('\n') : translate(locale, 'xwhmSoftware.common.noLogLinesReturned')}
-              </pre>
-            </div>
+            <CodeBlock
+              title={translate(locale, 'xwhmSoftware.container.recentLogs')}
+              wrap
+              code={detailTarget.logs.join('\n')}
+              empty={translate(locale, 'xwhmSoftware.common.noLogLinesReturned')}
+            />
           </div>
         )}
       </Drawer>
@@ -1271,9 +1269,12 @@ export function ContainersPage(props: WorkspacePageProps) {
         description={stackLogsTarget?.account}
       >
         {stackLogsTarget && (
-          <pre dir="ltr" className="rounded-card border border-line bg-sunken p-3 text-[12px] leading-[18px] font-mono overflow-x-auto max-h-[420px]">
-            {stackLogsTarget.lines.length > 0 ? stackLogsTarget.lines.join('\n') : translate(locale, 'xwhmSoftware.common.noLogLinesReturned')}
-          </pre>
+          <CodeBlock
+            title={translate(locale, 'xwhmSoftware.container.stackLogs')}
+            wrap
+            code={stackLogsTarget.lines.join('\n')}
+            empty={translate(locale, 'xwhmSoftware.common.noLogLinesReturned')}
+          />
         )}
       </Drawer>
     </div>

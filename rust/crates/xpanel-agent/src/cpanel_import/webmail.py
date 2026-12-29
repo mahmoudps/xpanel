@@ -1,5 +1,5 @@
 # The webmail of CyberPanel, whose tables lie in the panel's own database: rows as webmail.sh has them.
-import glob, os, sys
+import os, sys
 sys.path.insert(0, sys.argv.pop(1))
 os.environ['DJANGO_SETTINGS_MODULE'] = 'CyberCP.settings'
 import django
@@ -34,11 +34,9 @@ def card(name, email, phone, organization, notes):
 
 if not domains:
     domains = [site, *ChildDomains.objects.filter(master__domain=site).values_list('domain', flat=True)]
-for domain in domains if part != 'page' else []:
-    if any(os.path.getsize(f) for client in ('snappymail', 'rainloop') for f in glob.glob(
-            '/usr/local/lscp/cyberpanel/%s/data/_data_/_default_/storage/%s/*/AddressBook.sqlite' % (client, glob.escape(domain)))):
-        print('left', 'webmail', 'SnappyMail', sep='\t')
-        break
+if part == 'domains':
+    print(*domains, sep='\n')
+    sys.exit()
 if 'wm_contacts' not in connection.introspection.table_names():
     sys.exit()
 print('store', 'cyberpanel', sep='\t')

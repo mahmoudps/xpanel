@@ -310,9 +310,9 @@ export const accountOperations = {
   "team.suspend": {"method":"POST","path":"/api/account/team/{id}/suspend","scope":"team:write","effect":"destructive","idempotent":false,"roles":["user"],"summary":"Team: suspend"},
   "team.update": {"method":"PUT","path":"/api/account/team/{id}","scope":"team:write","effect":"write","idempotent":true,"roles":["user"],"summary":"Team: update"},
   "team_audit.list": {"method":"GET","path":"/api/account/team-audit","scope":"team-audit-log:read","effect":"read","idempotent":true,"roles":["user"],"summary":"Team audit: list"},
-  "terminal.create": {"method":"POST","path":"/api/account/terminal","scope":"shell:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Terminal: create"},
-  "terminal.delete": {"method":"DELETE","path":"/api/account/terminal","scope":"shell:write","effect":"destructive","idempotent":true,"roles":["user","team"],"summary":"Terminal: delete"},
-  "terminal.get": {"method":"GET","path":"/api/account/terminal","scope":"shell:read","effect":"read","idempotent":true,"roles":["user","team"],"summary":"Terminal: get"},
+  "terminal.create": {"method":"POST","path":"/api/account/terminal","scope":"shell:write","effect":"write","idempotent":false,"roles":["user"],"summary":"Terminal: create"},
+  "terminal.delete": {"method":"DELETE","path":"/api/account/terminal","scope":"shell:write","effect":"destructive","idempotent":true,"roles":["user"],"summary":"Terminal: delete"},
+  "terminal.get": {"method":"GET","path":"/api/account/terminal","scope":"shell:read","effect":"read","idempotent":true,"roles":["user"],"summary":"Terminal: get"},
   "traffic-monitor.block_ip_create": {"method":"POST","path":"/api/account/traffic-monitor/block-ip","scope":"edge:write","effect":"destructive","idempotent":false,"roles":["user","team"],"summary":"Traffic monitor: block ip create"},
   "traffic-monitor.get": {"method":"GET","path":"/api/account/traffic-monitor","scope":"analytics:read","effect":"read","idempotent":true,"roles":["user","team"],"summary":"Traffic monitor: get"},
   "virus-scan.create": {"method":"POST","path":"/api/account/virus-scan","scope":"virus-scan:write","effect":"write","idempotent":false,"roles":["user","team"],"summary":"Virus scan: create"},
@@ -914,8 +914,8 @@ export const serverOperations = {
   "server.panel_access_binding_revert": {"method":"POST","path":"/api/server/panel-access/binding/revert","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: panel access binding revert"},
   "server.panel_access_binding_update": {"method":"PUT","path":"/api/server/panel-access/binding","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: panel access binding update"},
   "server.panel_access_entrance_generate": {"method":"POST","path":"/api/server/panel-access/entrance","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: panel access entrance generate"},
-  "server.panel_access_gate_update": {"method":"PUT","path":"/api/server/panel-access/gate","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Server: panel access gate update"},
-  "server.panel_access_get": {"method":"GET","path":"/api/server/panel-access","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: panel access get"},
+  "server.panel_access_gate_update": {"method":"PUT","path":"/api/server/panel-access/gate","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Change them; entrance:=null basicAuth:=null let everyone reach the sign-in again"},
+  "server.panel_access_get": {"method":"GET","path":"/api/server/panel-access","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Show the secret entrance and the extra password in front of the panels"},
   "server.panel_access_service": {"method":"POST","path":"/api/server/panel-access/service","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Server: panel access service"},
   "server.panel_access_temporary_activity": {"method":"GET","path":"/api/server/panel-access/temporary-logins/{id}/activity","scope":"server:read","effect":"read","idempotent":true,"roles":["root"],"summary":"Server: panel access temporary activity"},
   "server.panel_access_temporary_create": {"method":"POST","path":"/api/server/panel-access/temporary-logins","scope":"server:write","effect":"write","idempotent":false,"roles":["root"],"summary":"Make a one-time root sign-in link"},
@@ -1188,11 +1188,10 @@ export const serverOperations = {
   "web-stats.update": {"method":"PUT","path":"/api/server/web-stats","scope":"server:write","effect":"write","idempotent":true,"roles":["root"],"summary":"Web stats: update"},
 } as const;
 
-/** Operations of the xMail mailbox API (105). */
+/** Operations of the xMail mailbox API (103). */
 export const mailboxOperations = {
   "access.get": {"method":"GET","path":"/api/access","scope":"","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Access: get"},
   "webmail.attachment_workspace_get": {"method":"GET","path":"/api/webmail/attachment-workspace","scope":"webmail:read","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Webmail: attachment workspace get"},
-  "webmail.attachments_get": {"method":"GET","path":"/api/webmail/attachments","scope":"webmail:read","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Webmail: attachments get"},
   "webmail.autoresponder_get": {"method":"GET","path":"/api/webmail/autoresponder","scope":"webmail:read","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Webmail: autoresponder get"},
   "webmail.autoresponder_put": {"method":"PUT","path":"/api/webmail/autoresponder","scope":"webmail:write","effect":"write","idempotent":true,"roles":["mailbox"],"summary":"Webmail: autoresponder put"},
   "webmail.boxtrapper_get": {"method":"GET","path":"/api/webmail/boxtrapper","scope":"webmail:read","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Webmail: boxtrapper get"},
@@ -1277,7 +1276,6 @@ export const mailboxOperations = {
   "webmail.mailing_lists_get": {"method":"GET","path":"/api/webmail/mailing-lists","scope":"webmail:read","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Webmail: mailing lists get"},
   "webmail.mailing_lists_moderation_get": {"method":"GET","path":"/api/webmail/mailing-lists/moderation","scope":"webmail:read","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Webmail: mailing lists moderation get"},
   "webmail.mailing_lists_moderation_post": {"method":"POST","path":"/api/webmail/mailing-lists/moderation","scope":"webmail:write","effect":"write","idempotent":false,"roles":["mailbox"],"summary":"Webmail: mailing lists moderation post"},
-  "webmail.message_attachment_get": {"method":"GET","path":"/api/webmail/messages/{id}/attachments/{filename}","scope":"webmail:read","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Webmail: message attachment get"},
   "webmail.message_item_delete": {"method":"DELETE","path":"/api/webmail/messages/{id}","scope":"webmail:write","effect":"destructive","idempotent":true,"roles":["mailbox"],"summary":"Webmail: message item delete"},
   "webmail.message_item_get": {"method":"GET","path":"/api/webmail/messages/{id}","scope":"webmail:read","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Webmail: message item get"},
   "webmail.messages_collection_get": {"method":"GET","path":"/api/webmail/messages","scope":"webmail:read","effect":"read","idempotent":true,"roles":["mailbox"],"summary":"Webmail: messages collection get"},

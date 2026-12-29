@@ -72,6 +72,14 @@ pub(crate) fn judge_web(domain: &str, here: &Value, there: &Value) -> Value {
             format!("{domain} answers HTTP {h} here; the source could not be reached to compare"),
         );
     };
+    // The source refuses to list a folder without an index; this server shows its page for one.
+    if (h, t) == (200, 403) && here["title"] == xpanel_os::web::DEFAULT_PAGE_TITLE {
+        return check(
+            "web",
+            "passed",
+            format!("{domain} has no page of its own in either place"),
+        );
+    }
     if h != t {
         return check(
             "web",
@@ -552,6 +560,10 @@ mod tests {
         assert_eq!(state(&page(500, "Error"), &page(200, "Shop")), "failed");
         assert_eq!(state(&page(500, "Error"), &page(500, "Error")), "failed");
         assert_eq!(state(&page(403, ""), &page(403, "")), "passed");
+        let empty = page(200, "Default web site page");
+        assert_eq!(state(&empty, &page(403, "")), "passed");
+        assert_eq!(state(&empty, &page(200, "Shop")), "differs");
+        assert_eq!(state(&page(200, "Shop"), &page(403, "")), "differs");
         assert_eq!(state(&page(403, ""), &page(200, "Shop")), "failed");
         assert_eq!(state(&page(404, ""), &none), "failed");
         assert_eq!(state(&none, &page(200, "Shop")), "failed");

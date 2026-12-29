@@ -313,6 +313,11 @@ mod tests {
     #[test]
     fn a_folder_is_never_changed_through_a_link_out_of_the_account() {
         let home = TestDir::new("xpanel-home");
+        // Run by root the home would be root's own, where a link is followed: into the real `/etc`.
+        if fs::metadata(&home).unwrap().uid() == 0 {
+            chown(&home, Some(FIRST_ACCOUNT_ID), Some(FIRST_ACCOUNT_ID)).unwrap();
+        }
+        let etc = mode(Path::new("/etc"));
         let me = fs::metadata(&home).unwrap();
         let ensure = |rel: &str| ensure_dir(&home.join(rel), 0o700, me.uid(), me.gid());
 
@@ -330,6 +335,7 @@ mod tests {
             );
         }
         assert!(entry(&home.join("logs/passwd"), false).is_err());
+        assert_eq!(mode(Path::new("/etc")), etc);
         fs::write(home.join("site"), "").unwrap();
         assert!(ensure("site/public_html").is_err());
         symlink("loop", home.join("loop")).unwrap();

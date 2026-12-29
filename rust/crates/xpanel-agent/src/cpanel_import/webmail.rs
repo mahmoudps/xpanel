@@ -16,6 +16,7 @@ use xpanel_lifecycle::account_database::{
 };
 use xpanel_lifecycle::{account_calendars, account_database, safe_path};
 
+use self::cards::Field;
 use super::{ReadResult, beside, is_domain, listed};
 use crate::error::xpanel_err;
 use crate::executor::{CommandResult, LinuxHostExecutor};
@@ -24,6 +25,9 @@ use crate::mail_contacts::{Book, parse_card};
 use crate::mail_ops::{self, ResolvedMailbox};
 use crate::state_store::{FileDesiredStateStore, atomic_write_root_only, read_json_if_exists};
 
+mod cards;
+mod horde;
+
 /// The longest answer of the script that is read: 24 MiB of address books in hexadecimal, and the rest.
 pub(crate) const MAX_ANSWER: usize = 64 << 20;
 /// How many contacts one call brings into a mailbox, and how long it may take before the next call goes on.
@@ -31,8 +35,13 @@ const PAGE: usize = 100;
 const PAGE_TIME: Duration = Duration::from_secs(10);
 /// How many bytes of cPanel's calendar files one call reads before the next call goes on.
 const PAGE_BYTES: usize = 8 << 20;
-/// Where the numbers of cPanel's calendar files begin: after those of a mailbox's two webmail files.
-const CALENDARS: u64 = 2 * WEBMAIL_NUMBERS;
+/// Where the numbers of the contacts of SnappyMail and of Horde begin, as `webmail.sh` has them: after those of a
+/// mailbox's two webmail files on cPanel, or of the one other webmail elsewhere. Horde's are below 2^52, see
+/// [`horde::number`].
+const SNAPPYMAIL: u64 = 2 * WEBMAIL_NUMBERS;
+const HORDE: u64 = 3 * WEBMAIL_NUMBERS;
+/// Where the numbers of cPanel's calendar files begin.
+const CALENDARS: u64 = 1 << 56;
 /// The largest vCard that comes whole; of a larger one the name, the addresses and the groups come.
 const CARD_BYTES: usize = 256 << 10;
 /// The largest `roundcube.xml` of a DirectAdmin backup that is read.
@@ -40,11 +49,11 @@ const XML_BYTES: u64 = 24 << 20;
 /// Where a DirectAdmin backup's address books wait in a plan until [`settle`] takes them out.
 pub(super) const IN_PLAN: &str = "webmailData";
 
-/// What the webmail of a server holds for one account.
+/// What the webmails of a server hold for one account.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Webmail {
-    /// The webmail its contact numbers belong to.
-    store: String,
+    /// The webmails that could be asked.
+    stores: BTreeSet<String>,
     users: Vec<User>,
     /// What was not read, with a detail that names no person.
     left: Vec<(String, String)>,
@@ -52,6 +61,8 @@ pub(crate) struct Webmail {
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct User {
+    /// The webmail its contact numbers belong to.
+    store: String,
     /// The mailbox, or the account's own login.
     login: String,
     contacts: u64,
@@ -95,6 +106,18 @@ struct Sender {
     bcc: String,
     html: bool,
     signature: String,
+    /// What an import remembers it by.
+    #[serde(skip)]
+    key: String,
+}
+
+impl Webmail {
+    /// Whether a webmail that can be asked did not give all this time. What the review names comes with a sync and with
+    /// a page too, which have no review.
+    fn failed(&self) -> bool {
+        let mut left = self.left.iter().map(|(what, _)| what.as_str());
+        left.any(|what| matches!(what, "answer" | "database"))
+    }
 }
 
 /// The script that reads the webmail of a panel, for the account's `domains` or those the panel's records name.
@@ -104,6 +127,7 @@ pub(crate) fn script(domains: Option<&[String]>) -> String {
         + &include_str!("webmail.sh")
             .replace("@TRUSTED@", include_str!("../cpanel_fetch/trusted.sh"))
             .replace("@CYBERPANEL@", include_str!("webmail.py"))
+            .replace("@SNAPPYMAIL@", include_str!("snappymail.py"))
 }
 
 /// The answer of [`script`]; None where it did not come to its end or a row is damaged.
@@ -113,16 +137,24 @@ pub(crate) fn parse(said: &str) -> Option<Webmail> {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     };
     let mut out = Webmail::default();
+    // Each webmail has numbers of its own.
+    let mut store = "";
     let mut users: Vec<(&str, User)> = Vec::new();
-    let mut members: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut members: BTreeMap<(&str, u64), Vec<u64>> = BTreeMap::new();
+    let mut fields: BTreeMap<(usize, u64), Vec<Field>> = BTreeMap::new();
     if said.lines().next_back() != Some("read") {
         return None;
     }
     for line in said.lines() {
-        let of = |users: &mut Vec<(&str, User)>, id: &str| users.iter().position(|(u, _)| *u == id);
+        let of = |users: &[(&str, User)], id: &str| {
+            (users.iter()).position(|(known, user)| *known == id && user.store == store)
+        };
         match line.split('\t').collect::<Vec<_>>()[..] {
             ["read"] => {}
-            ["store", name] => out.store = name.to_owned(),
+            ["store", name] => {
+                out.stores.insert(name.to_owned());
+                store = name;
+            }
             ["left", what, detail] => out.left.push((what.to_owned(), super::clip(detail, 200))),
             [
                 "user",
@@ -136,6 +168,7 @@ pub(crate) fn parse(said: &str) -> Option<Webmail> {
             ] => users.push((
                 id,
                 User {
+                    store: store.to_owned(),
                     login: text(login)?.trim().to_lowercase(),
                     contacts: contacts.parse().ok()?,
                     groups: groups.parse().ok()?,
@@ -146,15 +179,29 @@ pub(crate) fn parse(said: &str) -> Option<Webmail> {
                 },
             )),
             ["group", user, id, name] => {
-                let at = of(&mut users, user)?;
+                let at = of(&users, user)?;
                 users[at].1.names.push((id.parse().ok()?, text(name)?));
             }
             ["member", group, contact] => members
-                .entry(contact.parse().ok()?)
+                .entry((store, contact.parse().ok()?))
                 .or_default()
                 .push(group.parse().ok()?),
+            ["members", group, list] => {
+                for contact in horde::members(&hex::decode(list).ok()?) {
+                    let of = members.entry((store, contact)).or_default();
+                    of.push(group.parse().ok()?);
+                }
+            }
+            ["field", user, contact, name, kinds, value] => {
+                let own = (of(&users, user)?, contact.parse().ok()?);
+                fields.entry(own).or_default().push(Field {
+                    name: name.to_owned(),
+                    kinds: text(kinds)?,
+                    value: text(value)?,
+                });
+            }
             ["contact", user, id, name, email, first, last, vcard, large] => {
-                let at = of(&mut users, user)?;
+                let at = of(&users, user)?;
                 users[at].1.cards.push(Card {
                     id: id.parse().ok()?,
                     name: text(name)?,
@@ -179,7 +226,7 @@ pub(crate) fn parse(said: &str) -> Option<Webmail> {
                 html,
                 signature,
             ] => {
-                let at = of(&mut users, user)?;
+                let at = of(&users, user)?;
                 users[at].1.senders.push(Sender {
                     id: id.parse().ok()?,
                     standard: standard == "1",
@@ -190,14 +237,20 @@ pub(crate) fn parse(said: &str) -> Option<Webmail> {
                     bcc: text(bcc)?,
                     html: html == "1",
                     signature: text(signature)?,
+                    ..Sender::default()
                 });
             }
             _ => return None,
         }
     }
     out.users = users.into_iter().map(|(_, user)| user).collect();
-    for card in out.users.iter_mut().flat_map(|u| &mut u.cards) {
-        card.groups = members.remove(&card.id).unwrap_or_default();
+    for (at, user) in out.users.iter_mut().enumerate() {
+        for card in &mut user.cards {
+            card.groups = (members.remove(&(user.store.as_str(), card.id))).unwrap_or_default();
+            if let Some(fields) = fields.remove(&(at, card.id)) {
+                card.vcard = cards::vcard(&user.store, &fields);
+            }
+        }
     }
     Some(out)
 }
@@ -233,7 +286,7 @@ fn kept(state_root: &Path, id: &str) -> Result<Option<Webmail>> {
 /// urlencoded. It numbers nothing, so a contact goes by its place in all of them. Every domain's file lists the
 /// account's own login again, which counts once.
 pub(super) fn add_directadmin(out: &mut Webmail, xml: &str) {
-    "directadmin".clone_into(&mut out.store);
+    out.stores.insert("directadmin".to_owned());
     let sum = |out: &Webmail, of: fn(&User) -> u64| out.users.iter().map(of).sum::<u64>();
     let mut path: Vec<&str> = Vec::new();
     let (mut user, mut card, mut sender) = (User::default(), Card::default(), Sender::default());
@@ -266,6 +319,7 @@ pub(super) fn add_directadmin(out: &mut Webmail, xml: &str) {
                     done.groups = done.names.len() as u64;
                     done.identities = done.senders.len() as u64;
                     done.whole = true;
+                    "directadmin".clone_into(&mut done.store);
                     if !done.login.is_empty() && out.users.iter().all(|u| u.login != done.login) {
                         out.users.push(done);
                     }
@@ -314,13 +368,14 @@ pub(super) fn add_directadmin(out: &mut Webmail, xml: &str) {
     }
 }
 
-/// Reads one `roundcube.xml` of a backup into `out`.
-pub(super) fn read_directadmin(out: &mut Webmail, body: &mut dyn std::io::Read) -> Result<()> {
-    match super::read_capped(&mut &mut *body, XML_BYTES)? {
-        Some(xml) => add_directadmin(out, &String::from_utf8_lossy(&xml)),
-        None => out.left.push(("size".to_owned(), String::new())),
-    }
-    Ok(())
+/// Reads one `roundcube.xml` of a backup into `out`, and gives its size.
+pub(super) fn read_directadmin(out: &mut Webmail, body: &mut dyn std::io::Read) -> Result<usize> {
+    let Some(xml) = super::read_capped(&mut &mut *body, XML_BYTES)? else {
+        out.left.push(("size".to_owned(), String::new()));
+        return Ok(0);
+    };
+    add_directadmin(out, &String::from_utf8_lossy(&xml));
+    Ok(xml.len())
 }
 
 /// Puts what the webmail of import `id` holds into its plan as counts, and names what does not come. What the source
@@ -330,12 +385,19 @@ pub(super) fn settle(read: &mut ReadResult, state_root: &Path, id: &str) -> Resu
         .plan
         .as_object_mut()
         .and_then(|plan| plan.remove(IN_PLAN));
-    // What the server itself said is newer than its backup, where it could say it.
+    // What the server itself said is newer than its backup, which holds Roundcube's alone, where it could say it.
     let found = match (kept(state_root, id)?, packed) {
-        (Some(said), Some(_)) if !said.store.is_empty() => Some(said),
-        (_, Some(packed)) => {
-            beside::keep(state_root, id, beside::WEBMAIL, &packed)?;
-            serde_json::from_value(packed).ok()
+        (Some(said), Some(_)) if said.stores.contains("roundcube") => Some(said),
+        (said, Some(packed)) => {
+            let mut all: Webmail = serde_json::from_value(packed).unwrap_or_default();
+            if let Some(said) = said {
+                all.stores.extend(said.stores);
+                all.users.extend(said.users);
+                let other = said.left.into_iter().filter(|(_, of)| of == "SnappyMail");
+                all.left.extend(other);
+            }
+            beside::keep(state_root, id, beside::WEBMAIL, &json!(all))?;
+            Some(all)
         }
         (said, None) => said,
     };
@@ -528,6 +590,16 @@ fn name(read: &mut ReadResult, found: &Webmail) {
             "others" => format!(
                 "address books of the old webmail that belong to users of another mail server stay there: {detail}"
             ),
+            "horde" => {
+                read.note(
+                    "review",
+                    "webmail-calendars-not-imported",
+                    format!(
+                        "calendars, tasks and notes of Horde are not carried; each user exports them there and imports them here; users who have some: {detail}"
+                    ),
+                );
+                continue;
+            }
             "size" => "the contacts of the old webmail in the backup are more than an import reads; each user exports them there and imports them here".to_owned(),
             _ => "the old server did not say what its webmail holds, so its contacts are not carried; fetch the account again to have them".to_owned(),
         };
@@ -656,7 +728,9 @@ pub(crate) async fn list(store: &FileDesiredStateStore, payload: &Value) -> Resu
             let there = |path: &PathBuf| {
                 safe_path::entry(path, false).is_ok_and(|(_, at)| at.symlink_metadata().is_ok())
             };
-            if files_of(&ctx, &asked).iter().any(there) || has_calendars(&ctx, &asked)? {
+            let mut files = files_of(&ctx, &asked);
+            files.push(Path::new(&ctx.account.account.home).join(horde::FILE));
+            if files.iter().any(there) || has_calendars(&ctx, &asked)? {
                 out.push(json!({ "mailbox": mailbox }));
             }
         }
@@ -665,9 +739,7 @@ pub(crate) async fn list(store: &FileDesiredStateStore, payload: &Value) -> Resu
             Place::Kept => kept(store.root_dir(), &asked.import)?.unwrap_or_default(),
             _ => asked.ask(&["count"]).await,
         };
-        // What the review names comes with a sync too, which has no review.
-        let failed = |(what, _): &(String, String)| matches!(what.as_str(), "answer" | "database");
-        short = found.left.iter().any(failed) || found.users.iter().any(|u| !u.whole);
+        short = found.failed() || found.users.iter().any(|u| !u.whole);
         for mailbox in mailboxes {
             let logins = asked.logins(&mailbox);
             let users: Vec<&User> = found
@@ -711,7 +783,6 @@ fn has_calendars(ctx: &ResolvedMailbox, asked: &Asked) -> Result<bool> {
 /// its calendar entries, which follow the contacts.
 #[derive(Default)]
 struct Page {
-    store: String,
     cards: Vec<Card>,
     names: Vec<(u64, String, String)>,
     senders: Vec<Sender>,
@@ -738,22 +809,30 @@ struct Entry {
 
 impl Page {
     fn of(found: Webmail, logins: &[String], after: u64) -> Self {
-        let mut page = Self {
-            store: found.store,
-            ..Self::default()
-        };
+        let mut page = Self::default();
         for user in found.users {
             if user.whole && logins.contains(&user.login) {
-                let key = |id: u64| format!("{}:{id}", page.store);
+                let first = match user.store.as_str() {
+                    "snappymail" => SNAPPYMAIL,
+                    "horde" => HORDE,
+                    _ => 0,
+                };
+                let key = |id: u64| format!("{}:{id}", user.store);
                 let cards = user.cards.into_iter();
                 page.cards.extend(cards.map(|c| Card {
                     key: key(c.id),
+                    id: first + c.id,
+                    groups: c.groups.iter().map(|id| first + id).collect(),
                     ..c
                 }));
                 let names = user.names.into_iter();
                 page.names
-                    .extend(names.map(|(id, name)| (id, key(id), name)));
-                page.senders.extend(user.senders);
+                    .extend(names.map(|(id, name)| (first + id, key(id), name)));
+                let senders = user.senders.into_iter();
+                page.senders.extend(senders.map(|s| Sender {
+                    key: key(s.id),
+                    ..s
+                }));
             }
         }
         page.cut(after);
@@ -789,10 +868,9 @@ async fn page(state_root: &Path, ctx: &ResolvedMailbox, asked: &Asked, after: u6
             );
             for login in &logins {
                 let found = asked.ask(&["page", login, &start, &most]).await;
-                if !found.left.is_empty() {
+                if found.failed() {
                     return Err(unread());
                 }
-                all.store = found.store;
                 all.users.extend(found.users);
             }
             Ok(Page::of(all, &logins, after))
@@ -813,10 +891,7 @@ async fn page(state_root: &Path, ctx: &ResolvedMailbox, asked: &Asked, after: u6
                 ctx.account.account.uid,
             );
             crate::job_progress::blocking(move || {
-                let mut all = Webmail {
-                    store: "roundcube".to_owned(),
-                    ..Webmail::default()
-                };
+                let mut all = Webmail::default();
                 // A mailbox has one file; the account's own inbox may have a second one, under its login. Its numbers
                 // are its own, so they go on after those of the first.
                 let mut damaged = 0;
@@ -833,6 +908,7 @@ async fn page(state_root: &Path, ctx: &ResolvedMailbox, asked: &Asked, after: u6
                         Err(_) => return Err(unread()),
                     };
                     user.login.clone_from(&login);
+                    "roundcube".clone_into(&mut user.store);
                     for id in (user.cards.iter_mut())
                         .flat_map(|c| std::iter::once(&mut c.id).chain(&mut c.groups))
                         .chain(user.names.iter_mut().map(|(id, _)| id))
@@ -841,6 +917,12 @@ async fn page(state_root: &Path, ctx: &ResolvedMailbox, asked: &Asked, after: u6
                         *id += base;
                     }
                     all.users.push(user);
+                }
+                match horde::read(&home, uid, &private, &logins) {
+                    Ok(user) => all.users.push(user),
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) if e.kind() == ErrorKind::InvalidData => damaged += 1,
+                    Err(_) => return Err(unread()),
                 }
                 let held = all.users.iter().map(|u| u.contacts).sum();
                 let mut page = Page::of(all, &[login], after);
@@ -860,10 +942,7 @@ async fn page(state_root: &Path, ctx: &ResolvedMailbox, asked: &Asked, after: u6
 fn calendar_page(home: &Path, users: &[String], uid: u32, after: u64) -> std::io::Result<Page> {
     let (files, _) = account_calendars::sources(home, users)?;
     let from = (after - CALENDARS) as usize;
-    let mut page = Page {
-        store: "caldav".to_owned(),
-        ..Page::default()
-    };
+    let mut page = Page::default();
     if from == 0 {
         let held = account_calendars::count(home, users, uid)?;
         (page.held, page.entries_held) = (Some(held.cards), Some(held.entries));
@@ -1066,6 +1145,7 @@ fn rows_of(db: &rusqlite::Connection, after: u64) -> rusqlite::Result<User> {
                 bcc: text(r, 6)?,
                 html: number(r, 7)? == 1,
                 signature: text(r, 8)?,
+                ..Sender::default()
             });
         }
     }
@@ -1494,7 +1574,7 @@ fn senders(done: &mut Done, ledger: &mut Ledger, page: &Page, ctx: &ResolvedMail
         }
     };
     for sender in &page.senders {
-        let key = format!("{}:{}", page.store, sender.id);
+        let key = sender.key.clone();
         if ledger.identities.contains(&key) {
             continue;
         }

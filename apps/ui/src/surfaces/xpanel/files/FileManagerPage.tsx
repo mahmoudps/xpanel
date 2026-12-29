@@ -113,6 +113,15 @@ export interface FileEntry {
   readonly mtime: string
 }
 
+/** A folder as the server shows it: all of it, or one page when it holds too much for one answer. */
+export interface FolderView {
+  readonly entries: readonly FileEntry[]
+  readonly total: number
+  readonly paged: boolean
+  /** Entries left out: their names are not UTF-8. */
+  readonly unlisted: number
+}
+
 interface TrashResult {
   readonly id: string
   readonly originalPath: string
@@ -224,6 +233,19 @@ function sortEntries(entries: readonly FileEntry[]): FileEntry[] {
   })
 }
 
+const FIRST_PAGE = { page: 1, pageSize: 25, query: '' }
+
+/** The folders of a listing for the folder tree; `more` when a page of nothing but folders is not all of them. */
+interface TreeNode {
+  readonly folders: readonly FileEntry[]
+  readonly more: boolean
+}
+
+function treeNode(view: FolderView): TreeNode {
+  const folders = sortEntries(view.entries).filter(item => item.kind === 'directory')
+  return { folders, more: view.paged && folders.length === view.entries.length && view.total > folders.length }
+}
+
 export function FileManagerPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, capabilityState, breadcrumbs } = useFilePageMeta(props)
   const { principal, me } = useAuth()
@@ -246,6 +268,9 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const diskLimitMb: number | 'unlimited' | null = accountContext?.plan?.resources?.diskMb ?? null
 
   const [currentDir, setCurrentDir] = useState<string>('')
+  // Only a folder too large for one answer is paged by the server.
+  const [folderPage, setFolderPage] = useState({ dir: '', ...FIRST_PAGE })
+  const asked = folderPage.dir === currentDir ? folderPage : { dir: currentDir, ...FIRST_PAGE }
   const [imageTarget, setImageTarget] = useState<FileEntry | null>(null)
   const [navHistory, setNavHistory] = useState<readonly string[]>([''])
   const [historyIndex, setHistoryIndex] = useState(0)
@@ -253,7 +278,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
 
   const [treeOpenMobile, setTreeOpenMobile] = useState(false)
   const [expandedDirs, setExpandedDirs] = useState<ReadonlySet<string>>(() => new Set(['']))
-  const [treeChildren, setTreeChildren] = useState<Readonly<Record<string, readonly FileEntry[]>>>({})
+  const [treeChildren, setTreeChildren] = useState<Readonly<Record<string, TreeNode>>>({})
 
   const [clipboard, setClipboard] = useState<{
     readonly mode: 'copy' | 'cut'
@@ -319,25 +344,30 @@ export function FileManagerPage(props: WorkspacePageProps) {
     if (!validUsername) {
       throw new Error(translate(locale, 'xpanelFiles.fileManager.fileManagerRequiresActiveHosting'))
     }
-    const res = await callFilesApi<{ entries: FileEntry[] }>({
-      op: 'list',
+    const res = await callFilesApi<FolderView>({
+      op: 'browse',
       path: currentDir,
       showHidden,
+      search: asked.query,
+      page: asked.page,
+      pageSize: asked.pageSize,
     })
-    return { dir: currentDir, entries: sortEntries(res.entries) }
-  }, { topics: ['state', 'job'], deps: [validUsername, filesEndpoint, currentDir, showHidden] })
+    return { ...res, dir: currentDir, first: asked.page === 1 && !asked.query, entries: sortEntries(res.entries) }
+  }, { topics: ['state', 'job'], deps: [validUsername, filesEndpoint, currentDir, showHidden, asked.query, asked.page, asked.pageSize] })
   const entries = useMemo<readonly FileEntry[]>(() => listing?.entries ?? [], [listing])
   const loadError = useMemo(
     () => (rawLoadError ? formatApiError(rawLoadError, locale) : null),
     [rawLoadError, locale],
   )
 
-  // Each listing also refreshes that folder's node in the folder tree.
+  const turning = listing?.paged === true && listing.dir === currentDir
+
+  // Each listing also refreshes that folder's node in the folder tree; folders come first, so a later page has none.
   useEffect(() => {
-    if (!listing) return
+    if (!listing?.first) return
     setTreeChildren(prev => ({
       ...prev,
-      [listing.dir]: listing.entries.filter(item => item.kind === 'directory'),
+      [listing.dir]: treeNode(listing),
     }))
   }, [listing])
 
@@ -372,14 +402,17 @@ export function FileManagerPage(props: WorkspacePageProps) {
     })
     if (!isExpanded && !treeChildren[dirPath]) {
       try {
-        const res = await callFilesApi<{ entries: FileEntry[] }>({
-          op: 'list',
+        const res = await callFilesApi<FolderView>({
+          op: 'browse',
           path: dirPath,
           showHidden,
+          search: '',
+          page: 1,
+          pageSize: 100,
         })
         setTreeChildren(prev => ({
           ...prev,
-          [dirPath]: sortEntries(res.entries).filter(item => item.kind === 'directory'),
+          [dirPath]: treeNode(res),
         }))
       } catch {
         // Keep tree node collapsed cleanly on read failure.
@@ -1097,11 +1130,11 @@ export function FileManagerPage(props: WorkspacePageProps) {
   const pathSegments = useMemo(() => currentDir.split('/').filter(Boolean), [currentDir])
 
   const renderTreeBranch = (dirPath: string, depth: number): ReactNode => {
-    const children = treeChildren[dirPath] ?? []
-    if (!expandedDirs.has(dirPath) || children.length === 0) return null
+    const { folders, more } = treeChildren[dirPath] ?? { folders: [], more: false }
+    if (!expandedDirs.has(dirPath) || folders.length === 0) return null
     return (
       <ul className="list-none ps-4 space-y-0.5 border-s border-line ms-2.5">
-        {children.map((child) => {
+        {folders.map((child) => {
           const isCurrent = currentDir === child.path
           const isExpanded = expandedDirs.has(child.path)
           return (
@@ -1137,6 +1170,11 @@ export function FileManagerPage(props: WorkspacePageProps) {
             </li>
           )
         })}
+        {more && (
+          <li className="px-2 py-1.5 text-[12px] leading-[18px] text-muted">
+            {translate(locale, 'xpanelFiles.fileManager.treeMoreFolders')}
+          </li>
+        )}
       </ul>
     )
   }
@@ -1393,14 +1431,15 @@ export function FileManagerPage(props: WorkspacePageProps) {
           </Card>
         </aside>
 
-        <section className="lg:col-span-9 min-w-0">
-          {loading ? (
+        <section className="lg:col-span-9 min-w-0 grid gap-4 content-start">
+          {/* A page too far into a very large folder is refused: the table stays, for its search and its other pages. */}
+          {loadError && !(loading && !turning) && <FilesLoadError error={loadError} onRetry={loadDirectory} />}
+          {loading && !turning ? (
             <FilesTableLoading rows={6} columns={5} />
-          ) : loadError ? (
-            <FilesLoadError error={loadError} onRetry={loadDirectory} />
-          ) : (
+          ) : (!loadError || turning) && (
             <DataTable
               rows={entries}
+              serverPage={listing?.paged ? { ...asked, total: listing.total, onChange: next => setFolderPage({ dir: currentDir, ...next }) } : undefined}
               columns={columns}
               rowActions={rowActions}
               getRowId={row => row.path}
@@ -1414,9 +1453,14 @@ export function FileManagerPage(props: WorkspacePageProps) {
               emptyTitle={translate(locale, 'xpanelFiles.fileManager.directoryEmpty')}
               emptyDescription={translate(locale, 'xpanelFiles.fileManager.uploadFilesCreateNewFile')}
               toolbarExtra={
-                <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-                  {translate(locale, 'xpanelFiles.fileManager.entriescountItems', { entriesCount: formatNumber(entries.length, locale) })}
-                </span>
+                <>
+                  <span className="text-[12px] leading-[18px] text-muted tabular-nums">
+                    {translate(locale, 'xpanelFiles.fileManager.entriescountItems', { entriesCount: formatNumber(listing?.total ?? 0, locale) })}
+                  </span>
+                  {Boolean(listing?.unlisted) && (
+                    <StatusBadge tone="warn" label={translate(locale, 'xpanelFiles.fileManager.unlistedItems', { count: formatNumber(listing?.unlisted ?? 0, locale) })} />
+                  )}
+                </>
               }
             />
           )}

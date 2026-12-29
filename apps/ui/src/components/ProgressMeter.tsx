@@ -8,6 +8,7 @@ import { isLimitedMember } from '../lib/member-role.ts'
 import { stateLabel } from '../lib/state-labels.ts'
 import { Bdi } from './Bdi.tsx'
 import { Button } from './Button.tsx'
+import { CodeBlock } from './CodeBlock.tsx'
 import { StatusBadge, type StatusTone } from './StatusBadge.tsx'
 import { useToast } from './Toast.tsx'
 
@@ -216,12 +217,7 @@ function JobLogDisclosure({ job }: { readonly job: JobView }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const log = useJobLog(job.id, open, job.logBytes, !isFinished(job.status))
-  const tail = useRef<HTMLPreElement>(null)
-  const following = useRef(true)
   const text = log.data?.text ?? ''
-  useEffect(() => {
-    if (tail.current && following.current) tail.current.scrollTop = tail.current.scrollHeight
-  }, [text])
   return (
     <details onToggle={event => setOpen(event.currentTarget.open)} className="min-w-0">
       <summary className="cursor-pointer rounded-control py-2 text-[13px] leading-(--ds-lh-13) font-semibold text-accent">
@@ -233,17 +229,7 @@ function JobLogDisclosure({ job }: { readonly job: JobView }) {
         ) : !log.data ? (
           <p role="status" className="text-[13px] leading-(--ds-lh-13) text-text-2">{t('common.loading')}</p>
         ) : text ? (
-          <pre
-            ref={tail}
-            dir="ltr"
-            tabIndex={0}
-            aria-label={t('progress.log')}
-            onScroll={event => {
-              const el = event.currentTarget
-              following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16
-            }}
-            className="mt-2 max-h-80 overflow-auto rounded-control bg-code p-4 font-mono text-[13px] leading-(--ds-lh-13) text-code-text whitespace-pre-wrap wrap-anywhere"
-          >{text}</pre>
+          <CodeBlock title={t('progress.log')} wrap follow code={text} />
         ) : (
           <p className="text-[13px] leading-(--ds-lh-13) text-text-2">{t('progress.logEmpty')}</p>
         )

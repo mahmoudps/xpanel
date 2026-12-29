@@ -381,15 +381,13 @@ impl Service {
         if poll(&mut ready, idle)? == 0 {
             return Ok(Arrival::Nobody);
         }
-        let raw = match accept4(listener.as_raw_fd(), SockFlag::SOCK_CLOEXEC) {
-            Ok(raw) => raw,
+        let socket = match accept4(listener, SockFlag::SOCK_CLOEXEC) {
+            Ok(socket) => socket,
             Err(nix::errno::Errno::ECONNABORTED | nix::errno::Errno::EINTR) => {
                 return Ok(Arrival::Other);
             }
             Err(e) => return Err(e.into()),
         };
-        // SAFETY: accept4 just returned this descriptor and nothing else holds it.
-        let socket = unsafe { OwnedFd::from_raw_fd(raw) };
         let caller = getsockopt(&socket, PeerCredentials).ok();
         let Some(account) = caller.and_then(|c| (self.account)(c.uid())) else {
             reply(

@@ -561,12 +561,6 @@ pub fn issuer_resources(role: Role, team_roles: &[TeamRole]) -> Vec<&'static str
     set.into_iter().collect()
 }
 
-/// Whether `scope` is one a token of `role` may hold: `*`, or `resource:read|write|*` for a
-/// resource the role can use.
-pub fn scope_fits_role(scope: &str, role: Role) -> bool {
-    scope_fits_resources(scope, &role_resources(role))
-}
-
 pub fn scope_fits_resources(scope: &str, resources: &[&str]) -> bool {
     if scope == "*" {
         return true;

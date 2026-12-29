@@ -2,67 +2,6 @@ use crate::migrate::checksum_of;
 use crate::{OPERATIONAL_SCHEMA_VERSION, OperationalMigrationMode};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
-
-pub const ALL_STRICT_TABLES: &[&str] = &[
-    "xpanel_schema_migrations",
-    "principals",
-    "sessions",
-    "mailbox_sessions",
-    "handoff_mailbox_sessions",
-    "totp_enrollments",
-    "api_tokens",
-    "login_attempts",
-    "lockouts",
-    "login_failure_counters",
-    "team_credentials",
-    "team_sessions",
-    "panel_handoffs",
-    "security_questions",
-    "security_verified_ips",
-    "external_identities",
-    "moved_password_hashes",
-    "config_generations",
-    "upgrades",
-    "jobs",
-    "job_runtime_leases",
-    "operational_identity",
-    "official_reference_counters",
-    "official_reference_ledger",
-    "legacy_reference_reviews",
-    "legacy_reference_repairs",
-    "reconcile_host_epochs",
-    "reconcile_operations",
-    "reconcile_operation_effects",
-    "metrics_history",
-    "audit_log",
-    "idx_resellers",
-    "idx_plans",
-    "idx_accounts",
-    "idx_domains",
-    "idx_service_users",
-    "idx_databases",
-];
-
-pub const UPGRADE_STATUSES: &[&str] = &["pending", "running", "succeeded", "failed", "rolled_back"];
-pub const UPGRADE_PHASES: &[&str] = &[
-    "precheck",
-    "snapshot",
-    "stage",
-    "migrate",
-    "switch",
-    "health-check",
-    "rollback",
-];
-pub const GENERATION_STATUSES: &[&str] = &[
-    "pending",
-    "tested",
-    "active",
-    "superseded",
-    "failed",
-    "rolled_back",
-];
-pub const JOB_STATUSES: &[&str] = &["queued", "running", "succeeded", "failed", "cancelled"];
-
 pub const EMBEDDED_MIGRATION_SQLS: &[(&str, &str)] = &[
     ("0001_init.sql", include_str!("migrations/0001_init.sql")),
     (

@@ -364,22 +364,55 @@ pub(super) fn stated_limits(plan: &Value, here: Limit) -> BTreeMap<&'static str,
     limits
 }
 
-/// The limits `source` says nothing of, each with the value it has here. Those that are off here
-/// need no word.
+/// Limits the old server says nothing of, each with the value it has here.
+#[derive(Default)]
+pub(super) struct Unstated {
+    resources: Vec<(&'static str, u64)>,
+    caps: Vec<(&'static str, u64)>,
+}
+
+impl Unstated {
+    /// As the arguments of `xwhmapi account set-limits`.
+    pub(super) fn arguments(&self) -> String {
+        let group = |name: &str, limits: &[(&str, u64)]| {
+            let values: Vec<String> = limits.iter().map(|(k, n)| format!("\"{k}\":{n}")).collect();
+            (!values.is_empty()).then(|| format!("'{name}:={{{}}}'", values.join(",")))
+        };
+        let groups = [
+            group("resources", &self.resources),
+            group("caps", &self.caps),
+        ];
+        groups.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    }
+}
+
+impl std::fmt::Display for Unstated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let all = self.resources.iter().chain(&self.caps);
+        let words: Vec<String> = all.map(|(k, n)| format!("{k} {n}")).collect();
+        f.write_str(&words.join(", "))
+    }
+}
+
+/// The limits `source` says nothing of. Those that are off here need no word.
 pub(super) fn unstated(
     resources: &ResourceLimits,
     caps: &PlanCaps,
     source: &BTreeMap<&'static str, Limit>,
-) -> String {
+) -> Unstated {
     let (mut resources, mut caps) = (resources.clone(), caps.clone());
-    let mut out = Vec::new();
+    let mut out = Unstated::default();
     for key in RESOURCE_KEYS.into_iter().chain(CAP_KEYS) {
-        let here = resource_slot(&mut resources, key).or_else(|| cap_slot(&mut caps, key));
-        if let Some(Limit::Bounded(n)) = here.filter(|_| !source.contains_key(key)) {
-            out.push(format!("{key} {n}"));
+        if source.contains_key(key) {
+            continue;
+        }
+        if let Some(Limit::Bounded(n)) = resource_slot(&mut resources, key) {
+            out.resources.push((key, *n));
+        } else if let Some(Limit::Bounded(n)) = cap_slot(&mut caps, key) {
+            out.caps.push((key, *n));
         }
     }
-    out.join(", ")
+    out
 }
 
 fn resource_slot<'a>(r: &'a mut ResourceLimits, key: &str) -> Option<&'a mut Limit> {
@@ -1038,7 +1071,7 @@ pub(super) fn mail_filters(
                 "mail-filter",
                 &subject,
                 None,
-                rule["name"].as_str().unwrap_or_default(),
+                rule.get("name").and_then(Value::as_str).unwrap_or_default(),
                 "filter-translated: saved as an Email Filters rule",
             ),
             Err(why) => {
@@ -1048,7 +1081,7 @@ pub(super) fn mail_filters(
                     None,
                     &format!("filter-not-imported: {why}; the source is kept in the import"),
                 );
-                kept.push(json!({ "name": rule["name"], "source": rule }));
+                kept.push(json!({ "name": rule.get("name"), "source": rule }));
             }
         }
     }

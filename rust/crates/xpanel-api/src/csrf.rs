@@ -289,7 +289,7 @@ pub fn is_origin_permitted(
         if origin_serial != origin {
             return false;
         }
-        if origin == format!("http://{host}") {
+        if !secure && origin == format!("http://{host}") {
             return true;
         }
         if secure && origin == format!("https://{host}") {
@@ -332,4 +332,38 @@ pub fn validate_origin_and_sec_fetch_site(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn secure_origin_check_rejects_plaintext_http_when_allowlist_is_empty() {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("panel.example.com:2083"));
+        let uri: Uri = "/api/auth/login".parse().unwrap();
+        assert!(is_origin_permitted(
+            "https://panel.example.com:2083",
+            &[],
+            &uri,
+            &headers,
+            true
+        ));
+        assert!(!is_origin_permitted(
+            "http://panel.example.com:2083",
+            &[],
+            &uri,
+            &headers,
+            true
+        ));
+        assert!(is_origin_permitted(
+            "http://panel.example.com:2083",
+            &[],
+            &uri,
+            &headers,
+            false
+        ));
+    }
 }

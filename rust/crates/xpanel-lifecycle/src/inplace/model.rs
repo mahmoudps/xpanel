@@ -227,10 +227,24 @@ pub struct Account {
     /// filesystem stay where they lie and are not listed here.
     #[serde(default)]
     pub logs: Vec<PathBuf>,
+    /// Its programs that the import registers as applications.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applications: Vec<Application>,
     /// The account's own password: SSH, FTP and the panel sign-in.
     pub password: Option<HashScheme>,
     /// Bytes below the home, as `du` counts them.
     pub disk_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Application {
+    pub site: String,
+    pub folder: PathBuf,
+    /// It answers visitors now.
+    pub running: bool,
+    /// The systemd service that starts it alone; None where another program starts it, such as pm2.
+    pub unit: Option<String>,
 }
 
 impl Account {
@@ -487,7 +501,8 @@ pub struct ExtraAddress {
 #[serde(rename_all = "camelCase")]
 pub struct AccountService {
     pub unit: String,
-    /// Its file names a login or a home the account has no more, so it stays off.
+    /// It stays off: its file names a login or a home the account has no more, or its program is an
+    /// application of the account here.
     pub outdated: bool,
 }
 
@@ -742,7 +757,7 @@ impl Pass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
-    /// `portal`, `site`, `certificate`, `tls`, `database`, `grant`, `dns`, `smtp`, `submission`,
+    /// `portal`, `site`, `pages`, `certificate`, `tls`, `database`, `grant`, `dns`, `smtp`, `submission`,
     /// `imap`, `mailbox`, `mail-user`, `mail-accepted`, `webmail`, `dav`, `backup`, `cleanup`.
     pub kind: String,
     pub subject: String,

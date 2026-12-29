@@ -55,7 +55,9 @@ const PANEL_PATHS: [&str; 3] = ["xpanel|cpanel", "whm", "webmail"];
 const RESERVED_PORTS: [u16; 7] = [80, 443, 2078, 2080, 12083, 12087, 12096];
 const PACKAGED_CERTBOT_DEFAULTS: [&str; 2] =
     ["max-log-backups = 0", "preconfigured-renewal = True"];
-const CSP_HEADER: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self' https:;";
+/// The policy of the panels' own pages, without `form-action`: see [`form_targets`]. The live updates
+/// name their own address, since not every browser takes `'self'` for a WebSocket too.
+const CSP_HEADER: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://$host:$server_port; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -513,9 +515,27 @@ pub fn render_management_challenge(cfg: &ManagementTlsState) -> Result<String> {
     Ok(format!("{MANAGED_MARKER}{}", servers.join("\n")))
 }
 
-fn static_security_headers(cache_control: &str) -> String {
+/// Where the forms of `point`'s pages may go besides its own address: xWHM hands a sign-in to the other
+/// two panels and xPanel to xMail, and both open phpMyAdmin on a port of xPanel's name and phpPgAdmin
+/// on one of the management name `main`. xWHM's own name is told to no other panel.
+fn form_targets(point: &ManagementProfile, points: &[ManagementProfile], main: &str) -> String {
+    let panels: &[&str] = match point.name.as_str() {
+        "xwhm" => &["xpanel", "xmail"],
+        "xpanel" => &["xpanel", "xmail"],
+        _ => return "'self'".to_owned(),
+    };
+    let named = |p: &&ManagementProfile| panels.contains(&p.name.as_str());
+    let hosts: BTreeSet<&str> = std::iter::once(main)
+        .chain(points.iter().filter(named).map(|p| p.host.as_str()))
+        .collect();
+    hosts.iter().fold("'self'".to_owned(), |out, host| {
+        format!("{out} https://{host}:*")
+    })
+}
+
+fn static_security_headers(cache_control: &str, csp: &str, forms: &str) -> String {
     format!(
-        "        add_header Cache-Control \"{cache_control}\" always;\n        add_header X-Content-Type-Options nosniff always;\n        add_header Strict-Transport-Security \"max-age=31536000\" always;\n        add_header X-Frame-Options \"SAMEORIGIN\" always;\n        add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;\n        add_header Permissions-Policy \"{PERMISSIONS_POLICY}\" always;\n        add_header Cross-Origin-Opener-Policy \"same-origin\" always;\n        add_header Cross-Origin-Resource-Policy \"same-origin\" always;\n        add_header Content-Security-Policy \"{CSP_HEADER}\" always;"
+        "        add_header Cache-Control \"{cache_control}\" always;\n        add_header X-Content-Type-Options nosniff always;\n        add_header Strict-Transport-Security \"max-age=31536000\" always;\n        add_header X-Frame-Options \"SAMEORIGIN\" always;\n        add_header Referrer-Policy \"strict-origin-when-cross-origin\" always;\n        add_header Permissions-Policy \"{PERMISSIONS_POLICY}\" always;\n        add_header Cross-Origin-Opener-Policy \"same-origin\" always;\n        add_header Cross-Origin-Resource-Policy \"same-origin\" always;\n        add_header Content-Security-Policy \"{csp}; form-action {forms};\" always;"
     )
 }
 
@@ -611,8 +631,15 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
 
         let locations = if listeners.contains(point.name.as_str()) {
             let proxy = proxy_directives(point.backend);
-            let assets_headers = static_security_headers("public, max-age=31536000, immutable");
-            let index_headers = static_security_headers("no-store");
+            let forms = form_targets(point, &points, &cfg.config.hostname);
+            // The pictures of a mail are on other servers; xMail names them only when its reader asks.
+            let csp = match point.name.as_str() {
+                "xmail" => CSP_HEADER.replace("img-src 'self'", "img-src 'self' https:"),
+                _ => CSP_HEADER.to_owned(),
+            };
+            let assets_headers =
+                static_security_headers("public, max-age=31536000, immutable", &csp, &forms);
+            let index_headers = static_security_headers("no-store", &csp, &forms);
             // The gate cannot be asked while the panel is stopped or closed by an update.
             let gate_pages = format!(
                 "        error_page 500 =503 /_pages/en/$status.html;\n{}",
@@ -634,7 +661,10 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
         include {PATH_INCLUDE_CONF};
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded \"\";
+        proxy_set_header X-Forwarded-Host \"\";
         proxy_set_header X-Original-URI $request_uri;
         proxy_set_header X-Original-Method $request_method;
     }}
@@ -650,6 +680,10 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
         proxy_set_header X-Forwarded-Host \"\";
         # The gate refuses with an empty answer.
         proxy_intercept_errors on;
+    }}
+    # The page of the setup program, which is not this server.
+    location = /setup.html {{
+        return 404;
     }}
     location ^~ /assets/ {{
         auth_request /_xpanel_gate;
@@ -672,6 +706,10 @@ pub fn render_management_nginx(program_root: &str, cfg: &ManagementTlsState) -> 
     location /api/ {{
         auth_request off;
 {proxy}
+    }}
+    # This server's own web servers ask these on the loopback address.
+    location ~ ^/api/(?:internal|dav)/ {{
+        return 404;
     }}
     location = /login/handoff {{
         auth_request off;

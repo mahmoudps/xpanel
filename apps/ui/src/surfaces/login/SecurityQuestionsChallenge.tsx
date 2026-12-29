@@ -9,6 +9,7 @@ import { AuthLayout } from './AuthLayout.tsx'
 export interface SecurityQuestionsChallengeProps {
   readonly username: string
   readonly password: string
+  readonly externalSignIn?: boolean
   readonly questions: readonly SecurityQuestionPrompt[]
   readonly onCancel: () => void
   readonly onSuccess: (res: LoginSuccessResponse) => Promise<void>
@@ -17,7 +18,14 @@ export interface SecurityQuestionsChallengeProps {
 const fieldName = (question: SecurityQuestionPrompt) => `answer-${question.position}`
 
 /** The sign-in step an unverified address adds after the password. */
-export function SecurityQuestionsChallenge({ username, password, questions, onCancel, onSuccess }: SecurityQuestionsChallengeProps) {
+export function SecurityQuestionsChallenge({
+  username,
+  password,
+  externalSignIn = false,
+  questions,
+  onCancel,
+  onSuccess,
+}: SecurityQuestionsChallengeProps) {
   const { t } = useI18n()
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
@@ -33,10 +41,13 @@ export function SecurityQuestionsChallenge({ username, password, questions, onCa
     setSubmitting(true)
     setError(null)
     try {
+      const payload = externalSignIn
+        ? { external: true, securityAnswers: questions.map(answerOf) }
+        : { username, password, securityAnswers: questions.map(answerOf) }
       await onSuccess(
         await apiPost<LoginSuccessResponse>(
           '/api/auth/login',
-          { username, password, securityAnswers: questions.map(answerOf) },
+          payload,
           { silentAuth: true },
         ),
       )

@@ -136,16 +136,16 @@ pub mod validate;
 pub use atomic::{
     CLOCK_SLACK, atomic_remove, atomic_remove_checked, atomic_write_bytes, atomic_write_json,
     atomic_write_json_checked, claim_state_ownership, confined_state_path, ensure_state_dir,
-    epoch_iso_utc, format_iso_utc, fsync_dir, list_json_files, list_subdirs, lookup_passwd_owner,
-    now_iso_utc, parse_iso_utc, read_json_if_exists, read_json_value_if_exists,
-    read_text_if_exists, saved_time, sha256_hex,
+    format_iso_utc, fsync_dir, list_json_files, list_subdirs, lookup_passwd_owner, now_iso_utc,
+    parse_iso_utc, read_json_if_exists, read_json_value_if_exists, read_text_if_exists, saved_time,
+    sha256_hex,
 };
 pub use generation::{
-    compute_generation_desired_state, detect_config_drift, kept_generations, list_generation_ids,
-    parse_generation_id, read_applied_generation, read_drift_report, read_generation_manifest,
-    read_generation_snapshot, read_validated_generation_snapshot, record_applied_generation,
-    remove_old_generation_files, removed_accounts, restore_snapshot_with_lock, save_drift_report,
-    save_generation_manifest, save_generation_snapshot, validate_snapshot,
+    detect_config_drift, kept_generations, list_generation_ids, parse_generation_id,
+    read_applied_generation, read_drift_report, read_generation_manifest, read_generation_snapshot,
+    read_validated_generation_snapshot, record_applied_generation, remove_old_generation_files,
+    removed_accounts, restore_snapshot_with_lock, save_drift_report, save_generation_manifest,
+    save_generation_snapshot, validate_snapshot,
 };
 pub use lock::{
     FileWriterLease, WriteIntentBackup, WriteIntentRecord, WriterLock, WriterLockOptions,

@@ -210,10 +210,6 @@ fn assert_non_neg_num(v: f64, what: &str) -> Result<f64> {
     }
 }
 
-pub fn record_metrics_sample(db: &Db, input: &NewMetricsSample) -> Result<MetricsSample> {
-    db.transaction(|tx| insert_sample(tx, input))
-}
-
 /// Records the samples of one pass in one transaction, so a pass costs one write to the disk
 /// however many accounts it covers.
 pub fn record_metrics_samples(db: &Db, inputs: &[NewMetricsSample]) -> Result<()> {
@@ -402,8 +398,8 @@ mod tests {
             for minute in 0..60 {
                 let at = format!("2026-12-{day}T10:{minute:02}:00.000Z");
                 let of = |n| sample(MetricsScope::Account, Some(id(n)), at.clone());
-                record_metrics_samples(&db, &[of(1), of(2)]).unwrap();
-                record_metrics_sample(&db, &sample(MetricsScope::Host, None, at)).unwrap();
+                let host = sample(MetricsScope::Host, None, at.clone());
+                record_metrics_samples(&db, &[of(1), of(2), host]).unwrap();
             }
         }
         assert_eq!(

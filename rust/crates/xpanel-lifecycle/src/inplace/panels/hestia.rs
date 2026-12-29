@@ -78,7 +78,13 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/var/log/nginx/domains/{domain}.log",
         "/var/log/nginx/domains/{domain}.error.log",
     ],
-    webmail: &["/etc/roundcube", "/var/lib/roundcube", "/var/log/roundcube"],
+    webmail: &[
+        "/etc/roundcube",
+        "/var/lib/roundcube",
+        "/var/log/roundcube",
+        "/var/lib/snappymail",
+        "/var/log/snappymail",
+    ],
     unmount: Some("/srv/jail"),
     settings: &[
         "/usr/local/hestia/conf/hestia.conf",

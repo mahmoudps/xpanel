@@ -7,13 +7,12 @@ use std::path::PathBuf;
 use uuid::Uuid;
 use xpanel_core::{AuditOutcome, ErrorCode, GENESIS_AUDIT_HASH};
 use xpanel_db::repos::audit::{
-    AuditChainStatus as DbAuditChainStatus, AuditWriteOptions, append_audit,
-    replay_audit_log_to_index, verify_audit_chain,
+    AuditChainStatus as DbAuditChainStatus, AuditWriteOptions, append_audit, verify_audit_chain,
     verify_audit_log_status as db_verify_audit_log_status,
 };
 use xpanel_db::{
-    AuditChainVerificationResult, AuditFileRecord, AuditRotationResult, DERIVED_INDEX_TABLES, Db,
-    DbConfig, DurabilityMode, MigrateResult, NewAuditEntry, OPERATIONAL_MIGRATION_NAMES,
+    AuditChainVerificationResult, AuditFileRecord, DERIVED_INDEX_TABLES, Db, DbConfig,
+    DurabilityMode, MigrateResult, NewAuditEntry, OPERATIONAL_MIGRATION_NAMES,
     OPERATIONAL_SCHEMA_VERSION, OPERATIONAL_TABLES, OperationalMigrationMode,
 };
 
@@ -780,16 +779,6 @@ fn tamper_evident_audit_hash_chain_verification_detects_tampering() {
     }))
     .unwrap();
     assert!(verify_dto.valid);
-
-    let rot_dto: AuditRotationResult = serde_json::from_value(json!({
-        "archivePath": "/var/log/xpanel/audit-1.jsonl",
-        "anchorPath": "/var/log/xpanel/audit.jsonl.anchor.json",
-        "rotatedEntries": 4,
-        "lastSeq": 4,
-        "lastEntryHash": GENESIS_AUDIT_HASH
-    }))
-    .unwrap();
-    assert_eq!(rot_dto.rotated_entries, 4);
 }
 
 struct TempAuditDir {
@@ -811,7 +800,7 @@ impl Drop for TempAuditDir {
 }
 
 #[test]
-fn durable_audit_append_verify_chain_replay_and_file_guard() {
+fn durable_audit_append_verify_chain_and_file_guard() {
     let sandbox = TempAuditDir::new();
     let audit_log_path = sandbox.root.join("audit.jsonl");
 
@@ -867,26 +856,7 @@ fn durable_audit_append_verify_chain_replay_and_file_guard() {
         assert_eq!(link_err.code, ErrorCode::PreconditionFailed);
     }
 
-    // Replay durable log into a fresh Db index and confirm idempotency
-    let replay_db = Db::open_test().expect("open fresh replay DB");
-    let (indexed, skipped, quarantined) =
-        replay_audit_log_to_index(&replay_db, &audit_log_path, &[], false)
-            .expect("replay_audit_log_to_index");
-    assert_eq!(indexed, 3);
-    assert_eq!(skipped, 0);
-    assert_eq!(quarantined, None);
-
-    let (indexed2, skipped2, _) =
-        replay_audit_log_to_index(&replay_db, &audit_log_path, &[], false)
-            .expect("idempotent second replay");
-    assert_eq!(indexed2, 0);
-    assert_eq!(skipped2, 3);
-
-    let replayed_status = db_verify_audit_log_status(&replay_db).expect("verify replayed DB");
-    assert_eq!(replayed_status.status, DbAuditChainStatus::Verified);
-    assert_eq!(replayed_status.entries_verified, 3);
-
-    // Tamper line 2 in the durable file -> verify_audit_chain detects tampering and replay refuses
+    // Tamper line 2 in the durable file -> verify_audit_chain detects tampering
     let raw = fs::read_to_string(&audit_log_path).expect("read audit.jsonl");
     let mut lines: Vec<String> = raw.lines().map(str::to_owned).collect();
     let mut rec2: Value = serde_json::from_str(&lines[1]).unwrap();
@@ -898,8 +868,4 @@ fn durable_audit_append_verify_chain_replay_and_file_guard() {
         .expect("verify_audit_chain returns tampered result");
     assert!(!tampered_check.valid);
     assert_eq!(tampered_check.tampered_at_seq, Some(2));
-
-    let replay_err = replay_audit_log_to_index(&replay_db, &audit_log_path, &[], false)
-        .expect_err("replay_audit_log_to_index must refuse tampered audit log");
-    assert_eq!(replay_err.code, ErrorCode::PreconditionFailed);
 }

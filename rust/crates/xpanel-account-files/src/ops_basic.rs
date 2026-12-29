@@ -1,10 +1,11 @@
+use std::collections::BinaryHeap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use nix::dir::Dir;
+use nix::dir::{Dir, Type};
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, RenameFlags};
 use nix::sys::stat::{FileStat, Mode, fchmod, fstat, fstatat, mkdirat};
@@ -12,7 +13,7 @@ use nix::unistd::{UnlinkatFlags, fsync, getpid, syncfs, unlinkat};
 use serde_json::Value;
 use xpanel_core::ErrorCode;
 use xpanel_core::protocol::{
-    FileBytes, FileEntry, FileEntryKind, FileText, MAX_BINARY_BYTES, MAX_COPY_BYTES,
+    FileBytes, FileEntry, FileEntryKind, FileText, FolderView, MAX_BINARY_BYTES, MAX_COPY_BYTES,
 };
 
 use crate::error::{HelperError, HelperResult};
@@ -183,6 +184,92 @@ pub fn scan_copy_source(
     Ok(())
 }
 
+/// The answer of a folder that is shown whole stays under this, so its JSON fits the agent's cap.
+const BROWSE_WHOLE_BYTES: usize = 3 * 1024 * 1024;
+/// The names held to reach a late page of a huge folder; the worker may use 64 MiB in all.
+const BROWSE_HELD_BYTES: usize = 36 * 1024 * 1024;
+const BROWSE_MAX_PAGE_SIZE: u64 = 100;
+
+/// Calls `each` with every entry a listing shows and the type the folder holds for it, if any.
+/// Returns how many it left out because their names are not UTF-8.
+fn for_each_listed(
+    dir_fd: BorrowedFd<'_>,
+    path: &str,
+    show_hidden: bool,
+    mut each: impl FnMut(&str, Option<Type>) -> HelperResult<()>,
+) -> HelperResult<u64> {
+    let scan_fd = dir_fd
+        .try_clone_to_owned()
+        .map_err(|e| HelperError::from_io(&e, "dup directory failed"))?;
+    let mut dir =
+        Dir::from_fd(scan_fd).map_err(|e| HelperError::from_nix(e, "fdopendir failed"))?;
+    let mut unlisted = 0;
+    for entry_res in dir.iter() {
+        let entry = entry_res.map_err(|e| HelperError::from_nix(e, "readdir failed"))?;
+        let bytes = entry.file_name().to_bytes();
+        let Ok(name) = std::str::from_utf8(bytes) else {
+            unlisted += u64::from(show_hidden || !bytes.starts_with(b"."));
+            continue;
+        };
+        if name == "." || name == ".." || (path.is_empty() && name == ".trash") {
+            continue;
+        }
+        if name.starts_with(".xpanel-tmp-") {
+            sweep_stale_staging(dir_fd, name);
+            continue;
+        }
+        if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        each(name, entry.file_type())?;
+    }
+    Ok(unlisted)
+}
+
+/// The entry as a listing shows it; `None` when it is gone or is no file, folder or link.
+fn listed_entry(dir_fd: BorrowedFd<'_>, path: &str, name: &str) -> HelperResult<Option<FileEntry>> {
+    let st = match fstatat(dir_fd, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(st) => st,
+        Err(Errno::ENOENT) => return Ok(None),
+        Err(e) => return Err(HelperError::from_nix(e, "fstatat directory child failed")),
+    };
+    let kind = if is_reg_mode(st.st_mode) {
+        FileEntryKind::File
+    } else if is_dir_mode(st.st_mode) {
+        FileEntryKind::Directory
+    } else if is_lnk_mode(st.st_mode) {
+        FileEntryKind::Symlink
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(FileEntry {
+        name: name.to_string(),
+        path: if path.is_empty() {
+            name.to_string()
+        } else {
+            format!("{path}/{name}")
+        },
+        kind,
+        size_bytes: if is_reg_mode(st.st_mode) {
+            st.st_size.max(0) as u64
+        } else {
+            0
+        },
+        mode: st.st_mode & 0o7777,
+        mtime: format_iso8601_utc(st.st_mtime, st.st_mtime_nsec),
+    }))
+}
+
+fn listing_value(listing: impl serde::Serialize) -> HelperResult<Value> {
+    serde_json::to_value(listing).map_err(|_| {
+        HelperError::new(
+            ErrorCode::ConfigTestFailed,
+            libc::EIO,
+            "failed to serialize list",
+        )
+    })
+}
+
 pub fn op_list(
     home_dirfd: BorrowedFd<'_>,
     uid: u32,
@@ -206,85 +293,119 @@ pub fn op_list(
     assert_safe_rel_path(path, true)?;
 
     let dir_fd = open_confined_dir(home_dirfd, path, uid)?;
-    let scan_fd = dir_fd
-        .as_fd()
-        .try_clone_to_owned()
-        .map_err(|e| HelperError::from_io(&e, "dup directory failed"))?;
-    let mut dir =
-        Dir::from_fd(scan_fd).map_err(|e| HelperError::from_nix(e, "fdopendir failed"))?;
-
     let mut items: Vec<FileEntry> = Vec::with_capacity(32);
-    for entry_res in dir.iter() {
-        let entry = entry_res.map_err(|e| HelperError::from_nix(e, "readdir failed"))?;
-        let dname_bytes = entry.file_name().to_bytes();
-        if dname_bytes == b"." || dname_bytes == b".." {
-            continue;
-        }
-        let Ok(dname) = std::str::from_utf8(dname_bytes) else {
-            continue;
+    for_each_listed(dir_fd.as_fd(), path, show_hidden, |name, _| {
+        let Some(entry) = listed_entry(dir_fd.as_fd(), path, name)? else {
+            return Ok(());
         };
-        if path.is_empty() && dname == ".trash" {
-            continue;
-        }
-        if dname.starts_with(".xpanel-tmp-") {
-            sweep_stale_staging(dir_fd.as_fd(), dname);
-            continue;
-        }
-        if !show_hidden && dname.starts_with('.') {
-            continue;
-        }
-
-        let st = match fstatat(dir_fd.as_fd(), dname, AtFlags::AT_SYMLINK_NOFOLLOW) {
-            Ok(st) => st,
-            Err(Errno::ENOENT) => continue,
-            Err(e) => return Err(HelperError::from_nix(e, "fstatat directory child failed")),
-        };
-
-        let kind = if is_reg_mode(st.st_mode) {
-            FileEntryKind::File
-        } else if is_dir_mode(st.st_mode) {
-            FileEntryKind::Directory
-        } else if is_lnk_mode(st.st_mode) {
-            FileEntryKind::Symlink
-        } else {
-            continue;
-        };
-
-        if items.len() + 1 > max_list_entries {
+        if items.len() == max_list_entries {
             return Err(HelperError::new(
                 ErrorCode::LimitExceeded,
                 libc::E2BIG,
                 "directory entry count exceeds maxListEntries",
             ));
         }
-
-        let full_path = if path.is_empty() {
-            dname.to_string()
-        } else {
-            format!("{path}/{dname}")
-        };
-
-        items.push(FileEntry {
-            name: dname.to_string(),
-            path: full_path,
-            kind,
-            size_bytes: if is_reg_mode(st.st_mode) {
-                st.st_size.max(0) as u64
-            } else {
-                0
-            },
-            mode: st.st_mode & 0o7777,
-            mtime: format_iso8601_utc(st.st_mtime, st.st_mtime_nsec),
-        });
-    }
-
+        items.push(entry);
+        Ok(())
+    })?;
     items.sort_by(|a, b| a.name.cmp(&b.name));
-    serde_json::to_value(items).map_err(|_| {
-        HelperError::new(
-            ErrorCode::ConfigTestFailed,
-            libc::EIO,
-            "failed to serialize list",
-        )
+    listing_value(items)
+}
+
+/// The bytes of `text` in a JSON answer.
+fn json_len(text: &str) -> usize {
+    let one = |b: u8| match b {
+        b'"' | b'\\' => 2,
+        0..0x20 => 6,
+        _ => 1,
+    };
+    text.bytes().map(one).sum()
+}
+
+/// A folder of any size as a page shows it, folders first and then by name: whole, or the page asked
+/// for when it holds more than one answer carries. A search covers all of it and is always paged.
+pub fn op_browse(
+    home_dirfd: BorrowedFd<'_>,
+    uid: u32,
+    req: &Value,
+    max_list_entries: usize,
+) -> HelperResult<Value> {
+    let number = |key: &str| req.get(key).and_then(Value::as_u64);
+    let (Some(path), Some(show_hidden), Some(search), Some(page), Some(page_size)) = (
+        req.get("path").and_then(Value::as_str),
+        req.get("showHidden").and_then(Value::as_bool),
+        req.get("search").and_then(Value::as_str),
+        number("page").filter(|page| *page > 0),
+        number("pageSize").filter(|size| (1..=BROWSE_MAX_PAGE_SIZE).contains(size)),
+    ) else {
+        return Err(HelperError::new(
+            ErrorCode::Validation,
+            libc::EINVAL,
+            "browse requires path, showHidden, search, a page from 1 and a pageSize of 1 to 100",
+        ));
+    };
+    assert_safe_rel_path(path, true)?;
+    let search = search.to_lowercase();
+    let page_end = usize::try_from(page.saturating_mul(page_size)).unwrap_or(usize::MAX);
+    let keep = page_end.max(max_list_entries);
+    let path_len = json_len(path);
+
+    let dir_fd = open_confined_dir(home_dirfd, path, uid)?;
+    // The first `keep` matches in the order shown. The greatest is on top, so it is the one that goes.
+    let mut first: BinaryHeap<(bool, Box<str>)> = BinaryHeap::new();
+    let (mut count, mut answer_bytes, mut total, mut held_bytes) = (0usize, 0usize, 0usize, 0usize);
+    let unlisted = for_each_listed(dir_fd.as_fd(), path, show_hidden, |name, kind| {
+        let folder = match kind {
+            Some(Type::Directory) => true,
+            Some(Type::File | Type::Symlink) => false,
+            Some(_) => return Ok(()),
+            // Some filesystems keep no type in the folder.
+            None => match listed_entry(dir_fd.as_fd(), path, name)? {
+                Some(entry) => entry.kind == FileEntryKind::Directory,
+                None => return Ok(()),
+            },
+        };
+        count += 1;
+        answer_bytes += 2 * json_len(name) + path_len + 128;
+        if !search.is_empty() && !name.to_lowercase().contains(&search) {
+            return Ok(());
+        }
+        total += 1;
+        held_bytes += name.len() + 40;
+        first.push((!folder, name.into()));
+        if first.len() > keep
+            && let Some((_, last)) = first.pop()
+        {
+            held_bytes -= last.len() + 40;
+        }
+        if held_bytes > BROWSE_HELD_BYTES {
+            return Err(HelperError::new(
+                ErrorCode::LimitExceeded,
+                libc::E2BIG,
+                "this page is too far into a very large folder; search for a name instead",
+            ));
+        }
+        Ok(())
+    })?;
+
+    let paged = !search.is_empty() || count > max_list_entries || answer_bytes > BROWSE_WHOLE_BYTES;
+    let mut shown = first.into_sorted_vec();
+    if paged {
+        let size = page_size as usize;
+        // The last page stands in for one that is gone, as after a deletion.
+        let last_page = total.saturating_sub(1) / size;
+        let start = (page_end / size - 1).min(last_page) * size;
+        shown = shown.into_iter().skip(start).take(size).collect();
+    }
+    let mut entries = Vec::with_capacity(shown.len());
+    for (_, name) in &shown {
+        entries.extend(listed_entry(dir_fd.as_fd(), path, name)?);
+    }
+    listing_value(FolderView {
+        entries,
+        total: total as u64,
+        paged,
+        unlisted,
     })
 }
 

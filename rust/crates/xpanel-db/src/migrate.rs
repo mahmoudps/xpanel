@@ -6,7 +6,6 @@ use crate::validation::sha256_hex;
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Instant;
 use xpanel_core::Result;
@@ -107,30 +106,6 @@ pub fn embedded_migrations() -> Result<Vec<Migration>> {
     let mut migrations = Vec::with_capacity(EMBEDDED_MIGRATION_SQLS.len());
     for &(name, sql) in EMBEDDED_MIGRATION_SQLS {
         migrations.push(parse_migration(name, sql)?);
-    }
-    assert_sequence(&migrations)?;
-    migrations.sort_by_key(|m| m.version);
-    Ok(migrations)
-}
-
-pub fn load_migrations_from_dir(dir: &Path) -> Result<Vec<Migration>> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| fail_precondition(format!("cannot read migrations directory: {e}")))?;
-    let mut files = Vec::new();
-    for entry in entries {
-        let entry =
-            entry.map_err(|e| fail_precondition(format!("cannot read migration entry: {e}")))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".sql") {
-            files.push((name, entry.path()));
-        }
-    }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut migrations = Vec::with_capacity(files.len());
-    for (name, path) in files {
-        let sql = std::fs::read_to_string(&path)
-            .map_err(|e| fail_precondition(format!("cannot read migration {name}: {e}")))?;
-        migrations.push(parse_migration(&name, &sql)?);
     }
     assert_sequence(&migrations)?;
     migrations.sort_by_key(|m| m.version);

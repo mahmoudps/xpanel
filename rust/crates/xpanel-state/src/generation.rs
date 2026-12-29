@@ -19,9 +19,9 @@ use crate::paths::Scope;
 use crate::types::{
     AppliedGenerationState, ConfigDriftItem, ConfigDriftReason, ConfigDriftReport, CronJobState,
     Database, DnsZoneState, Domain, DomainCustomConfig, FeatureList, FileMetaExpectation,
-    GenerationDesiredState, GenerationIdentity, GenerationManifest, Plan, StateSnapshot,
-    StoredAccount, StoredCertificate, StoredDatabaseUser, StoredFirewallState, StoredReseller,
-    StoredServiceUser, UidAllocation, UidAllocatorState,
+    GenerationIdentity, GenerationManifest, Plan, StateSnapshot, StoredAccount, StoredCertificate,
+    StoredDatabaseUser, StoredFirewallState, StoredReseller, StoredServiceUser, UidAllocation,
+    UidAllocatorState,
 };
 use crate::validate::{
     assert_sha256_hex, checksum_state_tree, validate_account_file, validate_certificate_file,
@@ -422,23 +422,6 @@ pub fn record_applied_generation(
     assert_sha256_hex(&applied.files_checksum, "applied.filesChecksum")?;
     ensure_state_dir(&root.join("generations"), state_gid)?;
     atomic_write_json(&applied_generation_path(root), applied, 0o600, state_gid)
-}
-
-pub fn compute_generation_desired_state(
-    revision: u64,
-    current_checksum: &str,
-    applied: Option<&AppliedGenerationState>,
-) -> GenerationDesiredState {
-    let applied_checksum = applied.map(|a| a.state_checksum.clone());
-    let applied_generation_id = applied.map(|a| a.generation_id);
-    let pending = applied_checksum.as_deref() != Some(current_checksum);
-    GenerationDesiredState {
-        revision,
-        checksum: current_checksum.to_owned(),
-        applied_checksum,
-        applied_generation_id,
-        pending,
-    }
 }
 
 pub fn save_generation_manifest(

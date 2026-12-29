@@ -153,6 +153,20 @@ describe('api-client', () => {
     expect(unauthorized).toHaveBeenCalledTimes(1)
   })
 
+  it('takes a refusal without words as the closed panel and leaves the session', async () => {
+    const unauthorized = vi.fn()
+    cleanups.push(onUnauthorizedSession(unauthorized))
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }))
+    await expect(apiGet('/api/account/home')).rejects.toMatchObject({
+      status: 404, message: expect.stringContaining('private address'),
+    })
+    expect(unauthorized).toHaveBeenCalledTimes(1)
+    await expect(apiGet('/api/auth/me', { silentAuth: true })).rejects.toMatchObject({ status: 404 })
+    fetchSpy.mockImplementation(async () => jsonResponse({ code: 'NOT_FOUND', message: 'domain not found' }, 404, 'Not Found'))
+    await expect(apiGet('/api/domains/x')).rejects.toMatchObject({ message: 'domain not found' })
+    expect(unauthorized).toHaveBeenCalledTimes(1)
+  })
+
   it('marks only declared engine or setup gaps as host-gated', () => {
     expect(new ApiError(503, 'Engine missing', { code: 'ENGINE_UNAVAILABLE' }).hostGated).toBe(true)
     expect(new ApiError(412, 'Helper missing', { code: 'PRECONDITION_FAILED' }).hostGated).toBe(true)

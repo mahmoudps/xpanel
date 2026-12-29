@@ -447,10 +447,9 @@ const PG_HBA_CHECK: &str = "DO $$DECLARE r record; BEGIN SELECT line_number, err
 /// The daemon's own test of an edited file: `postgres -C` reads the whole configuration and
 /// exits beside a running server; the hba view parses the file on disk.
 pub fn pg_check_argv(kind: &str, binary: &str, data: &str, path: &str) -> Vec<String> {
-    let mut out = argv(&["/usr/sbin/runuser", "-u", "postgres", "--"]);
     if kind == "hba" {
+        let mut out = crate::postgres::admin_argv("/usr/bin/psql");
         out.extend(argv(&[
-            "/usr/bin/psql",
             "-X",
             "-q",
             "-v",
@@ -460,18 +459,21 @@ pub fn pg_check_argv(kind: &str, binary: &str, data: &str, path: &str) -> Vec<St
             "-c",
             PG_HBA_CHECK,
         ]));
-    } else {
-        out.extend([
-            binary.to_owned(),
-            "-D".to_owned(),
-            data.to_owned(),
-            "-c".to_owned(),
-            format!("config_file={path}"),
-            "-C".to_owned(),
-            "port".to_owned(),
-        ]);
+        return out;
     }
-    out
+    argv(&[
+        "/usr/sbin/runuser",
+        "-u",
+        "postgres",
+        "--",
+        binary,
+        "-D",
+        data,
+        "-c",
+        &format!("config_file={path}"),
+        "-C",
+        "port",
+    ])
 }
 
 /// The PostgreSQL server binary of a running cluster.
@@ -1711,7 +1713,7 @@ mod tests {
             ]
         );
         let hba = pg_check_argv("hba", "", "", "");
-        assert_eq!(hba[4], "/usr/bin/psql");
+        assert_eq!(hba[..7], crate::postgres::admin_argv("/usr/bin/psql"));
         assert!(hba.last().unwrap().contains("pg_hba_file_rules"));
         assert_eq!(
             pg_binary(OsFamily::Debian, "160004").as_deref(),

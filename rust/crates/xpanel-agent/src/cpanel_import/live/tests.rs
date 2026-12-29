@@ -67,6 +67,7 @@ impl Server {
                 account: account.into(),
                 user: None,
                 out: out.clone(),
+                programs: None,
             },
             &self.now,
             // Without a server that answers, nothing is asked of a real one.
@@ -133,6 +134,28 @@ impl Host for Server {
                 "read\n"
             }));
         }
+        // The script itself, over the files of this server.
+        if argv.get(3) == Some(&"directadmin") {
+            let dir = self.path(Path::new(argv[5]));
+            let ran = crate::cpanel_fetch::export::tests::directadmin_stream(
+                &self.dir,
+                &self.answers,
+                [argv[4], dir.to_str().unwrap(), argv[6]],
+            );
+            // The paths it names are this server's.
+            if let Ok(mail) = std::fs::read_to_string(dir.join("mail")) {
+                let own = mail.replace(self.dir.to_str().unwrap(), "");
+                std::fs::write(dir.join("mail"), own).unwrap();
+            }
+            let status = ran.status.code().unwrap();
+            assert_eq!(
+                status,
+                0,
+                "{}",
+                std::fs::read_to_string(dir.join("log")).unwrap()
+            );
+            return Ok(ok(ran.stdout));
+        }
         if argv.first() == Some(&"/bin/bash") {
             let (records, files) = self.stream.as_ref().expect("a stream panel");
             let dir = self.path(Path::new(argv[5]));
@@ -154,6 +177,7 @@ impl Host for Server {
                 account: flag("--account").unwrap().into(),
                 user: flag("--user").map(str::to_owned),
                 out: PathBuf::from(flag("--out").unwrap()),
+                programs: flag("--programs").map(PathBuf::from),
             };
             return Ok(match read(self, &req, NOW, &|_| Vec::new()) {
                 Ok(_) => ok(""),
@@ -569,6 +593,10 @@ fn a_live_cpanel_account_takes_what_only_the_server_says() {
             b"ProxyPass / http://127.0.0.1:3000/\n",
         )
         .file("/usr/local/cpanel/3rdparty/mailman/lists/news_bob.example/config.pck", b"x")
+        .file(
+            "/usr/local/cpanel/3rdparty/mailman/suspended.lists/team_bob.example/config.pck",
+            include_bytes!("../../../tests/fixtures/mailman/python3.pck"),
+        )
         .file("/usr/local/cpanel/3rdparty/mailman/lists/news_ann.example/config.pck", b"x");
     server.answers[0] = (
         "User IN ('bob', 'shopkeeper')",
@@ -590,10 +618,11 @@ fn a_live_cpanel_account_takes_what_only_the_server_says() {
         serde_json::json!([{ "domain": "bob.example", "mode": "remote" }])
     );
     let said = plan["warnings"].to_string();
-    for named in ["bob_stats", "proxy.conf", "news_bob.example"] {
+    for named in ["bob_stats", "news_bob.example"] {
         assert!(said.contains(named), "{named} in {said}");
     }
     assert!(!said.contains("news_ann.example"));
+    assert_eq!(plan["mailingLists"][0]["address"], "team@bob.example");
     assert!(
         plan["mail"]
             .to_string()
@@ -989,6 +1018,7 @@ fn an_account_whose_owner_would_be_root_is_refused() {
             account: "site".into(),
             user: None,
             out: out.clone(),
+            programs: None,
         },
         NOW,
         &|_| Vec::new(),
@@ -1690,6 +1720,7 @@ fn an_aapanel_site_served_whole_becomes_the_public_html_of_its_home() {
             account: "bob.example".into(),
             user: Some(user.into()),
             out: out.clone(),
+            programs: None,
         };
         read(&server, &request, NOW, &|_| Vec::new())
     };
@@ -1803,6 +1834,11 @@ fn a_directadmin_account_reads_live_from_its_records() {
     let mut server = Server::new();
     server
         .file("/etc/passwd", b"fred:x:1010:1010::/home/fred:/bin/bash\n")
+        .file("/etc/shadow", b"fred:$6$salt$hash:20000:0:99999:7:::\n")
+        .file(
+            "/usr/local/directadmin/conf/mysql.conf",
+            b"user=da_admin\npasswd=pass'word\nhost=localhost\n",
+        )
         .file(
             "/usr/local/directadmin/data/users/fred/user.conf",
             user_conf.as_bytes(),
@@ -1845,21 +1881,41 @@ fn a_directadmin_account_reads_live_from_its_records() {
             b"sales: info@fred.example\n",
         )
         .file("/etc/virtual/fred.example/quota", b"info:104857600\n")
+        .file(
+            "/etc/httpd/conf/extra/httpd-multilang-errordoc.conf",
+            b"ErrorDocument 404 /404.shtml\n",
+        )
         .file("/home/fred/.bashrc", b"x")
         .file(
             "/home/fred/domains/fred.example/public_html/index.php",
             b"<?php echo 1;",
         )
         .file(
+            "/home/fred/domains/fred.example/public_html/404.shtml",
+            b"lost",
+        )
+        .file(
+            "/home/fred/domains/fred.example/public_html/500.shtml",
+            b"broken",
+        )
+        .file(
             "/home/fred/imap/fred.example/info/Maildir/cur/1",
             b"Subject: hi\n",
         );
     server.answers = vec![
-        ("SCHEMA_NAME LIKE", "fred_wp\n".into()),
+        ("LEFT(SCHEMA_NAME", "fred_wp\n".into()),
         (
-            "FROM mysql.db d JOIN",
+            "SELECT DISTINCT CONCAT('SHOW GRANTS",
+            "SHOW GRANTS FOR 'fred_wpu'@'localhost';\n".into(),
+        ),
+        (
+            "SHOW GRANTS FOR 'fred_wpu'",
+            "GRANT ALL PRIVILEGES ON `fred_wp`.* TO `fred_wpu`@`localhost`\n".into(),
+        ),
+        (
+            "SELECT u.User, u.Host",
             format!(
-                "fred_wpu\tlocalhost\t*{}\tY\tY\tY\tY\tN\tN\tN\tN\tN\tN\tN\tN\tN\tN\tN\tN\tN\tN\tN\n",
+                "fred_wpu\tlocalhost\tmysql_native_password\t*{}\n",
                 "B".repeat(40)
             ),
         ),
@@ -1914,6 +1970,12 @@ fn a_directadmin_account_reads_live_from_its_records() {
     );
     // The sites and the rest of the home stay where DirectAdmin put them.
     assert_eq!(actions(adopt, "rename"), []);
+    // The page DirectAdmin's Apache shows for every site is named in the site itself.
+    let home = adopted(server.root(), adopt);
+    let shown = String::from_utf8_lossy(&home["domains/fred.example/public_html/.htaccess"]);
+    assert!(shown.contains("ErrorDocument 404 /404.shtml"), "{shown}");
+    assert!(!shown.contains("500"), "{shown}");
+    assert_eq!(plan["errorPages"], json!([]), "no step is left for them");
 }
 
 /// Every folder DirectAdmin's settings name is read there, and what its web server serves.
@@ -1923,6 +1985,7 @@ fn a_directadmin_account_reads_live_from_the_folders_its_settings_name() {
     let vhost = "<VirtualHost 192.0.2.20:80 >\nServerName www.fred.example\nServerAlias www.fred.example fred.example\nDocumentRoot \"/srv/fred/domains/fred.example/app\"\n</VirtualHost>\n";
     server
         .file("/etc/passwd", b"boss:x:1000:1000::/srv/boss:/bin/bash\nfred:x:1010:1010::/srv/fred:/bin/bash\n")
+        .file("/etc/shadow", b"fred:!!$6$salt$hash:20000:0:99999:7:::\n")
         .file(
             "/usr/local/directadmin/conf/directadmin.conf",
             b"usersdir=/opt/da/users\nnameddir=/etc/bind\nemailvirtual=/srv/virtual/\ndkim_selector=mine\nadmindir=./data/admin\n",
@@ -2013,7 +2076,9 @@ fn a_directadmin_account_reads_live_from_the_folders_its_settings_name() {
     assert!(!backups.contains("frederic"), "{backups}");
     let said = file.to_string();
     assert!(said.contains("whose names are not the account's; move each one that belongs to its sites by hand: shared"), "{said}");
-    let client = super::directadmin(&server, "fred").unwrap().client;
+    let folder = server.path(Path::new(READER));
+    let layout = super::streamed(&server, Panel::Directadmin, "fred", &folder);
+    let client = layout.unwrap().client;
     assert_eq!(
         client[1],
         "--defaults-extra-file=/usr/local/directadmin/conf/my.cnf"

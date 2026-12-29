@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use xpanel_core::Result;
 
+use super::applications::Project;
 use super::cyberpanel::mail_routing;
 use super::formats::{
     Entry, Login, Responder, Source, Walk, add_domain, add_responder, add_wildcard,
@@ -23,7 +24,7 @@ use super::formats::{
 use super::web_config::{self, Above, Directive, Site, carry, places};
 use super::{
     Held, Kind, Planned, ReadResult, ReadState, Services, build_databases, build_db_users,
-    build_mailboxes, build_zones, clip, invalid, mail_route, program_of,
+    build_mailboxes, build_zones, clip, invalid, mail_route,
 };
 use crate::directory_privacy::is_des_hash;
 
@@ -163,15 +164,14 @@ struct Reply {
     end: i64,
 }
 
-/// A project of another language than PHP.
+/// A project of another language than PHP, with the command that starts it in its folder.
 #[derive(Deserialize)]
 struct App {
     kind: String,
     command: String,
     port: String,
     version: String,
-    /// The names of its variables: their values can be secrets and stay at the source.
-    variables: Vec<String>,
+    variables: BTreeMap<String, String>,
 }
 
 pub(super) fn read(
@@ -261,11 +261,6 @@ fn configured(d: &Described) -> Vec<Site> {
         match x.name.as_str() {
             "location" => word.starts_with("/purge") || word.starts_with("/.well-known"),
             "include" | "includeoptional" => word.contains("/vhost/"),
-            // The way to the site's own application, which the review names with its port.
-            "proxy_pass" | "proxypass" => d.app.as_ref().is_some_and(|app| {
-                let port = word.trim_end_matches('/').rsplit(':').next();
-                !app.port.is_empty() && port == Some(app.port.as_str())
-            }),
             _ => false,
         }
     };
@@ -537,6 +532,7 @@ fn finish(
             for (code, message) in site.named(name) {
                 w.s.warn(code, message, None);
             }
+            w.s.applications.site(name, site);
         } else {
             let passwords = |file: &str| d.passwords.get(file).cloned();
             carry(&mut w, name, folder, site, &places, &passwords)?;
@@ -687,35 +683,15 @@ fn name_the_rest(s: &mut ReadState, d: &Described) {
         );
     }
     if let Some(app) = d.app.as_ref().filter(|app| !proxy(app)) {
-        s.warn(
-            "app-not-carried",
-            format!(
-                "{} is a {} application and does not start here by itself: its files are in the folder application; set it up in Application Manager with the command {}",
-                d.name,
-                clip(&app.kind, 40),
-                clip(&program_of(&app.command), 200)
-            ),
-            None,
-        );
-        if !app.port.is_empty() || !app.version.is_empty() {
-            s.warn(
-                "app-not-carried",
-                format!(
-                    "the application of {} ran at the source on port {} with version {}",
-                    d.name,
-                    clip(&app.port, 20),
-                    clip(&app.version, 60)
-                ),
-                None,
-            );
-        }
-        if let Some(names) = named(&app.variables) {
-            s.warn(
-                "app-not-carried",
-                format!("the application of {} needs these variables, whose values stayed at the source: {names}", d.name),
-                None,
-            );
-        }
+        s.applications.project(Project {
+            site: d.name.clone(),
+            kind: app.kind.clone(),
+            command: app.command.clone(),
+            folder: d.folder.clone(),
+            port: app.port.clone(),
+            version: app.version.clone(),
+            variables: app.variables.clone(),
+        });
     }
     if let Some(paths) = named(&d.children) {
         s.warn(
@@ -1302,7 +1278,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn an_application_keeps_its_files_out_of_the_public_folder_and_is_named() {
+    fn an_application_keeps_its_files_out_of_the_public_folder_and_is_carried() {
         let mut described = site();
         described["config"] = json!(
             "server { listen 80; server_name bob.example; location / { proxy_pass http://127.0.0.1:3903; } location /live { proxy_pass http://127.0.0.1:4000; } deny 192.0.2.7; }"
@@ -1310,8 +1286,8 @@ pub(super) mod tests {
         described["bindings"] = json!([]);
         described["children"] = json!([]);
         described["app"] = json!({
-            "kind": "Node", "command": "npm run start", "port": "3903", "version": "v22.1.0",
-            "variables": ["API_KEY"],
+            "kind": "Node", "command": "NODE_ENV=production node server.js", "port": "3903", "version": "v22.1.0",
+            "variables": { "API_KEY": "word1" },
         });
         let (read, files) = staged(&stream(
             &described,
@@ -1325,9 +1301,20 @@ pub(super) mod tests {
         assert_eq!(files["application/server.js"], b"js");
         assert!(!files.keys().any(|f| f.starts_with("public_html/server")));
         let said = read.plan["warnings"].to_string();
-        for part in ["npm run start", "3903", "v22.1.0", "API_KEY"] {
-            assert!(said.contains(part), "{part} in {said}");
+        let app = &read.plan["applications"][0];
+        for (key, value) in [
+            ("site", "bob.example"),
+            ("path", "/"),
+            ("root", "application"),
+            ("startup", "server.js"),
+            ("runtime", "node"),
+            ("version", "22.1.0"),
+            ("port", "3903"),
+        ] {
+            assert_eq!(app[key], value, "{key} of {app}");
         }
+        assert_eq!(app["variables"], json!(["API_KEY"]));
+        assert_eq!(app["env"], json!({ "API_KEY": "word1" }));
         // The other lines of its web server are named: nothing reads an `.htaccess` here.
         for part in ["127.0.0.1:4000", "192\\\\.0\\\\.2\\\\.7"] {
             assert!(said.contains(part), "{part} in {said}");
@@ -1344,7 +1331,7 @@ pub(super) mod tests {
         described["bindings"] = json!([]);
         described["children"] = json!([]);
         described["app"] = json!({
-            "kind": "proxy", "command": "", "port": "", "version": "", "variables": [],
+            "kind": "proxy", "command": "", "port": "", "version": "", "variables": {},
         });
         let (read, _) = staged(&stream(&described, &[Item::Dir("home")]));
         let said = read.plan["warnings"].to_string();
@@ -1378,10 +1365,17 @@ pub(super) mod tests {
         let count = lines.filter(|l| l.starts_with("RewriteRule ")).count();
         assert!(count > 0, "{rules}");
         assert_eq!(skipped, format!("RewriteRule ^ - [S={count}]"));
-        let said = read.plan["warnings"].to_string();
-        let start = "the folder of forum.example lies in the folder of bob.example, so these settings of that site now count for it too: ";
-        let named = said.split(start).nth(1).unwrap().split('"').next().unwrap();
-        assert!(named.contains("Strict-Transport-Security"), "{named}");
+        let start = "the folder of forum.example lies in the folder of bob.example; move it";
+        let notices = read.plan["warnings"].as_array().unwrap();
+        let of_folder = |n: &&Value| n["message"].as_str().is_some_and(|m| m.starts_with(start));
+        let named = &notices.iter().find(of_folder).unwrap()["snippet"];
+        assert!(
+            named
+                .as_str()
+                .unwrap()
+                .contains("Strict-Transport-Security"),
+            "{named}"
+        );
     }
 
     /// The panel writes one after the folder of a site's HTTPS side alone.
@@ -1490,19 +1484,19 @@ pub(super) mod tests {
         assert!(rules.contains(challenge), "{rules}");
         // They count for every name of the site, and the names the panel made up are none.
         assert!(!rules.contains("HTTP_HOST"), "{rules}");
-        let said: Vec<(&str, &str)> = read.plan["warnings"]
+        let said: Vec<(&str, String)> = read.plan["warnings"]
             .as_array()
             .unwrap()
             .iter()
-            .filter_map(|w| Some((w["code"].as_str()?, w["message"].as_str()?)))
+            .filter_map(|w| Some((w["code"].as_str()?, super::super::whole(w))))
             .filter(|(_, text)| text.contains("the old web server's own configuration"))
             .collect();
         assert_eq!(said.len(), 3, "{said:?}");
-        let of = |code: &str| said.iter().find(|(c, _)| *c == code).unwrap().1;
+        let of = |code: &str| said.iter().find(|(c, _)| *c == code).unwrap().1.clone();
         assert!(of("web-config-kept").ends_with(" folder public_html/public"));
         let apart = of("web-config-not-everywhere");
         assert!(
-            apart.contains(": public_html/public/forum/mod; write"),
+            apart.contains(": public_html/public/forum/mod; write the rules into"),
             "{apart}"
         );
         let left = of("web-config-not-imported");

@@ -10,7 +10,6 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
 use serde_json::{Map, Value, json};
 use xpanel_core::ErrorCode;
-use xpanel_db::repos::lockouts::LoginSurface;
 use xpanel_db::repos::mailbox_sessions::delete_mailbox_session;
 use xpanel_db::repos::principals::{
     PrincipalRecord, complete_totp_enrollment, disable_totp_for_session,
@@ -21,10 +20,9 @@ use xpanel_state::{PasswordStrengthPolicy, ServiceUserServices, StoredServiceUse
 
 use crate::AppState;
 use crate::auth::{
-    build_totp, check_login_lockout, client_ip_or_loopback, consume_second_factor,
-    generate_totp_secret, is_password_allowed, new_recovery_codes, record_failed_login,
-    render_otpauth_qr_svg, seal_totp_secret, unseal_totp_secret, verify_service_password,
-    verify_totp_step,
+    build_totp, check_prompt_limit, consume_second_factor, generate_totp_secret,
+    is_password_allowed, new_recovery_codes, record_failed_prompt, render_otpauth_qr_svg,
+    seal_totp_secret, unseal_totp_secret, verify_service_password, verify_totp_step,
 };
 use crate::routes::{ApiError, CallerContext, MailboxContext, json_response};
 use crate::session::{clear_session_cookie, now_ms};
@@ -95,17 +93,16 @@ fn text<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     body.get(key).and_then(Value::as_str)
 }
 
-/// Checks the mailbox's current password under the sign-in lockout: a wrong one counts like a
-/// failed xMail sign-in. Returns the mailbox's service user.
+/// Checks the mailbox's current password; a session that is wrong too often is refused for a while.
+/// Returns the mailbox's service user.
 async fn confirm_password(
     state: &AppState,
-    headers: &HeaderMap,
+    caller: &CallerContext,
     ctx: &MailboxContext,
     password: Option<&str>,
     reason: &str,
 ) -> Result<StoredServiceUser, ApiError> {
-    let ip = client_ip_or_loopback(state, headers);
-    check_login_lockout(state, &ctx.mailbox, &ip).await?;
+    check_prompt_limit(state, caller).await?;
     let password = password.filter(|p| !p.is_empty()).ok_or_else(|| {
         ApiError::unchanged(
             ErrorCode::Validation,
@@ -125,7 +122,7 @@ async fn confirm_password(
             )
         })?;
     if !verify_service_password(password, &su.password_hash).await? {
-        record_failed_login(state, LoginSurface::Webmail, &ctx.mailbox, &ip, reason).await;
+        record_failed_prompt(state, caller, reason).await;
         return Err(ApiError::unchanged(
             ErrorCode::Unauthenticated,
             "the current mailbox password is incorrect",
@@ -246,7 +243,7 @@ pub(crate) async fn change_password(
         })?;
     let su = confirm_password(
         state,
-        headers,
+        caller,
         ctx,
         text(body, "currentPassword"),
         "invalid_password_change_reauthentication",
@@ -299,7 +296,6 @@ pub(crate) async fn change_password(
 /// `POST /api/webmail/security/2fa/setup`: a pending authenticator for this session.
 pub(crate) async fn setup(
     state: &AppState,
-    headers: &HeaderMap,
     caller: &CallerContext,
     ctx: &MailboxContext,
     body: &Map<String, Value>,
@@ -315,7 +311,7 @@ pub(crate) async fn setup(
     }
     confirm_password(
         state,
-        headers,
+        caller,
         ctx,
         text(body, "password"),
         "invalid_two_factor_reauthentication",
@@ -392,7 +388,6 @@ pub(crate) async fn enable(
 /// `POST /api/webmail/security/2fa/disable`: the password plus a fresh code or one recovery code.
 pub(crate) async fn disable(
     state: &AppState,
-    headers: &HeaderMap,
     caller: &CallerContext,
     ctx: &MailboxContext,
     body: &Map<String, Value>,
@@ -412,7 +407,7 @@ pub(crate) async fn disable(
         })?;
     confirm_password(
         state,
-        headers,
+        caller,
         ctx,
         text(body, "password"),
         "invalid_two_factor_reauthentication",
@@ -429,15 +424,7 @@ pub(crate) async fn disable(
     )
     .await?;
     if !proven {
-        let ip = client_ip_or_loopback(state, headers);
-        record_failed_login(
-            state,
-            LoginSurface::Webmail,
-            &ctx.mailbox,
-            &ip,
-            "invalid_two_factor_code",
-        )
-        .await;
+        record_failed_prompt(state, caller, "invalid_two_factor_code").await;
         return Err(ApiError::unchanged(
             ErrorCode::Unauthenticated,
             "a fresh two-factor code is required",

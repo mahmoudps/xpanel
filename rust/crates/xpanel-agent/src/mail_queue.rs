@@ -488,7 +488,7 @@ pub async fn drain(executor: &LinuxHostExecutor, body: &Value) -> Result<Value> 
     let domains: Vec<String> = body
         .as_object()
         .filter(|o| o.len() == 1)
-        .and_then(|o| o["domains"].as_array())
+        .and_then(|o| o.get("domains")?.as_array())
         .filter(|d| d.len() <= 1000)
         .and_then(|d| {
             d.iter()

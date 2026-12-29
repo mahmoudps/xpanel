@@ -135,13 +135,7 @@
                           "downloadPath": {
                             "type": "string"
                           },
-                          "expiresAt": {
-                            "type": "string"
-                          },
                           "filename": {
-                            "type": "string"
-                          },
-                          "sha256": {
                             "type": "string"
                           },
                           "sizeBytes": {
@@ -151,9 +145,7 @@
                         "required": [
                           "contentType",
                           "downloadPath",
-                          "expiresAt",
                           "filename",
-                          "sha256",
                           "sizeBytes"
                         ],
                         "type": "object"
@@ -215,50 +207,6 @@
         ],
         "x-xpanel-function": {
           "fn": "attachment_workspace_get",
-          "module": "webmail"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "edit-account",
-        "x-xpanel-roles": [
-          "mailbox"
-        ],
-        "x-xpanel-scope": "webmail:read"
-      }
-    },
-    "/api/webmail/attachments": {
-      "get": {
-        "operationId": "webmail_attachments_get",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "webmail:read"
-            ]
-          }
-        ],
-        "summary": "Webmail: attachments get",
-        "tags": [
-          "webmail"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-features": [
-          "email-accounts"
-        ],
-        "x-xpanel-function": {
-          "fn": "attachments_get",
           "module": "webmail"
         },
         "x-xpanel-idempotent": true,
@@ -11722,69 +11670,6 @@
         ],
         "x-xpanel-function": {
           "fn": "message_item_get",
-          "module": "webmail"
-        },
-        "x-xpanel-idempotent": true,
-        "x-xpanel-reseller-acl": "edit-account",
-        "x-xpanel-roles": [
-          "mailbox"
-        ],
-        "x-xpanel-scope": "webmail:read"
-      }
-    },
-    "/api/webmail/messages/{id}/attachments/{filename}": {
-      "get": {
-        "operationId": "webmail_message_attachment_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "filename",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "The result."
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "security": [
-          {
-            "bearerToken": [
-              "webmail:read"
-            ]
-          }
-        ],
-        "summary": "Webmail: message attachment get",
-        "tags": [
-          "webmail"
-        ],
-        "x-xpanel-effect": "read",
-        "x-xpanel-features": [
-          "email-accounts"
-        ],
-        "x-xpanel-function": {
-          "fn": "message_attachment_get",
           "module": "webmail"
         },
         "x-xpanel-idempotent": true,

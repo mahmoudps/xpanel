@@ -430,7 +430,6 @@
     "webDiskTlsPolicyApplied": "Web Disk TLS policy applied",
     "certificateInstalled": "Certificate installed",
     "certificateInstallationFailed": "Certificate installation failed",
-    "autosslCheckTriggered": "AutoSSL check triggered",
     "autosslFailed": "AutoSSL failed",
     "serviceEndpoint": "Service endpoint",
     "validUntil": "Valid until",

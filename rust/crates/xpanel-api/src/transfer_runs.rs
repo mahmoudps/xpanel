@@ -47,8 +47,8 @@ const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 const POLL: Duration = Duration::from_secs(3);
 /// Packaging a large home and copying it can take long; each wait has its own bound.
 const STEP_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
-/// One PHP version installs in minutes; past this the move goes on without it.
-const PHP_INSTALL_TIMEOUT: Duration = Duration::from_secs(150 * 60);
+/// A program installs in minutes; past this the move goes on without it.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(150 * 60);
 
 /// Sessions whose run this process drives now.
 static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -1599,24 +1599,25 @@ pub(crate) struct PhpInstall {
     pub(crate) missing: Option<String>,
 }
 
+/// Applies a change of the Software, PHP page.
+const PHP_APPLY: &str = "/host/php/manage/apply";
 pub(crate) const PHP_VERSION: &str = "php-version-installable";
 pub(crate) const PHP_EXTENSIONS: &str = "php-extensions-lacking";
 
-/// Applies a change of the Software, PHP page and waits for its job, which joins the log of the
-/// import record `import`.
-async fn php_job(
+/// One install of an import at a time: accounts moved side by side want the same programs.
+pub(crate) static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Asks the host at `path` for a change and waits for its job, which joins the log of the import
+/// record `import`.
+pub(crate) async fn host_job(
     state: &AppState,
     caller: &CallerContext,
+    path: &str,
     change: &Value,
     import: Option<&str>,
 ) -> std::result::Result<(), ApiError> {
     let started = state
-        .forward_agent_json(
-            Some(caller),
-            Method::POST,
-            "/host/php/manage/apply",
-            Some(change.clone()),
-        )
+        .forward_agent_json(Some(caller), Method::POST, path, Some(change.clone()))
         .await?;
     let id = started["job"]["id"]
         .as_str()
@@ -1625,7 +1626,7 @@ async fn php_job(
     if let Some(import) = import {
         crate::cpanel_imports::add_job(state, import, json!(id)).await;
     }
-    let deadline = tokio::time::Instant::now() + PHP_INSTALL_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + INSTALL_TIMEOUT;
     loop {
         let read = state
             .db_op(Some(caller), "jobs.get", json!({ "id": id }))
@@ -1650,8 +1651,7 @@ async fn php_job(
 /// (`plan.phpExtensions` of an import) for the version its sites run on here. It returns one outcome
 /// per version it did not find installed and per version whose extensions are not all here. No
 /// outcome is an error: a site whose version did not arrive runs on the nearest installed one, and
-/// the line says so. The install jobs join the log of the import record `import`. One caller
-/// installs at a time, so accounts moved side by side that want one version install it once.
+/// the line says so. The install jobs join the log of the import record `import`.
 pub(crate) async fn install_php_versions(
     state: &AppState,
     caller: &CallerContext,
@@ -1659,7 +1659,6 @@ pub(crate) async fn install_php_versions(
     extensions: &Value,
     import: Option<&str>,
 ) -> Vec<PhpInstall> {
-    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = INSTALLING.lock().await;
     let mut lines = Vec::new();
     // Read again for each change: an install changes the revision the next one is bound to.
@@ -1705,7 +1704,7 @@ pub(crate) async fn install_php_versions(
             "version": version,
             "operation": "install-version",
         });
-        let installed = php_job(state, caller, &change, import).await;
+        let installed = host_job(state, caller, PHP_APPLY, &change, import).await;
         lines.push(match (installed, on) {
             (Ok(()), _) => PhpInstall {
                 code: PHP_VERSION,
@@ -1731,7 +1730,17 @@ pub(crate) async fn install_php_versions(
             }
         });
     }
-    for (version, modules) in extensions.as_object().into_iter().flatten() {
+    // ionCube's loader comes from its maker's own address, so it goes alone: when that does not
+    // answer, the other extensions are still installed.
+    let lots = extensions.as_object().into_iter().flatten();
+    let lots = lots.flat_map(|(version, modules)| {
+        let modules = modules.as_array().into_iter().flatten().cloned();
+        let (loader, others): (Vec<_>, Vec<_>) =
+            modules.partition(|m| *m == xpanel_os::validate::IONCUBE_LOADER);
+        [others, loader].map(|lot| (version, lot))
+    });
+    for (version, modules) in lots.filter(|(_, lot)| !lot.is_empty()) {
+        let modules = &json!(modules);
         let observed = observe().await;
         let Some(on) = crate::server_php::runs_on(&observed, version) else {
             continue; // the version's own line says that no PHP is here or was read
@@ -1753,9 +1762,11 @@ pub(crate) async fn install_php_versions(
             .map(|answer| answer["preview"].clone())
             .map_err(|e| e.message);
         let done = match &preview {
-            Ok(view) if view["state"] == "ready" => php_job(state, caller, &change, import)
-                .await
-                .map_err(|e| e.message),
+            Ok(view) if view["state"] == "ready" => {
+                host_job(state, caller, PHP_APPLY, &change, import)
+                    .await
+                    .map_err(|e| e.message)
+            }
             Ok(view) if view["reason"] == "nothing-to-do" => Ok(()),
             Ok(view) => Err(view["reason"].as_str().unwrap_or_default().to_owned()),
             Err(why) => Err(why.clone()),

@@ -60,10 +60,16 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 - **English (`lang="en"`, `dir="ltr"`):** `'IBM Plex Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif`
 - **Arabic (`lang="ar"`, `dir="rtl"`):** `'IBM Plex Sans Arabic', 'IBM Plex Sans', system-ui, sans-serif`
 - **Code, Paths, IDs & Wordmarks:** `'IBM Plex Mono', 'IBM Plex Sans Arabic', ui-monospace, Consolas, 'Liberation Mono', sans-serif` (always ends in `sans-serif` so embedded Arabic characters remain connected).
-- Use `CodeBlock` for runnable examples and generated configuration previews, including Sieve and
-  managed Apache directives. Keep source text unchanged in a focusable left-to-right pane. Translate
-  surrounding controls and empty states. Copy only the exact source after an explicit click or keypress.
-  Exclude line numbers, labels and empty-state messages from the clipboard.
+- Every command, setting, code sample, log and key on a page stands in a `CodeBlock`, never inside a sentence:
+  a dark frame in both themes, with its kind and a copy button in the bar above it. A command shows as a terminal
+  with a `#` prompt and always wraps; a file preview scrolls sideways, and `wrap` breaks its lines beside their
+  numbers. No page paints a code pane of its own (a test counts them); only a live terminal and the file editor do.
+- Keep source text unchanged in a focusable left-to-right pane. Translate surrounding controls and empty states.
+  Copy only the exact source after an explicit click or keypress. Exclude the prompt, line numbers, labels and
+  empty-state messages from the clipboard.
+- A server message that sends its reader to a terminal ends with `: ` and the command. `MessageText` (in
+  `ErrorState`, for one) sets that command in a frame under the sentence; a `Toast` gives it its whole width and stays
+  until it is closed. A notice of an import keeps its command or settings in `snippet`, apart from `message`.
 
 ### 3.2 7-Step Type Scale & Locale Line-Heights
 

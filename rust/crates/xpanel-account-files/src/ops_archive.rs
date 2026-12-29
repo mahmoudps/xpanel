@@ -1409,28 +1409,27 @@ fn extract_tar(
             return Err(archive_malformed());
         };
         let mtime_sec = tar_number(&h[136..148]).unwrap_or(0) as i64;
-        let size = override_size.unwrap_or(raw_size);
-        let pad = (512 - (size % 512)) % 512;
         let kind = h[156];
 
         if kind == b'x' || kind == b'L' {
+            let meta_pad = (512 - (raw_size % 512)) % 512;
             let max_hdr = if kind == b'x' {
                 XP_MAX_PAX_BYTES as u64
             } else {
                 (XP_MAX_PATH_BYTES + 1) as u64
             };
-            if size > max_hdr {
+            if raw_size > max_hdr {
                 return Err(HelperError::new(
                     ErrorCode::LimitExceeded,
                     libc::E2BIG,
                     "archive entry header is too large",
                 ));
             }
-            let mut data = vec![0u8; size as usize];
+            let mut data = vec![0u8; raw_size as usize];
             if r.read_full(&mut data)? != data.len() {
                 return Err(archive_malformed());
             }
-            r.skip_exact(pad)?;
+            r.skip_exact(meta_pad)?;
             if kind == b'x' {
                 tar_parse_pax(&data, &mut override_path, &mut override_size)?;
             } else {
@@ -1440,9 +1439,12 @@ fn extract_tar(
             continue;
         }
         if kind == b'g' || kind == b'K' {
-            r.skip_exact(size + pad)?;
+            let meta_pad = (512 - (raw_size % 512)) % 512;
+            r.skip_exact(raw_size + meta_pad)?;
             continue;
         }
+        let size = override_size.take().unwrap_or(raw_size);
+        let pad = (512 - (size % 512)) % 512;
         if kind == b'1' || kind == b'2' {
             return Err(HelperError::new(
                 ErrorCode::Forbidden,
@@ -2231,6 +2233,55 @@ mod tests {
             home.names(),
             ["site", "site.tar.gz"],
             "no folder and no staging"
+        );
+    }
+
+    #[test]
+    fn pax_size_override_does_not_corrupt_following_gnu_longname_header() {
+        fn header_block(name: &[u8], size: usize, kind: u8) -> [u8; 512] {
+            let mut b = [0u8; 512];
+            let n = name.len().min(100);
+            b[..n].copy_from_slice(&name[..n]);
+            b[100..107].copy_from_slice(b"0000644");
+            b[108..115].copy_from_slice(b"0000000");
+            b[116..123].copy_from_slice(b"0000000");
+            let sz = format!("{size:011o}");
+            b[124..135].copy_from_slice(sz.as_bytes());
+            b[136..147].copy_from_slice(b"00000000000");
+            b[148..156].fill(b' ');
+            b[156] = kind;
+            b[257..263].copy_from_slice(b"ustar\0");
+            b[263..265].copy_from_slice(b"00");
+            let sum: u32 = b.iter().map(|&x| u32::from(x)).sum();
+            let ck = format!("{sum:06o}\0 ");
+            b[148..156].copy_from_slice(ck.as_bytes());
+            b
+        }
+        fn push_padded(out: &mut Vec<u8>, payload: &[u8]) {
+            out.extend_from_slice(payload);
+            let pad = (512 - (payload.len() % 512)) % 512;
+            out.resize(out.len() + pad, 0);
+        }
+
+        let home = Home::new();
+        let pax = b"11 size=12\n";
+        let long_name = b"nested/hello.txt\0";
+        let body = b"hello-world\n";
+        let mut tar = Vec::new();
+        tar.extend_from_slice(&header_block(b"PaxHeader/x", pax.len(), b'x'));
+        push_padded(&mut tar, pax);
+        tar.extend_from_slice(&header_block(b"././@LongLink", long_name.len(), b'L'));
+        push_padded(&mut tar, long_name);
+        tar.extend_from_slice(&header_block(b"ignored.txt", 0, b'0'));
+        push_padded(&mut tar, body);
+        tar.resize(tar.len() + 1024, 0);
+        std::fs::write(home.root.join("combo.tar"), &tar).unwrap();
+
+        let (res, _) = home.extract("combo.tar", "combo-out", false);
+        assert_eq!(res.expect("extract pax+gnu")["entries"], 1);
+        assert_eq!(
+            std::fs::read(home.root.join("combo-out/nested/hello.txt")).unwrap(),
+            body
         );
     }
 }

@@ -26,10 +26,10 @@ use xpanel_os::validate::{PHP_FROM_SOURCE, php_other_choice};
 
 use crate::error::{LifecycleError, Result};
 use crate::inplace::model::{
-    Account, AccountService, BuiltDatabase, Certificate, CronJob, Database, DatabaseServer,
-    DatabaseUser, Deferred, Detection, Domain, Feature, Forwarder, FreeSpace, FtpUser, Grant,
-    HashScheme, Host, Inventory, Limit, Mailbox, Notice, OsFacts, Output, Panel, PanelFacts, Plan,
-    PlanItem, PortUse, Retired,
+    Account, AccountService, Application, BuiltDatabase, Certificate, CronJob, Database,
+    DatabaseServer, DatabaseUser, Deferred, Detection, Domain, Feature, Forwarder, FreeSpace,
+    FtpUser, Grant, HashScheme, Host, Inventory, Limit, Mailbox, Notice, OsFacts, Output, Panel,
+    PanelFacts, Plan, PlanItem, PortUse, Retired,
 };
 use crate::inplace::system::{
     INSTALL_BYTES, INSTALL_FILES, JOURNAL_DIR, MYSQL_DATA, Packager, SETTINGS, SSHD_CONFIG,
@@ -645,6 +645,25 @@ fn account_services(
             continue;
         }
         let file = format!("{}/{unit}", UNIT_DIRS[0]);
+        let mut apps = accounts
+            .iter()
+            .flat_map(|a| a.applications.iter().map(move |x| (a, x)));
+        if let Some((a, app)) = apps.find(|(_, x)| x.unit.as_deref() == Some(&unit)) {
+            let message = format!(
+                "the program of the service {unit} becomes an application of {}, for {}: the conversion stops the service and switches it off, and the application starts the program from then on; where the account's report says that the application was not added, the program stays off until that is done",
+                a.user, app.site
+            );
+            notices.push(notice(
+                "account-service-application",
+                message,
+                Some(&a.user),
+            ));
+            out.push(AccountService {
+                unit,
+                outdated: true,
+            });
+            continue;
+        }
         let text = read_text(host, &file).unwrap_or_default();
         let runs_as = |a: &Account| {
             text.lines()
@@ -670,6 +689,24 @@ fn account_services(
                 files.display()
             );
             notices.push(notice("account-service-stopped", message, Some(&a.user)));
+        } else if ["pm2", "supervisord"].iter().any(|p| text.contains(p))
+            && a.applications.iter().any(|x| x.running && x.unit.is_none())
+        {
+            let own = a
+                .applications
+                .iter()
+                .filter(|x| x.running && x.unit.is_none());
+            let sites: Vec<&str> = own.map(|x| x.site.as_str()).collect();
+            let message = format!(
+                "the service {unit} of {} goes on and starts programs that are applications of the account from then on, for {}: take them out of its list, or they run twice",
+                a.user,
+                sites.join(", ")
+            );
+            notices.push(notice(
+                "account-service-application",
+                message,
+                Some(&a.user),
+            ));
         } else if let (Some(www), None) = (&a.shared_login, named) {
             // The one login of all sites says nothing about whose program this is.
             let message = format!(
@@ -1263,7 +1300,7 @@ fn php_not_built(host: &dyn Host, a: &Account) -> Option<Notice> {
     Some(notice(
         "php-version-installable",
         format!(
-            "PHP {other} will run {sites}, whose PHP is {version} or older: this server builds PHP {version} itself, which takes minutes to an hour, so no conversion does it while the sites are stopped; after the conversion, xwhmapi php install {version} builds it and you can choose it for a site that needs it"
+            "PHP {other} will run {sites}, whose PHP is {version} or older: this server builds PHP {version} itself, which takes minutes to an hour, so no conversion does it while the sites are stopped; after the conversion you can choose it for a site that needs it, once this command has built it: xwhmapi php install {version}"
         ),
         Some(&a.user),
     ))
@@ -1969,7 +2006,7 @@ fn read_account(
         .create(&dir)
         .map_err(LifecycleError::io_with(format!("create {}", dir.display())))?;
     let out = dir.join("plan.json");
-    let answer = run_reader(host, panel, id, user, &out);
+    let answer = run_reader(host, panel, id, user, None, &out);
     let text = answer.and_then(|()| {
         std::fs::read(&out).map_err(LifecycleError::io_with("read the account's plan"))
     });
@@ -2057,13 +2094,29 @@ pub(super) fn listed(host: &dyn Host, panel: Panel) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The programs that answer visitors now, as the release's live reader tells them.
+pub(super) fn waiting_programs(host: &dyn Host) -> Result<Vec<u8>> {
+    let agent = release_program("xpanel-agent");
+    let o = run(
+        host,
+        &[&agent.to_string_lossy(), "inplace-read", "--list-programs"],
+    )?;
+    if o.ok() {
+        Ok(o.stdout)
+    } else {
+        Err(unread(&o))
+    }
+}
+
 /// Runs the release's live reader on the account `id` names, called `user` here where the engine
-/// chose that, its answer written to `out` (a path as this program reaches it).
+/// chose that, its answer written to `out` (a path as this program reaches it). `programs` is the
+/// file of [`waiting_programs`] once the server's programs are stopped.
 pub(crate) fn run_reader(
     host: &dyn Host,
     panel: Panel,
     id: &str,
     user: Option<&str>,
+    programs: Option<&Path>,
     out: &Path,
 ) -> Result<()> {
     let agent = release_program("xpanel-agent");
@@ -2076,9 +2129,12 @@ pub(crate) fn run_reader(
         panel_name(panel),
         "--account",
         id,
-        "--out",
-        out.as_ref(),
     ];
+    let programs = programs.map(|p| p.to_string_lossy().into_owned());
+    if let Some(programs) = &programs {
+        argv.extend(["--programs", programs.as_str()]);
+    }
+    argv.extend(["--out", out.as_ref()]);
     if let Some(user) = user {
         argv.extend(["--user", user]);
     }
@@ -2240,6 +2296,16 @@ fn account_of(
                     })
                 })
                 .collect::<Vec<_>>()
+        })
+        .collect();
+    let applications = list(&plan["applications"])
+        .filter_map(|a| {
+            Some(Application {
+                site: text(&a["site"])?,
+                folder: lies(Path::new(&text(&a["root"])?)),
+                running: a["running"] == true,
+                unit: text(&a["unit"]).filter(|u| valid_unit(u).is_ok()),
+            })
         })
         .collect();
     let engines: BTreeMap<String, String> = list(&adopt["databases"])
@@ -2412,6 +2478,7 @@ fn account_of(
         disk_bytes: 0,
         backups: Vec::new(),
         logs: Vec::new(),
+        applications,
         home_base: None,
         user,
         home,

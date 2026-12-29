@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { IsolatedText } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
 import { ErrorState } from '../../components/ErrorState.tsx'
@@ -11,8 +11,8 @@ import { AuthLayout } from './AuthLayout.tsx'
 
 export function TeamPasswordForm() {
   const { t } = useI18n()
-  const [searchParams] = useSearchParams()
-  const token = searchParams.get('token')?.trim() ?? ''
+  // Behind the '#', so neither the server's logs nor another site ever see it.
+  const token = new URLSearchParams(useLocation().hash.slice(1)).get('token')?.trim() ?? ''
 
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')

@@ -2,6 +2,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2, CircleHelp, Eye, RefreshCw, W
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { Button } from '../../../components/Button.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableBulkAction, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
@@ -15,7 +16,7 @@ import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
-import { CopyButton, EmailPageShell, getErrorDetail, LtrCode } from './shared.tsx'
+import { EmailPageShell, getErrorDetail, LtrCode } from './shared.tsx'
 import type { DnsZoneItem, WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
@@ -526,12 +527,8 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
                   {!records.length && <p>{t('xpanelEmail.deliverability.noSavedAuthenticationRecordsFound')}</p>}
                   {records.map(record => (
                     <div className="border-t border-line pt-4 space-y-2" key={record.id}>
-                      <div className="flex flex-wrap gap-2 items-center">
-                        <LtrCode className="font-semibold">{record.label}</LtrCode>
-                        <CopyButton value={record.value} label={t('xpanelEmail.deliverability.copyValue')} />
-                      </div>
                       <p><LtrCode>{record.host}</LtrCode></p>
-                      <pre dir="ltr" className="rounded-control bg-subtle p-3 whitespace-pre-wrap text-[12px] wrap-anywhere font-mono">{record.value}</pre>
+                      <CodeBlock title={record.label} language="TXT" wrap code={record.value} />
                     </div>
                   ))}
                 </>

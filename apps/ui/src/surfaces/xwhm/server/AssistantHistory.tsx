@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { EmptyState } from '../../../components/EmptyState.tsx'
 import { Field } from '../../../components/Field.tsx'
@@ -21,11 +22,7 @@ export interface Decision {
 }
 
 function Payload({ value }: { value: unknown }) {
-  return (
-    <pre dir="ltr" className="whitespace-pre-wrap wrap-anywhere rounded bg-subtle p-4 text-[13px] max-h-64 overflow-auto" tabIndex={0}>
-      {JSON.stringify(value, null, 2)}
-    </pre>
-  )
+  return <CodeBlock language="JSON" wrap code={JSON.stringify(value, null, 2)} />
 }
 
 export function ProposalView({ proposal, onDecision, canApprove = true }: {

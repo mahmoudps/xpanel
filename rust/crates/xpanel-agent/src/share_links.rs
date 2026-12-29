@@ -90,7 +90,7 @@ fn open(account: &AccountRecord, file: &str) -> Result<(File, Metadata)> {
 }
 
 /// The download header with the file's name: plain letters for old readers, the full name beside it.
-fn attachment(name: &str) -> String {
+pub(crate) fn attachment(name: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     let ascii: String = name
         .chars()

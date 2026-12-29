@@ -6,6 +6,7 @@ import { Button } from '../../../components/Button.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Drawer } from '../../../components/Drawer.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
+import { MessageText } from '../../../components/MessageText.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
@@ -98,7 +99,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
       cell: (row) => (
         <div className="min-w-0">
           <div className="font-medium text-text">{healthCheckLabel(row.id, locale)}</div>
-          <div className="text-[12px] leading-[18px] text-muted">{healthReasonLabel(row.reason, locale)}</div>
+          <div className="text-[12px] leading-[18px] text-muted"><MessageText message={healthReasonLabel(row.reason, locale)} /></div>
         </div>
       ),
       sortValue: (row) => healthCheckLabel(row.id, locale),
@@ -236,7 +237,7 @@ export default function ServerHealthPage(props: WorkspacePageProps) {
                     </span>
                     <StatusBadge tone={badge.tone} label={badge.label} />
                   </div>
-                  <div className="text-[13px] leading-[20px] text-text-2">{healthReasonLabel(item.reason, locale)}</div>
+                  <div className="text-[13px] leading-[20px] text-text-2"><MessageText message={healthReasonLabel(item.reason, locale)} /></div>
                   {evidence && <div className="text-[12px] leading-[18px] text-muted tabular-nums">{evidence}</div>}
                   {item.reason === 'service_open' && (
                     <Link to="/whm/databases/redis" className="inline-flex min-h-6 items-center text-[13px] font-medium text-accent underline underline-offset-2">

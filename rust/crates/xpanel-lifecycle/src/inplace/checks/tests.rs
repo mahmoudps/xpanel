@@ -2131,6 +2131,39 @@ fn one_contact_of_the_old_webmail_must_be_here() {
     assert!(run(None, "mail.elsewhere.example").is_empty());
 }
 
+/// Plesk's Horde and HestiaCP's SnappyMail hold contacts of the same mailbox beside Roundcube's.
+#[test]
+fn the_contacts_of_a_panels_second_webmail_count_too() {
+    let run = |panel: Panel, database: &'static str, answers: bool| {
+        let mut fx = Fixture::new();
+        fx.answer_with(&["mariadb"], move |args, _| {
+            let statement = arg_after(args, "-e").unwrap_or("");
+            let row = |h: &str| hex::encode_upper(h);
+            if statement.contains("information_schema.TABLES") {
+                return ok(u8::from(statement.contains(database)).to_string() + "\n");
+            }
+            if statement.contains("FROM `roundcube`.users") {
+                let (user, at) = (row("info@example.test"), row("localhost"));
+                return ok(format!("{user}\t1\t{at}\n"));
+            }
+            if answers && statement.contains(&format!("FROM {database}.")) {
+                return ok(format!("{}\t4\n", row("Info@example.test")));
+            }
+            failed()
+        });
+        let mut plan = plan_of(vec![webmail_account()], Vec::new());
+        plan.detection.panel = panel;
+        let found = Contacts::read(&fx, &plan, &["mariadb".to_owned()], Pass::Before).unwrap();
+        (found.total("info@example.test"), found.unread.len())
+    };
+    assert_eq!(run(Panel::Plesk, "horde", true), (Some(5), 0));
+    assert_eq!(run(Panel::Hestia, "snappymail", true), (Some(5), 0));
+    // A panel's former webmail is not asked by the import either.
+    assert_eq!(run(Panel::Cpanel, "horde", true), (Some(1), 0));
+    // One that is there and gives no number is named.
+    assert_eq!(run(Panel::Plesk, "horde", false), (Some(1), 1));
+}
+
 /// The webmail checks of a mailbox whose file is as `source` leaves it before the cutover and `later` after it, with
 /// `here` contacts in xPanel's address book, and whether the run fails.
 fn webmail_run(
@@ -2302,6 +2335,102 @@ fn a_webmail_database_that_gives_no_number_is_named() {
         .map(|(store, _)| store.as_str())
         .collect();
     assert_eq!(named, ["roundcube.contacts", "cyberpanel.wm_contacts"]);
+}
+
+#[test]
+fn a_first_page_names_the_inner_pages_and_files_to_ask() {
+    let page = r##"<html><head><LINK rel="stylesheet" href="/theme/a.css?v=3"><link rel="icon" href="/favicon.ico">
+        <script src='js/site.js'></script><script>if (a<b) go()</script></head><body>
+        <a href="/">home</a> <a href="#top">top</a> <a class=x href=forum/index.php>forum</a>
+        <a href="https://example.test/news/one?id=1&amp;page=2#c4">news</a> <a href="/news/two">news</a>
+        <a href="//example.test/about.html">about</a> <a href="?lang=ar">Arabic</a> <a href="/contact">contact</a>
+        <a href="https://elsewhere.test/x">out</a> <a href="mailto:a@example.test">mail</a>
+        <a href="/shop?add-to-cart=5">buy</a> <a href="/user.php?do=logout">out</a> <a href="/files/big.zip">file</a>
+        <img data-src="/late.png" src="/img/logo.png"><img src="/img/two.png"></body></html>"##;
+    assert_eq!(
+        inner_links("https://example.test/", page),
+        [
+            "https://example.test/forum/index.php",
+            "https://example.test/news/one?id=1&page=2",
+            "https://example.test/about.html",
+            "https://example.test/?lang=ar",
+            "https://example.test/theme/a.css?v=3",
+            "https://example.test/js/site.js",
+        ]
+    );
+    // A page below a folder names its neighbours without that folder.
+    assert_eq!(
+        inner_links(
+            "http://www.example.test/blog/index.php?x=/y",
+            "<a href='post.php'>"
+        ),
+        ["http://www.example.test/blog/post.php"]
+    );
+}
+
+#[test]
+fn inner_pages_that_answered_before_the_cutover_are_asked_again_after_it() {
+    // What each inner page answers, by the last letter of its address.
+    let server = |said: &'static [(char, &'static str)]| {
+        let mut fx = Fixture::new();
+        fx.answer(&["hostname", "-I"], "192.0.2.10\n")
+            .answer_with(&["curl"], |args, _| {
+                let page = "<a href=/a><a href=/b><a href=/c><a href=/d>";
+                let url = args.last().expect("the address");
+                match args.iter().any(|a| a == "-") {
+                    true => ok(format!("{page}\n{url}\n200 after 0 redirects")),
+                    false => ok("200 after 0 redirects"),
+                }
+            })
+            .answer_with(&["openssl"], |_, _| failed())
+            .answer_with(&["xargs"], move |args, input| {
+                assert_eq!(args.last().map(String::as_str), Some("127.0.0.1"));
+                let asked = String::from_utf8(input.expect("the addresses").to_vec()).unwrap();
+                let line = |url: &str| {
+                    let page = said.iter().find(|(page, _)| url.ends_with(*page));
+                    page.map(|(_, status)| format!("{status} {url}\n"))
+                };
+                ok(asked.lines().filter_map(line).collect::<String>())
+            });
+        fx
+    };
+    let mut bob = account("bob");
+    bob.domains = vec![
+        domain("example.test", "primary", None, None),
+        domain("alias.test", "alias", Some("example.test"), None),
+    ];
+    let plan = plan_of(vec![bob], Vec::new());
+    // One is missing already, and one leads to a sign-in: that is an answer.
+    let old = server(&[('a', "200"), ('b', "302"), ('c', "200"), ('d', "404")]);
+    let before = probe(&old, &plan, Pass::Before).expect("probe");
+    let pages: Vec<&Check> = before.iter().filter(|c| c.kind == "pages").collect();
+    assert_eq!(pages.len(), 1, "an alias shows the pages of its site");
+    assert_eq!(pages[0].before.as_deref(), Some("3 answer"));
+    let urls = "https://example.test/a https://example.test/b https://example.test/c";
+    assert_eq!(pages[0].detail.as_deref(), Some(urls));
+
+    let judged = |now: &'static [(char, &'static str)]| {
+        let now = inner_pages_again(&server(now), Pass::After, &before);
+        let c = find(&compare(Pass::After, &before, now), "pages", "example.test").clone();
+        (c.state, c.critical, c.detail.unwrap_or_default())
+    };
+    let same = judged(&[('a', "200"), ('b', "302"), ('c', "200")]);
+    assert_eq!(same, (CheckState::Passed, true, String::new()));
+    let one_lost = judged(&[('a', "200"), ('b', "302"), ('c', "500")]);
+    let detail = "3 answer before, 2 answer now: https://example.test/c 500";
+    assert_eq!(one_lost, (CheckState::Failed, false, detail.to_owned()));
+    let (state, critical, detail) = judged(&[('a', "500"), ('b', "302")]);
+    assert_eq!(
+        (state, critical),
+        (CheckState::Failed, true),
+        "most of them"
+    );
+    assert!(
+        detail.ends_with("/a 500, https://example.test/c no answer"),
+        "{detail}"
+    );
+    // A server without a list to ask is not asked.
+    assert!(inner_pages_again(&Fixture::new(), Pass::After, &[]).is_empty());
 }
 
 #[test]

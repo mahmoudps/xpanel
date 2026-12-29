@@ -11121,19 +11121,13 @@ async fn panel_access_gate_put(
     )?;
     // The password is hashed here and never stored or returned; none keeps the saved hash.
     if let Some(Value::Object(basic)) = parsed.get_mut("basicAuth") {
-        if basic.len() != 3 {
-            return Err(ApiError::unchanged(
-                ErrorCode::Validation,
-                "basic authentication needs a username, a password and entry points",
-            ));
-        }
         reject_unknown_keys(
             basic,
             &["username", "password", "listeners"],
             "basic authentication",
         )?;
         match basic.remove("password") {
-            Some(Value::Null) => {}
+            None | Some(Value::Null) => {}
             Some(Value::String(p)) if p.is_empty() => {}
             Some(Value::String(p))
                 if p.len() >= 8 && p.len() <= 1024 && !p.contains(['\r', '\n', '\0']) =>
@@ -11345,7 +11339,10 @@ async fn panel_access_temporary_create(
     if issuer.is_some_and(|p| p.force_password_change) {
         return Err(ApiError::unchanged(
             ErrorCode::PreconditionFailed,
-            "set a new password for root first, in xWHM or with xwhmapi root set-password; until then a sign-in link does not open",
+            format!(
+                "a sign-in link opens only after root has a new password; set one in xWHM, or on the server with this command: {}",
+                xpanel_core::protocol::ROOT_PASSWORD_COMMAND
+            ),
         ));
     }
     let mut res = state
@@ -11574,15 +11571,12 @@ async fn root_password_put(
     if caller.session_id.is_some() {
         let principal = crate::auth::confirm_own_password(
             &state,
-            &headers,
             &caller,
             parsed.get("currentPassword").and_then(Value::as_str),
             "bad_root_password_confirmation",
         )
         .await?;
-        let ip = crate::auth::client_ip_or_loopback(&state, &headers);
-        crate::auth::check_panel_second_factor(&state, &principal, caller.username(), &ip, &parsed)
-            .await?;
+        crate::auth::confirm_own_second_factor(&state, &caller, &principal, &parsed).await?;
     }
     let res = host_change(
         &state,
@@ -16312,6 +16306,12 @@ async fn server_config_as_code_post(
             .store_read("server.config_as_code.preview", parsed)
             .await?
     } else {
+        let change = crate::config_as_code::server_change(&state.store, &parsed);
+        if let Some((before, after)) = change.map_err(ApiError::from_xpanel)?
+            && crate::server_ssh::revision(&before) != crate::server_ssh::revision(&after)
+        {
+            crate::server_ssh::assert_reachable(&state, &caller, &before, &after).await?;
+        }
         state
             .store_mutate(&caller, "server.config_as_code.apply", parsed)
             .await?

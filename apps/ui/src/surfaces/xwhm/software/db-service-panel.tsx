@@ -1597,13 +1597,12 @@ export function DbServicePanel({
                 description={translate(locale, 'xwhmSoftware.dbServicePanel.clickReadLogFetchLatest')}
               />
             ) : (
-              <pre
-                dir="ltr"
-                tabIndex={0}
-                className="max-h-80 overflow-auto rounded-control border border-line bg-code text-code-text p-4 text-[13px] leading-[20px] font-mono whitespace-pre-wrap"
-              >
-                {logLines.length > 0 ? logLines.join('\n') : translate(locale, 'xwhmSoftware.dbServicePanel.logEmpty')}
-              </pre>
+              <CodeBlock
+                title={translate(locale, 'xwhmSoftware.dbServicePanel.serviceLog')}
+                wrap
+                code={logLines.join('\n')}
+                empty={translate(locale, 'xwhmSoftware.dbServicePanel.logEmpty')}
+              />
             )}
           </CardBody>
         </Card>

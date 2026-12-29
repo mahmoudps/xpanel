@@ -26,7 +26,7 @@ pub(super) use xpanel_os::service_password::kept_for_mail as mail_hash;
 use xpanel_os::validate as v;
 
 use super::{
-    HomeEntry, Kind, Limits, PlanDomain, Planned, ReadResult, ReadState, Sink, UserIniFile,
+    HomeEntry, Kind, Limits, Notice, PlanDomain, Planned, ReadResult, ReadState, Sink, UserIniFile,
     assemble, clean_path, clip, has_control, home_exclusion, invalid, is_hosted_address, names,
     note_mail_store, php_directives, read_archive, read_capped, resolve_link, stage_dump,
     store_home, text_of, unreadable,
@@ -157,7 +157,6 @@ pub(super) fn survey_tar(
     src: impl Read,
     limits: Limits,
 ) -> Result<(Origin, BTreeMap<String, String>)> {
-    let mut src = src;
     let mut w = Walk::new(limits, None);
     let mut panel = None;
     let mut docs = BTreeMap::new();
@@ -165,7 +164,7 @@ pub(super) fn survey_tar(
     // the panel.
     let mut addresses = None;
     let mut done = false;
-    w.tar(&mut src, &mut |w, e, body| {
+    w.tar(src, &mut |w, e, body| {
         if done {
             return Ok(());
         }
@@ -224,7 +223,15 @@ pub(super) fn survey_tar(
                     docs.insert(e.path.clone(), t);
                 }
             }
-            Some(Origin::DirectAdmin) => directadmin_doc(&mut docs, w, e, body)?,
+            // What says where its sites lie, which holds before their files are read.
+            Some(Origin::DirectAdmin) => {
+                if e.kind == Kind::File
+                    && super::directadmin::read_first(&e.path)
+                    && let Some(t) = w.text(body, super::GRANTS_CAP, &e.path)?
+                {
+                    docs.insert(e.path.clone(), t);
+                }
+            }
             Some(Origin::AaPanel | Origin::Generic) => {
                 let description = matches!(e.path.as_str(), "aapanel.json" | "generic.json");
                 if description && e.kind == Kind::File {
@@ -238,13 +245,6 @@ pub(super) fn survey_tar(
         }
         Ok(())
     })?;
-    if panel == Some(Origin::DirectAdmin) {
-        // The export script adds the server's records as a tar of their own behind DirectAdmin's.
-        // Whatever else follows an end marker is no part of the backup.
-        let _ = w.tar_after(src, &mut |w, e, body| {
-            directadmin_doc(&mut docs, w, e, body)
-        });
-    }
     let panel = panel.ok_or_else(|| {
         invalid("the archive is not an account backup of cPanel, DirectAdmin, HestiaCP, Plesk or CyberPanel")
     })?;
@@ -254,22 +254,6 @@ pub(super) fn survey_tar(
         docs.insert("addresses".to_owned(), text);
     }
     Ok((panel, docs))
-}
-
-/// Keeps `e` when it says where DirectAdmin's sites lie, which holds before their files are read.
-fn directadmin_doc(
-    docs: &mut BTreeMap<String, String>,
-    w: &mut Walk<'_>,
-    e: &Entry,
-    body: &mut dyn Read,
-) -> Result<()> {
-    if e.kind == Kind::File
-        && super::directadmin::read_first(&e.path)
-        && let Some(t) = w.text(body, super::GRANTS_CAP, &e.path)?
-    {
-        docs.insert(e.path.clone(), t);
-    }
-    Ok(())
 }
 
 /// Tells the job that reads an archive how much of its file is read.
@@ -564,21 +548,7 @@ impl<'k> Walk<'k> {
     /// Calls `f` for every entry of the tar `src` that this import can represent. The walk ends
     /// at the tar's end marker, as the panels' own restore does: Plesk signs a backup after it.
     pub(super) fn tar(&mut self, src: impl Read, f: &mut OnEntry<'_, 'k>) -> Result<()> {
-        self.entries_of(tar::Archive::new(super::tar_links::LinkSizes::new(src)), f)
-    }
-
-    /// [`Walk::tar`] of the tar that follows the end marker and the padding of the one read before.
-    fn tar_after(&mut self, src: impl Read, f: &mut OnEntry<'_, 'k>) -> Result<()> {
         let mut archive = tar::Archive::new(super::tar_links::LinkSizes::new(src));
-        archive.set_ignore_zeros(true);
-        self.entries_of(archive, f)
-    }
-
-    fn entries_of(
-        &mut self,
-        mut archive: tar::Archive<impl Read>,
-        f: &mut OnEntry<'_, 'k>,
-    ) -> Result<()> {
         for entry in archive.entries().map_err(unreadable)? {
             let mut entry = entry.map_err(unreadable)?;
             self.entries += 1;
@@ -698,7 +668,10 @@ impl<'k> Walk<'k> {
     /// A PEM file, or None (and a notice) when it is larger than a PEM file can be.
     pub(super) fn pem(&mut self, body: &mut dyn Read, path: &str) -> Result<Option<String>> {
         match read_capped(&mut &mut *body, super::PEM_CAP)? {
-            Some(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+            Some(b) => {
+                self.s.holds(b.len())?;
+                Ok(Some(String::from_utf8_lossy(&b).into_owned()))
+            }
             None => {
                 self.s.warn(
                     "ssl-file-too-large",
@@ -1417,7 +1390,14 @@ pub(super) fn account_json(s: &mut ReadState, primary: &str, f: AccountFacts) ->
 pub(super) fn unlimited_account(s: &mut ReadState, primary: &str, ips: Vec<String>) -> Value {
     s.warn(
         "no-limits",
-        "the source sets this account no limits, and it has none here: not for disk space, traffic, memory, CPU time or processes; xwhmapi account set-limits gives it some",
+        Notice::with(
+            "the source sets this account no limits, and it has none here: not for disk space, traffic, memory, CPU time or processes; this command gives it some, with your own numbers in it:",
+            &[format!(
+                "xwhmapi account set-limits {} 'resources:={{\"diskMb\":10240,\"memoryMb\":2048}}'",
+                s.target
+            )],
+            400,
+        ),
         None,
     );
     let unlimited = |names: &[&str]| -> serde_json::Map<String, Value> {
@@ -1642,8 +1622,9 @@ pub(super) fn add_wildcard_name(s: &mut ReadState, out: &mut [PlanDomain], base:
 }
 
 /// Makes `domain` answer with the redirect it had at the source; `keep_path` when the source
-/// added the request's path to the target. A target or a status the state cannot hold stays out
-/// and is named; so is a path the target cannot take after it.
+/// added the request's path to the target, and a target `//host/path` where it kept the visitor's
+/// http or https too. A target or a status the state cannot hold stays out and is named; so is a
+/// path the target cannot take after it.
 pub(super) fn set_redirect(
     s: &mut ReadState,
     out: &mut [PlanDomain],
@@ -1658,12 +1639,16 @@ pub(super) fn set_redirect(
         "302" => 302,
         _ => 0,
     };
-    let usable =
-        code != 0 && v::assert_redirect_url(to, "redirect").is_ok() && !to.contains(['\'', ';']);
+    // The state takes a path after a target without a query, a fragment, `%` or `$`.
+    let keep_path = keep_path && !to.contains(['?', '#', '%', '$']);
+    let redirect = xpanel_os::DomainRedirect {
+        to: to.to_owned(),
+        code,
+        keep_path,
+    };
+    let usable = v::assert_site_redirect(&redirect).is_ok() && !to.contains(['\'', ';']);
     match out.iter_mut().find(|d| d.name == domain) {
         Some(d) if usable => {
-            // The state takes a path after a target without a query, a fragment, `%` or `$`.
-            let keep_path = keep_path && !to.contains(['?', '#', '%', '$']);
             d.redirect = Some((to.to_owned(), code, keep_path));
             if !keep_path {
                 s.warn(
@@ -2003,41 +1988,53 @@ pub(super) fn without_yescrypt(read: &mut ReadResult) {
 }
 
 /// Names each of these logins, which need a new password here or should get one, in as many lines
-/// as they take: a name left out is a person who learns it at the sign-in. Each line ends with the
-/// command that sets the password.
-fn name_logins(code: &str, names: &[impl AsRef<str>]) -> Vec<String> {
+/// as they take: a name left out is a person who learns it at the sign-in. Each comes with the
+/// commands that ask for the new passwords one after the other.
+fn name_logins(code: &str, names: &[impl AsRef<str>]) -> Vec<Notice> {
     let (head, command) = match code {
         "mailbox-password-not-kept" => (
             "these mailboxes arrive without a password this server can check; set a new one for each",
-            "mailbox set-password <address>",
+            "xwhmapi mailbox set-password",
         ),
         "mailbox-password-weak" => (
             "the passwords of these mailboxes still work here, but the source stored them in an old, weak form (MD5-crypt); a new password is stored in a strong one",
-            "mailbox set-password <address>",
+            "xwhmapi mailbox set-password",
         ),
         "ftp-password-not-kept" => (
             "these FTP accounts arrive without a password this server can check; set a new one for each",
-            "ftp-login set-password <login>",
+            "xwhmapi ftp-login set-password",
         ),
         _ => (
             "these database users arrive without a password this server can check; set a new one for each",
-            "database-user set-password <user>",
+            "xwhmapi database-user set-password",
         ),
     };
-    let mut lines: Vec<String> = Vec::new();
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    let mut held = 0;
     for name in names.iter().map(AsRef::as_ref) {
-        match lines.last_mut() {
-            Some(line) if line.len() + name.len() < 1000 => {
-                line.push_str(", ");
-                line.push_str(name);
+        held += name.len() + 2;
+        match groups.last_mut() {
+            Some(group) if held < 900 => group.push(name),
+            _ => {
+                held = name.len();
+                groups.push(vec![name]);
             }
-            _ => lines.push(format!("{head}: {name}")),
         }
     }
-    for line in &mut lines {
-        line.push_str(&format!(". Command: xwhmapi {command} password=@-"));
-    }
-    lines
+    let said = groups.into_iter().map(|group| {
+        let words: Vec<String> = group
+            .iter()
+            .map(|n| crate::cpanel_fetch::shell_word(n))
+            .collect();
+        let commands = [
+            format!("for login in {}; do", words.join(" ")),
+            "  read -rsp \"New password for $login: \" password && echo".to_owned(),
+            format!("  printf %s \"$password\" | {command} \"$login\" password=@-"),
+            "done; unset password".to_owned(),
+        ];
+        Notice::with(format!("{head}: {}", group.join(", ")), &commands, 4000)
+    });
+    said.collect()
 }
 
 /// The notices that name every database user, mailbox and FTP login that needs a new password, and
@@ -2523,7 +2520,8 @@ pub(super) mod tests {
         set(&mut sink);
         let read = read_path(&path, None, Limits::default(), Some(&mut sink), NOW);
         std::fs::remove_dir_all(&dir).unwrap();
-        let read = read.unwrap();
+        let mut read = read.unwrap();
+        super::super::applications::settle(&mut read, &Value::Null);
         sink.finish().unwrap();
         file.rewind().unwrap();
         let mut home = BTreeMap::new();
@@ -2558,7 +2556,7 @@ pub(super) mod tests {
             (plan, files)
         };
         let mut tar = tar::Archive::new(unpacked(stream).unwrap());
-        // DirectAdmin's own archive has the server's records behind it.
+        // A cPanel account's archive has the home as a tar of its own behind the settings.
         tar.set_ignore_zeros(true);
         let (mut settings, mut rest) = (vec![], vec![]);
         for entry in tar.entries().unwrap() {
@@ -3220,14 +3218,10 @@ pub(super) mod tests {
             &[json!({ "login": "ftp@bob.example", "passwordResetRequired": true })],
         );
         let notes = messages(&s);
-        // The names of a line and the command it ends with.
-        fn parts(line: &str) -> (&str, &str) {
-            let (line, command) = line.rsplit_once(". Command: xwhmapi ").unwrap();
-            (line.rsplit_once(": ").unwrap().1, command)
-        }
-        let of = |code: &str| -> Vec<&str> {
+        let names = |line: &str| line.rsplit_once(": ").unwrap().1.to_owned();
+        let of = |code: &str| -> Vec<String> {
             let own = notes.iter().filter(|(c, _)| c == code);
-            own.map(|(_, m)| parts(m).0).collect()
+            own.map(|(_, m)| names(m)).collect()
         };
         assert_eq!(of("database-password-not-kept"), ["bob_old"]);
         assert_eq!(of("ftp-password-not-kept"), ["ftp@bob.example"]);
@@ -3244,11 +3238,15 @@ pub(super) mod tests {
         assert!(weak.starts_with("old0@bob.example, old1@"));
         assert!(!notes.iter().any(|(_, m)| m.contains("$1$")));
         let arabic = xpanel_core::i18n::translator(xpanel_core::i18n::Locale::Ar);
-        for (_, message) in &notes {
-            let (names, command) = parts(message);
-            let said = arabic.translation(message).unwrap();
-            let end = format!("{names}. الأمر: \u{2066}xwhmapi {command}\u{2069}");
-            assert!(said.ends_with(&end), "{said}");
+        for (notice, (_, message)) in s.warnings.iter().zip(&notes) {
+            let named = names(message);
+            assert!(arabic.translation(message).unwrap().contains(&named));
+            // The commands ask for the password of each of the names, and hold none.
+            let commands = notice["snippet"].as_str().unwrap();
+            let logins: Vec<String> = named.split(", ").map(|n| format!("'{n}'")).collect();
+            let first = format!("for login in {}; do\n", logins.join(" "));
+            assert!(commands.starts_with(&first), "{commands}");
+            assert!(commands.ends_with(" password=@-\ndone; unset password"));
         }
     }
 

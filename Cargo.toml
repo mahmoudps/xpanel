@@ -45,7 +45,7 @@ xpanel-assistant = { path = "rust/crates/xpanel-assistant" }
 # Serialization & errors (MIT OR Apache-2.0)
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-thiserror = "2.0.21"
+thiserror = "2.0.27"
 
 # Async runtime & HTTP/WS stack (MIT)
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "fs", "process", "signal", "sync", "time"] }
@@ -63,14 +63,14 @@ futures = "0.3.34"
 rusqlite = { version = "0.44.0", features = ["bundled", "backup", "hooks", "functions", "limits", "unlock_notify", "wal", "serde_json"] }
 
 # Linux / POSIX system interfaces (MIT / MIT OR Apache-2.0)
-nix = { version = "0.31.4", features = ["fs", "dir", "process", "signal", "user", "term", "ioctl", "poll", "socket", "net", "event"] }
+nix = { version = "0.32.0", features = ["fs", "dir", "process", "signal", "user", "term", "ioctl", "poll", "socket", "net", "event"] }
 libc = "0.2.191"
 
 # Archives & compression (MIT / Apache-2.0 / BSD-3-Clause)
 flate2 = "1.1.11"
 tar = "0.4.47"
 zip = { version = "9.9.0", default-features = false, features = ["deflate", "bzip2", "zstd", "time"] }
-zstd = "0.13.6"
+zstd = "0.14.6"
 roxmltree = "0.21.3"
 bzip2 = "0.6.1"
 

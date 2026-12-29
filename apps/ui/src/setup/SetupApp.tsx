@@ -97,8 +97,16 @@ export function SetupApp() {
   }
   const start = async (kind: RunKind) => {
     if (!choices) return
+    const sent: Choices = kind === 'certificate' && !choices.certificate
+      ? {
+          ...choices,
+          certificate: true,
+          addresses: choices.addresses.length > 0 ? choices.addresses : (overview?.survey.suggested.addresses ?? []),
+        }
+      : choices
     setLines([])
-    const started = await setupApi.start(kind, choices)
+    const started = await setupApi.start(kind, sent)
+    if (sent !== choices) setChoices(sent)
     // The run's own news may be here before this answer, and is newer.
     setRun(held => held?.id === started.id ? held : started)
     if (kind !== 'plan') open(INSTALL)
@@ -161,7 +169,7 @@ export function SetupApp() {
             <Card><StepBar nodes={nodes} label={t('setup.progress')} /></Card>
             <div ref={heading} tabIndex={-1} className="setup-enter outline-none" key={installing ? 'install' : step}>
               {installing ? (
-                <InstallScreen run={run} lines={lines} choices={choices} onAgain={start} onEdit={() => { setRun(null); open(REVIEW) }} />
+                <InstallScreen run={run} lines={lines} choices={choices} onChange={setChoices} onAgain={start} onEdit={() => { setRun(null); open(REVIEW) }} />
               ) : (
                 <div className={step >= REVIEW ? undefined : 'grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]'}>
                   <div className="min-w-0">

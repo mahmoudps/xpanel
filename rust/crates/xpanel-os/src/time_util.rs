@@ -106,13 +106,7 @@ pub fn parse_iso_millis(s: &str) -> Option<i64> {
         let (time_p, off_p) = rest.split_at(idx);
         let sign = if off_p.starts_with('-') { -1i64 } else { 1i64 };
         let off = &off_p[1..];
-        let (oh_s, om_s) = if let Some((h, m)) = off.split_once(':') {
-            (h, m)
-        } else if off.len() == 4 {
-            (&off[..2], &off[2..])
-        } else {
-            return None;
-        };
+        let (oh_s, om_s) = off.split_once(':').or_else(|| off.split_at_checked(2))?;
         if oh_s.len() != 2 || om_s.len() != 2 {
             return None;
         }

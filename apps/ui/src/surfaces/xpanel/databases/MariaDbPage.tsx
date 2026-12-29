@@ -1,7 +1,6 @@
 import {
   Camera,
   Check,
-  Copy,
   Database,
   Download,
   KeyRound,
@@ -21,6 +20,7 @@ import { Bdi, DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card } from '../../../components/Card.tsx'
+import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -236,17 +236,9 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
     }
   }, [loadWorkspace, pushToast, t])
 
-  const handleCopySnippet = useCallback(async () => {
-    const sampleDb = activeDatabases[0]?.name ?? `${username}_app`
-    const sampleUser = users[0]?.name ?? `${username}_user`
-    const snippet = `$pdo = new PDO('mysql:host=localhost;port=3306;dbname=${sampleDb};charset=utf8mb4', '${sampleUser}', $password);`
-    try {
-      await navigator.clipboard.writeText(snippet)
-      pushToast({ title: t('xpanelDatabases.common.copied'), tone: 'ok' })
-    } catch {
-      pushToast({ title: t('xpanelDatabases.common.copyFailed'), tone: 'warn' })
-    }
-  }, [activeDatabases, users, username, pushToast, t])
+  const sampleDb = activeDatabases[0]?.name ?? `${username}_app`
+  const sampleUser = users[0]?.name ?? `${username}_user`
+  const phpConnection = `$pdo = new PDO('mysql:host=localhost;port=3306;dbname=${sampleDb};charset=utf8mb4', '${sampleUser}', $password);`
 
   const handleCreateDatabase = async (e: FormEvent) => {
     e.preventDefault()
@@ -847,9 +839,9 @@ export function MariaDbPage({ surface, section, page }: WorkspacePageProps) {
                 </dd>
               </div>
             </dl>
-            <Button variant="secondary" size="sm" leadingIcon={<Copy className="size-3.5" />} onClick={() => { void handleCopySnippet() }}>
-              {t('xpanelDatabases.mariadb.copySnippet')}
-            </Button>
+            <div className="min-w-0 basis-full">
+              <CodeBlock title={t('xpanelDatabases.mariadb.connectFromPhp')} language="PHP" wrap code={phpConnection} />
+            </div>
           </Card>
         </div>
       ),

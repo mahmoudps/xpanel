@@ -744,6 +744,37 @@ main:has(.ds-skeleton) + .ds-footer {
   }
 }
 
+/* A code block is dark in both themes, so what stands in it takes its colours. */
+[data-code-block] {
+  --focus: var(--code-text);
+  --text: var(--code-text);
+  --text-2: var(--code-text);
+  --subtle: color-mix(in oklab, var(--code-text) 14%, transparent);
+}
+
+/* A number before each line. It is no text: a selection never takes it, and a line that wraps stays beside it. */
+.ds-code-lines {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  counter-reset: line;
+}
+
+.ds-code-lines > span {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  counter-increment: line;
+}
+
+.ds-code-lines > span::before {
+  content: counter(line);
+  margin-inline-end: var(--ds-space-16);
+  padding-inline-end: var(--ds-space-12);
+  border-inline-end: 1px solid color-mix(in oklab, var(--code-muted) 30%, transparent);
+  color: var(--code-muted);
+  text-align: end;
+}
+
 /* Cards & Forms (Strict 8/16/24/32 Spacing Compliance) */
 /* The colours stand in the components layer, so a card can take those of its state. */
 @layer components {

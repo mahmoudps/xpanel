@@ -95,7 +95,7 @@ impl AccessFile {
 fn review() -> XpanelError {
     xpanel_err(
         ErrorCode::PreconditionFailed,
-        "the management access file requires review; reset it with xpanel-ctl tls access reset",
+        "the management access file requires review; reset it with this command: xpanel-ctl tls access reset",
     )
 }
 

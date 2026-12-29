@@ -30,9 +30,7 @@ use xpanel_os::{
     profile_for_supported_os,
 };
 use xpanel_state::layout_move::{move_state_layout, restore_backup};
-use xpanel_state::lifecycle_admission::{
-    LifecycleAdmissionController, LifecycleBarrier, parse_lifecycle_barrier,
-};
+use xpanel_state::lifecycle_admission::{LifecycleBarrier, parse_lifecycle_barrier};
 
 use crate::error::{EXIT_OK, LifecycleError, Result};
 use crate::kernel_quota;
@@ -157,18 +155,6 @@ impl LifecyclePaths {
     }
     pub fn management_tls_path(&self) -> PathBuf {
         self.etc_dir.join("management-tls.json")
-    }
-    pub fn admission_controller(&self) -> LifecycleAdmissionController {
-        if self.lifecycle_root == Path::new(DEFAULT_LIFECYCLE_ROOT) {
-            LifecycleAdmissionController::new()
-        } else {
-            LifecycleAdmissionController::new_for_participant_test(
-                &self.lifecycle_root,
-                self.barrier_path(),
-                self.writer_lock_path(),
-                &self.runtime_dir,
-            )
-        }
     }
 }
 
@@ -3196,6 +3182,7 @@ pub fn uninstall(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xpanel_state::lifecycle_admission::LifecycleAdmissionController;
 
     fn temp_paths() -> (crate::test_dir::TestDir, LifecyclePaths) {
         let root = crate::test_dir::TestDir::new("xpanel-tr");
@@ -3529,7 +3516,12 @@ mod tests {
         File::create(paths.writer_lock_path()).unwrap();
         fs::set_permissions(paths.writer_lock_path(), fs::Permissions::from_mode(0o644)).unwrap();
 
-        let ctrl = paths.admission_controller();
+        let ctrl = LifecycleAdmissionController::new_for_participant_test(
+            &paths.lifecycle_root,
+            paths.barrier_path(),
+            paths.writer_lock_path(),
+            &paths.runtime_dir,
+        );
         let participant = ctrl.start_participant("api", None).unwrap();
 
         let op_id = Uuid::new_v4().to_string();

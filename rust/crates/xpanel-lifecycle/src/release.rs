@@ -681,10 +681,11 @@ fn parse_migration_filename(name: &str) -> Option<u32> {
     if !name.ends_with(".sql") || name.len() < 10 {
         return None;
     }
-    let prefix = &name[..4];
-    if !prefix.bytes().all(|b| b.is_ascii_digit()) || name.as_bytes()[4] != b'_' {
+    let bytes = name.as_bytes();
+    if !bytes[..4].iter().all(u8::is_ascii_digit) || bytes[4] != b'_' {
         return None;
     }
+    let prefix = &name[..4];
     let stem = &name[5..name.len() - 4];
     if stem.is_empty()
         || !stem
@@ -849,11 +850,12 @@ fn load_binary_bytes(source_root: &Path, rel_path: &str) -> Result<Vec<u8>> {
 }
 
 /// The installer and every script it sources or runs; a release without one cannot install. Last
-/// the build of PHP 5.4, which a server runs when that version is installed there.
-pub const INSTALLER_SCRIPTS: [&str; 5] = [
+/// the package of ionCube's Loader and the build of PHP 5.4, which a server makes when it needs them.
+pub const INSTALLER_SCRIPTS: [&str; 6] = [
     "scripts/install.sh",
     "scripts/install-kernel-quotas.sh",
     "scripts/el-source-builds.sh",
+    "scripts/ioncube-loader.sh",
     "scripts/selinux-account-homes.sh",
     "scripts/php-source/build.sh",
 ];
@@ -3529,6 +3531,18 @@ mod tests {
         assert_eq!(
             leak(ASSET, "a=\"XPANEL_AGENT_TOKEN=x\"").as_deref(),
             Some("SECRET_LEAK_DETECTED")
+        );
+    }
+
+    #[test]
+    fn migration_filename_parser_handles_multibyte_utf8_without_panicking() {
+        use super::parse_migration_filename;
+
+        assert_eq!(parse_migration_filename("0001_init.sql"), Some(1));
+        assert_eq!(parse_migration_filename("abc\u{00e9}defgh.sql"), None);
+        assert_eq!(
+            parse_migration_filename("\u{0627}\u{0628}\u{062a}_init.sql"),
+            None
         );
     }
 }

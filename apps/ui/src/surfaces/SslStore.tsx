@@ -1,7 +1,8 @@
-import { Copy, Plus, Trash2 } from 'lucide-react'
+import { Plus, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { Bdi } from '../components/Bdi.tsx'
 import { Button } from '../components/Button.tsx'
+import { CodeBlock } from '../components/CodeBlock.tsx'
 import { Form } from '../components/Form.tsx'
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../components/DataTable.tsx'
@@ -408,21 +409,8 @@ export function useSslStore(base: string | null, certificateAction?: (certificat
       >
         {pemView && (
           <div className="space-y-4">
-            <pre dir="ltr" className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto max-h-80">
-              {pemView.pem}
-            </pre>
+            <CodeBlock title={translate(locale, 'sslStore.pemContent')} language="PEM" code={pemView.pem} />
             <div className="flex justify-end gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                leadingIcon={<Copy className="size-3.5" />}
-                onClick={() => {
-                  void navigator.clipboard?.writeText(pemView.pem)
-                  pushToast({ title: translate(locale, 'sslStore.copiedClipboard'), tone: 'ok' })
-                }}
-              >
-                {translate(locale, 'sslStore.copyPem')}
-              </Button>
               <Button variant="primary" size="sm" onClick={() => setPemView(null)}>{t('common.close')}</Button>
             </div>
           </div>

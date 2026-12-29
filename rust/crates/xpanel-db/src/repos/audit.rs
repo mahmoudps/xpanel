@@ -11,7 +11,7 @@ use crate::{AuditChainVerificationResult, AuditFileRecord, AuditRepository, NewA
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown};
@@ -1352,116 +1352,6 @@ pub fn verify_audit_chain(
 ) -> Result<AuditChainVerificationResult> {
     with_audit_file_guard(audit_log_path, |canonical| {
         verify_audit_chain_unlocked(canonical, archive_paths, quarantine_truncated_tail)
-    })
-}
-
-pub fn replay_audit_log_to_index(
-    db: &Db,
-    audit_log_path: &Path,
-    archive_paths: &[PathBuf],
-    quarantine_truncated_tail: bool,
-) -> Result<(usize, usize, Option<String>)> {
-    with_audit_file_guard(audit_log_path, |canonical| {
-        let verification =
-            verify_audit_chain_unlocked(canonical, archive_paths, quarantine_truncated_tail)?;
-        if !verification.valid {
-            return Err(fail_precondition(format!(
-                "refusing to replay corrupt audit log: {}",
-                verification.error.unwrap_or_default()
-            )));
-        }
-
-        replay_audit_log_to_index_tx(db, canonical, archive_paths, verification.quarantined_tail)
-    })
-}
-
-fn replay_audit_log_to_index_tx(
-    db: &Db,
-    canonical: &Path,
-    archive_paths: &[PathBuf],
-    quarantined_tail: Option<String>,
-) -> Result<(usize, usize, Option<String>)> {
-    db.transaction(|tx| {
-        let mut known_hashes = HashSet::new();
-        let mut known_uids = HashSet::new();
-        {
-            let mut stmt = tx.prepare("SELECT detail FROM audit_log").map_db()?;
-            let mut rows = stmt.query([]).map_db()?;
-            while let Some(row) = rows.next().map_db()? {
-                let raw: String = row.get(0).map_db()?;
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                    if let Some(h) = val.get("_auditEntryHash").and_then(|v| v.as_str()) {
-                        known_hashes.insert(h.to_string());
-                    }
-                    if let Some(u) = val.get("_auditEventUid").and_then(|v| v.as_str()) {
-                        known_uids.insert(u.to_string());
-                    }
-                }
-            }
-        }
-
-        let mut indexed = 0usize;
-        let mut skipped = 0usize;
-        let mut all_files: Vec<&Path> = archive_paths.iter().map(PathBuf::as_path).collect();
-        all_files.push(canonical);
-
-        for file_path in all_files {
-            let raw = match std::fs::read_to_string(file_path) {
-                Ok(s) => s,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    return Err(fail_service_unavailable(format!(
-                        "cannot read audit file: {e}"
-                    )));
-                }
-            };
-            for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                let rec: AuditFileRecord = serde_json::from_str(line).map_err(|e| {
-                    fail_precondition(format!("malformed audit record during replay: {e}"))
-                })?;
-                if known_hashes.contains(&rec.entry_hash) || known_uids.contains(&rec.event_uid) {
-                    skipped += 1;
-                    continue;
-                }
-                let mut db_detail = rec.detail.clone();
-                db_detail.insert(
-                    "_auditEventUid".to_string(),
-                    serde_json::Value::String(rec.event_uid.clone()),
-                );
-                db_detail.insert("_auditSeq".to_string(), serde_json::json!(rec.seq));
-                db_detail.insert(
-                    "_auditPrevHash".to_string(),
-                    serde_json::Value::String(rec.prev_hash.clone()),
-                );
-                db_detail.insert(
-                    "_auditEntryHash".to_string(),
-                    serde_json::Value::String(rec.entry_hash.clone()),
-                );
-                let detail_json = serde_json::to_string(&db_detail).map_err(|e| {
-                    fail_validation(format!("cannot serialize replay audit detail: {e}"))
-                })?;
-                tx.execute(
-                    "INSERT INTO audit_log (at, actor, principal_id, ip, action, target, detail, outcome)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![
-                        rec.at,
-                        rec.actor,
-                        rec.principal_id,
-                        rec.ip,
-                        rec.action,
-                        rec.target,
-                        detail_json,
-                        outcome_as_str(rec.outcome),
-                    ],
-                )
-                .map_db()?;
-                known_hashes.insert(rec.entry_hash);
-                known_uids.insert(rec.event_uid);
-                indexed += 1;
-            }
-        }
-
-        Ok((indexed, skipped, quarantined_tail))
     })
 }
 

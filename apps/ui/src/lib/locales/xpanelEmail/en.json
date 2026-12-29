@@ -33,7 +33,6 @@
     "uploadAscFileOptional": "Upload .asc file (optional)",
     "armoredPgpKeyBlock": "Armored PGP key block",
     "publicKeyExport": "Public key export",
-    "copyPublicKey": "Copy public key",
     "downloadAsc": "Download .asc",
     "deleteOpenpgpKey": "Delete OpenPGP key",
     "keyDeletedPrivatePartHas": "The key is deleted, with its private part if it has one. Without another copy, messages encrypted to it can no longer be read.",
@@ -79,7 +78,6 @@
     "dnsManagementUnavailableContactDns": "DNS management is unavailable. Contact your DNS provider.",
     "openZoneEditor": "Open zone editor",
     "noSavedAuthenticationRecordsFound": "No saved authentication records were found for this domain.",
-    "copyValue": "Copy value",
     "onlyListedDomainsChangeReplaces": "Only the listed domains will change. This replaces the DKIM record for the server’s selector and adds missing SPF and DMARC records. The new DMARC policy requests quarantine and could affect legitimate mail. Check all sending services before applying. A missing zone will be created locally. External DNS providers need separate updates. The replaced records do not come back automatically.",
     "applyDnsChanges": "Apply DNS changes",
     "guidance": {

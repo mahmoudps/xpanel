@@ -7,8 +7,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use xpanel_core::authz::{ResellerAcl, team_route_allowed};
 use xpanel_core::i18n::msgid;
-use xpanel_core::{AccountStatus, AuditOutcome, EntryPoint, ErrorCode};
+use xpanel_core::{AccountStatus, AuditOutcome, EntryPoint, ErrorCode, Principal};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
     mailbox_sessions::save_handoff_mailbox_session,
@@ -37,6 +38,7 @@ use crate::session::{
     HANDOFF_SESSION_TTL_MS, format_ms_iso, format_session_cookie, now_ms, parse_iso_ms,
     session_token_hash,
 };
+use crate::token_access::member_admitted;
 
 pub const HANDOFF_FORM_MAX_BYTES: usize = 4096;
 const TEMP_MARK: &str = "temporary:";
@@ -813,6 +815,8 @@ async fn verify_handoff_record_authority(
         } => {
             if issuer.kind != PrincipalKind::User
                 || issuer.account_id.as_deref() != Some(account_id.as_str())
+                || !member_opens_mail(state, account_id, record.issuer.team_member_id.as_deref())
+                    .await
             {
                 return false;
             }
@@ -836,14 +840,13 @@ async fn verify_handoff_record_authority(
 pub async fn verify_live_impersonation_authority(
     state: &AppState,
     db: &xpanel_db::client::Db,
-    impersonator_principal_id: &str,
-    impersonator_login: &str,
-    target_principal: &xpanel_db::repos::principals::PrincipalRecord,
+    impersonator: &SessionImpersonator,
+    target_principal: &PrincipalRecord,
 ) -> bool {
-    if is_temporary_login(Some(impersonator_login)) {
-        return temporary_login_active(state, impersonator_login).await;
+    if is_temporary_login(Some(&impersonator.login)) {
+        return temporary_login_active(state, &impersonator.login).await;
     }
-    let pid = impersonator_principal_id.to_owned();
+    let pid = impersonator.principal_id.clone();
     let Ok(Ok(Some(issuer))) = tokio::task::spawn_blocking({
         let db = db.clone();
         move || get_principal(&db, &pid)
@@ -864,16 +867,46 @@ pub async fn verify_live_impersonation_authority(
     if acct.status != AccountStatus::Active {
         return false;
     }
+    if issuer.account_id.as_deref() == Some(acct.id.as_str()) {
+        return member_opens_mail(state, &acct.id, impersonator.team_member_id.as_deref()).await;
+    }
     issuer.kind == PrincipalKind::Root
-        || issuer.account_id.as_deref() == Some(acct.id.as_str())
         || resells_account(state, &issuer, acct.owner_id.as_deref()).await
 }
 
+/// Whether the team member that opened a mailbox is still admitted with a role that opens one.
+/// Without a member the account's owner opened it.
+async fn member_opens_mail(state: &AppState, account_id: &str, member_id: Option<&str>) -> bool {
+    let Some(member_id) = member_id else {
+        return true;
+    };
+    let (store, account_id) = (state.store.clone(), account_id.to_owned());
+    let team = tokio::task::spawn_blocking(move || store.get_account_team(&account_id)).await;
+    team.is_ok_and(|team| {
+        team.is_ok_and(|team| {
+            team.members.iter().any(|m| {
+                m.id == member_id
+                    && member_admitted(m)
+                    && team_route_allowed(&m.roles, "/api/handoff/xmail", "POST")
+            })
+        })
+    })
+}
+
 /// Whether the sign-in is the reseller that owns the account, by its own login or by the login
-/// of an account with reseller access.
+/// of an account with reseller access, and still holds the privilege to open it.
 async fn resells_account(state: &AppState, issuer: &PrincipalRecord, owner: Option<&str>) -> bool {
+    let reseller = Principal::Reseller {
+        id: issuer.id.clone(),
+        username: issuer.username.clone(),
+        account_id: issuer.account_id.clone(),
+    };
     owner == Some(issuer.id.as_str())
         && (issuer.kind == PrincipalKind::Reseller || state.resells(issuer).await.unwrap_or(false))
+        && state
+            .assert_reseller_privilege(&reseller, Some(ResellerAcl::EditAccount))
+            .await
+            .is_ok()
 }
 
 async fn read_temporary_logins(state: &AppState) -> Result<PanelTemporaryLogins, ApiError> {

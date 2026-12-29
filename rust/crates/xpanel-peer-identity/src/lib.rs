@@ -12,7 +12,7 @@ use xpanel_core::Result;
 pub use linux::{PeerListener, close_fd, get_socket_peer_cred, get_unix_socket_peer};
 pub use policy::{
     assert_valid_kernel_peer_credentials, normalize_allowed_peer_uids,
-    resolve_provisioned_peer_uids, resolve_service_primary_gid,
+    resolve_provisioned_peer_uids,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

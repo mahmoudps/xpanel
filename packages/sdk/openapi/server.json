@@ -6113,21 +6113,42 @@
                             ],
                             "type": "string"
                           },
+                          "mode": {
+                            "type": "number"
+                          },
+                          "mtime": {
+                            "type": "string"
+                          },
                           "name": {
                             "type": "string"
                           },
                           "path": {
                             "type": "string"
+                          },
+                          "sizeBytes": {
+                            "type": "number"
                           }
                         },
                         "required": [
                           "kind",
+                          "mode",
+                          "mtime",
                           "name",
-                          "path"
+                          "path",
+                          "sizeBytes"
                         ],
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "paged": {
+                      "type": "boolean"
+                    },
+                    "total": {
+                      "type": "number"
+                    },
+                    "unlisted": {
+                      "type": "number"
                     }
                   },
                   "type": "object"
@@ -60034,7 +60055,7 @@
             ]
           }
         ],
-        "summary": "Server: panel access get",
+        "summary": "Show the secret entrance and the extra password in front of the panels",
         "tags": [
           "server"
         ],
@@ -60520,7 +60541,7 @@
             ]
           }
         ],
-        "summary": "Server: panel access gate update",
+        "summary": "Change them; entrance:=null basicAuth:=null let everyone reach the sign-in again",
         "tags": [
           "server"
         ],
@@ -88320,6 +88341,48 @@
                         },
                         "plan": {
                           "properties": {
+                            "applications": {
+                              "items": {
+                                "properties": {
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "root": {
+                                    "type": "string"
+                                  },
+                                  "runtime": {
+                                    "examples": [
+                                      "node",
+                                      "python",
+                                      "ruby"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "site": {
+                                    "type": "string"
+                                  },
+                                  "startup": {
+                                    "type": "string"
+                                  },
+                                  "version": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "path",
+                                  "root",
+                                  "runtime",
+                                  "site",
+                                  "startup",
+                                  "version"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
                             "cleanup": {
                               "items": {
                                 "properties": {
@@ -88514,14 +88577,22 @@
                               "message": {
                                 "type": "string"
                               },
-                              "tag": {
+                              "missing": {
+                                "type": "boolean"
+                              },
+                              "path": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "snippet": {
                                 "type": "string"
                               }
                             },
                             "required": [
                               "code",
-                              "message",
-                              "tag"
+                              "message"
                             ],
                             "type": "object"
                           },
@@ -89039,6 +89110,34 @@
                     "imports": {
                       "items": {
                         "properties": {
+                          "applications": {
+                            "items": {
+                              "properties": {
+                                "here": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "site": {
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "here",
+                                "site",
+                                "source"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
                           "checks": {
                             "items": {
                               "properties": {
@@ -89119,6 +89218,9 @@
                                     "string",
                                     "null"
                                   ]
+                                },
+                                "snippet": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -91342,6 +91444,12 @@
                           },
                           "plan": {
                             "properties": {
+                              "applications": {
+                                "items": {
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
                               "cleanup": {
                                 "items": {
                                   "type": "object"
@@ -91479,14 +91587,22 @@
                                 "message": {
                                   "type": "string"
                                 },
-                                "tag": {
+                                "missing": {
+                                  "type": "boolean"
+                                },
+                                "path": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "snippet": {
                                   "type": "string"
                                 }
                               },
                               "required": [
                                 "code",
-                                "message",
-                                "tag"
+                                "message"
                               ],
                               "type": "object"
                             },

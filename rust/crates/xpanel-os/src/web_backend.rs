@@ -11,8 +11,8 @@ use xpanel_core::{
 };
 
 use crate::types::{
-    ConfigTest, Domain, HostAction, PhpSettings, ServerSettings, WafSitePolicy, XpanelOsProfile,
-    served_folder,
+    ConfigTest, Domain, DomainRedirect, HostAction, PhpSettings, ServerSettings, WafSitePolicy,
+    XpanelOsProfile, served_folder,
 };
 use crate::validate::{
     DANGEROUS_FUNCTIONS, FORBIDDEN_PHP_DIRECTIVES, PHP_FROM_SOURCE, PhpIniScope,
@@ -916,6 +916,18 @@ fn site_directories(
 /// text, a `.phtml` file would show its code.
 const PHP_FILES: &str = "FilesMatch \"\\.ph(p|tml)$\"";
 
+/// The rewrite rule of a redirect that keeps the path. nginx in front says which scheme the visitor
+/// came with, for a target that has none.
+fn whole_redirect_rule(redir: &DomainRedirect) -> String {
+    let scheme = if redir.to.starts_with("//") {
+        "%{HTTP:X-Forwarded-Proto}:"
+    } else {
+        ""
+    };
+    let to = redir.to.trim_end_matches('/');
+    format!("RewriteRule ^/?(.*)$ {scheme}{to}/$1 [R={},L]", redir.code)
+}
+
 fn apache_vhost_body(
     account: &Account,
     site: &BackendSite,
@@ -1036,8 +1048,11 @@ fn apache_vhost_body(
         && let Some(redir) = &d.redirect
     {
         // `Redirect` adds what follows `/`, and the query, to its target; `RedirectMatch "^/"`
-        // sends every request to the target itself.
-        head.push(if redir.keep_path {
+        // sends every request to the target itself. Neither takes a target without a scheme.
+        let line = if redir.to.starts_with("//") {
+            head.push("RewriteEngine On".to_string());
+            whole_redirect_rule(redir)
+        } else if redir.keep_path {
             format!(
                 "Redirect {} \"/\" {}",
                 redir.code,
@@ -1052,7 +1067,8 @@ fn apache_vhost_body(
                 redir.code,
                 apache_quote(&redir.to, "Apache value")?
             )
-        });
+        };
+        head.push(line);
         return Ok(head);
     }
 
@@ -1655,11 +1671,7 @@ fn ols_render_group(
                 ols_kv("enable", "1")?,
                 ols_kv("autoLoadHtaccess", "0")?,
                 "rules                   <<<END_rules".to_string(),
-                format!(
-                    "RewriteRule ^/?(.*)$ {}/$1 [R={},L]",
-                    redir.to.trim_end_matches('/'),
-                    redir.code
-                ),
+                whole_redirect_rule(redir),
                 "END_rules".to_string(),
             ],
         ));
@@ -3080,7 +3092,7 @@ listener xpanel-backend {{
 
     #[test]
     fn a_redirect_that_keeps_the_path_adds_it_on_every_web_server() {
-        let site = |keep_path| {
+        let site = |to: &str, keep_path| {
             let mut d = domain(
                 "d1",
                 "old.example",
@@ -3089,22 +3101,23 @@ listener xpanel-backend {{
                 "8.3",
             );
             d.redirect = Some(DomainRedirect {
-                to: "https://new.example/".to_string(),
+                to: to.to_string(),
                 code: 301,
                 keep_path,
             });
             d
         };
+        let new = "https://new.example/";
         // Apache and nginx serve PHP through FPM; lsphp is OpenLiteSpeed's.
-        let fpm = |keep_path| {
-            let mut d = site(keep_path);
+        let fpm = |to: &str, keep_path| {
+            let mut d = site(to, keep_path);
             d.php.handler = PhpHandler::Fpm;
             d
         };
-        let apache = |keep_path| {
+        let apache = |to: &str, keep_path| {
             render_apache_vhosts(
                 &alice(),
-                &[fpm(keep_path)],
+                &[fpm(to, keep_path)],
                 &settings(Engine::Apache),
                 &debian(),
                 &ApacheVhostOptions::default(),
@@ -3113,10 +3126,10 @@ listener xpanel-backend {{
                 .content
                 .clone()
         };
-        let ols = |keep_path| {
+        let ols = |to: &str, keep_path| {
             render_ols_account(
                 &alice(),
-                &[site(keep_path)],
+                &[site(to, keep_path)],
                 &settings(Engine::Openlitespeed),
                 &debian(),
                 &OlsPhpOptions::default(),
@@ -3126,14 +3139,14 @@ listener xpanel-backend {{
                 .content
                 .clone()
         };
-        let nginx = |keep_path| {
+        let nginx = |to: &str, keep_path| {
             crate::web::render_nginx_site(
                 &AccountRenderExt {
                     account: alice(),
                     bandwidth_limited_month: None,
                     extra_ips: Vec::new(),
                 },
-                &[fpm(keep_path)],
+                &[fpm(to, keep_path)],
                 &settings(Engine::Apache),
                 &[],
                 &crate::web::NginxSiteOptions::default(),
@@ -3142,31 +3155,53 @@ listener xpanel-backend {{
         };
         let has = |text: &str, line: &str| text.lines().any(|l| l.trim() == line);
         assert!(has(
-            &apache(true),
+            &apache(new, true),
             r#"Redirect 301 "/" "https://new.example/""#
         ));
         assert!(has(
-            &apache(false),
+            &apache(new, false),
             r#"RedirectMatch 301 "^/" "https://new.example/""#
         ));
         assert!(has(
-            &ols(true),
+            &ols(new, true),
             "RewriteRule ^/?(.*)$ https://new.example/$1 [R=301,L]"
         ));
-        assert!(!ols(true).contains("context /"));
+        assert!(!ols(new, true).contains("context /"));
         assert!(has(
-            &ols(false),
+            &ols(new, false),
             "location                https://new.example/"
         ));
         assert!(has(
-            &nginx(true),
+            &nginx(new, true),
             r#"return 301 "https://new.example$request_uri";"#
         ));
-        assert!(has(&nginx(false), r#"return 301 "https://new.example/";"#));
-        // A target with a query cannot take the path after it.
-        let mut bad = site(true);
-        bad.redirect.as_mut().unwrap().to = "https://new.example/?from=old".to_string();
-        assert!(crate::validate::assert_domain_belongs(&alice(), &bad).is_err());
+        assert!(has(
+            &nginx(new, false),
+            r#"return 301 "https://new.example/";"#
+        ));
+        // Without a scheme the target is asked for with the visitor's own.
+        let rule = "RewriteRule ^/?(.*)$ %{HTTP:X-Forwarded-Proto}://new.example/$1 [R=301,L]";
+        assert!(has(&apache("//new.example/", true), "RewriteEngine On"));
+        assert!(has(&apache("//new.example/", true), rule));
+        assert!(has(&ols("//new.example/", true), rule));
+        assert!(has(
+            &nginx("//new.example/", true),
+            r#"return 301 "$scheme://new.example$request_uri";"#
+        ));
+        // A target with a query cannot take the path after it, and one without a scheme always does.
+        for (to, keep_path) in [
+            ("https://new.example/?from=old", true),
+            ("//new.example/?from=old", true),
+            ("//new.example/", false),
+            ("///new.example/", true),
+            ("//", true),
+        ] {
+            let bad = site(to, keep_path);
+            assert!(
+                crate::validate::assert_domain_belongs(&alice(), &bad).is_err(),
+                "{to}"
+            );
+        }
     }
 
     #[test]
@@ -3451,7 +3486,7 @@ rewrite {{
             apache_mpm: None,
             with_mod_security: None,
         };
-        let err = crate::profiles::install_plan(&debian(), &opts, None).unwrap_err();
+        let err = crate::profiles::install_configuration(&debian(), &opts, None).unwrap_err();
         assert_eq!(err.code, ErrorCode::EngineUnavailable);
         assert_eq!(err.detail["reason"], "host_gated");
         assert!(err.message.contains("LiteSpeed repository"));

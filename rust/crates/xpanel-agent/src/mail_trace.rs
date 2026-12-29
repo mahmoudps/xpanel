@@ -165,7 +165,7 @@ pub async fn trace(
     let address = body
         .as_object()
         .filter(|o| o.len() == 1)
-        .and_then(|o| o["address"].as_str())
+        .and_then(|o| o.get("address")?.as_str())
         .filter(|a| a.len() <= 254)
         .map(|a| a.trim().to_ascii_lowercase())
         .ok_or_else(|| xpanel_err(ErrorCode::Validation, "one destination address is required"))?;

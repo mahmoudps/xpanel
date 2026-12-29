@@ -235,7 +235,13 @@ impl App {
         if (kind == Kind::Certificate) != held.installed {
             return Err(invalid("step"));
         }
-        let args = choices.arguments(&survey.offer()).map_err(refused)?;
+        let offer = survey.offer();
+        let args = if kind == Kind::Certificate {
+            choices.certificate_arguments_for(&offer).map_err(refused)?;
+            Vec::new()
+        } else {
+            choices.arguments(&offer).map_err(refused)?
+        };
         let argv = self
             .release
             .command(kind, &choices, args)
@@ -319,7 +325,6 @@ pub fn router(app: Shared) -> Router {
         .route("/api/pair", post(pair))
         .merge(inside)
         .fallback(page)
-        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn(guard))
         .with_state(app)
 }
@@ -331,7 +336,16 @@ async fn guard(request: Request, next: Next) -> Response {
     let mut response = if refused {
         Refusal(StatusCode::FORBIDDEN, "origin").into_response()
     } else {
-        next.run(request).await
+        // A connection that sends its body slowly keeps its place only this long.
+        let (head, body) = request.into_parts();
+        let whole = tokio::time::timeout(
+            Duration::from_secs(15),
+            axum::body::to_bytes(body, 16 * 1024),
+        );
+        match whole.await {
+            Ok(Ok(body)) => next.run(Request::from_parts(head, body.into())).await,
+            _ => Refusal(StatusCode::BAD_REQUEST, "request").into_response(),
+        }
     };
     let headers = response.headers_mut();
     for (name, value) in [
@@ -369,8 +383,11 @@ async fn known(State(app): State<Shared>, request: Request, next: Next) -> Respo
         .and_then(token_of)
         .is_some_and(|token| {
             let mut held = app.held();
-            held.seen = Instant::now();
-            held.pairing.knows(token)
+            let knows = held.pairing.knows(token);
+            if knows {
+                held.seen = Instant::now();
+            }
+            knows
         });
     if paired {
         next.run(request).await
@@ -385,12 +402,10 @@ struct Code {
 }
 
 async fn pair(State(app): State<Shared>, Json(given): Json<Code>) -> Result<Response, Refusal> {
+    // Each try costs its connection a second, and one that leaves before learns nothing.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let token = app.held().pairing.pair(&given.code);
-    let Some(token) = token else {
-        // Each wrong try costs its connection a second; the right code never waits.
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        return Err(Refusal(StatusCode::FORBIDDEN, "code_wrong"));
-    };
+    let token = token.ok_or(Refusal(StatusCode::FORBIDDEN, "code_wrong"))?;
     let cookie = format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict");
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
 }
@@ -862,6 +877,20 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
         page.app.held().installed = true;
+        let mut unowned_cert = serde_json::to_value(choices()).unwrap();
+        unowned_cert["certificate"] = json!(false);
+        unowned_cert["acceptTerms"] = json!(true);
+        unowned_cert["addresses"] = json!(["8.8.8.8"]);
+        assert_eq!(
+            page.post(
+                "/api/runs",
+                json!({ "kind": "certificate", "choices": unowned_cert })
+            )
+            .await
+            .0,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "certificate step must reject addresses not owned by this server"
+        );
         let (status, headers, answer) = page
             .send(
                 "POST",

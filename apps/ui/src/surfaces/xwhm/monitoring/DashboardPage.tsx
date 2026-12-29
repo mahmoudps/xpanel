@@ -9,6 +9,7 @@ import { EmptyState } from '../../../components/EmptyState.tsx'
 import { ErrorState } from '../../../components/ErrorState.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
+import { JobProgress } from '../../../components/ProgressMeter.tsx'
 import { Skeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
@@ -18,7 +19,9 @@ import { useAuth } from '../../../lib/auth-context.tsx'
 import { diskUsedPercent, formatBytes, formatDateTime, formatDuration, formatNumber, formatPercent } from '../../../lib/formatters.ts'
 import { hostServiceTone } from '../../../lib/host-services.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
+import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { runToast, type AutoSslRun } from '../../auto-ssl.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import { diskSplit } from './i18n.ts'
 import { ServerHealthCard } from './ServerHealthCard.tsx'
@@ -45,6 +48,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
 
   const [reconciling, setReconciling] = useState(false)
   const [autoSslBusy, setAutoSslBusy] = useState(false)
+  const { job: autoSslJob, follow: followAutoSsl } = useJobRun()
 
   const overview = useLiveResource<ServerOverviewPayload | null>(
     async (signal) => {
@@ -95,11 +99,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
     if (autoSslBusy) return
     setAutoSslBusy(true)
     try {
-      await apiPost('/api/server/ssl/autossl/run', {})
-      pushToast({
-        title: translate(locale, 'xwhmMonitoring.dashboard.autosslRunQueued'),
-        tone: 'ok',
-      })
+      pushToast(runToast(locale, await followAutoSsl<AutoSslRun>(apiPost<JobStarted>('/api/server/ssl/autossl/run', {}))))
       overview.reload()
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : t('states.errorDefaultBody')
@@ -111,7 +111,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
     } finally {
       setAutoSslBusy(false)
     }
-  }, [autoSslBusy, locale, overview, pushToast, t])
+  }, [autoSslBusy, followAutoSsl, locale, overview, pushToast, t])
 
   const current = isRoot ? overview : resellerSummary
   const data = isRoot ? overview.data : null
@@ -461,6 +461,7 @@ export default function DashboardPage(props: WorkspacePageProps) {
                   }
                 />
                 <CardBody className="space-y-4">
+                  {autoSslJob && <JobProgress job={autoSslJob} />}
                   <div className="rounded-control border border-line bg-subtle p-3 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <div className="text-[14px] leading-[22px] font-medium text-text">

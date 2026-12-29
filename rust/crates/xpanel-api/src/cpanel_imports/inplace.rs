@@ -15,8 +15,8 @@ use xpanel_state::{
 };
 
 use super::{
-    DOC_LOCK, carry, invalid, list_ref, only_keys, project, read_all, revision, running,
-    set_running, unchanged, write_all,
+    DOC_LOCK, applications, carry, invalid, list_ref, only_keys, project, read_all, revision,
+    running, set_running, unchanged, write_all,
 };
 use crate::AppState;
 use crate::routes::{ApiError, CallerContext};
@@ -404,6 +404,8 @@ pub(crate) async fn finish(
     let mut report = carry::Report::new(username);
     // Whole each time: the host knows what it brought before.
     carry::webmail(state, &rec, &mut report).await;
+    carry::error_pages(state, caller, &rec, &mut report).await;
+    applications::register(state, caller, &rec, applications::From::Here, &mut report).await;
     let mut mapping = json!({});
     report.append_to(&mut mapping);
     let done = state
@@ -828,14 +830,16 @@ mod tests {
             read["plan"]["warnings"].take()
         };
         let line = |values: &str| {
-            json!([{ "code": "limits-not-stated", "message": format!(
-            "the old server states no value for these limits, so they are those of the plan gold here: {values}; change them in the plan, or for this account alone with xwhmapi account set-limits bob"
-        ) }])
+            json!([{
+                "code": "limits-not-stated",
+                "message": "the old server states no value for some limits, so they are those of the plan gold here; change them in the plan, or for this account alone with this command:",
+                "snippet": format!("xwhmapi account set-limits bob {values}"),
+            }])
         };
-        let rest = "bandwidthMbMonth 102400, memoryMb 2048, maxProcesses 64, cpuPercent 100";
+        let rest = r#"'resources:={"bandwidthMbMonth":102400,"memoryMb":2048,"maxProcesses":64,"cpuPercent":100}'"#;
         assert_eq!(
             said(json!(null), &[5, 8]),
-            line(&format!("{rest}, phpWorkers 8"))
+            line(&format!(r#"{rest} 'caps:={{"phpWorkers":8}}'"#))
         );
         assert_eq!(said(json!(null), &[5, 30]), line(rest));
         assert_eq!(said(json!(4), &[5, 30]), line(rest));

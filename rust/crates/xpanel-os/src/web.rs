@@ -949,11 +949,14 @@ fn account_page_frame(title: &str, body: &str) -> String {
     )
 }
 
+/// The title of the page a site without an index shows.
+pub const DEFAULT_PAGE_TITLE: &str = "Default web site page";
+
 /// The page the server ships; `%contact%` is the owner's public contact address.
 pub fn shipped_account_page(kind: AccountPageKind) -> String {
     match kind {
         AccountPageKind::Default => account_page_frame(
-            "Default web site page",
+            DEFAULT_PAGE_TITLE,
             "<p>This site has not published any content yet. If you own it, upload your files to public_html.</p><p>Hosting contact: %contact%</p>",
         ),
         AccountPageKind::Suspended => account_page_frame(
@@ -1247,7 +1250,11 @@ pub fn autodiscover_file(os: &XpanelOsProfile) -> RenderedFile {
         "location /",
         &[
             "default_type application/xml;".to_string(),
-            "if ($http_x_mail_login = \"\") { return 400; }".to_string(),
+            // `return` comes before `allow` and `deny`, which would never be asked here.
+            "if ($server_addr != 127.0.0.1) { return 404; }".to_string(),
+            "if ($http_x_mail_host !~ \"^[a-z0-9.-]{1,253}$\") { return 400; }".to_string(),
+            "if ($http_x_mail_login !~* \"^[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}$\") { return 400; }"
+                .to_string(),
             format!("return 200 '{xml}';"),
         ],
     ));
@@ -2265,7 +2272,12 @@ fn site_body(
         let to = if redir.keep_path {
             // `$request_uri` is the path and query asked for; the target itself holds no `$`.
             let quoted = nginx_quote(redir.to.trim_end_matches('/'), "nginx value")?;
-            format!("{}$request_uri\"", &quoted[..quoted.len() - 1])
+            let scheme = if redir.to.starts_with("//") {
+                "$scheme:"
+            } else {
+                ""
+            };
+            format!("\"{scheme}{}$request_uri\"", &quoted[1..quoted.len() - 1])
         } else {
             nginx_quote(&redir.to, "nginx value")?
         };
@@ -3229,5 +3241,26 @@ mod compression_tests {
             ),
             ["gzip on;", "gzip_types text/css application/json;"]
         );
+    }
+
+    #[test]
+    fn outlooks_answer_is_for_this_servers_own_question_and_takes_an_address_in_any_case() {
+        let os = crate::profile_for_supported_os(&crate::SupportedOs {
+            family: xpanel_core::OsFamily::Debian,
+            id: crate::SupportedOsId::Ubuntu,
+            version_id: "24.04".to_string(),
+            major: 24,
+            codename: "noble".to_string(),
+        })
+        .unwrap();
+        let rendered = autodiscover_file(&os);
+        for line in [
+            "if ($server_addr != 127.0.0.1) { return 404; }",
+            "if ($http_x_mail_host !~ \"^[a-z0-9.-]{1,253}$\") { return 400; }",
+            "if ($http_x_mail_login !~* \"^[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}$\") { return 400; }",
+        ] {
+            assert!(rendered.content.contains(line), "{line}");
+        }
+        assert!(!rendered.content.contains("deny all"));
     }
 }

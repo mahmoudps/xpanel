@@ -10,6 +10,7 @@ import { Switch } from '../components/Switch.tsx'
 import { loadNamespace, useI18n } from '../lib/i18n.tsx'
 import { setupApi, type Choices, type NameCheck, type NameState, type Survey } from './api.ts'
 import { StepCard } from './StepCard.tsx'
+import { TermsCheck } from './TermsCheck.tsx'
 
 await loadNamespace('setup')
 
@@ -105,10 +106,7 @@ export function NameStep({ survey, choices, onChange, onBack, onNext }: {
             <Switch checked={choices.certificate} onCheckedChange={certificate => { onChange({ ...choices, certificate }); setStopped(false) }} label={t('setup.name.certificate')} description={t('setup.name.certificateText')} />
             {choices.certificate && (
               <div className="mt-4 border-t border-line pt-4">
-                <label className="flex min-h-11 cursor-pointer items-center gap-3 text-[14px] leading-(--ds-lh-14)">
-                  <input id="setup-terms" type="checkbox" className="size-5 shrink-0 accent-accent" checked={choices.acceptTerms} aria-describedby={stopped && !choices.acceptTerms ? 'setup-stopped' : undefined} onChange={event => { onChange({ ...choices, acceptTerms: event.target.checked }); setStopped(false) }} />
-                  <span>{t('setup.name.terms')} <a className="text-accent underline underline-offset-4" href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">{t('setup.name.readTerms')}<span className="sr-only"> {t('shell.opensInNewTab')}</span></a></span>
-                </label>
+                <TermsCheck choices={choices} describedBy={stopped && !choices.acceptTerms ? 'setup-stopped' : undefined} onChange={changed => { onChange(changed); setStopped(false) }} />
               </div>
             )}
           </section>

@@ -21,4 +21,4 @@ auditConfig:
 
 # One exact runtime-aligned type version for the root workspace.
 catalog:
-  '@types/node': 26.6.5
+  '@types/node': 26.6.12

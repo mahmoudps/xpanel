@@ -1020,9 +1020,12 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
 
       <Dialog open={logDialog !== null} onOpenChange={(open) => { if (!open) setLogDialog(null) }} title={logDialog ? `${translate(locale, 'xpanelOps.software.logsTitle')}: ${logDialog.name}` : ''}>
         {logDialog && (
-          <pre dir="ltr" tabIndex={0} role="region" aria-label={translate(locale, 'xpanelOps.software.logOutput')} className="rounded-control bg-code text-code-text p-4 font-mono text-[12px] overflow-x-auto max-h-80">
-            {logDialog.lines.length ? logDialog.lines.join('\n') : translate(locale, 'xpanelOps.software.noLogOutputYet')}
-          </pre>
+          <CodeBlock
+            title={translate(locale, 'xpanelOps.software.logOutput')}
+            wrap
+            code={logDialog.lines.join('\n')}
+            empty={translate(locale, 'xpanelOps.software.noLogOutputYet')}
+          />
         )}
       </Dialog>
 
@@ -2119,9 +2122,7 @@ export function PackagesPage({ surface, section, page }: WorkspacePageProps) {
       <Card>
         <CardHeader title={translate(locale, 'xpanelOps.software.includePathPearSearch')} />
         <CardBody className="grid grid-cols-1 items-end gap-x-6 gap-y-4 @min-[50rem]/page:grid-cols-2">
-          <div className="rounded-control bg-code text-code-text p-3 font-mono text-[12px] overflow-x-auto">
-            <Bdi>{data.includeSnippet}</Bdi>
-          </div>
+          <CodeBlock language="PHP" code={data.includeSnippet} />
           <Form
             className="flex flex-wrap items-end gap-3"
             onSubmit={async (e: FormEvent) => {

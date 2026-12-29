@@ -39,11 +39,8 @@ fn without_handlers(bytes: &[u8]) -> Option<Vec<u8>> {
 
 fn source_folder(rel: &str) -> Option<&str> {
     let base = rel.split('/').next()?;
-    matches!(
-        base,
-        ".cpanel" | ".cphorde" | ".softaculous" | ".cagefs" | ".trash"
-    )
-    .then_some(base)
+    // `.cphorde` stays: the mailboxes get their contacts from it once the home is here.
+    matches!(base, ".cpanel" | ".softaculous" | ".cagefs" | ".trash").then_some(base)
 }
 
 impl ReadState {

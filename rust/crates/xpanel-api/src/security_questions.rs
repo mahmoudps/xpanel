@@ -372,7 +372,6 @@ pub(crate) async fn put_own(
     let set = parse_question_set(body.get("questions"))?;
     confirm_own_password(
         state,
-        headers,
         &caller,
         body["currentPassword"].as_str(),
         "bad_security_questions_password",

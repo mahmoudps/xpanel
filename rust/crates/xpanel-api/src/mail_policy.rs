@@ -518,7 +518,7 @@ fn parse_sections(raw: &Value) -> Result<serde_json::Map<String, Value>> {
                 let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
                 let mut clean = json!({
                     "section": s,
-                    "policy": policy::parse(s, &v["policy"]).map_err(|_| bad())?,
+                    "policy": policy::parse(s, v.get("policy").unwrap_or(&Value::Null)).map_err(|_| bad())?,
                     "updatedAt": text("updatedAt").unwrap_or_else(now_iso_utc),
                     "updatedBy": text("updatedBy"),
                 });
@@ -770,6 +770,7 @@ mod tests {
         assert_eq!(parsed["spam"], Value::Null);
         assert!(parse_sections(&json!({ "unknown": {} })).is_err());
         assert!(parse_sections(&json!({ "spam": "x" })).is_err());
+        assert!(parse_sections(&json!({ "spam": {} })).is_err());
     }
 
     #[test]

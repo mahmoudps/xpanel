@@ -40,9 +40,7 @@ use crate::bandwidth::BandwidthMeterService;
 use crate::dns_host;
 use crate::error::{AgentProblem, json_no_store, json_response, xpanel_err, xpanel_err_detail};
 use crate::executor::{HostAction, LinuxHostExecutor};
-use crate::firewall_services::{
-    execute_service_manager_action, read_bans, read_service_manager, unban_addresses,
-};
+use crate::firewall_services::{execute_service_manager_action, read_bans, read_service_manager};
 use crate::host_info::{
     HostMetricsService, build_host_info, observe_user_quota, probe_dkim_outcome,
     probe_host_capabilities_measured, read_account_live_resources, read_account_usage,
@@ -4637,7 +4635,7 @@ pub(crate) fn stream_file(
         .header(header::CONTENT_LENGTH, len)
         .header(
             header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{name}\""),
+            crate::share_links::attachment(name),
         )
         .header(header::CACHE_CONTROL, "no-store")
         .body(axum::body::Body::from_stream(stream))
@@ -5516,7 +5514,7 @@ async fn firewall_unban_handler(
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed: UnbanBody = parse_json_body(&body, &uri)?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let outcome = unban_addresses(&state.executor, &parsed.addresses)
+        let outcome = crate::host_security_tools::lift_bans(&state, &parsed.addresses)
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
         Ok(json_response(StatusCode::OK, &outcome))
@@ -8604,8 +8602,8 @@ async fn job_cancel_handler(
     Path(id): Path<String>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
-    cancel_job(&state, &id, &caller.actor, &uri).await
+    require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    cancel_job(&state, &id, &uri).await
 }
 
 /// The log of a job the account ran; a job of another account or of the server is missing.
@@ -8641,7 +8639,7 @@ async fn account_job_cancel_handler(
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     read_job(&state, &id, Some(&acc.account.id), &uri).await?;
-    cancel_job(&state, &id, &caller.actor, &uri).await
+    cancel_job(&state, &id, &uri).await
 }
 
 /// The job row `id`; with `account`, only a job of that account.
@@ -8712,12 +8710,7 @@ fn job_log_reply(
     ))
 }
 
-async fn cancel_job(
-    state: &AgentAppState,
-    id: &str,
-    actor: &str,
-    uri: &Uri,
-) -> RouteResult<Response> {
+async fn cancel_job(state: &AgentAppState, id: &str, uri: &Uri) -> RouteResult<Response> {
     // A backup run stops between two accounts; its row says so once it has stopped.
     if let Some(asked) = state.backups.tracked().cancel(id) {
         asked.map_err(|e| RouteError::from_err(e, uri))?;
@@ -8733,7 +8726,7 @@ async fn cancel_job(
     }
     let job = state
         .jobs
-        .cancel(id, actor)
+        .cancel(id)
         .await
         .map_err(|e| RouteError::from_err(e, uri))?;
     Ok(json_response(
@@ -8765,7 +8758,7 @@ async fn database_dump_handler(
     uri: Uri,
     Path(id): Path<String>,
 ) -> RouteResult<Response> {
-    let _permit = acquire_inflight(&state, &uri).await?;
+    let permit = acquire_inflight(&state, &uri).await?;
     let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
     let snap = state
         .store
@@ -8799,39 +8792,33 @@ async fn database_dump_handler(
     }
     let argv = printed_dump_argv(&db_rec.engine, &db_rec.name)
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    // One byte more than is given out: a dump cut at the limit is told from a whole one.
-    let executor = LinuxHostExecutor {
-        max_output_bytes: MAX_AGENT_BODY_BYTES + 1,
-        ..(*state.executor).clone()
-    };
-    let res = executor
-        .run_command(&argv)
-        .await
-        .map_err(|e| RouteError::from_err(e, &uri))?;
-    let bytes = res.stdout.into_bytes();
-    if bytes.len() > MAX_AGENT_BODY_BYTES {
-        return Err(RouteError::from_err(
-            xpanel_err(
-                ErrorCode::LimitExceeded,
-                "Database dump exceeds inline download limit",
-            ),
-            &uri,
-        ));
-    }
-    if !res.ok {
-        return Err(RouteError::from_err(
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("Database dump failed: {}", res.stderr.trim()),
-            ),
-            &uri,
-        ));
-    }
-    Ok(raw_response(
-        StatusCode::OK,
-        "application/sql; charset=utf-8",
-        bytes,
-    ))
+    // An export lasts as long as its download, so one account never holds more than one place.
+    let key = format!("{}/export", owner_acc.account.id);
+    let busy = crate::site_applications::Busy::claim(key).ok_or_else(|| {
+        let why = "A database export of this account is already running";
+        RouteError::from_err(xpanel_err(ErrorCode::Conflict, why), &uri)
+    })?;
+    let until_the_end = (busy, long_work_permit(&state, permit, &uri)?);
+    let dump = state.executor.stream_output(&argv).await.map_err(|e| {
+        let why = format!("Database dump failed: {}", e.message);
+        RouteError::from_err(xpanel_err(ErrorCode::PreconditionFailed, why), &uri)
+    })?;
+    let dump = futures::StreamExt::map(dump, move |piece| {
+        let _held = &until_the_end;
+        piece
+    });
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/sql; charset=utf-8")
+        .header(
+            header::CONTENT_DISPOSITION,
+            crate::share_links::attachment(&format!("{}.sql", db_rec.name)),
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(dump))
+        .map_err(|_| {
+            let why = "invalid download response";
+            RouteError::from_err(xpanel_err(ErrorCode::ServiceUnavailable, why), &uri)
+        })
 }
 
 async fn account_cron_status_handler(
@@ -9846,6 +9833,24 @@ async fn account_webmail_file_handler(
             "application/x-apple-aspen-config",
             render_mobileconfig_xml(&ctx.domain, &ctx.email, &client_host()?).into_bytes(),
         ));
+    }
+    if let Some(address) = rest.strip_prefix("attachment-download/") {
+        let folder = uri.query().and_then(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .find(|(key, _)| key == "folder")
+                .map(|(_, value)| value.into_owned())
+        });
+        let dovecot = crate::mail_messages::Dovecot::new(&state.executor, &ctx);
+        let (name, file) = crate::mail_messages::attachment(&dovecot, address, folder.as_deref())
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        let mut answer = raw_response(StatusCode::OK, "application/octet-stream", file);
+        let disposition = HeaderValue::from_str(&crate::share_links::attachment(&name))
+            .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+        answer
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, disposition);
+        return Ok(answer);
     }
     if let Some(cal) = rest.strip_prefix("calendars/") {
         let (id, kind) = cal.split_once('/').unwrap_or((cal, ""));

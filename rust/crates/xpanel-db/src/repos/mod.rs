@@ -11,7 +11,6 @@ pub mod metrics;
 pub mod official_references;
 pub mod panel_handoffs;
 pub mod principals;
-pub mod reconcile_operations;
 pub mod reindex;
 pub mod sessions;
 pub mod team;

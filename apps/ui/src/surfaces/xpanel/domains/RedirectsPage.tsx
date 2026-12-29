@@ -195,7 +195,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
   const handleSaveDomainRedirect = async (clear = false) => {
     if (!domainEditTarget) return
     const trimmed = clear ? '' : domainToUrl.trim()
-    if (!clear && trimmed && !isValidHttpUrl(trimmed)) {
+    if (!clear && trimmed && !isValidHttpUrl(trimmed.startsWith('//') ? `https:${trimmed}` : trimmed)) {
       setDomainEditError(t('xpanelDomains.redirects.ruleUrlInvalid'))
       return
     }
@@ -585,7 +585,7 @@ export function RedirectsPage(props: WorkspacePageProps) {
               />
             )}
           </Field>
-          <Field label={t('xpanelDomains.redirects.domainTargetLabel')} hint={t('xpanelDomains.redirects.toUrlHint')}>
+          <Field label={t('xpanelDomains.redirects.domainTargetLabel')} hint={t('xpanelDomains.redirects.domainTargetHint')}>
             {({ id, describedBy }) => (
               <Input
                 id={id}
