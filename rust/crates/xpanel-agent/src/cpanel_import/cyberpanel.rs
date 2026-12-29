@@ -818,6 +818,8 @@ fn finish(
     if package.contains_key("allowFullDomain") && !on("allowFullDomain") {
         caps.insert("addonDomains".to_owned(), json!(0));
     }
+    // The box "enforce" of a package is the one for all its limits. Without it nothing holds them.
+    let limits = on("enforceDiskLimits");
     note_limits(
         s,
         package,
@@ -828,6 +830,11 @@ fn finish(
             ("dataBases", Some("databases")),
             ("ftpAccounts", Some("ftpAccounts")),
             ("allowedDomains", Some("addonDomains")),
+            ("memoryLimitMB", limits.then_some("memoryMb")),
+            ("cpuCores", limits.then_some("cpuPercent")),
+            ("procHardLimit", limits.then_some("maxProcesses")),
+            ("ioLimitMBPS", None),
+            ("inodeLimit", None),
         ],
     );
     let mut account = account_json(
@@ -842,6 +849,14 @@ fn finish(
             caps,
         },
     );
+    if limits {
+        let value = |key: &str| package.get(key).filter(|v| v.as_str() != "0");
+        account["resources"] = super::formats::slice_limits(
+            value("cpuCores").map(|n| format!("{n}00%")).as_deref(),
+            value("memoryLimitMB").map(|n| format!("{n}M")).as_deref(),
+            value("procHardLimit").map(String::as_str),
+        );
+    }
     if let Some(customer) = stream.as_ref().and_then(|x| x.customer.as_deref()) {
         account["customer"] = json!(clip(customer, 64));
     }
@@ -1319,8 +1334,13 @@ pub(super) mod tests {
             "packageName": "small_sites", "diskSpace": "500", "enforceDiskLimits": "1",
             "bandwidth": "10240", "emailAccounts": "3", "dataBases": "0", "ftpAccounts": "2",
             "allowedDomains": "4", "allowFullDomain": "1",
+            "memoryLimitMB": "1536", "cpuCores": "2", "procHardLimit": "500",
         });
         let (acc, notices) = account(package.clone());
+        assert_eq!(
+            acc["resources"],
+            json!({ "cpuPercent": 200, "memoryMb": 1536, "maxProcesses": 500 })
+        );
         assert_eq!(acc["sourcePlan"], "small_sites");
         assert_eq!(acc["diskQuotaMb"], 500);
         assert_eq!(acc["bandwidthMbMonth"], 10240);
@@ -1609,14 +1629,11 @@ pub(super) mod tests {
         assert_eq!(
             plan["ftpAccounts"],
             json!([{
-                "login": "uploads@shop.example", "sourceLogin": "admin_uploads",
+                "login": "uploads@shop.example", "sourceLogin": "admin_uploads", "ftpLogin": "admin_uploads",
                 "ftpDir": "public_html/uploads", "passwordResetRequired": false, "authString": format!("{{SHA512-CRYPT}}{sha}"),
             }])
         );
-        assert_eq!(
-            message(plan, "ftp-account-renamed"),
-            "FTP account admin_uploads signs in as uploads@shop.example here"
-        );
+        assert!(!c.iter().any(|c| c == "ftp-account-renamed"));
         assert_eq!(c.iter().filter(|c| *c == "ftp-account-skipped").count(), 2);
 
         // A row from a mailbox to itself is the copy it keeps; `@domain` is the catch-all.

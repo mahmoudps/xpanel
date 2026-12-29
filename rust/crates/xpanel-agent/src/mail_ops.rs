@@ -9,7 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
 use xpanel_core::protocol::AccountFileRequest;
-use xpanel_core::{AccountStatus, ErrorCode, Limit, Result};
+use xpanel_core::{AccountStatus, ErrorCode, Limit, Result, XpanelError};
+use xpanel_lifecycle::account_calendars::{STORE, split_vcards};
 
 use crate::account_files::AccountFileRunner;
 use crate::crypto_util::{base64_encode, sha256_hex};
@@ -236,7 +237,7 @@ fn mailbox_leftovers(
     let state_dir = mailbox_state_dir(store_root, &account.account.id, &mailbox);
     let in_home = [
         format!("mail/{domain}/{local_part}"),
-        format!(".caldav/collection-root/{id}"),
+        format!("{STORE}/{id}"),
     ];
     Ok((account, in_home, state_dir))
 }
@@ -303,6 +304,9 @@ pub async fn dispatch_mailbox_op(
             let acc = resolve_account_only(store, payload, None)?;
             return handle_account_connect_devices(executor, store, &acc, op, payload).await;
         }
+        // The webmail of the panel that an account came from.
+        "webmail.carry.list" => return crate::cpanel_import::webmail::list(store, payload).await,
+        "webmail.carry" => return crate::cpanel_import::webmail::carry(store, payload).await,
         _ => {}
     }
 
@@ -384,7 +388,7 @@ pub async fn dispatch_mailbox_op(
             crate::mail_calendar::handle(store, &ctx, op, payload).await
         }
         "webmail.connect_devices.read" | "webmail.connect_devices.send_instructions" => {
-            handle_mailbox_connect_devices(executor, &ctx, op, payload).await
+            handle_mailbox_connect_devices(executor, store, &ctx, op, payload).await
         }
         "webmail.dav_config.read" => build_dav_config(store, &ctx),
         "webmail.disk_usage.read"
@@ -755,7 +759,7 @@ fn handle_mailbox_settings(
 }
 
 const IDENTITIES_PER_MAILBOX_MAX: usize = 50;
-const SIGNATURE_MAX_BYTES: usize = 20_000;
+pub(crate) const SIGNATURE_MAX_BYTES: usize = 20_000;
 
 fn identity_text(
     v: &serde_json::Value,
@@ -834,7 +838,7 @@ pub(crate) fn read_identities(ctx: &ResolvedMailbox) -> Result<Vec<serde_json::V
         .collect())
 }
 
-fn handle_identities(
+pub(crate) fn handle_identities(
     ctx: &ResolvedMailbox,
     op: &str,
     payload: &serde_json::Value,
@@ -876,12 +880,6 @@ fn handle_identities(
     };
     let saved = match op {
         "webmail.identities.create" => {
-            if list.len() >= IDENTITIES_PER_MAILBOX_MAX {
-                return Err(xpanel_err(
-                    ErrorCode::LimitExceeded,
-                    "a mailbox holds at most 50 identities",
-                ));
-            }
             if identity_address(&body["email"], "email")? != ctx.email {
                 return Err(xpanel_err(
                     ErrorCode::Forbidden,
@@ -889,7 +887,7 @@ fn handle_identities(
                 ));
             }
             let default = is_default(body)?.unwrap_or(list.is_empty());
-            let identity = serde_json::json!({
+            let mut identity = serde_json::json!({
                 "id": Uuid::new_v4().to_string(),
                 "mailbox": ctx.email,
                 "displayName": match body.get("displayName") {
@@ -912,6 +910,21 @@ fn handle_identities(
                 "isDefault": default,
                 "createdAt": now_iso_millis_utc(),
             });
+            // One that says the same stays the one it is: an import that goes on after a stop sends
+            // it again.
+            let said = ["displayName", "replyTo", "textSignature", "htmlSignature"];
+            if let Some(at) = (list.iter()).position(|i| said.iter().all(|k| i[k] == identity[k])) {
+                let held = list.remove(at);
+                identity["id"] = held["id"].clone();
+                identity["createdAt"] = held["createdAt"].clone();
+                identity["isDefault"] = serde_json::json!(default || held["isDefault"] == true);
+            }
+            if list.len() >= IDENTITIES_PER_MAILBOX_MAX {
+                return Err(xpanel_err(
+                    ErrorCode::LimitExceeded,
+                    "a mailbox holds at most 50 identities",
+                ));
+            }
             if default {
                 for other in &mut list {
                     other["isDefault"] = serde_json::json!(false);
@@ -993,10 +1006,10 @@ fn handle_identities(
 }
 
 const CONTACTS_PER_MAILBOX_MAX: usize = 10_000;
-const CONTACT_GROUPS_PER_MAILBOX_MAX: usize = 256;
-const CONTACT_GROUPS_PER_CONTACT_MAX: usize = 32;
+pub(crate) const CONTACT_GROUPS_PER_MAILBOX_MAX: usize = 256;
+pub(crate) const CONTACT_GROUPS_PER_CONTACT_MAX: usize = 32;
 
-fn is_forbidden_group_char(ch: char) -> bool {
+pub(crate) fn is_forbidden_group_char(ch: char) -> bool {
     ch.is_control()
         || matches!(
             ch,
@@ -1009,7 +1022,7 @@ fn is_forbidden_group_char(ch: char) -> bool {
         )
 }
 
-fn normalize_contact_group_name(raw: &str) -> Result<String> {
+pub(crate) fn normalize_contact_group_name(raw: &str) -> Result<String> {
     if raw.chars().any(is_forbidden_group_char) {
         return Err(xpanel_err(
             ErrorCode::Validation,
@@ -1300,7 +1313,7 @@ fn parse_unique_contact_ids(
 }
 
 /// A new contact record from a create or import body; the id is new and the groups are checked.
-fn contact_entry(mailbox: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
+pub(crate) fn contact_entry(mailbox: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
     let text = |k: &str, max: usize| -> Result<String> {
         let v = body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim();
         if v.chars().count() > max || v.chars().any(char::is_control) {
@@ -1367,24 +1380,6 @@ fn assert_contact_has_content(contact: &serde_json::Value) -> Result<()> {
 const CONTACTS_IMPORT_MAX_BYTES: usize = 1024 * 1024;
 
 /// Each `BEGIN:VCARD` ... `END:VCARD` block of an import text.
-fn split_vcards(text: &str) -> Vec<String> {
-    let mut cards = Vec::new();
-    let mut current: Option<Vec<&str>> = None;
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r');
-        if line.eq_ignore_ascii_case("BEGIN:VCARD") {
-            current = Some(vec![line]);
-        } else if let Some(lines) = current.as_mut() {
-            lines.push(line);
-            if line.eq_ignore_ascii_case("END:VCARD") {
-                cards.push(lines.join("\r\n") + "\r\n");
-                current = None;
-            }
-        }
-    }
-    cards
-}
-
 fn find_contact<'a>(
     contacts: &'a [serde_json::Value],
     payload: &serde_json::Value,
@@ -1505,7 +1500,10 @@ async fn handle_contacts(
                     crate::mail_contacts::parse_card(card, "import.vcf").ok_or_else(|| {
                         xpanel_err(ErrorCode::Validation, "a card in the text is not a vCard")
                     })?;
-                imported.push(contact_entry(&ctx.email, &parsed)?);
+                let mut entry = contact_entry(&ctx.email, &parsed)?;
+                // What the panel does not show of a card, such as a second address, stays in it.
+                entry["vcard"] = parsed["vcard"].clone();
+                imported.push(entry);
             }
             contacts.extend(imported.iter().cloned());
             book.save(&contacts).await?;
@@ -2053,25 +2051,60 @@ pub fn mailbox_dav_mobileconfig(
         (Some(server), Some(principal)) => {
             Ok(render_dav_mobileconfig(&ctx.email, server, principal))
         }
-        _ => Err(crate::error::host_gated(
-            "no domain of this account has a certificate that serves calendars and contacts",
-        )),
+        _ => Err(no_dav_name()),
     }
 }
 
+fn no_dav_name() -> XpanelError {
+    crate::error::host_gated(
+        "no domain of this account has a certificate that serves calendars and contacts",
+    )
+}
+
+/// The DAV profile of one login of the account: a mailbox by its id, or `main`, the account itself.
+pub fn account_dav_mobileconfig(
+    store: &FileDesiredStateStore,
+    account: &AccountRecord,
+    principal: &str,
+) -> Result<String> {
+    let snapshot = store.read_snapshot()?;
+    let username = account.account.username.as_str();
+    if principal != "main" {
+        let mut users = snapshot.service_users.iter();
+        let mailbox = users
+            .find(|u| u.account_id == account.account.id && u.services.email && u.id == principal)
+            .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "mailbox not found"))?;
+        let none = serde_json::json!({});
+        let ctx = resolve_mailbox_context(store, &none, Some(username), Some(&mailbox.login))?;
+        return mailbox_dav_mobileconfig(store, &ctx);
+    }
+    let names = crate::compiler::account_dav_names(&snapshot, account);
+    let server = names.first().ok_or_else(no_dav_name)?;
+    let principal = format!("https://{server}:{DAV_PORT}/main/");
+    Ok(render_dav_mobileconfig(username, server, &principal))
+}
+
 /// The fixed mail client settings for the mailbox; no password and no caller text.
-pub fn client_instructions(mailbox: &str, hostname: &str) -> (String, String) {
+/// `sending` is the state [`crate::mail_certificate::client_access`] gives.
+pub fn client_instructions(mailbox: &str, hostname: &str, sending: &str) -> (String, String) {
+    let mut lines = vec![
+        "Use these settings in your mail client.".to_owned(),
+        String::new(),
+        format!("Username: {mailbox}"),
+        "Password: your mailbox password".to_owned(),
+        format!("Incoming mail (IMAP): {hostname}, port 993, SSL/TLS"),
+        format!("Outgoing mail (SMTP): {hostname}, port 465, SSL/TLS"),
+    ];
+    if sending == "closed" {
+        lines.push(String::new());
+        lines.push(
+            "Outgoing mail is not open on this server yet, so a mail client can only receive. Until then, send from the webmail pages."
+                .to_owned(),
+        );
+    }
     (
-        format!("Mail client settings for {mailbox}"),
-        [
-            "Use these settings in your mail client.".to_owned(),
-            String::new(),
-            format!("Username: {mailbox}"),
-            "Password: your mailbox password".to_owned(),
-            format!("Incoming mail (IMAP): {hostname}, port 993, SSL/TLS"),
-            format!("Outgoing mail (SMTP): {hostname}, port 465, SSL/TLS"),
-        ]
-        .join("\n"),
+        format!("{INSTRUCTIONS_SUBJECT}{mailbox}"),
+        lines.join("\n") + "\n",
     )
 }
 
@@ -2079,7 +2112,7 @@ pub fn client_instructions(mailbox: &str, hostname: &str) -> (String, String) {
 async fn send_client_instructions(
     executor: &LinuxHostExecutor,
     ctx: &ResolvedMailbox,
-    hostname: &str,
+    (subject, text): (String, String),
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
     let body = payload.get("body").unwrap_or(&serde_json::Value::Null);
@@ -2100,25 +2133,42 @@ async fn send_client_instructions(
             &[("stateChanged", serde_json::json!(false))],
         ));
     }
-    let (subject, text) = client_instructions(&ctx.email, hostname);
     let message_id = crate::mail_messages::send_plain(executor, ctx, &to, &subject, &text).await?;
     sent.push(now);
     atomic_write_json(&log, &sent, 0o640)?;
     Ok(serde_json::json!({ "sent": true, "email": to, "messageId": message_id }))
 }
 
+/// The server name in the settings of the mailbox.
+pub(crate) fn client_host_of(
+    store: &FileDesiredStateStore,
+    ctx: &ResolvedMailbox,
+) -> Result<String> {
+    let host = crate::mail_certificate::client_host(store, &ctx.domain)?;
+    Ok(host.unwrap_or_else(|| format!("mail.{}", ctx.domain)))
+}
+
 async fn handle_mailbox_connect_devices(
     executor: &LinuxHostExecutor,
+    store: &FileDesiredStateStore,
     ctx: &ResolvedMailbox,
     op: &str,
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let host = format!("mail.{}", ctx.domain);
-    let info = serde_json::json!({
+    let (host, sending) =
+        crate::mail_certificate::client_access(executor, store, &ctx.domain).await?;
+    let host = host.unwrap_or_else(|| format!("mail.{}", ctx.domain));
+    if op == "webmail.connect_devices.send_instructions" {
+        let state = sending["state"].as_str().unwrap_or_default();
+        let message = client_instructions(&ctx.email, &host, state);
+        return send_client_instructions(executor, ctx, message, payload).await;
+    }
+    Ok(serde_json::json!({
         "mailbox": ctx.email,
         "email": ctx.email,
         "username": ctx.email,
         "hostname": host,
+        "sending": sending,
         "incoming": [
             { "protocol": "IMAP", "port": 993, "security": "implicit-tls" },
             { "protocol": "IMAP", "port": 143, "security": "starttls" },
@@ -2142,18 +2192,14 @@ async fn handle_mailbox_connect_devices(
                 "filename": "mail.mobileconfig",
             },
         ],
-    });
-    if op == "webmail.connect_devices.send_instructions" {
-        return send_client_instructions(executor, ctx, &host, payload).await;
-    }
-    Ok(info)
+    }))
 }
 
 const CONNECT_DEVICES_PATH: &str = "/api/account/email/connect-devices";
 const INSTRUCTIONS_SUBJECT: &str = "Mail client settings for ";
 
-/// The saved server hostname: the name the mail server's certificate is issued for.
-fn mail_client_hostname(store: &FileDesiredStateStore) -> Option<String> {
+/// The saved server hostname, when it is a full name.
+pub(crate) fn mail_client_hostname(store: &FileDesiredStateStore) -> Option<String> {
     store
         .get_server_settings()
         .ok()
@@ -2176,11 +2222,13 @@ fn account_mailboxes(store: &FileDesiredStateStore, account_id: &str) -> Result<
 }
 
 /// Client settings for one mailbox, from saved configuration; no password is ever part of it.
+/// `sending` tells whether mail programs outside this server can send now.
 pub fn connect_devices_view(
     username: &str,
     mailboxes: &[String],
     mailbox: Option<&str>,
     hostname: Option<&str>,
+    sending: serde_json::Value,
 ) -> serde_json::Value {
     let downloads = match (mailbox, hostname) {
         (Some(m), Some(_)) => {
@@ -2210,7 +2258,7 @@ pub fn connect_devices_view(
         "pop3": "not-offered",
         "authentication": "password",
         "passwordIncluded": false,
-        "certificate": "not-verified-by-this-page",
+        "sending": sending,
         "downloads": downloads,
     })
 }
@@ -2228,10 +2276,13 @@ fn urlencoding_component(v: &str) -> String {
 }
 
 /// The fixed instructions mail for one mailbox; `to` must be one of the account's own mailboxes
-/// or its contact address, so this route can never carry a caller's message to a stranger.
+/// or its contact address, so this route can never carry a caller's message to a stranger. `sender`
+/// is the host name of this server.
 pub fn connect_devices_instructions(
     mailbox: &str,
     hostname: &str,
+    sending: &str,
+    sender: &str,
     to: &str,
     allowed: &[String],
 ) -> Result<(Vec<String>, String)> {
@@ -2243,16 +2294,8 @@ pub fn connect_devices_instructions(
             &[("stateChanged", serde_json::json!(false))],
         ));
     }
-    let text = format!(
-        "Use these settings in your mail client.\n\nUsername: {mailbox}\nPassword: your mailbox password\nIncoming mail (IMAP): {hostname}, port 993, SSL/TLS\nOutgoing mail (SMTP): {hostname}, port 465, SSL/TLS\n"
-    );
-    crate::schedulers::mail_message(
-        "xPanel",
-        &format!("xpanel@{hostname}"),
-        &to,
-        &format!("{INSTRUCTIONS_SUBJECT}{mailbox}"),
-        &text,
-    )
+    let (subject, text) = client_instructions(mailbox, hostname, sending);
+    crate::schedulers::mail_message("xPanel", &format!("xpanel@{sender}"), &to, &subject, &text)
 }
 
 async fn handle_account_connect_devices(
@@ -2266,7 +2309,10 @@ async fn handle_account_connect_devices(
         xpanel_err_detail(code, msg, &[("stateChanged", serde_json::json!(false))])
     };
     let mailboxes = account_mailboxes(store, &account.account.id)?;
-    let hostname = mail_client_hostname(store);
+    let domain_of = |mailbox: &str| {
+        let parts = mailbox.split_once('@');
+        parts.map_or_else(String::new, |(_, domain)| domain.to_owned())
+    };
     let owned = |raw: &str| {
         let m = raw.trim().to_ascii_lowercase();
         mailboxes
@@ -2279,11 +2325,19 @@ async fn handle_account_connect_devices(
             Some(raw) => Some(owned(raw)?),
             None => mailboxes.first().cloned(),
         };
+        let (hostname, sending) = match &mailbox {
+            Some(mailbox) => {
+                let domain = domain_of(mailbox);
+                crate::mail_certificate::client_access(executor, store, &domain).await?
+            }
+            None => (mail_client_hostname(store), serde_json::Value::Null),
+        };
         return Ok(connect_devices_view(
             &account.account.username,
             &mailboxes,
             mailbox.as_deref(),
             hostname.as_deref(),
+            sending,
         ));
     }
     let body = &payload["body"];
@@ -2301,7 +2355,7 @@ async fn handle_account_connect_devices(
         ));
     }
     let mailbox = owned(raw)?;
-    let Some(hostname) = hostname else {
+    let Some(sender) = mail_client_hostname(store) else {
         return Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
             "the server hostname has not been saved, so no instructions can be sent",
@@ -2313,7 +2367,12 @@ async fn handle_account_connect_devices(
     };
     let mut allowed = mailboxes.clone();
     allowed.push(account.account.contact_email.trim().to_ascii_lowercase());
-    let message = connect_devices_instructions(&mailbox, &hostname, to, &allowed)?;
+    let domain = domain_of(&mailbox);
+    let (hostname, sending) =
+        crate::mail_certificate::client_access(executor, store, &domain).await?;
+    let hostname = hostname.unwrap_or_else(|| sender.clone());
+    let state = sending["state"].as_str().unwrap_or_default();
+    let message = connect_devices_instructions(&mailbox, &hostname, state, &sender, to, &allowed)?;
     if !Path::new(crate::schedulers::SENDMAIL).exists() {
         return Err(crate::error::host_gated(
             "the local mail server is not installed, so instructions cannot be sent",
@@ -3670,34 +3729,7 @@ fn handle_attachments(
     Ok(serde_json::json!({ "attachments": items }))
 }
 
-pub fn render_autoconfig_xml(domain: &str) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<clientConfig version="1.1">
-  <emailProvider id="{domain}">
-    <domain>{domain}</domain>
-    <displayName>{domain} Mail</displayName>
-    <incomingServer type="imap">
-      <hostname>mail.{domain}</hostname>
-      <port>993</port>
-      <socketType>SSL</socketType>
-      <authentication>password-cleartext</authentication>
-      <username>%EMAILADDRESS%</username>
-    </incomingServer>
-    <outgoingServer type="smtp">
-      <hostname>mail.{domain}</hostname>
-      <port>465</port>
-      <socketType>SSL</socketType>
-      <authentication>password-cleartext</authentication>
-      <username>%EMAILADDRESS%</username>
-    </outgoingServer>
-  </emailProvider>
-</clientConfig>
-"#
-    )
-}
-
-pub fn render_mobileconfig_xml(domain: &str, email: &str) -> String {
+pub fn render_mobileconfig_xml(domain: &str, email: &str, host: &str) -> String {
     let profile_id = Uuid::new_v4().to_string().to_ascii_uppercase();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -3714,13 +3746,13 @@ pub fn render_mobileconfig_xml(domain: &str, email: &str) -> String {
       <key>EmailAddress</key>
       <string>{email}</string>
       <key>IncomingMailServerHostName</key>
-      <string>mail.{domain}</string>
+      <string>{host}</string>
       <key>IncomingMailServerPortNumber</key>
       <integer>993</integer>
       <key>IncomingMailServerUseSSL</key>
       <true/>
       <key>OutgoingMailServerHostName</key>
-      <string>mail.{domain}</string>
+      <string>{host}</string>
       <key>OutgoingMailServerPortNumber</key>
       <integer>465</integer>
       <key>OutgoingMailServerUseSSL</key>
@@ -3897,7 +3929,10 @@ mod tests {
     #[test]
     fn connect_devices_view_names_the_mailbox_and_its_server() {
         let boxes = vec!["info@a.test".to_owned(), "x+y@a.test".to_owned()];
-        let v = connect_devices_view("alice", &boxes, Some("x+y@a.test"), Some("host.a.test"));
+        let sending = serde_json::json!({ "state": "closed", "missingName": "mail.a.test" });
+        let host = Some("host.a.test");
+        let v = connect_devices_view("alice", &boxes, Some("x+y@a.test"), host, sending.clone());
+        assert_eq!(v["sending"], sending);
         assert_eq!(v["mailbox"], "x+y@a.test");
         assert_eq!(v["username"], "x+y@a.test");
         assert_eq!(v["hostname"], "host.a.test");
@@ -3913,24 +3948,60 @@ mod tests {
         );
         assert_eq!(v["downloads"][1]["kind"], "apple");
         // Without a saved hostname no setup file can name the server.
-        let v = connect_devices_view("alice", &boxes, Some("info@a.test"), None);
+        let v = connect_devices_view("alice", &boxes, Some("info@a.test"), None, sending);
         assert_eq!(v["downloads"], serde_json::json!([]));
         assert_eq!(v["hostname"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn the_calendar_profile_of_an_account_is_that_of_the_chosen_login() {
+        const ALICE: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = crate::test_dir::TestDir::new("xpanel-dav-profile");
+        let (state, _db) = crate::routes::tests::test_state(&dir);
+        crate::routes::tests::test_domains(&dir, &["s000.test".to_owned()]);
+        let mailbox = serde_json::from_value(serde_json::json!({
+            "accountId": ALICE, "login": "info@s000.test",
+            "passwordHash": format!("$6$salt$salt${}", "a".repeat(86)),
+            "services": { "email": true, "ftp": false, "webdisk": false },
+            "mailboxQuotaMb": 100, "ftpDir": "public_html",
+        }))
+        .unwrap();
+        let mailbox = crate::autossl::open_store(&state)
+            .create_service_user(&mailbox, &xpanel_state::MutationOptions::default())
+            .unwrap();
+        let accounts = state.store.read_snapshot().unwrap().accounts;
+        let account = accounts.iter().find(|a| a.account.id == ALICE).unwrap();
+        let refused = |login: &str| {
+            super::account_dav_mobileconfig(&state.store, account, login)
+                .unwrap_err()
+                .message
+        };
+        // No name of this account serves calendars: neither login gets a profile for mail instead.
+        for login in ["main", &mailbox.id] {
+            assert!(refused(login).contains("serves calendars"), "{login}");
+        }
+        assert_eq!(refused(ALICE), "mailbox not found");
     }
 
     #[test]
     fn instructions_go_only_to_the_accounts_own_addresses_in_a_fixed_text() {
         let allowed = vec!["info@a.test".to_owned(), "owner@b.test".to_owned()];
-        let (argv, msg) =
-            connect_devices_instructions("info@a.test", "host.a.test", " Owner@B.test ", &allowed)
-                .unwrap();
+        let (argv, msg) = connect_devices_instructions(
+            "info@a.test",
+            "mail.a.test",
+            "open",
+            "host.test",
+            " Owner@B.test ",
+            &allowed,
+        )
+        .unwrap();
         assert_eq!(
             argv,
             [
                 "/usr/sbin/sendmail",
                 "-i",
                 "-f",
-                "xpanel@host.a.test",
+                "xpanel@host.test",
                 "--",
                 "owner@b.test"
             ]
@@ -3938,11 +4009,18 @@ mod tests {
         assert!(
             msg.contains("\nTo: <owner@b.test>\nSubject: Mail client settings for info@a.test\n")
         );
-        assert!(msg.contains("Incoming mail (IMAP): host.a.test, port 993, SSL/TLS"));
+        assert!(msg.contains("Incoming mail (IMAP): mail.a.test, port 993, SSL/TLS"));
         assert!(!msg.to_ascii_lowercase().contains("password:  "));
-        let err =
-            connect_devices_instructions("info@a.test", "host.a.test", "stranger@c.test", &allowed)
-                .unwrap_err();
+        assert!(!msg.contains("not open"));
+        let err = connect_devices_instructions(
+            "info@a.test",
+            "mail.a.test",
+            "open",
+            "host.test",
+            "stranger@c.test",
+            &allowed,
+        )
+        .unwrap_err();
         assert_eq!(err.code, ErrorCode::Forbidden);
     }
 
@@ -3966,6 +4044,35 @@ mod tests {
         }
         let clean = sanitize_signature_html("<b onclick=\"x()\">A</b><script>x()</script>");
         assert_eq!(clean, "<b>A</b>");
+    }
+
+    #[test]
+    fn an_identity_sent_again_stays_one() {
+        let dir = crate::test_dir::TestDir::new("xpanel-identities");
+        let account = serde_json::json!({ "id": "a1", "username": "alice", "uid": 2001, "gid": 2001,
+            "home": "/home/alice", "primaryDomain": "a.test", "planId": "p1", "ownerId": null,
+            "status": "active", "suspendReason": null, "contactEmail": "a@a.test",
+            "ipv4": "192.0.2.5", "shell": "none", "createdAt": "2026-01-01T00:00:00Z" });
+        let ctx = super::ResolvedMailbox {
+            account: serde_json::from_value(account).unwrap(),
+            email: "a@a.test".into(),
+            local_part: "a".into(),
+            domain: "a.test".into(),
+            maildir: dir.to_path_buf(),
+            state_dir: dir.to_path_buf(),
+        };
+        let create = |name: &str, html: &str| {
+            let body = serde_json::json!({ "email": "a@a.test", "displayName": name, "htmlSignature": html });
+            let payload = serde_json::json!({ "body": body });
+            super::handle_identities(&ctx, "webmail.identities.create", &payload).unwrap()
+        };
+        create("Ann", "<b onclick=\"x()\">A</b>");
+        create("Shop", "");
+        let before = super::read_identities(&ctx).unwrap();
+        create("Ann", "<b onclick=\"x()\">A</b>");
+        let mut after = super::read_identities(&ctx).unwrap();
+        after.sort_by_key(|i| i["displayName"].to_string());
+        assert_eq!(after, before);
     }
 
     #[test]
@@ -4009,9 +4116,10 @@ mod tests {
         );
         assert!(p.contains("<key>CardDAVPort</key><integer>2080</integer>"));
         assert!(p.contains("com.apple.carddav.account"));
-        let (subject, text) = client_instructions("a@x.test", "mail.x.test");
+        let (subject, text) = client_instructions("a@x.test", "mail.x.test", "closed");
         assert_eq!(subject, "Mail client settings for a@x.test");
         assert!(text.contains("Password: your mailbox password"));
         assert!(text.contains("mail.x.test, port 993"));
+        assert!(text.contains("Outgoing mail is not open on this server yet"));
     }
 }

@@ -1,0 +1,209 @@
+diff --git a/ext/date/lib/parse_tz.c b/ext/date/lib/parse_tz.c
+index 5d2aec9c93..7bc5ba36d6 100644
+--- a/ext/date/lib/parse_tz.c
++++ b/ext/date/lib/parse_tz.c
+@@ -49,9 +49,12 @@
+ #define timelib_conv_int(l) ((l & 0x000000ff) << 24) + ((l & 0x0000ff00) << 8) + ((l & 0x00ff0000) >> 8) + ((l & 0xff000000) >> 24)
+ #endif
+ 
+-static void read_preamble(const unsigned char **tzf, timelib_tzinfo *tz)
++static int read_preamble(const unsigned char **tzf, timelib_tzinfo *tz)
+ {
+-	/* skip ID */
++	uint32_t version;
++
++	/* read ID */
++	version = (*tzf)[3] - '0';
+ 	*tzf += 4;
+ 	
+ 	/* read BC flag */
+@@ -65,6 +68,8 @@ static void read_preamble(const unsigned char **tzf, timelib_tzinfo *tz)
+ 
+ 	/* skip read of preamble */
+ 	*tzf += 13;
++
++	return version;
+ }
+ 
+ static void read_header(const unsigned char **tzf, timelib_tzinfo *tz)
+@@ -312,18 +317,40 @@ int timelib_timezone_id_is_valid(char *timezone, const timelib_tzdb *tzdb)
+ 	return (seek_to_tz_position(&tzf, timezone, tzdb));
+ }
+ 
++/* The 64-bit copy of the data and the POSIX string stand between the types and the location */
++static void skip_64bit(const unsigned char **tzf)
++{
++	timelib_tzinfo bit64;
++
++	*tzf += 20;
++	read_header(tzf, &bit64);
++	*tzf += (sizeof(int64_t) + 1) * bit64.timecnt;
++	*tzf += 6 * bit64.typecnt + bit64.charcnt;
++	*tzf += (sizeof(int64_t) + sizeof(int32_t)) * bit64.leapcnt;
++	*tzf += bit64.ttisstdcnt + bit64.ttisgmtcnt;
++
++	do {
++		(*tzf)++;
++	} while (*(*tzf) != '\n');
++	(*tzf)++;
++}
++
+ timelib_tzinfo *timelib_parse_tzfile(char *timezone, const timelib_tzdb *tzdb)
+ {
+ 	const unsigned char *tzf;
+ 	timelib_tzinfo *tmp;
++	int version;
+ 
+ 	if (seek_to_tz_position(&tzf, timezone, tzdb)) {
+ 		tmp = timelib_tzinfo_ctor(timezone);
+ 
+-		read_preamble(&tzf, tmp);
++		version = read_preamble(&tzf, tmp);
+ 		read_header(&tzf, tmp);
+ 		read_transistions(&tzf, tmp);
+ 		read_types(&tzf, tmp);
++		if (version == 2) {
++			skip_64bit(&tzf);
++		}
+ 		read_location(&tzf, tmp);
+ 	} else {
+ 		tmp = NULL;
+diff --git a/ext/intl/msgformat/msgformat_helpers.cpp b/ext/intl/msgformat/msgformat_helpers.cpp
+index 1895de2c86..e32848b7e6 100644
+--- a/ext/intl/msgformat/msgformat_helpers.cpp
++++ b/ext/intl/msgformat/msgformat_helpers.cpp
+@@ -19,8 +19,11 @@
+ #endif
+ 
+ #include <math.h>
++#include <unistd.h>
+ #include <unicode/msgfmt.h>
+ #include <unicode/chariter.h>
++#include <unicode/ubrk.h>
++#include <unicode/umsg.h>
+ 
+ extern "C" {
+ #include "php_intl.h"
+diff --git a/ext/libxml/libxml.c b/ext/libxml/libxml.c
+index 49aa2f1459..cacaccac23 100644
+--- a/ext/libxml/libxml.c
++++ b/ext/libxml/libxml.c
+@@ -409,7 +409,7 @@ php_libxml_input_buffer_create_filename(const char *URI, xmlCharEncoding enc)
+ static xmlOutputBufferPtr
+ php_libxml_output_buffer_create_filename(const char *URI,
+                               xmlCharEncodingHandlerPtr encoder,
+-                              int compression ATTRIBUTE_UNUSED)
++                              int compression)
+ {
+ 	xmlOutputBufferPtr ret;
+ 	xmlURIPtr puri;
+diff --git a/ext/mbstring/php_mbregex.c b/ext/mbstring/php_mbregex.c
+index 3872a898b6..ca4ab6a1dd 100644
+--- a/ext/mbstring/php_mbregex.c
++++ b/ext/mbstring/php_mbregex.c
+@@ -444,6 +444,21 @@ const char *php_mb_regex_get_default_mbctype(TSRMLS_D)
+ /*
+  * regex cache
+  */
++/* {{{ php_mbregex_encoding
++ * The library must not get text that is invalid in the encoding, such as any other text where a
++ * page names no encoding and EUC-JP is taken: it is matched byte by byte. */
++static OnigEncoding php_mbregex_encoding(const char *pattern, int patlen, const char *string, int len TSRMLS_DC)
++{
++	OnigEncoding enc = MBREX(current_mbctype);
++
++	if (ONIGENC_IS_VALID_MBC_STRING(enc, (const OnigUChar *)pattern, (const OnigUChar *)pattern + patlen)
++			&& ONIGENC_IS_VALID_MBC_STRING(enc, (const OnigUChar *)string, (const OnigUChar *)string + len)) {
++		return enc;
++	}
++	return ONIG_ENCODING_ASCII;
++}
++/* }}} */
++
+ /* {{{ php_mbregex_compile_pattern */
+ static php_mb_regex_t *php_mbregex_compile_pattern(const char *pattern, int patlen, OnigOptionType options, OnigEncoding enc, OnigSyntaxType *syntax TSRMLS_DC)
+ {
+@@ -454,7 +469,7 @@ static php_mb_regex_t *php_mbregex_compile_pattern(const char *pattern, int patl
+ 	OnigUChar err_str[ONIG_MAX_ERROR_MESSAGE_LEN];
+ 
+ 	found = zend_hash_find(&MBREX(ht_rc), (char *)pattern, patlen+1, (void **) &rc);
+-	if (found == FAILURE || (*rc)->options != options || (*rc)->enc != enc || (*rc)->syntax != syntax) {
++	if (found == FAILURE || onig_get_options(*rc) != options || onig_get_encoding(*rc) != enc || onig_get_syntax(*rc) != syntax) {
+ 		if ((err_code = onig_new(&retval, (OnigUChar *)pattern, (OnigUChar *)(pattern + patlen), options, enc, syntax, &err_info)) != ONIG_NORMAL) {
+ 			onig_error_code_to_str(err_str, err_code, err_info);
+ 			php_error_docref(NULL TSRMLS_CC, E_WARNING, "mbregex compile err: %s", err_str);
+@@ -725,7 +740,7 @@ static void _php_mb_regex_ereg_exec(INTERNAL_FUNCTION_PARAMETERS, int icase)
+ 		goto out;
+ 	}
+ 
+-	re = php_mbregex_compile_pattern(Z_STRVAL_PP(arg_pattern), Z_STRLEN_PP(arg_pattern), options, MBREX(current_mbctype), MBREX(regex_default_syntax) TSRMLS_CC);
++	re = php_mbregex_compile_pattern(Z_STRVAL_PP(arg_pattern), Z_STRLEN_PP(arg_pattern), options, php_mbregex_encoding(Z_STRVAL_PP(arg_pattern), Z_STRLEN_PP(arg_pattern), string, string_len TSRMLS_CC), MBREX(regex_default_syntax) TSRMLS_CC);
+ 	if (re == NULL) {
+ 		RETVAL_FALSE;
+ 		goto out;
+@@ -871,7 +886,7 @@ static void _php_mb_regex_ereg_replace_exec(INTERNAL_FUNCTION_PARAMETERS, OnigOp
+ 		arg_pattern_len = 1;	
+ 	}
+ 	/* create regex pattern buffer */
+-	re = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, options, MBREX(current_mbctype), syntax TSRMLS_CC);
++	re = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, options, php_mbregex_encoding(arg_pattern, arg_pattern_len, string, string_len TSRMLS_CC), syntax TSRMLS_CC);
+ 	if (re == NULL) {
+ 		RETURN_FALSE;
+ 	}
+@@ -1073,7 +1088,7 @@ PHP_FUNCTION(mb_split)
+ 	}
+ 
+ 	/* create regex pattern buffer */
+-	if ((re = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, MBREX(regex_default_options), MBREX(current_mbctype), MBREX(regex_default_syntax) TSRMLS_CC)) == NULL) {
++	if ((re = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, MBREX(regex_default_options), php_mbregex_encoding(arg_pattern, arg_pattern_len, string, string_len TSRMLS_CC), MBREX(regex_default_syntax) TSRMLS_CC)) == NULL) {
+ 		RETURN_FALSE;
+ 	}
+ 
+@@ -1161,7 +1176,7 @@ PHP_FUNCTION(mb_ereg_match)
+ 		}
+ 	}
+ 
+-	if ((re = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, option, MBREX(current_mbctype), syntax TSRMLS_CC)) == NULL) {
++	if ((re = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, option, php_mbregex_encoding(arg_pattern, arg_pattern_len, string, string_len TSRMLS_CC), syntax TSRMLS_CC)) == NULL) {
+ 		RETURN_FALSE;
+ 	}
+ 
+@@ -1200,8 +1215,11 @@ _php_mb_regex_ereg_search_exec(INTERNAL_FUNCTION_PARAMETERS, int mode)
+ 	}
+ 
+ 	if (argc > 0) {
++		int has_string = MBREX(search_str) && Z_TYPE_P(MBREX(search_str)) == IS_STRING;
++		OnigEncoding enc = php_mbregex_encoding(arg_pattern, arg_pattern_len, has_string ? Z_STRVAL_P(MBREX(search_str)) : "", has_string ? Z_STRLEN_P(MBREX(search_str)) : 0 TSRMLS_CC);
++
+ 		/* create regex pattern buffer */
+-		if ((MBREX(search_re) = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, option, MBREX(current_mbctype), MBREX(regex_default_syntax) TSRMLS_CC)) == NULL) {
++		if ((MBREX(search_re) = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, option, enc, MBREX(regex_default_syntax) TSRMLS_CC)) == NULL) {
+ 			RETURN_FALSE;
+ 		}
+ 	}
+@@ -1335,8 +1353,11 @@ PHP_FUNCTION(mb_ereg_search_init)
+ 	}
+ 
+ 	if (argc > 1) {
++		int has_string = Z_TYPE_P(arg_str) == IS_STRING;
++		OnigEncoding enc = php_mbregex_encoding(arg_pattern, arg_pattern_len, has_string ? Z_STRVAL_P(arg_str) : "", has_string ? Z_STRLEN_P(arg_str) : 0 TSRMLS_CC);
++
+ 		/* create regex pattern buffer */
+-		if ((MBREX(search_re) = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, option, MBREX(current_mbctype), syntax TSRMLS_CC)) == NULL) {
++		if ((MBREX(search_re) = php_mbregex_compile_pattern(arg_pattern, arg_pattern_len, option, enc, syntax TSRMLS_CC)) == NULL) {
+ 			RETURN_FALSE;
+ 		}
+ 	}
+diff --git a/ext/zip/lib/zip_source_pkware.c b/ext/zip/lib/zip_source_pkware.c
+index 83b5cc5ad5..a4482442e9 100644
+--- a/ext/zip/lib/zip_source_pkware.c
++++ b/ext/zip/lib/zip_source_pkware.c
+@@ -49,7 +49,7 @@ struct trad_pkware {
+ #define KEY1		591751049
+ #define KEY2		878082192
+ 
+-static const uLongf *crc = NULL;
++static const z_crc_t *crc = NULL;
+ 
+ #define CRC32(c, b) (crc[((c) ^ (b)) & 0xff] ^ ((c) >> 8))
+ 

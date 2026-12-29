@@ -18,7 +18,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Result, msgid};
 use xpanel_state::backup_target::{
     DestinationProof, LOCAL_DISK_REF, PROOF_DIR, Transport, is_credential_ref, proof_current,
     target_digest, transport,
@@ -1309,6 +1309,12 @@ fn open_owned_dir(path: &Path, owner: u32) -> std::result::Result<File, &'static
     Ok(dir)
 }
 
+const STORE_UNREADABLE: &str = "the local archive store cannot be read";
+/// What a test says before the first backup of the server, which makes the store.
+const STORE_NOT_MADE: &str = msgid(
+    "The first backup of this server makes the local archive store. Run a backup, then test this destination again",
+);
+
 /// The destination folder, also on another filesystem than the local archive store, so one
 /// failed disk never takes both copies.
 fn open_local_target(
@@ -1318,8 +1324,7 @@ fn open_local_target(
 ) -> std::result::Result<File, &'static str> {
     use std::os::unix::fs::MetadataExt;
     let dir = open_owned_dir(directory, owner)?;
-    let store =
-        std::fs::metadata(archive_root).map_err(|_| "the local archive store cannot be read")?;
+    let store = std::fs::metadata(archive_root).map_err(|_| STORE_UNREADABLE)?;
     if dir.metadata().map(|m| m.dev()).ok() != Some(store.dev()) {
         return Ok(dir);
     }
@@ -1380,10 +1385,12 @@ fn read_local(dir: &File, name: &str, into: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Writes, reads back and removes the probe file; answers (matched, cleaned, error).
+/// Writes, reads back and removes the probe file; answers (matched, cleaned, error). `backed_up`
+/// says that the archive store was there once, so that its absence is a failure.
 fn probe_local(
     directory: &str,
     archive_root: &Path,
+    backed_up: bool,
     owner: u32,
     key: &str,
     local: &Path,
@@ -1393,7 +1400,14 @@ fn probe_local(
     use std::os::unix::fs::OpenOptionsExt;
     let dir = match open_local_target(Path::new(directory), archive_root, owner) {
         Ok(d) => d,
-        Err(e) => return (false, true, Some(e.to_owned())),
+        Err(e) => {
+            let not_made = e == STORE_UNREADABLE
+                && !backed_up
+                && std::fs::symlink_metadata(archive_root)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            let why = if not_made { STORE_NOT_MADE } else { e };
+            return (false, true, Some(why.to_owned()));
+        }
     };
     if write_local(&dir, key, local).is_err() {
         return (
@@ -1517,14 +1531,25 @@ fn s3_probe_failure(put: u16, got: u16, same: bool, del: u16, gone: u16) -> Opti
     }
 }
 
+/// What a probe that did not pass comes to.
+fn probe_outcome(cleaned: bool, error: Option<&str>) -> &'static str {
+    match (cleaned, error) {
+        (_, Some(STORE_NOT_MADE)) => "no-backup-yet",
+        (true, _) => "failed",
+        (false, _) => "unknown",
+    }
+}
+
 /// Writes, reads back and deletes a random probe object at the destination. On success the
-/// proof binds the saved target, the credential revision and the pinned host keys.
+/// proof binds the saved target, the credential revision and the pinned host keys. `backed_up`
+/// says that a backup of this server made an archive before.
 pub async fn probe(
     executor: &LinuxHostExecutor,
     paths: &TransportPaths,
     state_root: &Path,
     id: &str,
     body: &Value,
+    backed_up: bool,
 ) -> Result<Value> {
     let expected = body
         .get("expectedTargetDigest")
@@ -1755,6 +1780,8 @@ pub async fn probe(
         (Transport::Local { directory }, None) => probe_local(
             directory,
             &paths.archive_root,
+            // A destination that passed a test before was compared with the store.
+            backed_up || proof_path(state_root, id).exists(),
             ROOT_UID,
             &key,
             &local,
@@ -1783,7 +1810,7 @@ pub async fn probe(
     Ok(json!({
         "destinationId": id,
         "targetDigest": digest,
-        "outcome": if verified { "verified" } else if cleaned { "failed" } else { "unknown" },
+        "outcome": if verified { "verified" } else { probe_outcome(cleaned, error.as_deref()) },
         "cleanupVerified": cleaned,
         "verificationRequired": !cleaned,
         "hostKeys": host_keys,
@@ -3116,6 +3143,7 @@ mod tests {
         let (matched, cleaned, error) = probe_local(
             &target.to_string_lossy(),
             &paths.archive_root,
+            true,
             me,
             ".xpanel-probe-x",
             &src,
@@ -3156,6 +3184,33 @@ mod tests {
         assert_eq!(names, ["a.tar.gz"], "no part file is left");
         std::os::unix::fs::symlink(&dir, target.join("bob")).unwrap();
         assert!(local_subfolder(&opened, "bob", me).is_err());
+    }
+
+    #[test]
+    fn a_local_test_before_the_first_backup_waits_and_does_not_fail() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let (dir, paths) = temp_paths();
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let me = std::fs::metadata(&target).unwrap().uid();
+        let probe = |target: &Path, backed_up| {
+            let (target, store) = (target.to_string_lossy(), &paths.archive_root);
+            let (_, cleaned, error) = probe_local(&target, store, backed_up, me, "x", &dir, b"x");
+            let error = error.unwrap();
+            (probe_outcome(cleaned, Some(&error)), error)
+        };
+        let unreadable = ("failed", STORE_UNREADABLE.to_owned());
+        assert_eq!(
+            probe(&target, false),
+            ("no-backup-yet", STORE_NOT_MADE.to_owned())
+        );
+        // Gone after a backup made it, or there and not readable: a failure.
+        assert_eq!(probe(&target, true), unreadable);
+        std::os::unix::fs::symlink(dir.join("nowhere"), &paths.archive_root).unwrap();
+        assert_eq!(probe(&target, false), unreadable);
+        // A fault of the destination's own folder is told first.
+        assert_eq!(probe(&dir.join("missing"), false).0, "failed");
     }
 
     /// The GET Bucket (List Objects) example of the AWS SigV4 documentation: a signed query.

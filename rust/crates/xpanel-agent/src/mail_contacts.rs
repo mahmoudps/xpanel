@@ -12,10 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
+use xpanel_lifecycle::account_calendars::{fold, split_line, unfold};
 
 use crate::mail_calendar::{
-    Collection, DavRequest, Session, decode_text, encode_text, fold, grant_change, grantees_of,
-    grants_session, invalid, is_tag, read_visible, split_line, unfold, xml_escape,
+    Collection, DavRequest, Session, decode_text, encode_text, grant_change, grantees_of,
+    grants_session, invalid, is_tag, read_visible, xml_escape,
 };
 
 pub const ADDRESS_BOOK: &str = "addressbook";
@@ -40,6 +41,15 @@ const MANAGED: &[&str] = &[
     "CATEGORIES",
     "X-XPANEL-CREATED",
 ];
+
+/// A line of a card as name, params and value; a group before the name (`item1.EMAIL`) stays out.
+fn card_line(line: &str) -> Option<(String, &str, &str)> {
+    split_line(line).or_else(|| {
+        let (group, rest) = line.split_once('.')?;
+        let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'-';
+        (!group.is_empty() && group.bytes().all(plain)).then(|| split_line(rest))?
+    })
+}
 
 /// Splits a vCard list value on commas that are not escaped.
 fn split_list(raw: &str) -> Vec<String> {
@@ -84,7 +94,7 @@ pub fn parse_card(text: &str, href: &str) -> Option<Value> {
         "title": "", "groups": [], "createdAt": "" });
     let mut uid = None;
     for line in &lines {
-        let Some((name, _, value)) = split_line(line) else {
+        let Some((name, _, value)) = card_line(line) else {
             continue;
         };
         let text = || decode_text(value);
@@ -114,25 +124,40 @@ pub fn parse_card(text: &str, href: &str) -> Option<Value> {
     Some(rec)
 }
 
-/// The card for `rec`; lines of `existing` the panel does not manage are kept.
+/// The card for `rec`. What `existing` holds beyond it is kept: lines the panel does not manage, a value that did not
+/// change with its params and parts, and further addresses and numbers until the first one is cleared.
 pub fn render_card(rec: &Value, existing: Option<&str>) -> String {
     let s = |k: &str| rec[k].as_str().unwrap_or("").to_owned();
+    let kept = existing.map(unfold).unwrap_or_default();
+    let before = existing.and_then(|text| parse_card(text, ""));
+    let same = |key: &str| before.as_ref().is_some_and(|b| b[key] == rec[key]);
     let mut lines = vec![
         "BEGIN:VCARD".to_owned(),
         "VERSION:3.0".to_owned(),
         format!("UID:{}", s("id")),
         format!("FN:{}", encode_text(&s("fullName"))),
-        format!("N:{};;;;", encode_text(&s("fullName"))),
     ];
-    for (key, prop) in [
-        ("email", "EMAIL;TYPE=INTERNET"),
-        ("phone", "TEL;TYPE=CELL"),
-        ("organization", "ORG"),
-        ("title", "TITLE"),
+    for (key, name, prop) in [
+        ("fullName", "N", "N"),
+        ("email", "EMAIL", "EMAIL;TYPE=INTERNET"),
+        ("phone", "TEL", "TEL;TYPE=CELL"),
+        ("organization", "ORG", "ORG"),
+        ("title", "TITLE", "TITLE"),
     ] {
-        if !s(key).is_empty() {
-            lines.push(format!("{prop}:{}", encode_text(&s(key))));
+        if s(key).is_empty() {
+            continue;
         }
+        let mut old: Vec<String> = kept
+            .iter()
+            .filter(|l| card_line(l).is_some_and(|(n, _, v)| n == name && !v.trim().is_empty()))
+            .cloned()
+            .collect();
+        if old.is_empty() || !same(key) {
+            let parts = if name == "N" { ";;;;" } else { "" };
+            let new = format!("{prop}:{}{parts}", encode_text(&s(key)));
+            old.splice(..old.len().min(1), [new]);
+        }
+        lines.extend(old);
     }
     let groups: Vec<String> = rec["groups"]
         .as_array()
@@ -147,8 +172,10 @@ pub fn render_card(rec: &Value, existing: Option<&str>) -> String {
     if !s("createdAt").is_empty() {
         lines.push(format!("X-XPANEL-CREATED:{}", s("createdAt")));
     }
-    for line in existing.map(unfold).unwrap_or_default() {
-        if split_line(&line).is_some_and(|(n, _, _)| !MANAGED.contains(&n.as_str())) {
+    for line in kept {
+        if card_line(&line).is_some_and(|(n, _, _)| !MANAGED.contains(&n.as_str()))
+            && !line.contains(|c: char| c.is_control() && c != '\t')
+        {
             lines.push(line);
         }
     }
@@ -435,6 +462,28 @@ impl Book {
         Ok(())
     }
 
+    /// Writes one contact that is not in the book yet, with the lines of its own `vcard`.
+    pub async fn add(&mut self, rec: &Value) -> Result<()> {
+        self.ensure().await?;
+        let id = rec["id"].as_str().unwrap_or_default();
+        if !safe_id(id) {
+            return Err(invalid("contact identifier is invalid"));
+        }
+        self.s
+            .send(
+                DavRequest {
+                    method: "PUT",
+                    path: self.s.path(ADDRESS_BOOK, Some(&format!("{id}.vcf"))),
+                    body: Some((render_card(rec, rec["vcard"].as_str()), "text/vcard")),
+                    if_match: None,
+                    if_none_match: true,
+                },
+                &[200, 201, 204],
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Writes the difference between the contacts read and `after`: new cards, changed cards and
     /// removed cards, one CardDAV request each.
     pub async fn save(&mut self, after: &[Value]) -> Result<()> {
@@ -451,7 +500,7 @@ impl Book {
             }
             let (href, existing) = match &stored {
                 Some((_, href, text)) => (href.clone(), Some(text.as_str())),
-                None => (format!("{id}.vcf"), None),
+                None => (format!("{id}.vcf"), rec["vcard"].as_str()),
             };
             let item = href.rsplit('/').next().unwrap_or(&href).to_owned();
             self.s

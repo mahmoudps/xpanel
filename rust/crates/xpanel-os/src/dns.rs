@@ -6,9 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use xpanel_core::Result;
 
-use crate::RenderedFile;
 use crate::time_util::utc_ymd_from_epoch_secs;
-use crate::types::{AcmeChallengeType, HostAction, RecordInput, ZoneRecord, ZoneRecordType};
+use crate::types::{RecordInput, ZoneRecord, ZoneRecordType};
 use crate::validate::{
     assert_no_control, assert_str_max, canonical_ipv4, canonical_ipv6, has_ascii_control, invalid,
     is_dns_label, normalize_dns_name, normalize_hostname, validation_err,
@@ -16,10 +15,8 @@ use crate::validate::{
 
 pub const DEFAULT_TTL: u32 = 3600;
 pub const MAX_TTL: u32 = 604_800;
-pub const MAX_MX_PRIORITY: u16 = 65_535;
 pub const TXT_CHUNK_MAX: usize = 255;
 pub const MAX_TXT_WIRE_BYTES: usize = 4096;
-pub const ACME_DEFAULT_RENEW_BEFORE_DAYS: u32 = 30;
 
 fn is_ascii_hex_str(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -868,94 +865,6 @@ pub fn default_zone_records(opts: &DefaultZoneOptions) -> Result<Vec<ZoneRecord>
     validate_zone(&inputs)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdnsRecord {
-    pub content: String,
-    pub disabled: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum PdnsChangeType {
-    Replace,
-    Delete,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdnsRrset {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub record_type: ZoneRecordType,
-    pub ttl: u32,
-    pub changetype: PdnsChangeType,
-    pub records: Vec<PdnsRecord>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdnsZoneBody {
-    pub name: String,
-    pub kind: String,
-    pub rrsets: Vec<PdnsRrset>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdnsRequest {
-    pub method: String,
-    pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body: Option<serde_json::Value>,
-}
-
-pub fn pdns_content(r: &ZoneRecord) -> Result<String> {
-    match r.record_type {
-        ZoneRecordType::Txt => quote_txt(&r.content),
-        ZoneRecordType::Mx => {
-            let p = r.priority.unwrap_or(10);
-            Ok(format!("{p} {}", r.content))
-        }
-        ZoneRecordType::Srv => {
-            let p = r.priority.unwrap_or(0);
-            Ok(format!("{p} {}", r.content))
-        }
-        _ => Ok(r.content.clone()),
-    }
-}
-
-pub fn pdns_rrsets(zone: &str, records: &[ZoneRecord]) -> Result<Vec<PdnsRrset>> {
-    let z = normalize_zone(zone)?;
-    let mut grouped = BTreeMap::<(String, ZoneRecordType), Vec<&ZoneRecord>>::new();
-    for r in records {
-        if r.zone != z {
-            return Err(invalid("zone", &r.zone, &format!("expected \"{z}\"")));
-        }
-        let fqdn = to_fqdn(&r.name, &z)?;
-        grouped.entry((fqdn, r.record_type)).or_default().push(r);
-    }
-    let mut out = Vec::with_capacity(grouped.len());
-    for ((fqdn, rtype), recs) in grouped {
-        let ttl = recs[0].ttl;
-        let mut pdns_recs = Vec::with_capacity(recs.len());
-        for r in recs {
-            pdns_recs.push(PdnsRecord {
-                content: pdns_content(r)?,
-                disabled: false,
-            });
-        }
-        out.push(PdnsRrset {
-            name: fqdn,
-            record_type: rtype,
-            ttl,
-            changetype: PdnsChangeType::Replace,
-            records: pdns_recs,
-        });
-    }
-    Ok(out)
-}
-
 // =================================================================================================
 // BIND master file parser & exporter (packages/render/src/services/bind.ts)
 // =================================================================================================
@@ -1479,89 +1388,8 @@ pub fn render_bind_zone(zone_input: &str, records: &[ZoneRecord]) -> Result<Stri
 }
 
 // =================================================================================================
-// TLS certificate files, ACME orders, selection (packages/render/src/services/tls.ts)
-// =================================================================================================
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CertPair {
-    pub fullchain: String,
-    pub key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CertInstallPlan {
-    pub files: Vec<RenderedFile>,
-    pub actions: Vec<HostAction>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcmeAccountInput {
-    pub email: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub directory_url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcmeOrderPlan {
-    pub names: Vec<String>,
-    pub challenge: AcmeChallengeType,
-    pub directory_url: String,
-    pub email: String,
-    pub key_type: String,
-}
-
-// =================================================================================================
 // Zone templates, batch DKIM/SPF/DMARC, orphan DNS zones (packages/render/src/extended/index.ts)
 // =================================================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ZoneTemplateKind {
-    StandardWebMail,
-    GoogleWorkspace,
-    Microsoft365,
-    ParkRedirect,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ZoneTemplateOptions {
-    pub zone: String,
-    pub template: ZoneTemplateKind,
-    pub ipv4: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ipv6: Option<String>,
-    pub nameservers: Vec<String>,
-    pub hostmaster: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification_token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tenant_mx_prefix: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchDkimSpfDmarcZoneInput {
-    pub zone: String,
-    pub dkim_selector: String,
-    pub dkim_public_key_b64: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spf_policy: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dmarc_policy: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchDkimSpfDmarcResult {
-    pub zone: String,
-    pub rrsets: Vec<PdnsRrset>,
-    pub request: PdnsRequest,
-}
 
 #[cfg(test)]
 mod tests {

@@ -203,7 +203,8 @@ with open(out + '/stream.json', 'w') as f:
         'signs_in': admin.state != 'SUSPENDED',
         'package': {f: str(getattr(website.package, f)) for f in (
             'packageName', 'diskSpace', 'enforceDiskLimits', 'bandwidth', 'emailAccounts', 'dataBases',
-            'ftpAccounts', 'allowedDomains', 'allowFullDomain') if getattr(website.package, f, None) is not None},
+            'ftpAccounts', 'allowedDomains', 'allowFullDomain', 'memoryLimitMB', 'cpuCores', 'procHardLimit',
+            'ioLimitMBPS', 'inodeLimit') if getattr(website.package, f, None) is not None},
         'cron': said('crontab', '-l', '-u', website.externalApp),
         'ftp': [{'user': u.user, 'dir': u.dir, 'password': u.password, 'active': not by_status or str(u.status) == '1'}
                 for u in FtpUsers.objects.filter(domain=website)],

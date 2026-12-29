@@ -12,7 +12,6 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -20,24 +19,9 @@ use xpanel_core::authz::account_login_resells;
 use xpanel_core::{AuditOutcome, EntryPoint, ErrorCode, Id, Result};
 use xpanel_db::NewAuditEntry;
 use xpanel_peer_identity::{
-    KernelPeerCredentials, LinuxPeerIdentityVerifier, PeerIdentityVerifier, UnixSocketPeerRelation,
-    assert_valid_kernel_peer_credentials,
+    KernelPeerCredentials, assert_valid_kernel_peer_credentials,
     resolve_provisioned_peer_uids as peer_resolve_provisioned_uids,
 };
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct LinuxPeerVerifier;
-
-impl LinuxPeerVerifier {
-    pub fn get_socket_peer_cred(&self, fd: RawFd) -> Result<KernelPeerCredentials> {
-        let cred = LinuxPeerIdentityVerifier.get_socket_peer_cred(fd)?;
-        assert_valid_kernel_peer_credentials(cred)
-    }
-
-    pub fn get_unix_socket_peer(&self, fd: RawFd) -> Result<UnixSocketPeerRelation> {
-        LinuxPeerIdentityVerifier.get_unix_socket_peer(fd)
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct VerifiedRequestPeer {

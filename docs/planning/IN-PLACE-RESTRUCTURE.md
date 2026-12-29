@@ -174,7 +174,7 @@ MariaDB 12.3.4, bind9, vsftpd, Roundcube, AWStats.
 | HC-63 | Hosts | `%` on every panel user | database user | `account.json database_remote_access` | rewrite (G9) | named `remote-mysql-hosts` | `grant` converted | hestiacp |
 | HC-64 | Collations | server default `utf8mb4_unicode_520_ci`; schemas `utf8mb4_uca1400_ai_ci` (MariaDB 11 and newer only) | database | same server | keep (F7) | named `database-collations` | - | hestiacp |
 | HC-65 | PostgreSQL | service inactive | - | - | - | named `postgresql-unsupported` | - | hestiacp |
-| HC-66 | FTP users | extra `/etc/passwd` rows sharing the account's uid (`<u>_uploader`, `<u>_docs`; home = the folder; yescrypt); `web.conf FTP_USER`, `FTP_MD5`, `FTP_PATH`; vsftpd | domain | `users/<id>.json` (`services.ftp`, `ftp_dir`); `pureftpd.passwd` | hash; the rows go at cleanup, never with `userdel -r` | named `ftp-account-renamed` | `ftp` same | hestiacp |
+| HC-66 | FTP users | extra `/etc/passwd` rows sharing the account's uid (`<u>_uploader`, `<u>_docs`; home = the folder; yescrypt); `web.conf FTP_USER`, `FTP_MD5`, `FTP_PATH`; vsftpd | domain | `users/<id>.json` (`services.ftp`, `ftp_dir`); `pureftpd.passwd` | hash; the rows go at cleanup, never with `userdel -r` | carried with its old name (`ftp_login`); else named `ftp-account-renamed` | `ftp` same | hestiacp |
 | HC-67 | Cron | `cron.conf` (JOB, MIN, HOUR, DAY, MONTH, WDAY, CMD, SUSPENDED); `/var/spool/cron/crontabs/<u>`; `CRON_REPORTS` | account | `cron.json`, systemd units | generate; the spool goes to the quarantine | runs again once verified (18.3 phase 4); the others named | `cron` converted | hestiacp |
 | HC-68 | Backups | `/backup/<u>.<date>.tar` (outside the home); `backup.conf` | account | no record | rename into the home (G2) | gap | *`backup`* | hestiacp |
 | HC-69 | Firewall | `/usr/local/hestia/data/firewall/rules.conf`, unit `hestia-iptables` | server | xPanel's firewall settings | rewrite the server rules | gap (server) | - | hestiacp |
@@ -257,7 +257,7 @@ MariaDB 10.11.20, OpenDKIM, firewalld, user and group quotas.
 | CY-34 | Database | `databases_databases` (dbName, dbUser, website_id); `/var/lib/mysql/` | website | `databases/mariadb/<db>.json` | keep, or rename-table | carried | `database` | cyberpanel |
 | CY-35 | Database user | `databases_databasesusers`; `mysql.user` | database | users json | hash | carried (stream `SHOW GRANTS`); a backup alone: `grants-not-in-backup` | `database-user`, `grant` | cyberpanel |
 | CY-36 | Routines, events | in the schema | database | same | keep | carried (stream); a backup alone: `routines-not-dumped` | check `database` counts | cyberpanel |
-| CY-37 | FTP | table `users` (User, Password sha512crypt, Uid, Gid, Dir, QuotaSize, Status, domain_id) | website | `users/<id>.json`; `pureftpd.passwd` | hash | named `ftp-account-renamed` (`<owner>_<name>`), `ftp-account-skipped` | `ftp` | cyberpanel |
+| CY-37 | FTP | table `users` (User, Password sha512crypt, Uid, Gid, Dir, QuotaSize, Status, domain_id) | website | `users/<id>.json`; `pureftpd.passwd` | hash | carried with its old name (`<owner>_<name>`); named `ftp-account-skipped` | `ftp` | cyberpanel |
 | CY-38 | Cron | `/var/spool/cron/crontabs/<site user>` (with MAILTO and `@daily`) | website | `cron.json` | generate | runs again once verified (18.3 phase 4); the others named, `cron-variable-skipped` | `cron` | cyberpanel |
 | CY-39 | WordPress, Git | `websiteFunctions_wpsites`, `websiteFunctions_gitlogs` | website | `web/apps.json`, `git.json` | rewrite | gap | *`app`* | cyberpanel |
 | CY-40 | Backups | `/home/<d>/backup/` (inside the home); backup tables in `cyberpanel` | website | stay in the home | keep | - | - | cyberpanel |
@@ -340,7 +340,7 @@ Plesk PHP-FPM 8.3 and 8.4, Postfix, Dovecot 2.4, MariaDB 10.11.14 (distribution)
 | PL-40 | Database | `data_bases` (name, type, dom_id, db_server_id); `DatabaseServers` (localhost:3306) | subscription | `databases/mariadb/<db>.json` | keep (capitals stay, decided 2026-12-19), or rename-table | carried | `database` | plesk |
 | PL-41 | Database users | `db_users` (`sym`); `mysql.user` hosts `%`, `203.0.113.7`, `localhost` | database | users json; `database_remote_access` | hash (from `mysql.user`, never from `psa`); hosts per G9 | carried | `database-user`, `grant` | plesk |
 | PL-42 | Remote database server | a `DatabaseServers` row other than localhost | database | not supported | drop | named `database-skipped` | `database` not-carried | docs |
-| PL-43 | Extra FTP users | `/etc/passwd` rows sharing uid 10000 (`psrc1_uploader`, `psrc1_media`; home = the folder; `/bin/false`; yescrypt) | subscription | `users/<id>.json`; `pureftpd.passwd` | hash; the rows go at cleanup, never with `userdel -r` | named `ftp-account-renamed` (`_` refused), `ftp-account-skipped` | `ftp` | plesk |
+| PL-43 | Extra FTP users | `/etc/passwd` rows sharing uid 10000 (`psrc1_uploader`, `psrc1_media`; home = the folder; `/bin/false`; yescrypt) | subscription | `users/<id>.json`; `pureftpd.passwd` | hash; the rows go at cleanup, never with `userdel -r` | carried with its old name; named `ftp-account-skipped` | `ftp` | plesk |
 | PL-44 | Cron | `/var/spool/cron/crontabs/<u>`; `ScheduledTasks` | subscription | `cron.json` | generate | runs again once verified (18.3 phase 4); the others named, `scheduled-task-not-imported`, `cron-notify-not-imported`, `cron-off-at-source` | `cron` | plesk |
 | PL-45 | WP Toolkit | `/usr/local/psa/var/modules/wp-toolkit/wp-toolkit.sqlite3` | domain | `web/apps.json` | rewrite | gap | *`app`* | plesk |
 | PL-46 | Git | `/usr/local/psa/var/modules/git/git_db.db` | domain | `git.json` | rewrite | gap | *`app`* | plesk |
@@ -430,7 +430,7 @@ cPanel's Exim and Dovecot, PowerDNS reading `/var/named`, ProFTPD, MariaDB 10.11
 | CP-49 | Database map | `/var/cpanel/databases/<u>.json` (MYSQL dbs, dbusers), `grants_<u>.yaml`, `dbindex.db.json`; `/var/lib/mysql/` | account | `databases/mariadb/<db>.json` | keep, or rename-table | carried | `database` | cpanel |
 | CP-50 | Database users | `mysql.user`: the login and `<u>_*`, `mysql_native_password`; hosts `localhost`, the server's IP, the server's hostname, `203.0.113.7` | database | users json; `database_remote_access` | hash; hosts per G9 | carried; named `remote-mysql-hosts` | `database-user`, `grant` | cpanel |
 | CP-51 | Grants | `mysql.db` rows (escaped names such as `<u>\_shop`), per host | database user | grants | keep | carried | `grant` | cpanel |
-| CP-52 | FTP | `/etc/proftpd/<u>` (`login@domain`, sha512crypt, uid 1001, home = the folder, `/bin/ftpsh`; `<u>_logs` pointing at the domain logs; anonymous `ftp` in `public_ftp`); `passwd.vhosts` | account | `users/<id>.json`; `pureftpd.passwd` | hash; drop `<u>_logs` and the anonymous login | carried; named `ftp-account-renamed` | `ftp` | cpanel |
+| CP-52 | FTP | `/etc/proftpd/<u>` (`login@domain`, sha512crypt, uid 1001, home = the folder, `/bin/ftpsh`; `<u>_logs` pointing at the domain logs; anonymous `ftp` in `public_ftp`); `passwd.vhosts` | account | `users/<id>.json`; `pureftpd.passwd` | hash; drop `<u>_logs` and the anonymous login | carried, the account's own name too | `ftp` | cpanel |
 | CP-53 | Cron | `/var/spool/cron/<u>` (MAILTO lines, `@daily`) | account | `cron.json` | generate | runs again once verified (18.3 phase 4); the others named, `cron-variable-skipped`, `cron-source-program` | `cron` | cpanel |
 | CP-54 | Backups | `~/backup-<date>_<u>.tar.gz` in the home; `/var/cpanel/backups/config` absent | account | stays in the home | keep | - | - | cpanel |
 | CP-55 | Applications | Passenger apps (`MAXPASSENGERAPPS`), `userdata/<u>/applications.json` (absent), Git Version Control, WP Toolkit (`wp-toolkit-cpanel.repo` present) | account | `web/apps.json`, `git.json` | rewrite | gap | *`app`* | docs |
@@ -445,8 +445,8 @@ Apache engine keeps the system's `httpd`), `/opt/cpanel/ea-php*` (once no site u
 
 ## 8. DirectAdmin and a server with no panel (not read on a server)
 
-The DirectAdmin guest has no panel installed, so this table is DirectAdmin's documented layout. Its reader reads
-DirectAdmin's own backup only; no stream was measured against a DirectAdmin server (`cpanel_fetch/export.rs:33`).
+This table is DirectAdmin's documented layout, written before a lab server had the panel. What was read on that server
+since is in SERVER-MIGRATION.md: the accounts in 18.4.1, the panel and the servers it compiles in 18.9.
 
 ### 8.1 DirectAdmin
 
@@ -472,12 +472,13 @@ DirectAdmin's own backup only; no stream was measured against a DirectAdmin serv
 | DA-18 | DKIM | `/etc/virtual/<d>/dkim.private.key`, `dkim.public.key` | domain | opendkim keys | rewrite | carried | *`dkim`* | docs |
 | DA-19 | Spam, webmail | `~/.spamassassin/user_prefs`; Roundcube database `da_roundcube` | account, mailbox | `spam-policies.json`; Radicale, xMail state | rewrite (G3) | gap | *`spam`*, *`webmail`* | docs |
 | DA-20 | Databases | `<u>_<name>` databases and users; admin login in `/usr/local/directadmin/conf/mysql.conf` (a secret; never read) | account | databases, users | keep | carried; named `grant-dropped`, `remote-mysql-hosts` | `database`, `grant` | docs |
-| DA-21 | FTP | `/etc/proftpd.passwd` or `/etc/pureftpd.passwd`; `domains/<d>.ftp` | domain | users json | hash | carried; named `ftp-account-skipped` | `ftp` | docs |
+| DA-21 | FTP | `/etc/proftpd.passwd` or `/etc/pureftpd.passwd`; `domains/<d>.ftp` | domain | users json | hash | carried, the account's own name too; named `ftp-account-skipped` | `ftp` | docs |
 | DA-22 | Cron | `data/users/<u>/crontab.conf`; `/var/spool/cron/<u>` | account | `cron.json` | generate | carried; named `cron-variable-skipped` | `cron` | docs |
 | DA-23 | Backups | `/home/<u>/backups/`; `/home/admin/admin_backups/` | account | stays in the home; admin's moved (G2) | keep, rename | gap | *`backup`* | docs |
 
 Retired at cleanup: `/usr/local/directadmin`, `/etc/virtual` (after DA-14 to DA-18), units `directadmin`, `exim`,
-`named`, `proftpd` or `pure-ftpd`, CustomBuild's PHP once no site uses it.
+`named`, `proftpd` or `pure-ftpd`, CustomBuild's PHP once no site uses it, and the servers CustomBuild compiled into the
+system's folders, which no package owns (SERVER-MIGRATION.md, 18.9).
 
 ### 8.2 A server with no panel
 

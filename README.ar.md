@@ -79,7 +79,7 @@
 | **النقل الحيّ بتحويل قصير** | بين خوادم xPanel المرتبطة، يُنسخ الحساب أولاً بينما يواصل المصدر خدمته. ثم يُجمَّد المصدر لفترة قصيرة، وتُرسل التغييرات التي حدثت منذ النسخة الأولى فقط، ويوجّه التحويل سجلات DNS والمواقع والبريد الخاصة بالحساب إلى الوجهة. وإذا فشل التحويل يُطلب من المصدر التراجع. |
 
 > [!IMPORTANT]
-> **التحويل في المكان نفسه (In-place conversion).** يتضمن xPanel أداة تحويل (<span dir="ltr">`scripts/convert-server.sh`</span> و<span dir="ltr">`scripts/install.sh --migrate-in-place`</span>) تحوّل خادماً يشغّل لوحة أخرى إلى خادم xPanel على الجهاز نفسه، مع إمكانية التراجع. وفي الإصدار 0.1.278 تنفّذ التحويل لشكل واحد من الخوادم: [aaPanel 8 على Ubuntu 24.04 مع Apache وموقع PHP واحد وقاعدة بيانات واحدة على الأكثر](docs/CONVERT.md#8-aapanel)، وقد نجحت في جولات على خوادم مختبر بهذا الشكل. أما cPanel وWHM وPlesk وHestiaCP وCyberPanel فتكتفي لها بوضع خطة التحويل: يعرض <span dir="ltr">`--dry-run`</span> ما سيحدث دون تغيير أي شيء، ويُرفض تنفيذ التحويل نفسه. انقل حسابات هذه الخوادم بتثبيت xPanel على خادم آخر ثم نقلها من xWHM ← النقل. انظر [docs/CONVERT.md](docs/CONVERT.md).
+> **التحويل في المكان نفسه (In-place conversion).** يحوّل الأمر <span dir="ltr">`xpanel-install.sh --migrate-in-place`</span> خادماً يشغّل لوحة أخرى إلى خادم xPanel على الجهاز نفسه: تبقى الملفات وقواعد البيانات والبريد على قرصها، ويعيد أمر واحد اللوحة القديمة ما دمت لم تحذفها. وهو متاح لخوادم HestiaCP وCyberPanel وaaPanel على [الأنظمة التي نجح عليها في المختبر](docs/CONVERT.md#1-what-is-open)؛ ويبيّن [الدليل ما يجوز أن يشغّله خادم aaPanel](docs/CONVERT.md#5-aapanel). أما cPanel وWHM وPlesk وDirectAdmin فيكتفي لها بوضع خطة التحويل: يعرض <span dir="ltr">`--dry-run`</span> ما سيحدث دون تغيير أي شيء. انقل حسابات هذه الخوادم بتثبيت xPanel على خادم آخر ثم نقلها من xWHM ← النقل.
 
 <details>
 <summary><b>مصفوفة الترحيل: المصادر والطرق وما ينتقل</b></summary>
@@ -95,8 +95,9 @@
 | خادم Linux بدون لوحة | بث SSH | إعدادات خوادم الويب وPHP وقواعد البيانات وcron فيه |
 | خادم xPanel آخر | خوادم مرتبطة مع صلاحية ترحيل محددة المدة | حساب واحد أو عدة حسابات أو حتى 5000 حساب في الجلسة؛ مع فحص بعد النقل |
 | خادم xPanel آخر (نقل حيّ) | خوادم مرتبطة | نسخ أول، ثم تجميد، ومزامنة نهائية، وتحويل، ويُطلب من المصدر التراجع عند الفشل |
-| خادم يشغّل aaPanel 8، في المكان نفسه | <span dir="ltr">`xpanel-install.sh --migrate-in-place`</span> | Ubuntu 24.04 مع Apache وموقع PHP واحد وقاعدة بيانات واحدة على الأكثر؛ وترفض الخطة أي شكل آخر قبل أن تغيّر شيئاً |
-| خادم يشغّل cPanel أو Plesk أو HestiaCP أو CyberPanel، في المكان نفسه | <span dir="ltr">`scripts/convert-server.sh`</span> | خطة فقط في الإصدار 0.1.278 (<span dir="ltr">`--dry-run`</span>) |
+| خادم يشغّل aaPanel 7.65 أو 8، في المكان نفسه | <span dir="ltr">`xpanel-install.sh --migrate-in-place`</span> | Ubuntu 22.04 وUbuntu 24.04 وDebian 12، مع Apache أو nginx، وMariaDB الخاصة بـ aaPanel، ومواقع PHP وحسابات FTP وإضافة البريد؛ [وترفض الخطة أي شكل آخر](docs/CONVERT.md#5-aapanel) قبل أن تغيّر شيئاً |
+| خادم يشغّل HestiaCP أو CyberPanel، في المكان نفسه | <span dir="ltr">`xpanel-install.sh --migrate-in-place`</span> | على [الأنظمة التي نجح عليها](docs/CONVERT.md#1-what-is-open)؛ وخطة فقط على غيرها |
+| خادم يشغّل cPanel أو Plesk أو DirectAdmin، في المكان نفسه | <span dir="ltr">`xpanel-install.sh --migrate-in-place --dry-run`</span> | خطة فقط |
 
 </details>
 
@@ -125,7 +126,7 @@
 | **الترخيص والسعر** | مجاني ومفتوح المصدر برخصة AGPL-3.0-only، ولا تفرض الرخصة حداً لعدد الحسابات؛ مع ترخيص تجاري متاح من أطياف | ترخيص تجاري مملوك، يُباع في فئات حسب عدد الحسابات (Solo: حساب واحد؛ Admin: حتى 5 حسابات؛ Pro: حتى 30 حساباً؛ Premier: حتى 100 حساب، ثم رسوم لكل حساب إضافي) |
 | **الشيفرة المصدرية** | منشورة على GitHub؛ وتُحفظ إعدادات الاستضافة في ملفات حالة نصية يمكن قراءتها وإعادة بنائها | مملوكة |
 | **التنفيذ** | ملفات تنفيذية مترجمة بلغة Rust مع SQLite مضمّنة وواجهة React ثابتة؛ ولا حاجة إلى Node.js على خوادم الإنتاج | مكتوب بـ Perl وPHP وC/C++ وJavaScript |
-| **مصادر الترحيل** | cPanel بنسخة مرفوعة أو عبر SSH أو ببيانات دخول الحساب نفسه، بما فيها حزم cPanel كباقات وإعدادات خادم WHM بعد المراجعة؛ وDirectAdmin وPlesk وHestiaCP وCyberPanel وaaPanel؛ وخوادم Linux بلا لوحة؛ والنقل بين خوادم xPanel المرتبطة؛ وأداة تحويل في المكان نفسه، تنفّذ في الإصدار 0.1.278 تحويل شكل واحد من خوادم aaPanel وتكتفي بالخطة لخوادم cPanel وPlesk وHestiaCP وCyberPanel | أداة النقل المدمجة (Transfer Tool) وأدوات الترحيل الذاتية |
+| **مصادر الترحيل** | cPanel بنسخة مرفوعة أو عبر SSH أو ببيانات دخول الحساب نفسه، بما فيها حزم cPanel كباقات وإعدادات خادم WHM بعد المراجعة؛ وDirectAdmin وPlesk وHestiaCP وCyberPanel وaaPanel؛ وخوادم Linux بلا لوحة؛ والنقل بين خوادم xPanel المرتبطة؛ وأداة تحويل في المكان نفسه لخوادم HestiaCP وCyberPanel وaaPanel على الأنظمة التي نجحت عليها، وتكتفي بالخطة لخوادم cPanel وPlesk وDirectAdmin | أداة النقل المدمجة (Transfer Tool) وأدوات الترحيل الذاتية |
 | **كلمات المرور وDKIM عند الاستيراد** | ينقل بصمات كلمات مرور الحساب وصناديق البريد وFTP ومستخدمي قواعد البيانات التي يستطيع هذا الخادم التحقق منها، بما فيها bcrypt وyescrypt، ومفتاح DKIM للنطاق | ينقل الحسابات بأداة النقل المدمجة |
 | **النقل الحيّ** | بين خوادم xPanel المرتبطة: نسخ أول بينما يواصل المصدر خدمته، ثم تجميد قصير، ومزامنة نهائية، وتحويل، وتراجع إذا فشل التحويل | أداة النقل المدمجة لنقل الحسابات بين الخوادم |
 | **البوابات والمنافذ** | <span dir="ltr">xPanel `2083`، xWHM `2087`، xMail `2096`</span> | <span dir="ltr">cPanel `2083`، WHM `2087`، Webmail `2096`</span> |
@@ -231,7 +232,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releas
 | نظام التشغيل | Ubuntu 22.04 أو 24.04 أو 26.04 LTS؛ أو Debian 12 أو 13؛ أو AlmaLinux أو Rocky Linux 8 أو 9 أو 10؛ أو CentOS Stream 9 أو 10 |
 | الخادم | خادم جديد ومخصص مع صلاحية root وsystemd |
 | التخزين | `/home` على ext4، أو على XFS محمّل بخيار `uquota` |
-| DNS | ثلاثة أسماء للبوابات: <span dir="ltr">`<name>`، `whm.<name>`، `mail.<name>`</span> |
+| DNS | اسم واحد للوحة، مثل <span dir="ltr">`panel.example.com`</span> |
 | المنافذ | <span dir="ltr">`2083`، `2087`، `2096`، `80`، `443`</span> |
 
 الدليل الكامل في [docs/INSTALL.md](docs/INSTALL.md)، والترقيات والتراجع مشروحة في [docs/OPERATIONS.md](docs/OPERATIONS.md).

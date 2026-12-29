@@ -50,7 +50,7 @@ test('the migration options refuse a second installation mode and stand only wit
   assert.deepEqual(alone.calls, [])
 })
 
-test('an install takes the panel name alone, in place too; a certificate option asks tls plan for all four', linux, (t) => {
+test('an install takes the panel name alone, in place too; a certificate option asks tls plan for all three', linux, (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'install-inplace-os-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const osRelease = join(dir, 'os-release')
@@ -60,9 +60,9 @@ test('an install takes the panel name alone, in place too; a certificate option 
   const alone = dry('--in-place-run', '--management-hostname=panel.example.test')
   assert.equal(alone.status, 0, alone.stderr)
   assert.match(alone.stdout, /XPANEL_PANEL_PUBLIC_ORIGIN=https:\/\/panel\.example\.test:2083/)
-  assert.match(alone.stdout, /XPANEL_MAIL_PUBLIC_ORIGIN=https:\/\/mail\.panel\.example\.test:2096/)
+  assert.match(alone.stdout, /XPANEL_MAIL_PUBLIC_ORIGIN=https:\/\/panel\.example\.test:2096/)
   assert.equal(planned(alone), false)
-  const partial = dry('--in-place-run', '--management-hostname=panel.example.test', '--acme-email=hostmaster@example.com')
+  const partial = dry('--in-place-run', '--management-hostname=panel.example.test', '--accept-acme-terms')
   assert.equal(planned(partial), true)
   const fresh = dry('--management-hostname=panel.example.test')
   assert.equal(planned(fresh), false)

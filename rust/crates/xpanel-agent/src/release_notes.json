@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.1.279",
+    "notes": [
+      "The three panels open under one name: port 2083 for accounts, 2087 for the server and 2096 for mail. whm. and mail. before that name lead there, as do the server's address, plain HTTP and a customer's own domain with one of these ports. Everyone signs in once more after this update.",
+      "Change by hand what holds the old addresses of xWHM and xMail: the redirect addresses at your OpenID Connect provider, and clients of the API, WHMCS or MCP.",
+      "Every error of the panel's ports has a page of its own in Arabic and English. It says what happened and what to do next.",
+      "Tab completes xwhmapi, xuapi and xpanel-ctl in the shell: commands, what each takes, and the names of accounts, plans, domains and databases.",
+      "A server that runs HestiaCP, CyberPanel or aaPanel can be converted where it stands, on the systems the guide lists. Every package is fetched and tested before the old panel stops, and a run goes on by itself after a dropped connection or a restart.",
+      "Mail programs can use mail. before the customer's own domain, with a trusted certificate. The settings to send to a customer say whether sending works.",
+      "The guard against password guessing can count refused mail sign-ins too. It is off until you switch it on under Security, Intrusion detection. A ban closes the mail ports as well.",
+      "PHP 5.4 can be built for sites that run on nothing newer. Its makers ended all fixes for it in 2015.",
+      "Contacts, sender identities and calendars of the old webmail move with their mailbox, and the limits for processor time, memory and processes of CyberPanel and DirectAdmin with their account.",
+      "Databases can be exported, and the file manager works, on servers where they did not. The web server's status page shows the whole address of each request."
+    ]
+  },
+  {
     "version": "0.1.278",
     "notes": [
       "Sites that come from another panel keep their own settings: PHP values and versions, folders behind a password, error pages, headers and the lines an administrator wrote for one site. The report names what could not come along.",

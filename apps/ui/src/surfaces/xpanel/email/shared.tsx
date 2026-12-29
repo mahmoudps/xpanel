@@ -97,14 +97,15 @@ export function extractDomainList(payload: unknown): DomainItem[] {
 }
 
 export interface QuotaBarProps {
-  readonly usedMb: number | null
+  /** Null where it could not be measured, undefined while it is read. */
+  readonly usedMb: number | null | undefined
   readonly quotaMb: number | 'unlimited'
   readonly label: string
 }
 
 export function QuotaBar({ usedMb, quotaMb, label }: QuotaBarProps) {
   const { locale, t } = useI18n()
-  const percent = computeQuotaPercent(usedMb, quotaMb)
+  const percent = computeQuotaPercent(usedMb ?? null, quotaMb)
 
   return (
     <div className="min-w-0 sm:min-w-36 space-y-2 wrap-anywhere">
@@ -112,7 +113,7 @@ export function QuotaBar({ usedMb, quotaMb, label }: QuotaBarProps) {
         <span className="font-semibold text-text">
           {typeof usedMb === 'number' && Number.isFinite(usedMb) && usedMb >= 0
             ? <Bdi>{formatNumber(usedMb, locale, { maximumFractionDigits: 1 })} MiB</Bdi>
-            : t('common.unavailable')}
+            : t(usedMb === undefined ? 'common.loading' : 'common.unavailable')}
         </span>
         {' / '}
         {quotaMb === 'unlimited' ? t('xpanelEmail.shared.unlimited')

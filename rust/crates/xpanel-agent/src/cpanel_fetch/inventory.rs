@@ -140,7 +140,9 @@ hestia)
         conf="$dir/user.conf"
         [ -f "$conf" ] || continue
         user=$(basename "$dir")
-        account "$user" "$(value DOMAIN "$dir/web.conf")" "$(value PACKAGE "$conf")" "$(disk "$(value U_DISK "$conf")" "$user")" "$(value SUSPENDED "$conf")" yes
+        domain=
+        for list in web mail dns; do domain=${domain:-$(value DOMAIN "$dir/$list.conf")}; done
+        account "$user" "$domain" "$(value PACKAGE "$conf")" "$(disk "$(value U_DISK "$conf")" "$user")" "$(value SUSPENDED "$conf")" yes
     done
     (cd "$hestia/data/users" && awk -F"'" '{
         split(FILENAME, at, "/")
@@ -870,6 +872,12 @@ mod tests {
             user("mail").join("user.conf"),
             "U_DISK='3'\nBACKUPS='0'\nSUSPENDED='yes'\n",
         );
+        write(user("mail").join("web.conf"), "");
+        write(
+            user("mail").join("mail.conf"),
+            "DOMAIN='mail.test' ANTIVIRUS='no'\n",
+        );
+        write(user("none").join("user.conf"), "U_DISK='3'\n");
         let probe = PROBE.replace("/usr/local/hestia", &panel);
         let script =
             format!("df() {{ [ \"$*\" = '-PB1 /root' ] && printf 'head\\nd 0 0 7\\n'; }}\n{probe}");
@@ -881,7 +889,9 @@ mod tests {
             found["accounts"][0]["domains"],
             json!(["ann-alias.test", "blog.ann.test", "second.test"])
         );
+        assert_eq!(found["accounts"][1]["domain"], "mail.test");
         assert_eq!(found["accounts"][1]["domains"], json!([]));
+        assert_eq!(found["accounts"][2]["domain"], Value::Null);
         // The account is read from the disk: HestiaCP's limits on backups hold none back.
         assert_eq!(found["accounts"][1]["suspended"], true);
         assert_eq!(found["accounts"][1]["exportable"], true);
@@ -1008,6 +1018,20 @@ c.commit()
         assert_eq!(
             found["accounts"][1]["domains"],
             json!(["forum.test", "second.test", "xn--4gbrim.test"])
+        );
+        // The conversion in place asks for the names alone.
+        let script = dir.join("aapanel.py");
+        let text = export::aapanel().replace("/www/server", dir.join("server").to_str().unwrap());
+        std::fs::write(&script, text).unwrap();
+        let named = std::process::Command::new("python3")
+            .arg(&script)
+            .arg("names")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&named.stdout),
+            "shop.test\napp.test\n",
+            "{named:?}"
         );
     }
 

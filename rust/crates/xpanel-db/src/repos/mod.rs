@@ -31,7 +31,6 @@ pub use metrics::*;
 pub use official_references::*;
 pub use panel_handoffs::*;
 pub use principals::*;
-pub use reconcile_operations::*;
 pub use reindex::*;
 pub use sessions::*;
 pub use team::*;

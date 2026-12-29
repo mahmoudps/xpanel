@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use xpanel_core::{ErrorCode, PhpHandler, Result, SiteType, XpanelError};
 use xpanel_os::validate::{
     PHP_EXCEPTION_FUNCTIONS, assert_php_version, assert_upload_sizes, limit_upload_sizes,
-    sanitize_php_ini,
+    php_function_switch, sanitize_php_ini,
 };
 use xpanel_state::validate::{panel_config_revision, refuse_server_upload_sizes};
 use xpanel_state::{
@@ -138,6 +138,15 @@ pub(crate) fn installable(observed: &Value, version: &str) -> bool {
             .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(version)))
 }
 
+/// The version to name beside the one without fixes that a site which ran `wanted` gets here.
+pub(crate) fn other_choice<'a>(observed: &'a Value, wanted: &str) -> Option<&'a str> {
+    let list = observed["installable"].as_array().into_iter().flatten();
+    xpanel_os::validate::php_other_choice(
+        wanted,
+        list.filter_map(Value::as_str).chain(fpm_versions(observed)),
+    )
+}
+
 /// The versions this host runs PHP-FPM for, read by the API itself: every account sees them
 /// in its selector. `None` when the host could not be read.
 pub(crate) async fn installed_versions(state: &crate::AppState) -> Option<Vec<String>> {
@@ -190,6 +199,17 @@ pub(crate) fn assert_installed(installed: &Value, version: &str) -> Result<()> {
         ErrorCode::Validation,
         "this PHP version has no PHP-FPM on the server",
     ))
+}
+
+/// The functions without a switch of their own that the old server kept from sites of the account:
+/// the administrator frees them for it like the [`PHP_EXCEPTION_FUNCTIONS`].
+fn own_disabled_functions<'a>(domains: impl IntoIterator<Item = &'a Domain>) -> BTreeSet<&'a str> {
+    domains
+        .into_iter()
+        .flat_map(|d| &d.php.disabled_functions)
+        .map(String::as_str)
+        .filter(|f| php_function_switch(f).is_none())
+        .collect()
 }
 
 /// A record that still names one of the two is read as PHP-FPM ([`PhpHandler`]); a request that asks
@@ -365,9 +385,15 @@ pub fn exception_grant(
         "the function exceptions changed since they were read; reload before saving",
     )?;
     let account = str_field(obj, "account")?;
-    if store.get_account(account)?.is_none() {
+    let Some(record) = store.get_account(account)? else {
         return Err(err(ErrorCode::NotFound, "account not found"));
-    }
+    };
+    let sites = store.list_domains(Some(&record.id))?;
+    let can_be_allowed: Vec<&str> = PHP_EXCEPTION_FUNCTIONS
+        .iter()
+        .copied()
+        .chain(own_disabled_functions(&sites))
+        .collect();
     let reason = match obj.get("reason") {
         None | Some(Value::Null) => "",
         Some(value) => value
@@ -388,10 +414,10 @@ pub fn exception_grant(
         .ok_or_else(|| err(ErrorCode::Validation, "functions must be a list"))?
     {
         let name = f.as_str().unwrap_or("");
-        if !PHP_EXCEPTION_FUNCTIONS.contains(&name) {
+        if !can_be_allowed.contains(&name) {
             return Err(err(
                 ErrorCode::Validation,
-                format!("only {} can be allowed", PHP_EXCEPTION_FUNCTIONS.join(", ")),
+                format!("only {} can be allowed", can_be_allowed.join(", ")),
             ));
         }
         functions.insert(name.to_owned());
@@ -603,6 +629,7 @@ pub fn manage_view(store: &StateStore, observed: &Value) -> Result<Value> {
                 "handler": d.php.handler,
                 "inherited": d.php.fpm == built_in,
                 "fpm": d.php.fpm,
+                "disabledFunctions": own_disabled_functions([*d]),
             })
         })
         .collect();
@@ -959,6 +986,9 @@ mod tests {
         );
         assert!(installable(&h, "7.2") && !installable(&h, "5.6") && !installable(&h, "8.3"));
         assert!(!installable(&json!(null), "7.2"));
+        let old = json!({ "state": "read", "installable": ["8.4", "5.4"] });
+        assert_eq!(could_run_on(&old, "5.3"), Some("5.4"));
+        assert_eq!(could_run_on(&old, "5.5"), Some("8.4"));
         assert!(assert_installed(&json!(["7.4", "8.3"]), "8.3").is_ok());
         let missing = assert_installed(&json!(["7.4", "8.3"]), "5.6").unwrap_err();
         assert_eq!(missing.code, ErrorCode::Validation);
@@ -973,6 +1003,7 @@ mod tests {
             handler: PhpHandler::Fpm,
             fpm: built_in_pool(),
             ini: BTreeMap::from([("memory_limit".to_owned(), "256M".to_owned())]),
+            disabled_functions: Vec::new(),
         };
         let settled = settle_version(given.clone(), &host(), "5.6");
         assert_eq!(settled.version, "7.4");

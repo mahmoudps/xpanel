@@ -2,13 +2,13 @@
 //! snapshot, stage, cutover, verify. A resumed run walks the same steps and skips each one done; a
 //! dry run walks the same plan and prints each action instead of taking it.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use xpanel_os::web::CONVERTING_FILE;
 
 use super::journal::{Journal, RunOptions, RunRow, StepRow, plan_json};
 use super::model::Pass;
@@ -18,19 +18,30 @@ use super::model::{
 use super::panels::valid_user;
 use super::parts::{Adoption, AdoptionList, Parts, RunCtx};
 use super::system::{
-    CRON_SPOOL, DATA_PATHS, DNF_CONFIG, DNS_UNITS, FTP_UNITS, JOURNAL_DIR, JOURNAL_FILE,
-    MAIL_QUEUE, MAIL_UNITS, MYSQL_DATA, Packager, QUARANTINE_BASE, ROOT_CRONTABS, SCHEDULER_UNITS,
-    SETTINGS, SNAPSHOT_BASE, SSHD_CONFIG, START_SERVERS, START_SITES, SYSTEM_UNITS, TEMP_DIR,
-    UnitState, WEB_UNITS, WORK_BASE, XPANEL_PATHS, XPANEL_START, exists, expand, guard,
+    CRON_SPOOL, DATA_PATHS, DATABASE_STOP, DNF_CONFIG, DNS_UNITS, FTP_UNITS, JOURNAL_DIR,
+    JOURNAL_FILE, MAIL_QUEUE, MAIL_UNITS, MYSQL_DATA, PROGRAM_STOP, Packager, QUARANTINE_BASE,
+    ROOT_CRONTABS, ROOT_SHELL_FILES, SCHEDULER_UNITS, SETTINGS, SNAPSHOT_BASE, SSHD_CONFIG,
+    START_SERVERS, START_SITES, SYSTEM_UNITS, TEMP_DIR, UnitState, WEB_UNITS, WORK_BASE,
+    XPANEL_PATHS, XPANEL_START, end_programs, exists, expand, forget_alternatives, guard,
     is_database_server_package, is_database_server_source, is_database_unit, is_setting,
-    is_trigger_unit, last_line, move_path, nginx_answers_later, now, outermost, php_links,
-    php_units, private_dir, put_links, quarantine_target, queued_in, queued_letters, replace_file,
-    run, run_ok, same_filesystem, say, server_path, settle, sign_in_note, stand_in, unit_state,
-    valid_database, valid_package, valid_unit, without_updates, xpanel_php_units,
+    is_trigger_unit, last_line, move_path, nginx_answers_later, now, outermost,
+    overlaid_alternatives, php_links, php_units, private_dir, put_links, quarantine_target,
+    queued_in, queued_letters, replace_file, run, run_ok, same_filesystem, say, server_path,
+    settle, sign_in_note, stand_in, unit_state, valid_database, valid_package, valid_unit,
+    without_updates, xpanel_php_units,
 };
-use super::{built, checks, cleanup, database, held, lock, panels, rollback, snapshot};
+use super::{
+    addresses, built, checks, cleanup, database, held, later, lock, panels, restart, rollback,
+    snapshot,
+};
 use crate::error::{LifecycleError, Result};
 use crate::tls;
+
+/// The crontab of `user` on Debian and on EL.
+fn crontabs(user: &str) -> [PathBuf; 2] {
+    let spool = Path::new(CRON_SPOOL);
+    [spool.join("crontabs").join(user), spool.join(user)]
+}
 
 /// What `apply` was asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -69,7 +80,7 @@ pub fn valid_run_id(id: &str) -> Result<()> {
     })
 }
 
-fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
+pub(super) fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(LifecycleError::json_with("write a step's detail"))
 }
 
@@ -117,6 +128,37 @@ pub struct Packages {
     pub cached: Vec<String>,
 }
 
+impl Packages {
+    /// The names of all that leave the server.
+    fn names(&self) -> Vec<String> {
+        let name = |c: &String| c.split_once('=').map_or(c.as_str(), |(n, _)| n).to_owned();
+        self.cached.iter().map(name).collect()
+    }
+}
+
+/// `text` of a shell's file with every line that only reads a file which is gone made a command
+/// that does nothing, since such a line may be all that an `if` holds. None when there is none.
+fn without_gone_files(host: &dyn Host, text: &str) -> Option<String> {
+    let gone = |line: &str| {
+        let read = line
+            .strip_prefix(". ")
+            .or_else(|| line.strip_prefix("source "))?;
+        let file = Path::new(read.trim().trim_matches(['"', '\'']));
+        (file.is_absolute() && !exists(host, file)).then_some(())
+    };
+    let mut changed = false;
+    let lines = text.split_inclusive('\n').map(|line| {
+        let own = line.trim();
+        if gone(own).is_none() {
+            return line.to_owned();
+        }
+        changed = true;
+        line.replacen(own, &format!(": # {own}"), 1)
+    });
+    let out: String = lines.collect();
+    changed.then_some(out)
+}
+
 /// One step of the cutover with its undo, decided before it runs.
 pub struct Planned<'p> {
     pub name: String,
@@ -130,10 +172,13 @@ pub enum Act<'p> {
     StopUnits(Vec<(UnitState, bool)>),
     /// Takes HestiaCP's SFTP jail out of OpenSSH's settings.
     SshSettings,
-    /// Takes cPanel's exclusions out of dnf's settings: they keep xPanel's own servers out.
+    /// Takes the exclusions of the old panel out of dnf's settings: they keep xPanel's own servers out.
     PackageSettings,
     /// Takes the old panel's lines out of root's schedule: what they call lies in the quarantine.
     RootSchedule,
+    /// Empties the lines of root's shell files that read a file which left with the old panel:
+    /// each sign-in, and each command over SSH, would print an error.
+    RootShell,
     Quarantine {
         from: PathBuf,
         to: PathBuf,
@@ -143,7 +188,7 @@ pub enum Act<'p> {
         from: PathBuf,
         to: PathBuf,
     },
-    /// Puts the addresses aaPanel's own list blocks into ufw, which stays.
+    /// Puts the addresses aaPanel's own list blocks into the firewall tool that stays.
     BlockedAddresses,
     /// Nothing: the snapshot holds what later steps change, and the step's undo puts it back.
     Recorded,
@@ -152,16 +197,17 @@ pub enum Act<'p> {
     RemovePackages(Vec<String>),
     /// Fetches every package and installs those that touch nothing of the old panel, which still
     /// serves; these links of its programs step aside meanwhile.
-    PackagesAhead(Vec<(PathBuf, PathBuf)>),
+    PackagesAhead(Vec<(PathBuf, PathBuf)>, Vec<String>),
     Install,
     /// Lays the packages' files again where the panel had put links of its own in their place.
     PackageFiles,
-    /// Opens the ports of xPanel's services in ufw, which stays.
+    /// Opens the ports of xPanel's services in the firewall tools that stay: ufw, firewalld and CSF.
     Firewall,
     Adopt(&'p Account, Adoption),
     StartUnits,
     /// The adopted account into xPanel's state, once its services run.
     State(&'p Account),
+    Serve(Vec<&'p Account>),
     /// The panel's own certificate, where the installer options ask for one.
     Certificate,
 }
@@ -255,7 +301,9 @@ impl Planner<'_> {
         }
         for p in &self.plan.retired.packages {
             valid_package(p)?;
-            if is_database_server_package(p) {
+            // A server that the panel built has no package here: what leaves then only keeps the new one out.
+            let replaced = self.plan.detection.built_database.is_some();
+            if is_database_server_package(p) && (!replaced || panels::stack::kept(p)) {
                 return Err(LifecycleError::prerequisite(
                     "INPLACE_PROTECTED_PACKAGE",
                     format!("{p} is the database server's: the migration keeps it"),
@@ -367,13 +415,11 @@ impl Planner<'_> {
             .inventory
             .accounts
             .iter()
-            .filter(|a| valid_user(&a.user))
-            .flat_map(|a| {
-                [
-                    Path::new(CRON_SPOOL).join("crontabs").join(&a.user),
-                    Path::new(CRON_SPOOL).join(&a.user),
-                ]
-            })
+            .map(Account::source_login)
+            .filter(|login| valid_user(login))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .flat_map(crontabs)
             .filter(|p| exists(self.host, p))
             .collect()
     }
@@ -392,6 +438,7 @@ impl Planner<'_> {
             .iter()
             .cloned()
             .chain(SETTINGS.iter().map(PathBuf::from))
+            .chain(overlaid_alternatives(self.host)?)
             .chain(
                 self.plan
                     .inventory
@@ -514,32 +561,34 @@ impl Planner<'_> {
             undo: Undo::None,
             act: Act::ProbeBefore,
         }];
-        // shortcut: tried with aaPanel only, whose programs lie in a folder of their own; the other
-        // panels bring packages of the system, and each needs a trial before it gets this step.
-        if self.plan.detection.panel == Panel::Aapanel {
-            let name = "packages-ahead";
-            let links = match known(name)? {
+        // A run that is past these steps has no use for the packages, and no longer has the records of
+        // aaPanel in their place.
+        let ahead = known("stop-units")?.is_none();
+        let fetched = known(PACKAGES_AHEAD)?;
+        if ahead || fetched.is_some() {
+            let links = match fetched {
                 Some(Undo::PackagesAhead { links }) => links,
-                _ => php_links(self.host, &self.plan.retired),
+                _ if self.plan.detection.panel.installs_ahead() => {
+                    php_links(self.host, &self.plan.retired)
+                }
+                _ => Vec::new(),
             };
             steps.push(Planned {
-                name: name.into(),
+                name: PACKAGES_AHEAD.into(),
                 undo: Undo::PackagesAhead {
                     links: links.clone(),
                 },
-                act: Act::PackagesAhead(links),
+                act: Act::PackagesAhead(links, packages.names()),
             });
         }
         if self.plan.detection.panel == Panel::Aapanel {
             let name = "blocked-addresses";
-            // A run that is past this step no longer has the panel's records in their place.
-            let ahead = known("stop-units")?.is_none();
             if known(name)?.is_some() || (ahead && !panels::aapanel::blocked(self.host)?.is_empty())
             {
                 steps.push(Planned {
                     name: name.into(),
                     undo: Undo::Restore {
-                        paths: vec!["/etc/ufw".into()],
+                        paths: vec!["/etc/ufw".into(), "/etc/firewalld".into()],
                     },
                     act: Act::BlockedAddresses,
                 });
@@ -644,7 +693,10 @@ impl Planner<'_> {
                 act: Act::SshSettings,
             });
         }
-        if self.plan.detection.panel == Panel::Cpanel {
+        if matches!(
+            self.plan.detection.panel,
+            Panel::Cpanel | Panel::Directadmin | Panel::Aapanel
+        ) {
             steps.push(Planned {
                 name: "package-settings".into(),
                 undo: Undo::None,
@@ -654,13 +706,14 @@ impl Planner<'_> {
         steps.push(Planned {
             name: "remove-packages".into(),
             undo: Undo::Packages {
-                packages: packages
-                    .cached
-                    .iter()
-                    .map(|c| c.split_once('=').map_or(c.as_str(), |(n, _)| n).to_owned())
-                    .collect(),
+                packages: packages.names(),
             },
             act: Act::RemovePackages(packages.remove.clone()),
+        });
+        steps.push(Planned {
+            name: "root-shell".into(),
+            undo: Undo::None,
+            act: Act::RootShell,
         });
         steps.push(Planned {
             name: "install".into(),
@@ -675,14 +728,12 @@ impl Planner<'_> {
             });
         }
         // The undo of `settings` puts its rules back, and that of `stop-units` loads them.
-        if self
-            .plan
-            .detection
-            .stack
-            .firewall
-            .iter()
-            .any(|f| f == "ufw")
-        {
+        if (self.plan.detection.stack.firewall.iter()).any(|f| match f.as_str() {
+            "ufw" | "csf" => true,
+            // CyberPanel's goes with it.
+            "firewalld" => !self.plan.retired.packages.contains(f),
+            _ => false,
+        }) {
             steps.push(Planned {
                 name: "firewall".into(),
                 undo: Undo::None,
@@ -704,13 +755,20 @@ impl Planner<'_> {
             undo: Undo::None,
             act: Act::StartUnits,
         });
-        for (account, _) in adoptions {
+        for (at, group) in adoptions.chunks(SERVED_AT_ONCE).enumerate() {
+            for (account, _) in group {
+                steps.push(Planned {
+                    name: format!("state {}", account.user),
+                    undo: Undo::State {
+                        account: account.user.clone(),
+                    },
+                    act: Act::State(account),
+                });
+            }
             steps.push(Planned {
-                name: format!("state {}", account.user),
-                undo: Undo::State {
-                    account: account.user.clone(),
-                },
-                act: Act::State(account),
+                name: format!("{SERVE_STEP} {}", at + 1),
+                undo: Undo::None,
+                act: Act::Serve(group.iter().map(|(account, _)| *account).collect()),
             });
         }
         // Last: every site answers by now, and a refusal (a name that does not point here yet) is
@@ -733,6 +791,13 @@ impl Planner<'_> {
     }
 }
 
+/// Whether the step had the host serve accounts. A run of an earlier release did so in the step
+/// that saved each one, which then holds the mapping rows of its import.
+pub fn serves(step: &StepRow) -> bool {
+    step.name.starts_with(SERVE_STEP)
+        || step.detail.is_some() && matches!(step.undo, Undo::State { .. })
+}
+
 /// The ports of xPanel and of the services the installer sets up, as `ufw allow` takes them: xPanel
 /// opens them in its own table, and ufw keeps shut what it does not know.
 fn opened_ports(installer: &[String]) -> Vec<&'static str> {
@@ -748,6 +813,64 @@ fn opened_ports(installer: &[String]) -> Vec<&'static str> {
         rules.extend(["21/tcp", "30000:35000/tcp"]);
     }
     rules
+}
+
+/// The options that open `rules` ([`opened_ports`]) in firewalld.
+fn firewalld_ports(rules: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for rule in rules {
+        let (ports, kinds) = match rule.split_once('/') {
+            Some((ports, kind)) => (ports, vec![kind]),
+            None => (*rule, vec!["tcp", "udp"]),
+        };
+        for port in ports.split(',') {
+            let port = port.replace(':', "-");
+            out.extend((kinds.iter()).map(|kind| format!("--add-port={port}/{kind}")));
+        }
+    }
+    out
+}
+
+const CSF_SETTINGS: &str = "/etc/csf/csf.conf";
+/// The steps that have the host serve the accounts saved before them, by number.
+const SERVE_STEP: &str = "serve-accounts";
+
+/// The step that brings the packages of the install while the old panel still serves.
+const PACKAGES_AHEAD: &str = "packages-ahead";
+/// How many accounts one apply brings to the host: the agent ends an activation after ten minutes
+/// (`ACTIVATION_DEADLINE`), and each account brings its folders, units and tests.
+const SERVED_AT_ONCE: usize = 100;
+
+/// CSF's settings with the ports of `rules` ([`opened_ports`]) among those it lets in, for IPv4 and
+/// IPv6. A rule without a protocol counts for TCP and UDP.
+fn csf_with(text: &str, rules: &[&str]) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let kind = match line.split('=').next().map(str::trim) {
+            Some("TCP_IN" | "TCP6_IN") => "tcp",
+            Some("UDP_IN" | "UDP6_IN") => "udp",
+            _ => {
+                out.push_str(line);
+                continue;
+            }
+        };
+        let [name, value, rest] = line.splitn(3, '"').collect::<Vec<_>>()[..] else {
+            out.push_str(line);
+            continue;
+        };
+        let mut open: Vec<&str> = value.split(',').map(str::trim).collect();
+        open.retain(|p| !p.is_empty());
+        for rule in rules {
+            let (ports, of) = rule.split_once('/').unwrap_or((rule, kind));
+            for port in ports.split(',').filter(|_| of == kind) {
+                if !open.contains(&port) {
+                    open.push(port);
+                }
+            }
+        }
+        out.push_str(&format!("{name}\"{}\"{rest}", open.join(",")));
+    }
+    out
 }
 
 fn check_change(host: &dyn Host, account: &Account, changes: &[Adoption]) -> Result<()> {
@@ -937,6 +1060,19 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// Removes the stage's files, which hold the sites' keys, of a run that ended without converting.
+    pub fn drop_stage(&self) {
+        let work = &self.ctx.work;
+        if let Err(e) = fs::remove_dir_all(self.host.path(work))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            say(
+                self.host,
+                &format!("{} stays and holds keys: {e}", work.display()),
+            );
+        }
+    }
+
     /// Goes on from where the run stands to its end: verified, failed before the cutover, rolled
     /// back, or stopped for the operator (`--no-auto-rollback`).
     pub fn drive(&self) -> Result<RunState> {
@@ -947,11 +1083,15 @@ impl<'a> Engine<'a> {
                 .and_then(|_| self.snapshot())
                 .and_then(|_| self.stage());
             if ready.is_err() {
+                snapshot::give_reserve(self.host);
                 self.journal.set_state(self.id(), RunState::Failed)?;
+                self.drop_stage();
                 return Ok(RunState::Failed);
             }
+            restart::keep(self.host, self.id());
             state = match self.cutover().and_then(|_| self.verify()) {
                 Ok(()) => {
+                    snapshot::give_reserve(self.host);
                     self.journal.set_state(self.id(), RunState::Verified)?;
                     RunState::Verified
                 }
@@ -981,6 +1121,7 @@ impl<'a> Engine<'a> {
             private_dir(host, Path::new(SNAPSHOT_BASE))?;
             private_dir(host, dir)?;
             snapshot::check_space(host, dir, self.run.plan.needed_bytes)?;
+            snapshot::keep_reserve(host)?;
             Ok(None)
         })?;
         self.step(Phase::Snapshot, "snapshot-archive", &none, || {
@@ -1004,13 +1145,22 @@ impl<'a> Engine<'a> {
         })?;
         self.step(Phase::Snapshot, "snapshot-packages", &none, || {
             let packages = planner.packages()?;
-            let cached: Vec<(String, String)> = packages
+            let mut cached: Vec<(String, String)> = packages
                 .cached
                 .iter()
                 .filter_map(|c| c.split_once('='))
                 .map(|(n, v)| (n.to_owned(), v.to_owned()))
                 .collect();
             snapshot::record_packages(host, dir, planner.packager()?)?;
+            if planner.packager()? == Packager::Apt
+                && self.run.plan.detection.built_database.is_some()
+            {
+                // The system's own client programs: those of the new server take their place.
+                let mut names = snapshot::recorded_packages(host, dir)?;
+                names.retain(|(name, installed)| *installed && panels::stack::kept(name));
+                let names: Vec<String> = names.into_iter().map(|(name, _)| name).collect();
+                cached.extend(planner.packager()?.installed(host, &names)?);
+            }
             let moved = planner.quarantine_paths()?;
             let own = planner.facts()?.packages;
             let own = |name: &str| own.iter().any(|g| panels::glob_match(g, name));
@@ -1019,7 +1169,7 @@ impl<'a> Engine<'a> {
         })?;
         self.step(Phase::Snapshot, "snapshot-owners", &none, || {
             let users: Vec<&str> = (self.run.plan.inventory.accounts.iter())
-                .map(|a| a.user.as_str())
+                .map(Account::source_login)
                 .collect();
             let users = snapshot::account_users(host, &users)?;
             let own = [JOURNAL_DIR, SNAPSHOT_BASE, TEMP_DIR].map(PathBuf::from);
@@ -1111,14 +1261,18 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// Ends what still runs of a panel that starts its servers itself. A restart of the server in
-    /// the middle of the cutover starts them again, from their boot scripts not moved yet.
+    /// Ends what still runs of a panel that starts its servers itself, or whose units leave them
+    /// running after a stop (`KillMode=none` of OpenLiteSpeed, which counts down before it ends).
+    /// A restart of the server in the middle of the cutover starts them again, from their boot
+    /// scripts not moved yet.
     fn end_programs(&self) -> Result<()> {
-        use panels::aapanel::{DATABASE_STOP, PROGRAM_STOP, end};
-        if self.run.plan.detection.panel != Panel::Aapanel {
-            return Ok(());
-        }
-        end(self.host, &self.ctx.quarantine, PROGRAM_STOP, DATABASE_STOP)
+        let folders = match self.run.plan.detection.panel {
+            Panel::Aapanel => panels::aapanel::PROGRAMS,
+            Panel::Cyberpanel => panels::cyberpanel::PROGRAMS,
+            _ => return Ok(()),
+        };
+        let quarantine = &self.ctx.quarantine;
+        end_programs(self.host, quarantine, folders, PROGRAM_STOP, DATABASE_STOP)
     }
 
     fn act(&self, act: &Act<'_>) -> Result<Option<String>> {
@@ -1225,19 +1379,36 @@ impl<'a> Engine<'a> {
                         replace_file(host, &file, &settings)?;
                     }
                 }
+                forget_alternatives(host, &self.run.plan.retired.paths)?;
+                Ok(None)
+            }
+            Act::RootShell => {
+                for file in ROOT_SHELL_FILES.map(Path::new) {
+                    if let Ok(text) = std::fs::read_to_string(host.path(file))
+                        && let Some(settings) = without_gone_files(host, &text)
+                    {
+                        replace_file(host, file, &settings)?;
+                    }
+                }
                 Ok(None)
             }
             Act::RootSchedule => {
-                for tab in ROOT_CRONTABS.map(Path::new) {
-                    let Ok(text) = std::fs::read_to_string(host.path(tab)) else {
+                let plan = &self.run.plan;
+                // One who gets no account keeps its crontab: an administrator's has the panel's too.
+                let others = (plan.notices.iter())
+                    .filter(|n| n.code == panels::WITHOUT_DOMAIN)
+                    .filter_map(|n| n.subject.as_deref().filter(|user| valid_user(user)));
+                let tabs = ROOT_CRONTABS.into_iter().map(PathBuf::from);
+                for tab in tabs.chain(others.flat_map(crontabs)) {
+                    let Ok(text) = std::fs::read_to_string(host.path(&tab)) else {
                         continue;
                     };
                     let kept: String = text
                         .split_inclusive('\n')
-                        .filter(|l| !self.planner().plan.retired.panel_cron(l))
+                        .filter(|l| !plan.retired.panel_cron(l))
                         .collect();
                     if kept != text {
-                        replace_file(host, tab, &kept)?;
+                        replace_file(host, &tab, &kept)?;
                     }
                 }
                 Ok(None)
@@ -1256,15 +1427,21 @@ impl<'a> Engine<'a> {
             Act::DatabaseData => {
                 if let Some(built) = &self.run.plan.detection.built_database {
                     self.end_programs()?;
-                    built::take(host, built, &self.ctx.quarantine)?;
+                    let packager = self.planner().packager()?;
+                    built::take(host, packager, built, &self.ctx.quarantine)?;
                 }
                 Ok(None)
             }
-            Act::PackagesAhead(links) => {
+            Act::PackagesAhead(links, gone) => {
+                let detection = &self.run.plan.detection;
+                if let Some(built) = &detection.built_database {
+                    built::offer_ahead(host, &detection.os, built)?;
+                }
                 stand_in(host, links)?;
                 let options = &self.run.options.installer_args;
                 let done = self.planner().packager()?.without_services(host, || {
-                    self.parts.packages_ahead(host, &self.run.plan, options)
+                    self.parts
+                        .packages_ahead(host, &self.run.plan, options, gone)
                 });
                 put_links(host, links)?;
                 done.map(|()| None)
@@ -1275,22 +1452,69 @@ impl<'a> Engine<'a> {
                 let laid = Packager::lay_again(host, &gone)?;
                 Ok(Some(laid.join(", ")))
             }
-            Act::BlockedAddresses => panels::aapanel::keep_blocked(host).map(|()| None),
+            Act::BlockedAddresses => {
+                panels::aapanel::keep_blocked(host, &self.run.plan.detection).map(|()| None)
+            }
             Act::Firewall => {
-                for rule in opened_ports(&self.run.options.installer_args) {
-                    run_ok(host, &["ufw", "allow", rule])?;
+                let rules = opened_ports(&self.run.options.installer_args);
+                let uses = |tool: &str| {
+                    let tools = &self.run.plan.detection.stack.firewall;
+                    tools.iter().any(|f| f == tool)
+                };
+                if uses("ufw") {
+                    for rule in &rules {
+                        run_ok(host, &["ufw", "allow", rule])?;
+                    }
+                }
+                if uses("firewalld") {
+                    let mut argv = vec!["firewall-cmd", "-q", "--permanent"];
+                    let ports = firewalld_ports(&rules);
+                    argv.extend(ports.iter().map(String::as_str));
+                    run_ok(host, &argv)?;
+                    run_ok(host, &["firewall-cmd", "-q", "--reload"])?;
+                }
+                if uses("csf") {
+                    let file = Path::new(CSF_SETTINGS);
+                    let text = std::fs::read_to_string(host.path(file))
+                        .map_err(LifecycleError::io_with(format!("read {CSF_SETTINGS}")))?;
+                    replace_file(host, file, csf_with(&text, &rules))?;
+                    run_ok(host, &["csf", "-r"])?;
                 }
                 Ok(None)
             }
             Act::Install => {
-                self.end_programs()?;
-                nginx_answers_later(host)?;
-                let notices = self.parts.install(
-                    host,
-                    &self.ctx,
-                    &self.run.plan,
-                    &self.run.options.installer_args,
-                )?;
+                // Not CyberPanel's: xPanel's own OpenLiteSpeed runs from the same folder after a first try.
+                if self.run.plan.detection.panel == Panel::Aapanel {
+                    self.end_programs()?;
+                }
+                addresses::keep(host, &self.run.plan.addresses)?;
+                let packager = self.planner().packager()?;
+                nginx_answers_later(host, packager)?;
+                let detection = &self.run.plan.detection;
+                let accounts = &self.run.plan.inventory.accounts;
+                // It answers visitors while the other packages come, which takes minutes. Enterprise
+                // Linux's package starts nothing. Enabled, nginx answers after a restart in the
+                // middle too. Without this answer the conversion goes on all the same.
+                if detection.panel.installs_ahead() {
+                    packager.install(host, "nginx")?;
+                    run(host, &["systemctl", "enable", "--now", "nginx.service"])?;
+                    later::answer_https(host, &self.ctx, accounts)?;
+                }
+                // A run that an earlier release began has no such step, and reads the sources now.
+                let fetched =
+                    (self.journal.steps(self.id())?.iter()).any(|s| s.name == PACKAGES_AHEAD);
+                if let Some(built) = &detection.built_database {
+                    if !fetched {
+                        built::offer(host, &detection.os, built)?;
+                    }
+                    built::prepare(host, &detection.os)?;
+                }
+                let mut options = self.run.options.installer_args.clone();
+                if fetched {
+                    options.push("--packages-fetched".to_owned());
+                }
+                let notices = (self.parts).install(host, &self.ctx, &self.run.plan, &options)?;
+                later::answer_https(host, &self.ctx, accounts)?;
                 to_json(&notices).map(Some)
             }
             Act::Adopt(account, change) => {
@@ -1301,6 +1525,8 @@ impl<'a> Engine<'a> {
             }
             Act::StartUnits => {
                 run_ok(host, &["systemctl", "daemon-reload"])?;
+                // Before the agent starts: it builds nothing while the mark lies there.
+                later::hand_over(host)?;
                 let start_stopped = |u: &str| -> Result<()> {
                     let s = unit_state(host, u)?;
                     if s.loaded() && s.is_enabled() && !s.running() {
@@ -1322,12 +1548,6 @@ impl<'a> Engine<'a> {
                 let notices =
                     self.parts
                         .settings(host, &self.run.plan, &self.run.options.installer_args)?;
-                let converting = Path::new(CONVERTING_FILE);
-                if host.path(converting).parent().is_some_and(Path::is_dir) {
-                    fs::write(host.path(converting), "").map_err(|e| {
-                        LifecycleError::io(format!("write {}", converting.display()), e)
-                    })?;
-                }
                 self.parts.compile(host)?;
                 let php = xpanel_php_units(host);
                 for u in php
@@ -1348,16 +1568,15 @@ impl<'a> Engine<'a> {
                 to_json(&notices).map(Some)
             }
             Act::State(account) => {
-                let rows = self.parts.state(host, &self.ctx, &self.run.plan, account)?;
+                self.parts.state(host, &self.ctx, account)?;
+                Ok(None)
+            }
+            Act::Serve(accounts) => {
+                let rows = self.parts.serve(host, &self.ctx, accounts)?;
                 to_json(&rows).map(Some)
             }
             Act::Certificate => {
-                match fs::remove_file(host.path(Path::new(CONVERTING_FILE))) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(LifecycleError::io(format!("remove {CONVERTING_FILE}"), e));
-                    }
-                    _ => {}
-                }
+                later::end(host)?;
                 let options = tls::management_options(&self.run.options.installer_args);
                 // The name alone asks for no certificate.
                 if options.len() < 2 {
@@ -1382,11 +1601,11 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The mapping rows the accounts' imports gave, as their `state` steps recorded them.
+    /// The mapping rows the accounts' imports gave, as the steps that ended them recorded them.
     fn imported_rows(&self) -> Result<Vec<Mapping>> {
         let mut out = Vec::new();
         for s in self.journal.steps(self.id())? {
-            if s.state == StepState::Done && matches!(s.undo, Undo::State { .. }) {
+            if s.state == StepState::Done && serves(&s) {
                 out.extend(from_json::<Vec<Mapping>>(s.detail.as_deref())?);
             }
         }
@@ -1445,20 +1664,37 @@ impl<'a> Engine<'a> {
     /// mapping report. Returns each critical failure by name.
     pub fn check(&self, pass: Pass) -> Result<Vec<String>> {
         let before = self.journal.checks_of(self.id(), Pass::Before)?;
-        let now = self.parts.probe(self.host, &self.run.plan, pass)?;
-        let mut compared = checks::compare(pass, &before, now);
-        if matches!(
+        let renewed = matches!(
             self.journal.run(self.id())?.state,
             RunState::Verified | RunState::Cleaned
-        ) {
-            checks::accept_renewed(&mut compared);
-        }
+        );
+        // The first answers of services that started a moment ago can come too late: one slow page
+        // is no reason to undo a conversion, or to call a return failed.
+        let mut pauses = [10, 30].into_iter();
+        let (compared, mut failures) = loop {
+            let now = self.parts.probe(self.host, &self.run.plan, pass)?;
+            let mut compared = checks::compare(pass, &before, now);
+            if renewed {
+                checks::accept_renewed(&mut compared);
+            }
+            let failures: Vec<String> = compared
+                .iter()
+                .filter(|c| c.critical && c.state == CheckState::Failed)
+                .map(|c| format!("{} {}", c.kind, c.subject))
+                .collect();
+            let pause = pauses.next().filter(|_| !failures.is_empty());
+            let Some(seconds) = pause else {
+                break (compared, failures);
+            };
+            say(
+                self.host,
+                &format!("asking again in {seconds} s: {}", failures.join(", ")),
+            );
+            if self.host.root() == Path::new("/") {
+                std::thread::sleep(std::time::Duration::from_secs(seconds));
+            }
+        };
         self.journal.save_checks(self.id(), pass, &compared)?;
-        let mut failures: Vec<String> = compared
-            .iter()
-            .filter(|c| c.critical && c.state == CheckState::Failed)
-            .map(|c| format!("{} {}", c.kind, c.subject))
-            .collect();
         if pass != Pass::BeforeAgain {
             failures.extend(self.map(pass)?);
         }
@@ -1518,7 +1754,9 @@ pub fn apply(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<A
         say(host, &format!("run {id}"));
         let engine = Engine::load(host, parts, &journal, &id)?;
         sign_in_note(host, true);
-        let state = engine.drive()?;
+        let driven = engine.drive();
+        restart::leave(host);
+        let state = driven?;
         let open = matches!(state, RunState::Running | RunState::RollbackFailed);
         sign_in_note(host, open);
         Ok(Applied::Run(id))
@@ -1575,7 +1813,7 @@ pub fn restarted_in_install(host: &dyn Host, steps: &[StepRow]) -> bool {
         .and_then(|t| t.trim().parse::<i64>().ok());
     steps.iter().any(|s| {
         s.state == StepState::Started
-            && matches!(s.name.as_str(), "packages-ahead" | "install")
+            && matches!(s.name.as_str(), PACKAGES_AHEAD | "install")
             && OffsetDateTime::parse(&s.started_at, &Rfc3339)
                 .is_ok_and(|at| started.is_some_and(|boot| at.unix_timestamp() < boot))
     })
@@ -1867,5 +2105,25 @@ mod tests {
                 ("owner", MappingState::Same, None),
             ]
         );
+    }
+
+    #[test]
+    fn csf_gets_xpanels_ports_once_and_keeps_its_own() {
+        let text = "# TCP_IN is a list\nTESTING = \"0\"\nTCP_IN = \"22,80,2222\"\nTCP_OUT = \"80\"\nUDP_IN = \"\"\n";
+        let rules = ["80,2083/tcp", "53", "30000:35000/tcp"];
+        let opened = csf_with(text, &rules);
+        assert_eq!(
+            opened,
+            "# TCP_IN is a list\nTESTING = \"0\"\nTCP_IN = \"22,80,2222,2083,53,30000:35000\"\nTCP_OUT = \"80\"\nUDP_IN = \"53\"\n"
+        );
+        assert_eq!(csf_with(&opened, &rules), opened, "run again");
+        let firewalld = [
+            "--add-port=80/tcp",
+            "--add-port=2083/tcp",
+            "--add-port=53/tcp",
+            "--add-port=53/udp",
+            "--add-port=30000-35000/tcp",
+        ];
+        assert_eq!(firewalld_ports(&rules), firewalld);
     }
 }

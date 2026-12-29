@@ -802,9 +802,10 @@ impl AppState {
         meta: &RequestMeta,
         opts: AuthCheckOptions,
     ) -> std::result::Result<CallerContext, ApiError> {
-        let caller = self
+        let mut caller = self
             .resolve_caller(headers, method, uri, meta, opts)
             .await?;
+        caller.ip = self.extract_client_ip_with_meta(headers, meta.remote_addr);
         // Everyone keeps "who am I" and sign-out, so the page can say why it is closed.
         if !caller.is_root()
             && !matches!(uri.path(), "/api/auth/me" | "/api/auth/logout")
@@ -982,6 +983,7 @@ impl AppState {
                     mailbox: None,
                     impersonator: None,
                     cli_peer: false,
+                    ip: None,
                 };
                 token_calls::admit(&tok.id)?;
                 self.authorize_token_subject(&mut caller, &tok, path, method.as_str())
@@ -1156,6 +1158,7 @@ impl AppState {
                 mailbox,
                 impersonator,
                 cli_peer: false,
+                ip: None,
             };
 
             if !opts.allow_unverified_mfa && mfa_gate_blocks_route(&caller, method, path) {
@@ -1305,6 +1308,7 @@ impl AppState {
             mailbox: None,
             impersonator: None,
             cli_peer: false,
+            ip: None,
         })
     }
 
@@ -1463,6 +1467,7 @@ impl AppState {
                     mailbox: None,
                     impersonator: None,
                     cli_peer: true,
+                    ip: None,
                 };
                 let core_account = Account::from(&account);
                 self.assert_account_features(&check_ctx, &core_account, &["command-line-api"])
@@ -1582,6 +1587,7 @@ impl AppState {
             mailbox: None,
             impersonator,
             cli_peer: true,
+            ip: None,
         })
     }
 
@@ -2577,7 +2583,7 @@ impl AppState {
                     detail,
                     outcome: xpanel_core::AuditOutcome::Ok,
                     principal_id: Some(caller.principal_id().to_owned()),
-                    ip: None,
+                    ip: caller.ip.clone(),
                 },
                 None,
             )
@@ -3942,7 +3948,7 @@ impl AppState {
                         detail: BTreeMap::new(),
                         outcome: xpanel_core::AuditOutcome::Ok,
                         principal_id: Some(c.principal_id().to_owned()),
-                        ip: None,
+                        ip: c.ip.clone(),
                     },
                     None,
                 )
@@ -4741,6 +4747,7 @@ fn default_php_settings(store: &StateStore) -> PhpSettings {
         handler: PhpHandler::Fpm,
         fpm: default_fpm_settings(),
         ini: BTreeMap::new(),
+        disabled_functions: Vec::new(),
     }
 }
 
@@ -6639,6 +6646,8 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "server.dns_cluster.",
         "backups.",
         "transfers.sessions.",
+        // One request applies all that an in-place run saved or took out.
+        "transfers.inplace_imports.",
         "accounts.skeleton.",
         "mail.marketing.",
         "account.git.",
@@ -7025,6 +7034,8 @@ fn dispatch_store_mutate(
         "transfers.inplace_imports.import" => {
             cpanel_imports::inplace::import(store, caller.username(), params)
         }
+        "transfers.inplace_imports.certificates" => cpanel_imports::certificates(store, params),
+        "transfers.inplace_imports.settle" => cpanel_imports::inplace::settle(store, params),
         "transfers.inplace_imports.forget" => cpanel_imports::inplace::forget(store, params),
         "transfers.cpanel_packages.import" => cpanel_imports::import_packages(store, params),
         "transfers.cpanel_settings.apply" => cpanel_settings::apply(store, params, &opts),
@@ -7897,11 +7908,16 @@ fn dispatch_store_mutate(
                 before_rev,
                 "domain workspace revision conflict; reload and retry",
             )?;
-            let patch = if caller.is_user() {
+            let mut patch = if caller.is_user() {
                 domain_ops::owner_domain_patch(&current, body)?
             } else {
                 domain_ops::domain_patch(&current, body)?
             };
+            // What the old server kept from the site ends by an exception for its account alone.
+            if let Some(php) = &mut patch.php {
+                php.disabled_functions
+                    .clone_from(&current.php.disabled_functions);
+            }
             if let Some(Some(u)) = &patch.upstream {
                 domain_ops::check_site_upstream(store, &current.account_id, u)?;
             }
@@ -8327,6 +8343,7 @@ fn dispatch_store_mutate(
                     mailbox_quota_mb,
                     ftp_dir,
                     webdisk_read_only: body.get("webdiskReadOnly").and_then(Value::as_bool),
+                    ftp_login: None,
                 },
                 &opts,
             )?;
@@ -8346,6 +8363,17 @@ fn dispatch_store_mutate(
                     .and_then(|v| serde_json::from_value(v.clone()).ok()),
                 ftp_dir: opt_str_param(body, "ftpDir"),
                 webdisk_read_only: body.get("webdiskReadOnly").map(|v| v.as_bool()),
+                remove_ftp_login: match body.get("ftpLogin") {
+                    None => false,
+                    Some(Value::Null) => true,
+                    Some(_) => {
+                        return Err(XpanelError::new(
+                            ErrorCode::Validation,
+                            "the other FTP name of a login comes with a moved account and can only be removed",
+                        )
+                        .on_field("ftpLogin"));
+                    }
+                },
                 password_hash: params
                     .get("_servicePasswordHash")
                     .and_then(Value::as_str)
@@ -8386,7 +8414,8 @@ fn dispatch_store_mutate(
                             .is_some_and(|d| *d != existing.ftp_dir)
                         || patch
                             .webdisk_read_only
-                            .is_some_and(|w| w != existing.webdisk_read_only))
+                            .is_some_and(|w| w != existing.webdisk_read_only)
+                        || (patch.remove_ftp_login && existing.ftp_login.is_some()))
                 {
                     return Err(XpanelError::new(
                         ErrorCode::Forbidden,

@@ -3,7 +3,7 @@
 //! Sieve check of staged scripts.
 
 use std::collections::BTreeMap;
-use xpanel_core::Result;
+use xpanel_core::{OsFamily, Result};
 
 use crate::RenderedFile;
 use crate::time_util::parse_iso_millis;
@@ -135,24 +135,33 @@ pub fn render_dovecot_mailbox_conf(
     os: &XpanelOsProfile,
     postmaster: &str,
     tls: Option<&MailTls>,
+    names: &[MailName],
 ) -> Result<RenderedFile> {
     let dovecot_dir = assert_abs_path("dovecot dir", &os.paths.dovecot_dir)?;
     let postmaster = assert_line("postmaster address", postmaster, 254)?;
     let syntax = os.dovecot_syntax();
-    let tls = match tls {
-        Some(t) => {
-            let (cert, key) = (
-                assert_abs_path("TLS certificate", &t.cert_file)?,
-                assert_abs_path("TLS key", &t.key_file)?,
-            );
-            match syntax {
-                DovecotSyntax::Unnamed => {
-                    format!("ssl = required\nssl_cert = <{cert}\nssl_key = <{key}\n\n")
-                }
-                DovecotSyntax::Named => format!(
-                    "ssl = required\nssl_server_cert_file = {cert}\nssl_server_key_file = {key}\n\n"
-                ),
+    let pair = |tls: &MailTls, indent: &str| -> Result<String> {
+        let (cert, key) = (
+            assert_abs_path("TLS certificate", &tls.cert_file)?,
+            assert_abs_path("TLS key", &tls.key_file)?,
+        );
+        Ok(match syntax {
+            DovecotSyntax::Unnamed => {
+                format!("{indent}ssl_cert = <{cert}\n{indent}ssl_key = <{key}\n")
             }
+            DovecotSyntax::Named => format!(
+                "{indent}ssl_server_cert_file = {cert}\n{indent}ssl_server_key_file = {key}\n"
+            ),
+        })
+    };
+    let tls = match tls {
+        Some(own) => {
+            let mut out = format!("ssl = required\n{}\n", pair(own, "")?);
+            for name in names {
+                let host = crate::validate::normalize_hostname(&name.name, "mail name")?;
+                out += &format!("local_name {host} {{\n{}}}\n", pair(&name.tls, "  ")?);
+            }
+            out + if names.is_empty() { "" } else { "\n" }
         }
         None => String::new(),
     };
@@ -468,8 +477,22 @@ pub fn replace_managed_block(existing: &str, body: &str) -> String {
 /// restores it, so postconf never sees the same key twice.
 const SHADOWED_PREFIX: &str = "#xpanel-shadowed: ";
 
+/// What Postfix listens on. It reads these settings only when it starts.
+pub fn listen_settings(main_cf: &str) -> [Option<&str>; 2] {
+    ["inet_interfaces", "inet_protocols"].map(|key| {
+        main_cf
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| name.trim_end() == key)
+            .map(|(_, value)| value.trim())
+            .next_back()
+    })
+}
+
 /// main.cf merge: the block replaces any earlier setting of the same parameter, including
-/// that setting's continuation lines.
+/// that setting's continuation lines. The package of Enterprise Linux listens on the loopback
+/// addresses only: its file is opened to all when it gets the block, and what an administrator
+/// sets later stays.
 pub fn replace_main_cf_block(existing: &str, body: &str) -> String {
     let keys: Vec<&str> = body
         .lines()
@@ -495,7 +518,10 @@ pub fn replace_main_cf_block(existing: &str, body: &str) -> String {
             }
             continue;
         }
-        let line = line.strip_prefix(SHADOWED_PREFIX).unwrap_or(line);
+        let line = match line.strip_prefix(SHADOWED_PREFIX).unwrap_or(line) {
+            "inet_interfaces = localhost\n" if block.is_none() => "inet_interfaces = all\n",
+            line => line,
+        };
         if !line.starts_with(char::is_whitespace) {
             shadowing = line
                 .split_once('=')
@@ -528,6 +554,25 @@ pub struct MailTls {
     pub key_file: String,
 }
 
+/// The names customers give their mail programs for a domain with mailboxes.
+pub fn mail_names(domain: &str) -> [String; 5] {
+    let under = |label: &str| format!("{label}.{domain}");
+    [
+        domain.to_owned(),
+        under("mail"),
+        under("smtp"),
+        under("imap"),
+        under("pop"),
+    ]
+}
+
+/// A name of a customer and the pair a mail program gets that connects to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailName {
+    pub name: String,
+    pub tls: MailTls,
+}
+
 /// The certificate the panel serves on its own names, one that mail programs trust.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanelCertificate {
@@ -536,7 +581,7 @@ pub struct PanelCertificate {
     pub files: MailTls,
 }
 
-/// The file pair of the certificate mail programs get for the server hostname: the one that covers
+/// The file pair of the certificate mail programs get for a name: the one that covers
 /// it and lasts longest among the panel's own and the issued or uploaded ones. An expired one is
 /// skipped, and a self-signed one too, since mail programs refuse it.
 pub fn mail_hostname_tls(
@@ -570,31 +615,59 @@ pub fn mail_hostname_tls(
         .map(|(_, files)| files)
 }
 
-/// Says that mail programs outside cannot send, and the step that ends it. `panel` is the panel's
-/// own name, and `certified` says that its trusted certificate exists.
-pub fn submission_closed(hostname: &str, panel: Option<&str>, certified: bool) -> String {
-    let closed = format!(
-        "Mail programs outside this server cannot send yet: ports 587 and 465 stay closed to them until a trusted certificate covers the server's host name, which is {hostname}"
-    );
+/// Says that no certificate covers the server's host name, what that means for mail programs, and
+/// the step that ends it. `served` is a name of a customer that has a certificate: without one the
+/// ports mail programs send through are closed. `panel` is the panel's own name, and `certified`
+/// says that its trusted certificate exists.
+pub fn host_name_untrusted(
+    hostname: &str,
+    served: Option<&str>,
+    panel: Option<&str>,
+    certified: bool,
+) -> String {
+    let state = match served {
+        Some(served) => format!(
+            "Mail programs work with the mail names that have a trusted certificate, such as {served}, and refuse the server's own name: no trusted certificate covers its host name, which is {hostname}"
+        ),
+        None => format!(
+            "Mail programs outside this server cannot send yet: ports 587 and 465 stay closed to them until a trusted certificate covers mail.<domain> of a domain with mailboxes, which AutoSSL orders where that name points to this server, or the server's host name, which is {hostname}"
+        ),
+    };
     let name = panel.unwrap_or(hostname);
-    let covers = [name, &format!("whm.{name}"), &format!("mail.{name}")].contains(&hostname);
     if !name.contains('.') {
         format!(
-            "{closed}. That is not a full name: set one like server.example.com on the page \"Set up this server\" of xWHM"
+            "{state}. That is not a full name: set one like server.example.com on the page \"Set up this server\" of xWHM"
         )
     } else if certified {
         format!(
-            "{closed}. Make {name}, the panel's own name, the host name on the page \"Set up this server\" of xWHM, and the reverse DNS name of the server's address too"
+            "{state}. Make {name}, the panel's own name, the host name on the page \"Set up this server\" of xWHM, and the reverse DNS name of the server's address too"
         )
-    } else if covers {
+    } else if hostname == name {
         format!(
-            "{closed}. Point {name}, whm.{name} and mail.{name} to this server, then run this command, which gets the panel a certificate that mail uses too: xpanel-ctl tls apply --management-hostname={name} --management-address=<public address> --acme-email=<email> --accept-acme-terms"
+            "{state}. Point {name} to this server, then run this command, which gets the panel a certificate that mail uses too: xpanel-ctl tls apply --management-hostname={name} --management-address=<public address> --accept-acme-terms"
         )
     } else {
         format!(
-            "{closed}. Make {name}, the panel's own name, the host name on the page \"Set up this server\" of xWHM, and the reverse DNS name of the server's address too. Then point {name}, whm.{name} and mail.{name} to this server and run this command, which gets the panel a certificate that mail uses too: xpanel-ctl tls apply --management-hostname={name} --management-address=<public address> --acme-email=<email> --accept-acme-terms"
+            "{state}. Make {name}, the panel's own name, the host name on the page \"Set up this server\" of xWHM, and the reverse DNS name of the server's address too. Then point {name} to this server and run this command, which gets the panel a certificate that mail uses too: xpanel-ctl tls apply --management-hostname={name} --management-address=<public address> --accept-acme-terms"
         )
     }
+}
+
+/// Starts Postfix after Dovecot, which no package does. Postfix asks Dovecot who may send: a mail
+/// program that connects before Dovecot answers makes Postfix hold the port back for a minute.
+/// The Postfix of Debian 12 and of Ubuntu before 26.04 runs as an instance of `postfix@.service`.
+pub fn postfix_order_dropins(os: &XpanelOsProfile) -> Vec<RenderedFile> {
+    let units: &[&str] = match os.family {
+        OsFamily::Rhel => &["postfix"],
+        _ => &["postfix", "postfix@"],
+    };
+    let dropin = |unit: &&str| {
+        root_conf(
+            format!("/etc/systemd/system/{unit}.service.d/90-xpanel-order.conf"),
+            "# Managed by xPanel. Changes are overwritten on the next config generation.\n[Unit]\nAfter=dovecot.service\n".to_owned(),
+        )
+    };
+    units.iter().map(dropin).collect()
 }
 
 /// Outbound SMTP source of one sending domain.
@@ -673,6 +746,8 @@ pub fn render_postfix_outbound_transports(
 pub struct PostfixMailOptions {
     pub hostname: String,
     pub tls: Option<MailTls>,
+    /// The names of customers with a certificate of their own.
+    pub names: Vec<MailName>,
     pub outbound: Option<OutboundTransports>,
     /// Remote SMTP servers (canonical addresses or networks) exempt from the client limits.
     pub limit_exceptions: Vec<String>,
@@ -688,6 +763,27 @@ pub struct PostfixMailOptions {
     pub submission_tls: Option<MailTls>,
 }
 
+/// The certificates of customers' names, in Postfix's folder of maps.
+const TLS_NAMES: &str = "tls_names";
+
+/// One line per name: the name, its key and its chain. Postfix reads the keys as root.
+pub fn render_postfix_tls_names(os: &XpanelOsProfile, names: &[MailName]) -> Result<RenderedFile> {
+    let mut content = "# managed by xPanel: certificates of customers' mail names\n".to_owned();
+    for name in names {
+        content += &format!(
+            "{} {} {}\n",
+            crate::validate::normalize_hostname(&name.name, "mail name")?,
+            assert_abs_path("TLS key", &name.tls.key_file)?,
+            assert_abs_path("TLS certificate", &name.tls.cert_file)?,
+        );
+    }
+    Ok(RenderedFile {
+        path: format!("{}/{TLS_NAMES}", postfix_maps_dir(os)?),
+        content,
+        mode: 0o600,
+    })
+}
+
 const OPENDKIM_MILTER: &str = "local:opendkim/opendkim.sock";
 
 fn postfix_maps_dir(os: &XpanelOsProfile) -> Result<String> {
@@ -698,8 +794,8 @@ fn postfix_maps_dir(os: &XpanelOsProfile) -> Result<String> {
 }
 
 /// main.cf: virtual mailbox maps and LMTP delivery. Port 25 never offers AUTH; sender ownership
-/// is enforced on submission. `tls` adds the hostname certificate for every smtpd and `outbound`
-/// the sender-dependent transport map.
+/// is enforced on submission. `tls` adds the hostname certificate for every smtpd, `names` those of
+/// customers and `outbound` the sender-dependent transport map.
 pub fn local_delivery_main_block(os: &XpanelOsProfile, o: &PostfixMailOptions) -> Result<String> {
     let maps = postfix_maps_dir(os)?;
     let hostname = assert_line("myhostname", &o.hostname, 253)?;
@@ -761,6 +857,12 @@ pub fn local_delivery_main_block(os: &XpanelOsProfile, o: &PostfixMailOptions) -
         ));
         lines.push(("smtpd_tls_security_level".to_string(), "may".to_string()));
         lines.push(("smtpd_tls_auth_only".to_string(), "yes".to_string()));
+    }
+    if !o.names.is_empty() {
+        lines.push((
+            "tls_server_sni_maps".to_string(),
+            format!("texthash:{maps}/{TLS_NAMES}"),
+        ));
     }
     if let Some(outbound) = &o.outbound {
         lines.push((
@@ -885,29 +987,6 @@ pub fn sieve_config_test() -> ConfigTest {
     }
 }
 
-pub fn is_valid_autoreply_address(addr: &str) -> bool {
-    let Some((local, domain)) = addr.split_once('@') else {
-        return false;
-    };
-    let Some(local_hex) = local.strip_prefix('r') else {
-        return false;
-    };
-    let Some(dom_prefix) = domain.strip_suffix(".autoreply.xpanel.invalid") else {
-        return false;
-    };
-    let Some(dom_hex) = dom_prefix.strip_prefix('a') else {
-        return false;
-    };
-    local_hex.len() == 20
-        && local_hex
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        && dom_hex.len() == 16
-        && dom_hex
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 // =================================================================================================
 // System mail forwards (/etc/aliases)
 // =================================================================================================
@@ -1019,7 +1098,6 @@ mod tests {
     use crate::time_util::parse_iso_millis;
     use crate::types::CertificateSource;
     use crate::{SupportedOs, SupportedOsId};
-    use xpanel_core::OsFamily;
 
     fn sample_os() -> XpanelOsProfile {
         profile_for_supported_os(&SupportedOs {
@@ -1075,14 +1153,15 @@ mod tests {
             .unwrap();
         assert!(global < lmtp);
         let mailbox =
-            render_dovecot_mailbox_conf(&os, "postmaster@srv.example.test", None).unwrap();
+            render_dovecot_mailbox_conf(&os, "postmaster@srv.example.test", None, &[]).unwrap();
         assert!(!mailbox.content.contains("ssl"));
         let tls = MailTls {
             cert_file: "/etc/xpanel/ssl/c/fullchain.pem".to_string(),
             key_file: "/etc/xpanel/ssl/c/privkey.pem".to_string(),
         };
         let secured =
-            render_dovecot_mailbox_conf(&os, "postmaster@srv.example.test", Some(&tls)).unwrap();
+            render_dovecot_mailbox_conf(&os, "postmaster@srv.example.test", Some(&tls), &[])
+                .unwrap();
         assert!(secured.content.contains(
             "recipient_delimiter = +\n\nssl = required\nssl_cert = </etc/xpanel/ssl/c/fullchain.pem\nssl_key = </etc/xpanel/ssl/c/privkey.pem\n\npassdb {"
         ));
@@ -1132,7 +1211,8 @@ mod tests {
                 .contains("auth_username_format = %{user | lower}\n")
         );
         let mailbox =
-            render_dovecot_mailbox_conf(&os, "postmaster@srv.example.test", Some(&tls)).unwrap();
+            render_dovecot_mailbox_conf(&os, "postmaster@srv.example.test", Some(&tls), &[])
+                .unwrap();
         assert_eq!(mailbox.path, "/etc/dovecot/conf.d/11-xpanel-mailboxes.conf");
         assert!(mailbox.content.contains(
             "ssl = required\nssl_server_cert_file = /etc/xpanel/ssl/c/fullchain.pem\nssl_server_key_file = /etc/xpanel/ssl/c/privkey.pem\n\npassdb passwd-file {\n  passwd_file_path = /etc/dovecot/xpanel/domains/%{user | domain | lower}.passwd\n  result_success = return-ok\n}\n\nuserdb passwd-file {\n  passwd_file_path = /etc/dovecot/xpanel/domains/%{user | domain | lower}.passwd\n}\n"
@@ -1290,6 +1370,26 @@ mod tests {
     }
 
     #[test]
+    fn a_package_file_that_listens_on_the_loopback_addresses_only_is_opened_once() {
+        let package =
+            "#inet_interfaces = $myhostname\ninet_interfaces = localhost\ninet_protocols = all\n";
+        let taken = replace_main_cf_block(package, "a = 1");
+        assert_eq!(listen_settings(package), [Some("localhost"), Some("all")]);
+        assert_eq!(listen_settings(&taken), [Some("all"), Some("all")]);
+        // Later the line is the administrator's.
+        let own = taken.replace("inet_interfaces = all", "inet_interfaces = localhost");
+        assert_eq!(replace_main_cf_block(&own, "a = 1"), own);
+        // Another address stays from the beginning, and the saved mail policy wins.
+        let chosen = replace_main_cf_block("inet_interfaces = 192.0.2.5\n", "a = 1");
+        assert_eq!(listen_settings(&chosen), [Some("192.0.2.5"), None]);
+        let policy = replace_main_cf_block(package, "inet_interfaces = loopback-only");
+        assert_eq!(
+            listen_settings(&policy),
+            [Some("loopback-only"), Some("all")]
+        );
+    }
+
+    #[test]
     fn hostname_tls_picks_the_latest_trusted_certificate() {
         let now = parse_iso_millis("2026-12-01T00:00:00Z").unwrap();
         let certs = [
@@ -1364,7 +1464,37 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_submission_names_the_one_step_that_opens_it() {
+    fn postfix_starts_after_dovecot_in_every_unit_that_runs_it() {
+        for (release, units) in [
+            (
+                "ID=debian\nVERSION_ID=\"12\"\n",
+                &["postfix", "postfix@"][..],
+            ),
+            (
+                "ID=ubuntu\nVERSION_ID=\"26.04\"\n",
+                &["postfix", "postfix@"],
+            ),
+            ("ID=almalinux\nVERSION_ID=\"9.6\"\n", &["postfix"]),
+        ] {
+            let os = crate::profile_for_raw(release).unwrap();
+            let dropins = postfix_order_dropins(&os);
+            let paths: Vec<&str> = dropins.iter().map(|f| f.path.as_str()).collect();
+            let want = units
+                .iter()
+                .map(|u| format!("/etc/systemd/system/{u}.service.d/90-xpanel-order.conf"));
+            assert_eq!(paths, want.collect::<Vec<_>>(), "{release}");
+            for dropin in &dropins {
+                assert!(
+                    dropin
+                        .content
+                        .ends_with("\n[Unit]\nAfter=dovecot.service\n")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_untrusted_host_name_is_told_with_the_one_step_that_ends_it() {
         let order = "xpanel-ctl tls apply --management-hostname=";
         for (hostname, panel, certified, rename, name) in [
             (
@@ -1396,15 +1526,73 @@ mod tests {
                 Some("srv.example.test"),
             ),
         ] {
-            let said = submission_closed(hostname, panel, certified);
-            assert!(said.contains(&format!("which is {hostname}. ")), "{said}");
-            assert_eq!(said.contains("Make panel.example.test,"), rename, "{said}");
             let ordered = name.map(|n| format!("{order}{n} --management-address="));
-            assert_eq!(said.contains(order), ordered.is_some(), "{said}");
-            assert!(ordered.is_none_or(|o| said.contains(&o)), "{said}");
+            for served in [None, Some("mail.a.test")] {
+                let said = host_name_untrusted(hostname, served, panel, certified);
+                assert_eq!(said.contains("587 and 465 stay closed"), served.is_none());
+                assert_eq!(said.contains("such as mail.a.test, and"), served.is_some());
+                assert!(said.contains(&format!("which is {hostname}. ")), "{said}");
+                assert_eq!(said.contains("Make panel.example.test,"), rename, "{said}");
+                assert_eq!(said.contains(order), ordered.is_some(), "{said}");
+                assert!(ordered.as_ref().is_none_or(|o| said.contains(o)), "{said}");
+            }
         }
-        let said = submission_closed("localhost", None, false);
+        let said = host_name_untrusted("localhost", None, None, false);
         assert!(said.contains("set one like server.example.com"), "{said}");
+    }
+
+    #[test]
+    fn each_name_of_a_customer_gets_its_own_certificate() {
+        let pair = |id: &str| MailTls {
+            cert_file: format!("/etc/xpanel/ssl/{id}/fullchain.pem"),
+            key_file: format!("/etc/xpanel/ssl/{id}/privkey.pem"),
+        };
+        let names = ["mail.a.test", "mail.b.test"].map(|name| MailName {
+            name: name.to_owned(),
+            tls: pair(name),
+        });
+        let mailboxes = |os: &XpanelOsProfile| {
+            render_dovecot_mailbox_conf(os, "postmaster@srv.test", Some(&pair("own")), &names)
+                .unwrap()
+                .content
+        };
+        let os = sample_os();
+        assert!(mailboxes(&os).contains(
+            "ssl_key = </etc/xpanel/ssl/own/privkey.pem\n\nlocal_name mail.a.test {\n  ssl_cert = </etc/xpanel/ssl/mail.a.test/fullchain.pem\n  ssl_key = </etc/xpanel/ssl/mail.a.test/privkey.pem\n}\nlocal_name mail.b.test {\n"
+        ));
+        assert!(mailboxes(&trixie_os()).contains(
+            "local_name mail.b.test {\n  ssl_server_cert_file = /etc/xpanel/ssl/mail.b.test/fullchain.pem\n  ssl_server_key_file = /etc/xpanel/ssl/mail.b.test/privkey.pem\n}\n\npassdb"
+        ));
+
+        let map = render_postfix_tls_names(&os, &names).unwrap();
+        assert_eq!(
+            (map.path.as_str(), map.mode),
+            ("/etc/postfix/xpanel/tls_names", 0o600)
+        );
+        // The key comes first.
+        assert!(map.content.ends_with(
+            "\nmail.b.test /etc/xpanel/ssl/mail.b.test/privkey.pem /etc/xpanel/ssl/mail.b.test/fullchain.pem\n"
+        ));
+        let options = PostfixMailOptions {
+            hostname: "srv.test".to_owned(),
+            tls: Some(pair("own")),
+            names: names.to_vec(),
+            outbound: None,
+            limit_exceptions: vec![],
+            policy: vec![],
+            policy_master: vec![],
+            spam_milter: None,
+            smtp_tls: None,
+            submission_tls: None,
+        };
+        let main = local_delivery_main_block(&os, &options).unwrap();
+        assert!(main.contains("tls_server_sni_maps = texthash:/etc/postfix/xpanel/tls_names"));
+        let none = PostfixMailOptions {
+            names: vec![],
+            ..options
+        };
+        let main = local_delivery_main_block(&os, &none).unwrap();
+        assert!(!main.contains("tls_server_sni_maps"));
     }
 
     #[test]
@@ -1463,6 +1651,7 @@ mod tests {
         let plain = PostfixMailOptions {
             hostname: "srv.example.test".to_string(),
             tls: None,
+            names: vec![],
             outbound: None,
             limit_exceptions: Vec::new(),
             policy: vec![],
@@ -1486,6 +1675,7 @@ mod tests {
                 cert_file: "/etc/xpanel/ssl/c1/fullchain.pem".to_string(),
                 key_file: "/etc/xpanel/ssl/c1/privkey.pem".to_string(),
             }),
+            names: vec![],
             outbound: Some(outbound),
             limit_exceptions: Vec::new(),
             policy: vec![

@@ -4,7 +4,7 @@ import { ToastProvider } from '../components/Toast.tsx'
 import { apiGet } from '../lib/api-client.ts'
 import { I18nProvider } from '../lib/i18n.tsx'
 import { findRouteMatch } from '../surfaces/manifests.ts'
-import { PhpPage } from '../surfaces/xwhm/software/php-page.tsx'
+import { freeableFunctions, grantEffect, PhpPage } from '../surfaces/xwhm/software/php-page.tsx'
 import { renderLoaded } from './live-loaders.ts'
 
 vi.mock('../lib/live-resource.ts', async original =>
@@ -69,5 +69,34 @@ describe('PHP page reads', () => {
     const iniOnly = await renderLoaded(render)
     expect(iniOnly).toContain('data-capability-state="verified"')
     expect(iniOnly).toContain('read failed: /api/server/php/ini')
+  })
+
+  it('offers what the old server kept from the account beside the six functions', () => {
+    const row = (name: string, account: string, disabledFunctions: string[]) =>
+      ({ name, account, version: '8.3', handler: 'fpm', inherited: true, disabledFunctions })
+    const domains = [
+      row('a.example', 'alice', ['show_source']), row('b.example', 'alice', ['ini_set', 'show_source']),
+      row('c.example', 'bob', ['mail']),
+    ]
+    expect(freeableFunctions(domains, 'alice').slice(9)).toEqual(['ini_set', 'show_source'])
+    expect(freeableFunctions(domains, '')).toHaveLength(9)
+    expect(grantEffect(['show_source'])).toMatch(/CallAgain$/)
+    expect(grantEffect(['show_source', 'link'])).toMatch(/CreateLinks$/)
+    expect(grantEffect(['link', 'putenv'])).toMatch(/RunCommandsServer$/)
+  })
+
+  it('says what a version the server builds itself means before it is installed, and for no other', async () => {
+    const manage = payloads['/api/server/php/manage'] as object
+    const page = async (installable: readonly string[]) => {
+      serve([])
+      const read = vi.mocked(apiGet).getMockImplementation()!
+      vi.mocked(apiGet).mockImplementation(async (path: string) => path === '/api/server/php/manage'
+        ? { ...manage, installable, buildable: [
+            { version: '8.4', lifecycle: null, fromSource: false }, { version: '5.4', lifecycle: null, fromSource: true }] }
+        : read(path))
+      return renderLoaded(render)
+    }
+    expect(await page(['5.4'])).toContain('PHP 5.4 comes from no package source')
+    expect(await page(['8.4', '5.4'])).not.toContain('comes from no package source')
   })
 })

@@ -13,9 +13,10 @@ use xpanel_os::db::{
     DATABASE_ADMIN, PANEL_SIGN_IN, TWEAK_DEFAULT_COLLATION, TWEAK_DEFAULT_MODE, default_options,
 };
 use xpanel_os::profiles;
+use xpanel_os::validate::PHP_FROM_SOURCE;
 use xpanel_state::validate::{MAX_ACCOUNT_UID, MIN_ACCOUNT_UID};
 
-use super::built::SERVER_PROGRAM;
+use super::built::server_program;
 use super::model::{
     Account, Check, Detection, Host, Mapping, Notice, Panel, PanelFacts, Pass, Plan, ServerFacts,
 };
@@ -74,12 +75,27 @@ impl Live {
         argv.extend(args.iter().map(String::as_str));
         argv
     }
+
+    /// What the installer's dry run prints on this server, or why it refuses.
+    fn dry_run(
+        &self,
+        host: &dyn Host,
+        args: &[String],
+    ) -> Result<std::result::Result<String, String>> {
+        let installer = self.installer();
+        let out = run(host, &self.installer_argv(&installer, true, args))?;
+        if out.ok() {
+            return Ok(Ok(String::from_utf8_lossy(&out.stdout).into_owned()));
+        }
+        let why = last_line(&out.stderr);
+        Ok(Err(why.trim_start_matches("ERROR: ").to_owned()))
+    }
 }
 
 /// The packages of the PHP versions the sites run on and of the extensions they had, by the names
 /// this system would give them. `php-pear` waits for the install: its programs have the names of
 /// the old panel's.
-fn php_ahead(host: &dyn Host, plan: &Plan) -> Result<Vec<String>> {
+fn sites_php(host: &dyn Host, plan: &Plan) -> Result<String> {
     let file = Path::new("/etc/os-release");
     let release = fs::read_to_string(host.path(file))
         .map_err(|e| LifecycleError::io(format!("read {}", file.display()), e))?;
@@ -88,8 +104,18 @@ fn php_ahead(host: &dyn Host, plan: &Plan) -> Result<Vec<String>> {
     let mut names = BTreeSet::new();
     for a in &plan.inventory.accounts {
         for version in a.domains.iter().filter_map(|d| d.php.as_deref()) {
-            // One that is not built here is named by the plan, and its sites get the nearest.
-            let Ok(packages) = profile.php_packages(version) else {
+            let packages = if version == PHP_FROM_SOURCE {
+                if !plan.detection.panel.installs_ahead() {
+                    continue; // it is built from packages that are installed before the stop
+                }
+                // The installer builds the package itself, which no source has, from the others.
+                let mut needs = profile.php_source_build_packages();
+                needs.push(profile.php_source_package().to_owned());
+                needs
+            } else if let Ok(packages) = profile.php_packages(version) {
+                packages
+            } else {
+                // One that is not built here is named by the plan, and its sites get the nearest.
                 continue;
             };
             names.extend(packages.into_iter().filter(|n| n != "php-pear"));
@@ -103,7 +129,8 @@ fn php_ahead(host: &dyn Host, plan: &Plan) -> Result<Vec<String>> {
         }
     }
     names.retain(|n| valid_package(n).is_ok());
-    Ok(names.into_iter().collect())
+    let names: Vec<_> = names.into_iter().collect();
+    Ok(format!("--sites-php={}", names.join(",")))
 }
 
 /// The job of `account`: the reader run again into the account's work folder, the account's
@@ -120,6 +147,8 @@ fn new_job(host: &dyn Host, run: &RunCtx, plan: &Plan, account: &Account) -> Res
         host,
         panel,
         &reader_id(panel, account)?,
+        // The plan settled a name that no other account has.
+        account.shared_login.is_some().then_some(&account.user),
         &host.path(&answer),
     )?;
     let user = account
@@ -132,9 +161,11 @@ fn new_job(host: &dyn Host, run: &RunCtx, plan: &Plan, account: &Account) -> Res
         .unwrap_or(Path::new("/home"))
         .join(&user);
     let id = free_id(host, run, plan, account)?;
-    // A dry run takes no snapshot, so it has no owner list to name the trees from.
+    // A dry run takes no snapshot, so it has no owner list to name the trees from. What a shared
+    // login has outside the sites is no account's.
+    let own_login = account.shared_login.is_none() && !run.dry_run;
     let trees = match snapshot::account_users(host, &[&account.user])?.first() {
-        Some(own) if !run.dry_run => snapshot::owned_by(host, &run.snapshot, own.ids.0)?,
+        Some(own) if own_login => snapshot::owned_by(host, &run.snapshot, own.ids.0)?,
         _ => Vec::new(),
     };
     Ok(AdoptionJob {
@@ -142,6 +173,7 @@ fn new_job(host: &dyn Host, run: &RunCtx, plan: &Plan, account: &Account) -> Res
         run: run.id.clone(),
         panel,
         account: account.user.clone(),
+        shared_login: account.shared_login.clone(),
         user,
         uid: id,
         gid: id,
@@ -207,7 +239,11 @@ fn free_id(host: &dyn Host, run: &RunCtx, plan: &Plan, account: &Account) -> Res
 }
 
 /// The job the stage wrote for `account`, when it wrote one.
-fn read_job(host: &dyn Host, run: &RunCtx, account: &str) -> Result<Option<AdoptionJob>> {
+pub(super) fn read_job(
+    host: &dyn Host,
+    run: &RunCtx,
+    account: &str,
+) -> Result<Option<AdoptionJob>> {
     let path = AdoptionJob::path(run, account);
     if !exists(host, &path) {
         return Ok(None);
@@ -278,7 +314,29 @@ impl Parts for Live {
         detection: &Detection,
         installer_args: &[String],
     ) -> Result<Plan> {
-        panels::plan(host, detection, installer_args)
+        let (mut packages, mut refused) = (Vec::new(), None);
+        // Another system is refused by its name.
+        if detection.os.supported {
+            match self.dry_run(host, installer_args)? {
+                Ok(said) => {
+                    let list = said.lines().find_map(|l| l.strip_prefix("Package List"));
+                    let names = list.and_then(|l| l.split_once(": ")).unwrap_or_default().1;
+                    packages.extend(names.split_whitespace().map(str::to_owned));
+                }
+                Err(why) => refused = Some(why),
+            }
+        }
+        let mut plan = panels::plan(host, detection, installer_args, &packages)?;
+        // First, for it may ask for a restart.
+        if let Some(why) = refused {
+            let refusal = Notice {
+                code: "installer-refuses".to_owned(),
+                message: format!("xPanel cannot be installed here yet: {why}"),
+                subject: None,
+            };
+            plan.refusals.insert(0, refusal);
+        }
+        Ok(plan)
     }
 
     fn facts(&self, panel: Panel) -> Result<&'static PanelFacts> {
@@ -313,8 +371,8 @@ impl Parts for Live {
             ));
         }
         if packager == Packager::Dnf && !taken.is_empty() {
-            // shortcut: rpm names dependents by full version only, so any dependent outside the
-            // plan stops the run; name them per package once a qualification shows which recur.
+            // shortcut: any dependent outside the plan stops the run; let the harmless ones go with
+            // the panel once a qualification shows which recur.
             return Err(LifecycleError::prerequisite(
                 "INPLACE_REMOVAL_TAKES_MORE",
                 format!(
@@ -334,18 +392,13 @@ impl Parts for Live {
             });
         }
         database_admin(host, plan)?;
-        let installer = self.installer();
-        let out = run(host, &self.installer_argv(&installer, true, installer_args))?;
-        if !out.ok() {
-            return Err(LifecycleError::prerequisite(
+        let said = self.dry_run(host, installer_args)?.map_err(|why| {
+            LifecycleError::prerequisite(
                 "INPLACE_INSTALLER_REFUSED",
-                format!(
-                    "the installer's dry run refused the options: {}",
-                    last_line(&out.stderr)
-                ),
-            ));
-        }
-        check_api_config(host, &String::from_utf8_lossy(&out.stdout))?;
+                format!("the installer's dry run refused the options: {why}"),
+            )
+        })?;
+        check_api_config(host, &said)?;
         Ok(notices)
     }
 
@@ -362,11 +415,28 @@ impl Parts for Live {
         host: &dyn Host,
         plan: &Plan,
         installer_args: &[String],
+        gone: &[String],
     ) -> Result<()> {
-        let list = format!("--packages-ahead={}", php_ahead(host, plan)?.join(","));
+        let job = if plan.detection.panel.installs_ahead() {
+            "--packages-ahead"
+        } else {
+            "--packages-download"
+        };
+        let php = sites_php(host, plan)?;
+        let packages = format!("--packages-gone={}", gone.join(","));
+        let sources: Vec<_> = (plan.retired.package_sources.iter())
+            .map(|p| p.to_string_lossy())
+            .collect();
+        let sources = format!("--sources-gone={}", sources.join(","));
+        // Of the servers that stay, the settings in these folders go; their packages lay them back.
+        let paths: Vec<_> = (plan.retired.paths.iter())
+            .filter(|p| p.starts_with("/etc"))
+            .map(|p| p.to_string_lossy())
+            .collect();
+        let paths = format!("--paths-gone={}", paths.join(","));
         let installer = self.installer();
         let mut argv = self.installer_argv(&installer, false, installer_args);
-        argv.push(&list);
+        argv.extend([job, &php, &packages, &sources, &paths]);
         run_ok(host, &argv).map(|_| ())
     }
 
@@ -388,11 +458,9 @@ impl Parts for Live {
             write_private(&file, &sign_in)?;
         }
         let installer = self.installer();
+        let php = sites_php(host, plan)?;
         let mut argv = self.installer_argv(&installer, false, installer_args);
-        // `packages_ahead` read the package sources and fetched the packages.
-        if plan.detection.panel == Panel::Aapanel {
-            argv.push("--packages-fetched");
-        }
+        argv.push(&php);
         let done = run_ok(host, &argv)?;
         Ok(String::from_utf8_lossy(&done.stderr)
             .lines()
@@ -403,6 +471,20 @@ impl Parts for Live {
                 subject: None,
             })
             .collect())
+    }
+
+    fn closing_note(
+        &self,
+        host: &dyn Host,
+        installer_args: &[String],
+        certificate: &str,
+    ) -> Result<String> {
+        let installer = self.installer();
+        let option = format!("--closing-note={certificate}");
+        let mut argv = self.installer_argv(&installer, false, installer_args);
+        argv.push(&option);
+        let said = run_ok(host, &argv)?;
+        Ok(String::from_utf8_lossy(&said.stdout).into_owned())
     }
 
     /// Writes the account's job once (a resumed stage finds it and keeps its numbers), then asks
@@ -520,13 +602,7 @@ impl Parts for Live {
     /// Sends the reader's plan file of the account's job, its uid and home to xPanel's in-place
     /// route through `xwhmapi`, the plan and the certificates with their keys on standard input,
     /// never in the arguments.
-    fn state(
-        &self,
-        host: &dyn Host,
-        run: &RunCtx,
-        _plan: &Plan,
-        account: &Account,
-    ) -> Result<Vec<Mapping>> {
+    fn state(&self, host: &dyn Host, run: &RunCtx, account: &Account) -> Result<()> {
         let (job, home, file) = state_input(host, run, account)?;
         let pairs = file["certificatePairs"]
             .as_array()
@@ -539,13 +615,39 @@ impl Parts for Live {
         let route = state_route(run, &job.user);
         let (uid, home) = (format!("uid:={}", job.uid), format!("home={home}"));
         let argv = [checks::XWHMAPI, "PUT", &route, &uid, &home, "read:=@-"];
-        let data = xwhmapi(host, &argv, Some(&read))?.map_err(|why| {
-            LifecycleError::attention(
-                "INPLACE_STATE_REFUSED",
-                format!("xPanel refused to put {} into its state: {why}", job.user),
-            )
-        })?;
-        import_rows(&data, &account.user)
+        xwhmapi(host, &argv, Some(&read))?
+            .map(|_| ())
+            .map_err(|why| state_refused(format!("put {} into its state", job.user), &why))
+    }
+
+    /// The accounts the old panel suspended end first and are applied again at once, so their
+    /// sites answer no longer than that.
+    fn serve(&self, host: &dyn Host, run: &RunCtx, accounts: &[&Account]) -> Result<Vec<Mapping>> {
+        let mut named = Vec::new();
+        for account in accounts {
+            let job = read_job(host, run, &account.user)?.ok_or_else(|| no_job(&account.user))?;
+            named.push((*account, job.user));
+        }
+        let users = |list: &[(&Account, String)]| -> Vec<String> {
+            list.iter().map(|(_, user)| user.clone()).collect()
+        };
+        apply_accounts(host, run, &users(&named))?;
+        let (suspended, active): (Vec<_>, Vec<_>) = named
+            .into_iter()
+            .partition(|(account, _)| account.suspended);
+        let mut rows = Vec::new();
+        for list in [&suspended, &active] {
+            for (account, user) in list {
+                let route = state_route(run, user);
+                let data = xwhmapi(host, &[checks::XWHMAPI, "POST", &route], None)?
+                    .map_err(|why| state_refused(format!("end the import of {user}"), &why))?;
+                rows.extend(import_rows(&data, &account.user)?);
+            }
+            if std::ptr::eq(list, &suspended) && !suspended.is_empty() {
+                apply_accounts(host, run, &users(&suspended))?;
+            }
+        }
+        Ok(rows)
     }
 
     /// Asks xPanel to take the account out of its state, when its state holds it.
@@ -561,16 +663,28 @@ impl Parts for Live {
         let route = state_route(run, &job.user);
         xwhmapi(host, &[checks::XWHMAPI, "DELETE", &route], None)?
             .map(|_| ())
-            .map_err(|why| {
-                LifecycleError::attention(
-                    "INPLACE_STATE_REFUSED",
-                    format!(
-                        "xPanel refused to take {} out of its state: {why}",
-                        job.user
-                    ),
-                )
-            })
+            .map_err(|why| state_refused(format!("take {} out of its state", job.user), &why))
     }
+
+    fn withdraw(&self, host: &dyn Host, run: &RunCtx) -> Result<()> {
+        apply_accounts(host, run, &[])
+    }
+}
+
+fn state_refused(what: String, why: &str) -> LifecycleError {
+    LifecycleError::attention(
+        "INPLACE_STATE_REFUSED",
+        format!("xPanel refused to {what}: {why}"),
+    )
+}
+
+/// Has xPanel apply its state to the host once, for the accounts `users` saved since.
+fn apply_accounts(host: &dyn Host, run: &RunCtx, users: &[String]) -> Result<()> {
+    let route = format!("/api/server/inplace/runs/{}/accounts", run.id);
+    let users = format!("users:={}", json!(users));
+    xwhmapi(host, &[checks::XWHMAPI, "POST", &route, &users], None)?
+        .map(|_| ())
+        .map_err(|why| state_refused("apply the accounts to the host".to_owned(), &why))
 }
 
 /// Loads the environment files the installer's dry run printed as xPanel's API will load them, so
@@ -600,18 +714,20 @@ fn check_api_config(host: &dyn Host, dry_run: &str) -> Result<()> {
     ))
 }
 
+fn no_job(user: &str) -> LifecycleError {
+    LifecycleError::prerequisite(
+        "INPLACE_NO_JOB",
+        format!("the stage wrote no adoption job for {user}"),
+    )
+}
+
 /// What the import of `account` starts from: its job, its home here and its plan file.
 fn state_input(
     host: &dyn Host,
     run: &RunCtx,
     account: &Account,
 ) -> Result<(AdoptionJob, String, Value)> {
-    let job = read_job(host, run, &account.user)?.ok_or_else(|| {
-        LifecycleError::prerequisite(
-            "INPLACE_NO_JOB",
-            format!("the stage wrote no adoption job for {}", account.user),
-        )
-    })?;
+    let job = read_job(host, run, &account.user)?.ok_or_else(|| no_job(&account.user))?;
     let bytes = fs::read(host.path(&job.plan)).map_err(LifecycleError::io_with(format!(
         "read {}",
         job.plan.display()
@@ -698,7 +814,7 @@ fn keep_database_defaults(host: &dyn Host, old: &ServerFacts) -> Result<Vec<Noti
         let options: Vec<String> = options.iter().map(|(o, v)| format!("--{o}={v}")).collect();
         // It reads the options, prints its help and ends. Where the program lies elsewhere, xPanel
         // writes none of its MariaDB settings.
-        let mut check = vec![SERVER_PROGRAM, "--no-defaults"];
+        let mut check = vec![server_program(host), "--no-defaults"];
         check.extend(options.iter().map(String::as_str));
         check.push("--help");
         if host.run(&check, None).map_or(true, |o| o.ok()) {
@@ -743,7 +859,7 @@ const API_POLL: Duration = Duration::from_millis(200);
 const XWHMAPI_FAILED: i32 = 3;
 
 /// Runs `xwhmapi`: the `data` it answered, or xPanel's words when it refused. While the API is
-/// unreachable or fails, the call is made again until [`API_WAIT`]: both state calls give the same
+/// unreachable or fails, the call is made again until [`API_WAIT`]: each of the calls gives the same
 /// answer when repeated.
 fn xwhmapi(
     host: &dyn Host,
@@ -808,7 +924,7 @@ fn database_admin(host: &dyn Host, plan: &Plan) -> Result<Option<Vec<u8>>> {
         let old = fs::read_to_string(host.path(Path::new(PANEL_SIGN_IN)))
             .map_err(LifecycleError::io_with(format!("read {PANEL_SIGN_IN}")))?;
         let mut text: String = (old.lines())
-            .filter(|l| !l.starts_with("socket="))
+            .filter(|l| !l.starts_with("socket=") && !l.starts_with("loose-"))
             .map(|l| format!("{l}\n"))
             .collect();
         text.push_str(&format!("protocol=SOCKET\nsocket={socket}\n"));
@@ -944,6 +1060,7 @@ mod tests {
         bob.domains = vec![
             on("a.example", Some("5.6")),
             on("b.example", Some("4.4")),
+            on("old.example", Some("5.4")),
             on("c.example", None),
         ];
         bob.php_extensions = [(
@@ -954,22 +1071,52 @@ mod tests {
         plan.inventory.accounts = vec![bob];
         let live = Live::new("/opt/xpanel/releases/1.0.0".into());
         let args = vec!["--with-mail".to_owned()];
-        live.packages_ahead(&fx, &plan, &args).unwrap();
+        let gone = ["old-web".to_owned(), "old-mail".to_owned()];
+        plan.retired.package_sources = vec!["/etc/apt/sources.list.d/old.list".into()];
+        plan.retired.paths = vec!["/etc/dovecot".into(), "/usr/local/old".into()];
+        live.packages_ahead(&fx, &plan, &args, &gone).unwrap();
         live.install(&fx, &ctx(), &plan, &args).unwrap();
+        live.closing_note(&fx, &args, "later").unwrap();
         let calls = fx.calls();
-        let list = calls[0]
-            .last()
-            .unwrap()
-            .strip_prefix("--packages-ahead=")
-            .unwrap();
+        let after = [
+            "--packages-gone=old-web,old-mail",
+            "--sources-gone=/etc/apt/sources.list.d/old.list",
+            "--paths-gone=/etc/dovecot",
+        ];
+        let at = calls[0].len() - 4;
+        assert_eq!(calls[0][at - 1], "--packages-ahead");
+        assert_eq!(calls[0][at + 1..], after);
+        let list = calls[0][at].strip_prefix("--sites-php=").unwrap();
         let names: Vec<&str> = list.split(',').collect();
         assert!(
             names.contains(&"php5.6-fpm") && names.contains(&"php5.6-mcrypt"),
             "{list}"
         );
-        assert!(names.iter().all(|n| n.starts_with("php5.6-")), "{list}");
+        // PHP 5.4 is built from what its own packages need.
+        assert!(
+            names.contains(&"php5.4-fpm") && names.contains(&"build-essential"),
+            "{list}"
+        );
+        assert!(!names.iter().any(|n| n.starts_with("php4.4")), "{list}");
         assert!(calls[0].contains(&"--with-mail".to_owned()));
-        assert_eq!(calls[1].last().unwrap(), "--packages-fetched");
+        assert_eq!(
+            calls[1][3..],
+            ["--in-place-run", "--with-mail", calls[0][at].as_str()]
+        );
+        assert_eq!(
+            calls[2][3..],
+            ["--in-place-run", "--with-mail", "--closing-note=later"]
+        );
+        // Nothing is installed beside servers that hold the places of xPanel's, not even to build PHP 5.4;
+        // the install lays down what came.
+        plan.detection.panel = Panel::Hestia;
+        live.packages_ahead(&fx, &plan, &args, &gone).unwrap();
+        live.install(&fx, &ctx(), &plan, &args).unwrap();
+        let calls = fx.calls();
+        assert_eq!(calls[3][5], "--packages-download");
+        assert!(calls[3][6].contains("php5.6-fpm") && !calls[3][6].contains("5.4"));
+        assert_eq!(calls[3][7..], after);
+        assert_eq!(calls[4][5], calls[3][6]);
     }
 
     #[test]
@@ -1075,10 +1222,41 @@ mod tests {
                 "error: Failed dependencies:\n\tcpanel-perl is needed by (installed) cpanel-tools-1.0-1.x86_64\n",
             )
         });
+        fx.answer(&["rpm", "-q"], "cpanel-tools\n");
         let err = live
             .stage(&fx, &ctx(), &plan("almalinux", &["cpanel-perl"]), &[])
             .expect_err("a dependent outside the plan");
         assert_eq!(err.code(), "INPLACE_REMOVAL_TAKES_MORE");
+    }
+
+    #[test]
+    fn what_stops_the_installer_on_this_server_is_in_the_plan() {
+        let mut fx = Fixture::new();
+        fx.answer_with(&["bash"], |_, _| {
+            reply(
+                1,
+                "",
+                "ERROR: xPanel needs cgroup v2. Run this command: grubby\n",
+            )
+        });
+        let mut detection = plan("almalinux", &[]).detection;
+        detection.panel = Panel::Generic;
+        let live = Live::new("/r".into());
+        let refusals = |fx: &Fixture, detection: &Detection| {
+            let plan = live.plan(fx, detection, &[]).expect("plan");
+            let found = plan.refusals.into_iter();
+            let found = found.filter(|n| n.code == "installer-refuses");
+            found.map(|n| n.message).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            refusals(&fx, &detection),
+            [
+                "xPanel cannot be installed here yet: xPanel needs cgroup v2. Run this command: grubby"
+            ]
+        );
+        // A system xPanel does not install on is refused by its name alone.
+        detection.os.supported = false;
+        assert!(refusals(&fx, &detection).is_empty());
     }
 
     #[test]
@@ -1148,6 +1326,7 @@ mod tests {
             run: "r".into(),
             panel: Panel::Cpanel,
             account: "al".into(),
+            shared_login: None,
             user: "al".into(),
             uid: 20003,
             gid: 20003,
@@ -1234,6 +1413,7 @@ mod tests {
             run: "r".into(),
             panel: Panel::Cpanel,
             account: "bob".into(),
+            shared_login: None,
             user: "bob2".into(),
             uid: 20004,
             gid: 20004,
@@ -1280,28 +1460,16 @@ mod tests {
             }
             *seen.borrow_mut() = input.unwrap_or_default().to_vec();
             let answer = serde_json::json!({ "status": "ok", "data": { "cpanelImport": {
-                "state": "imported",
-                "result": { "mapping": [{
-                    "account": "bob2", "kind": "database", "subject": "bob_wp",
-                    "source": "bob_wp", "xpanel": "bob2_wp", "state": "converted",
-                    "note": "database-renamed: the old name could not be kept here",
-                }] },
+                "state": "importing",
             } } });
             reply(0, &answer.to_string(), "")
         });
         let mut run = ctx();
         run.dry_run = false;
-        let p = plan("ubuntu", &[]);
         let bob = crate::inplace::panels::fixture::account("bob");
-        let rows = Live::new("/r".into())
-            .state(&fx, &run, &p, &bob)
+        Live::new("/r".into())
+            .state(&fx, &run, &bob)
             .expect("in state");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            (rows[0].account.as_str(), rows[0].kind.as_str()),
-            ("bob", "database")
-        );
-        assert_eq!(rows[0].state, MappingState::Converted);
         assert_eq!(fx.calls().len(), 2);
         let call = fx.calls().last().cloned().expect("a call");
         assert_eq!(
@@ -1322,6 +1490,69 @@ mod tests {
         assert_eq!(input["certificates"][0]["domain"], "bob.example");
         assert!(input.get("adopt").is_none());
         assert!(!call.iter().any(|a| a.contains("secret")));
+    }
+
+    #[test]
+    fn saved_accounts_are_applied_once_and_a_suspended_one_is_closed_before_the_others_end() {
+        let mut fx = Fixture::new();
+        let mut job = state_job(&fx);
+        job.account = "al".into();
+        job.user = "al".into();
+        fx.file(
+            "/w/accounts/al/job.json",
+            &serde_json::to_string(&job).expect("a job"),
+        );
+        fx.answer_with(&["xwhmapi", "POST"], |call, _| {
+            let user = call[2].rsplit('/').next().expect("a path");
+            let row = json!({
+                "account": user, "kind": "database", "subject": "bob_wp", "source": "bob_wp",
+                "xpanel": "bob2_wp", "state": "converted", "note": "database-renamed: x",
+            });
+            let rec = json!({ "state": "imported", "result": { "mapping": [row] } });
+            let answer = json!({ "status": "ok", "data": { "cpanelImport": rec } });
+            reply(0, &answer.to_string(), "")
+        });
+        let mut run = ctx();
+        run.dry_run = false;
+        let bob = crate::inplace::panels::fixture::account("bob");
+        let mut al = crate::inplace::panels::fixture::account("al");
+        let live = Live::new("/r".into());
+        let calls = |fx: &Fixture| -> Vec<String> {
+            let asked = fx.calls().into_iter();
+            asked.map(|c| c[2..].join(" ")).collect()
+        };
+        let all = "/api/server/inplace/runs/r/accounts";
+        let rows = live.serve(&fx, &run, &[&bob, &al]).expect("served");
+        assert_eq!(
+            calls(&fx),
+            [
+                format!(r#"{all} users:=["bob2","al"]"#),
+                format!("{all}/bob2"),
+                format!("{all}/al"),
+            ]
+        );
+        // Each row carries the name the plan gives the account.
+        let of: Vec<&str> = rows.iter().map(|r| r.account.as_str()).collect();
+        assert_eq!(of, ["bob", "al"]);
+        assert_eq!(rows[0].state, MappingState::Converted);
+
+        al.suspended = true;
+        let before = fx.calls().len();
+        live.serve(&fx, &run, &[&bob, &al]).expect("served");
+        assert_eq!(
+            calls(&fx)[before..],
+            [
+                format!(r#"{all} users:=["bob2","al"]"#),
+                format!("{all}/al"),
+                format!(r#"{all} users:=["al"]"#),
+                format!("{all}/bob2"),
+            ]
+        );
+        live.withdraw(&fx, &run).expect("applied");
+        assert_eq!(
+            calls(&fx).last().expect("a call"),
+            &format!("{all} users:=[]")
+        );
     }
 
     #[test]
@@ -1405,17 +1636,16 @@ mod tests {
         });
         let mut run = ctx();
         run.dry_run = false;
-        let p = plan("ubuntu", &[]);
         let live = Live::new("/r".into());
         let bob = crate::inplace::panels::fixture::account("bob");
-        let err = live.state(&fx, &run, &p, &bob).expect_err("refused");
+        let err = live.state(&fx, &run, &bob).expect_err("refused");
         assert_eq!(err.code(), "INPLACE_STATE_REFUSED");
         assert!(err.to_string().contains("belongs to the system user carol"));
         // An account without a job never reaches xPanel.
         let calls = fx.calls().len();
         let al = crate::inplace::panels::fixture::account("al");
         assert_eq!(
-            live.state(&fx, &run, &p, &al).expect_err("no job").code(),
+            live.state(&fx, &run, &al).expect_err("no job").code(),
             "INPLACE_NO_JOB"
         );
         assert_eq!(fx.calls().len(), calls);
@@ -1509,6 +1739,7 @@ mod tests {
             "[mysql]\nprompt=x\n[client]\nuser=root\npassword='s3cr=t'\nhost=localhost\n",
         );
         fx.answer(&["bash"], "");
+        fx.file("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"24.04\"\n");
         let live = Live::new("/r".into());
         let p = kept_database("ubuntu");
         live.install(&fx, &ctx(), &p, &[]).expect("install");
@@ -1535,6 +1766,22 @@ mod tests {
         fs::write(&file, "kept").expect("mark");
         live.install(&fx, &ctx(), &p, &[]).expect("again");
         assert_eq!(fs::read_to_string(&file).expect("kept"), "kept");
+    }
+
+    #[test]
+    fn the_sign_in_of_a_server_the_panel_built_goes_on_at_the_new_socket() {
+        let fx = Fixture::new();
+        fx.file(
+            PANEL_SIGN_IN,
+            "[client]\nuser=root\npassword=\"a\"\nloose-ssl-verify-server-cert=0\nsocket=/tmp/db.sock\n",
+        );
+        let mut p = plan("rocky", &[]);
+        p.detection.built_database = Some(crate::inplace::tests::built_database());
+        let sign_in = database_admin(&fx, &p).expect("read").expect("a sign-in");
+        assert_eq!(
+            String::from_utf8(sign_in).unwrap(),
+            "[client]\nuser=root\npassword=\"a\"\nprotocol=SOCKET\nsocket=/var/lib/mysql/mysql.sock\n"
+        );
     }
 
     #[test]

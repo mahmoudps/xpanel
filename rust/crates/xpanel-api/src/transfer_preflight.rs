@@ -192,6 +192,30 @@ pub(crate) fn evaluate(session: &Session, review: &Review, facts: &Facts) -> Val
             "check that every PHP version the sites use is installed",
         )),
         Some(installed) => {
+            let mut other = None;
+            let users: Vec<&str> = accounts
+                .iter()
+                .filter(|a| {
+                    let choice = a.php_versions.iter().find_map(|v| {
+                        let here = installed.iter().chain(&facts.php_installable);
+                        xpanel_os::validate::php_other_choice(v, here.map(String::as_str))
+                    });
+                    other = other.or(choice);
+                    choice.is_some()
+                })
+                .map(|a| a.username.as_str())
+                .collect();
+            if let Some(other) = other {
+                warnings.push(problem(
+                    "php_ended",
+                    format!(
+                        "PHP {} gets no more fixes from its makers and is meant for sites of {}; the other choice is PHP {other}",
+                        xpanel_os::validate::PHP_FROM_SOURCE,
+                        users.join(", ")
+                    ),
+                    "after the transfer, set the other version for the sites that work with it",
+                ));
+            }
             for v in wanted_php.iter().filter(|v| !installed.contains(**v)) {
                 let users: Vec<&str> = accounts
                     .iter()
@@ -493,7 +517,7 @@ mod tests {
                 "domains": [format!("{name}.test")], "plan": "Pro", "diskBytes": 1,
                 "databases": [], "mailboxes": 0, "phpVersions": php })
         };
-        let session: Session = serde_json::from_value(serde_json::json!({
+        let mut session: Session = serde_json::from_value(serde_json::json!({
             "id": "s", "actor": "root", "createdAt": "", "updatedAt": "", "state": "reviewed",
             "auth": { "kind": "api-token", "url": "https://source.test:2087", "tokenId": "t", "tlsFingerprint": null },
             "source": null, "inventory": { "accounts": [
@@ -538,6 +562,8 @@ mod tests {
         assert!(line("php_not_built", "PHP 5.6 ").contains("sites of carol will run on PHP 7.4"));
         assert!(line("php_not_built", "PHP 8.6 ").contains("sites of carol will run on PHP 8.3"));
 
+        assert!(!out["warnings"].to_string().contains("php_ended"));
+
         facts.php = None;
         let unread = run(&facts);
         assert_eq!(unread["blocking"], serde_json::json!([]));
@@ -547,6 +573,28 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|w| w["code"] == "php_unverified")
+        );
+
+        facts.php = Some(set(&["8.3"]));
+        facts.php_installable = set(&["5.4", "5.6"]);
+        session.inventory = serde_json::from_value(serde_json::json!({ "accounts": [
+            account("bob", &["5.3", "8.3"]), account("carol", &["5.4"])], "plans": [] }))
+        .unwrap();
+        let old = evaluate(
+            &session,
+            &crate::transfer_sessions::build_review(&session),
+            &facts,
+        );
+        let ended: Vec<&Value> = old["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "php_ended")
+            .collect();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(
+            ended[0]["message"],
+            "PHP 5.4 gets no more fixes from its makers and is meant for sites of bob, carol; the other choice is PHP 5.6"
         );
     }
 

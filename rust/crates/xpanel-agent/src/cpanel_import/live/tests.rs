@@ -65,6 +65,7 @@ impl Server {
             &Request {
                 panel,
                 account: account.into(),
+                user: None,
                 out: out.clone(),
             },
             &self.now,
@@ -115,12 +116,22 @@ impl Host for Server {
             let said = crate::cpanel_import::generic::tests::facts(&self.dir, argv[3], &answers);
             return Ok(ok(said));
         }
-        if argv.get(3) == Some(&"aapanel") && argv.len() == 5 {
+        if argv.get(3) == Some(&"linux") {
             let said = self.answers.iter().find(|(key, _)| *key == "facts");
-            return Ok(ok(said.expect("facts").1.clone()));
+            return Ok(ok(said.map_or("read\n", |(_, facts)| facts)));
         }
         if argv.get(3) == Some(&"phtml") {
             return Ok(ok("phtml\tno\n"));
+        }
+        if argv.get(3) == Some(&"webmail") {
+            // One contact of `info` in the panel's webmail, as `69...` says in hexadecimal.
+            let login = hex::encode("info@shop.example");
+            let row = format!("store\tcyberpanel\nuser\t1\t{login}\t1\t0\t0\t0\t1\nread\n");
+            return Ok(ok(if argv[4] == "cyberpanel" {
+                &row
+            } else {
+                "read\n"
+            }));
         }
         if argv.first() == Some(&"/bin/bash") {
             let (records, files) = self.stream.as_ref().expect("a stream panel");
@@ -141,6 +152,7 @@ impl Host for Server {
             let req = Request {
                 panel: panel_of(flag("--panel").unwrap()).unwrap(),
                 account: flag("--account").unwrap().into(),
+                user: flag("--user").map(str::to_owned),
                 out: PathBuf::from(flag("--out").unwrap()),
             };
             return Ok(match read(self, &req, NOW, &|_| Vec::new()) {
@@ -346,6 +358,28 @@ fn home() -> Vec<(String, &'static [u8])> {
             "etc/bob.example/passwd",
             b"info:x:1001:1001::/home/bob/mail/bob.example/info:/home/bob\n",
         ),
+        (".caldav/info@bob.example/.metadata", b"{}"),
+        (
+            ".caldav/info@bob.example/calendar/one.ics",
+            b"BEGIN:VCALENDAR\n",
+        ),
+        (
+            ".caldav/info@bob.example/addressbook/two.vcf",
+            b"BEGIN:VCARD\n",
+        ),
+        (
+            ".caldav/gone@bob.example/calendar/one.ics",
+            b"BEGIN:VCALENDAR\n",
+        ),
+        (
+            ".caldav/info@bob.example/calendar/one.cpd/attachment-1-x/plan.ics",
+            b"attached",
+        ),
+        (
+            ".caldav/.sharing",
+            b"[info@bob.example calendar]\ngone@bob.example r\n",
+        ),
+        (".caldav/collection.ics", b"BEGIN:VCALENDAR\n"),
         ("etc/bob.example/quota", b"info:52428800\n"),
         ("mail/bob.example/info/cur/1", b"Subject: hi\n"),
         ("mail/bob.example/info/dovecot.index.cache", b"cache"),
@@ -581,6 +615,7 @@ fn a_live_cpanel_account_reads_as_its_archive_and_the_server_stays_as_it_was() {
     let (summary, file) = server.read(Panel::Cpanel, "bob");
     assert_eq!(snapshot(server.root()), before, "the read changes nothing");
     let (plan, adopt) = (&file["plan"], &file["adopt"]);
+    assert_eq!(plan["webmailFrom"]["kind"], "home");
     let (from_archive, copy) = staged(&cpanel_archive());
     let expected = &from_archive.plan;
     for part in [
@@ -598,6 +633,26 @@ fn a_live_cpanel_account_reads_as_its_archive_and_the_server_stays_as_it_was() {
     ] {
         assert_eq!(plan[part], expected[part], "{part}");
     }
+    // The archive's plan as it is read; the live one is settled, so only what does not come is left in it.
+    assert_eq!(
+        expected["webmailCalendars"],
+        json!([
+            { "user": "gone@bob.example", "entries": 1 },
+            { "user": "info@bob.example", "entries": 2 },
+            { "left": "attachments", "entries": 1 },
+            { "left": "shares" },
+        ])
+    );
+    assert_eq!(
+        plan["webmailCalendars"],
+        json!([
+            { "user": "gone@bob.example", "entries": 1 },
+            { "left": "attachments", "entries": 1 },
+            { "left": "shares" },
+        ])
+    );
+    let said = plan["warnings"].to_string();
+    assert!(said.contains("webmail-calendars-not-imported"), "{said}");
     // cPanel's caches beside each record are not read as records.
     let codes: Vec<&str> = plan["warnings"]
         .as_array()
@@ -759,7 +814,7 @@ fn the_detector_maps_the_live_read_of_a_cpanel_account() {
         .file("/usr/bin/mariadb", b"")
         .file("/proc/mounts", b"/dev/md2 / ext4 rw 0 0\n");
     let detection = xpanel_lifecycle::inplace::panels::detect(&server).unwrap();
-    let plan = xpanel_lifecycle::inplace::panels::plan(&server, &detection, &[]).unwrap();
+    let plan = xpanel_lifecycle::inplace::panels::plan(&server, &detection, &[], &[]).unwrap();
     let account = plan
         .inventory
         .accounts
@@ -932,6 +987,7 @@ fn an_account_whose_owner_would_be_root_is_refused() {
         &Request {
             panel: Panel::Generic,
             account: "site".into(),
+            user: None,
             out: out.clone(),
         },
         NOW,
@@ -1367,6 +1423,14 @@ fn a_cyberpanel_site_reads_live_from_its_home_and_its_mail_store() {
     for part in ["domains", "dbUsers", "mailboxes", "mail"] {
         assert_eq!(plan[part], expected[part], "{part}");
     }
+    assert_eq!(
+        plan["webmail"],
+        json!([{ "mailbox": "info@shop.example", "contacts": 1, "groups": 0, "identities": 0 }])
+    );
+    let place = &plan["webmailFrom"];
+    assert_eq!(place["kind"], "server");
+    assert_eq!(place["panel"], "cyberpanel");
+    assert_eq!(place["domains"], json!(["shop.example"]));
     let user = plan["account"]["username"].as_str().unwrap();
     assert_eq!(adopt["home"], "/home/shop.example");
     assert_eq!(adopt["owners"]["uid"], 5001);
@@ -1515,6 +1579,180 @@ fn an_aapanel_site_reads_live_and_its_folder_becomes_the_home() {
     assert_eq!(ini["default_charset"], "", "{ini}");
 }
 
+/// Most sites of aaPanel: visitors reach the whole folder, so it becomes `public_html` and what the
+/// account has beside it is made in its new home.
+#[test]
+fn an_aapanel_site_served_whole_becomes_the_public_html_of_its_home() {
+    let mut described = crate::cpanel_import::aapanel::tests::site();
+    let served = described["config"].as_str().unwrap();
+    described["config"] =
+        json!(served.replace("root /data/web/bob/public;", "root /data/web/bob;"));
+    described["children"] = json!([]);
+    // Another site has this database in the panel's records, and one user signs in to both.
+    described["shared_databases"] = json!(["ann_db"]);
+    let grants = described["grants"].as_str().unwrap();
+    described["grants"] = json!(format!(
+        "{grants}\nGRANT ALL PRIVILEGES ON `ann\\_db`.* TO `bob_u`@`localhost`;"
+    ));
+    let described = described.to_string();
+    let site = "/data/web/bob";
+    let mut server = Server::new();
+    server
+        .file(&format!("{site}/index.php"), b"<?php // /data/web/bob/up")
+        .file(&format!("{site}/public/up/a.txt"), b"a")
+        .file(&format!("{site}/forum/index.php"), b"forum")
+        .file(&format!("{site}/admin/index.php"), b"staff")
+        .file("/www/vmail/bob.example/info/cur/1", b"Subject: hi\n")
+        .file("/etc/passwd", passwd_of_runner().as_bytes());
+    server.stream = Some((
+        gz(&tar_of(&[
+            Item::Dir("./"),
+            Item::File("./aapanel.json", described.as_bytes()),
+        ])),
+        vec![
+            ("databases", "bob-site.db\nann_db\n".into()),
+            ("folder", site[1..].to_owned()),
+            ("mail", "bob.example\twww/vmail/bob.example\n".into()),
+        ],
+    ));
+    let schema = |db: &str| format!("schema\t{db}\tutf8mb4\tutf8mb4_general_ci\t\n");
+    server.answers = vec![
+        ("SCHEMA_NAME = 'bob-site.db'", schema("bob-site.db")),
+        ("SCHEMA_NAME = 'ann_db'", schema("ann_db")),
+    ];
+    let (_, file) = server.read(Panel::Aapanel, "bob.example");
+    let (plan, adopt) = (&file["plan"], &file["adopt"]);
+    let user = plan["account"]["username"].as_str().unwrap();
+    assert_eq!(adopt["home"], site);
+    assert_eq!(adopt["homeTarget"], format!("/home/{user}"));
+    assert_eq!(adopt["place"], "public_html");
+    let roots: BTreeMap<&str, &str> = (plan["domains"].as_array().unwrap().iter())
+        .filter_map(|d| Some((d["name"].as_str()?, d["docRoot"].as_str()?)))
+        .collect();
+    assert_eq!(roots["bob.example"], "public_html");
+    assert_eq!(roots["forum.example"], "public_html/forum");
+    let folder = |login: &str| {
+        let all = plan["ftpAccounts"].as_array().unwrap();
+        let one = all.iter().find(|f| f["sourceLogin"] == login);
+        one.unwrap_or_else(|| panic!("{login}: {all:?}"))["ftpDir"].clone()
+    };
+    assert_eq!(folder("uploads"), "public_html/public/up");
+    let store = &adopt["maildirs"][0];
+    assert_eq!(store["path"], "/www/vmail/bob.example/info");
+    assert_eq!(
+        store["target"],
+        format!("/home/{user}/mail/bob.example/info")
+    );
+    assert_eq!(
+        adopt["textRewrites"],
+        json!([format!("{site}/index.php")]),
+        "where the file lies until its folder is renamed"
+    );
+    // What the reader makes beside the folder has its place in the new home already.
+    let made: Vec<(String, String)> = actions(adopt, "rewrite");
+    let beside = format!("/home/{user}/.htpasswds/");
+    assert!(
+        made.iter().any(|(path, _)| path.starts_with(&beside)),
+        "{made:?}"
+    );
+    for (path, _) in &made {
+        assert!(
+            path.starts_with(&beside) || path.starts_with(&format!("{site}/")),
+            "{path}"
+        );
+    }
+    let codes = names(&plan["warnings"], &["code"]);
+    assert!(
+        !codes.contains(&json!(["password-file-missing"])),
+        "the reader makes that file: {codes:?}"
+    );
+    // One database has one account where it lies; its user keeps what is the account's.
+    let databases = names(&plan["databases"], &["sourceName"]);
+    assert_eq!(databases, [json!(["bob-site.db"])]);
+    let grants = plan["dbUsers"][0]["grants"].as_array().unwrap();
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    let shared: Vec<&str> = (plan["warnings"].as_array().unwrap().iter())
+        .filter(|w| w["code"] == "database-shared")
+        .filter_map(|w| w["message"].as_str())
+        .collect();
+    assert!(
+        shared.len() == 1 && shared[0].ends_with("ann_db"),
+        "{shared:?}"
+    );
+
+    // The engine gives a name where the usual one is taken on the server.
+    let folder = server.path(Path::new(READER)).with_file_name("named");
+    std::fs::create_dir(&folder).unwrap();
+    let out = folder.join("plan.json");
+    let named = |panel: Panel, user: &str| {
+        let request = Request {
+            panel,
+            account: "bob.example".into(),
+            user: Some(user.into()),
+            out: out.clone(),
+        };
+        read(&server, &request, NOW, &|_| Vec::new())
+    };
+    named(Panel::Aapanel, "bob2").unwrap();
+    let file: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(file["plan"]["account"]["username"], "bob2");
+    assert_eq!(file["adopt"]["homeTarget"], "/home/bob2");
+    assert!(named(Panel::Aapanel, "../bob").is_err());
+}
+
+#[test]
+fn the_mail_folder_of_an_aapanel_domain_without_a_site_goes_into_a_home_with_an_empty_site() {
+    let store = "/www/vmail/bob.example";
+    let mut described = crate::cpanel_import::aapanel::tests::site();
+    for none in [
+        "children",
+        "bindings",
+        "ports",
+        "ftp",
+        "names",
+        "cron_own",
+        "tasks_left",
+    ] {
+        described[none] = json!([]);
+    }
+    for none in ["config", "ends", "cron"] {
+        described[none] = json!("");
+    }
+    for folder in ["folder", "real", "served"] {
+        described[folder] = json!(store);
+    }
+    described["mail_only"] = json!(true);
+    let mut server = Server::new();
+    server
+        .file(&format!("{store}/info/cur/1"), b"Subject: hi\n")
+        .file("/etc/passwd", passwd_of_runner().as_bytes());
+    server.stream = Some((
+        gz(&tar_of(&[
+            Item::Dir("./"),
+            Item::File("./aapanel.json", described.to_string().as_bytes()),
+        ])),
+        vec![
+            ("databases", String::new()),
+            ("folder", store[1..].to_owned()),
+            ("mail", format!("bob.example\t{}\n", &store[1..])),
+        ],
+    ));
+    let (_, file) = server.read(Panel::Aapanel, "bob.example");
+    let (plan, adopt) = (&file["plan"], &file["adopt"]);
+    let user = plan["account"]["username"].as_str().unwrap();
+    assert_eq!(adopt["home"], store);
+    assert_eq!(adopt["homeTarget"], format!("/home/{user}"));
+    assert_eq!(adopt["place"], "mail/bob.example");
+    assert_eq!(plan["domains"][0]["docRoot"], "public_html");
+    assert_eq!(plan["domains"][0]["withoutSite"], true);
+    let store_of = &adopt["maildirs"][0];
+    assert_eq!(store_of["path"], format!("{store}/info"));
+    assert_eq!(
+        store_of["target"],
+        format!("/home/{user}/mail/bob.example/info")
+    );
+}
+
 #[test]
 fn a_cyberpanel_home_and_its_mail_are_read_on_the_disk_they_were_moved_to() {
     use crate::cpanel_import::cyberpanel::tests::META;
@@ -1574,6 +1812,14 @@ fn a_directadmin_account_reads_live_from_its_records() {
             b"fred.example\n",
         )
         .file(
+            "/usr/local/directadmin/custombuild/options.conf",
+            b"php1_release=8.3\nphp1_mode=php-fpm\n",
+        )
+        .file(
+            "/usr/local/directadmin/data/users/fred/php/php-fpm83.conf",
+            b"[fred]\npm.max_children = 25\n",
+        )
+        .file(
             "/usr/local/directadmin/data/users/fred/domains/fred.example.conf",
             b"domain=fred.example\ndefaultdomain=yes\n",
         )
@@ -1627,6 +1873,7 @@ fn a_directadmin_account_reads_live_from_its_records() {
     assert_eq!(snapshot(server.root()), before);
     let (plan, adopt) = (&file["plan"], &file["adopt"]);
     assert_eq!(plan["format"], "directadmin");
+    assert_eq!(plan["domains"][0]["phpWorkers"], 25);
     assert_eq!(
         names(&plan["domains"], &["name", "kind", "docRoot"]),
         vec![
@@ -1687,7 +1934,7 @@ fn a_directadmin_account_reads_live_from_the_folders_its_settings_name() {
             "/usr/local/directadmin/data/admin/backup_crons.list",
             b"1=action=backup&local%5Fpath=%2Fmnt%2Fnightly%2F&minute=5\n",
         )
-        .file("/opt/da/users/fred/user.conf", b"username=fred\ndomain=fred.example\n")
+        .file("/opt/da/users/fred/user.conf", b"username=fred\ndomain=fred.example\ncreator=boss")
         .file("/opt/da/users/fred/domains.list", b"fred.example\noff.example\n")
         .file("/opt/da/users/fred/httpd.conf", vhost.as_bytes())
         .file("/opt/da/users/fred/domains/fred.example.conf", b"domain=fred.example\nphp1_select=2\n")
@@ -1702,10 +1949,32 @@ fn a_directadmin_account_reads_live_from_the_folders_its_settings_name() {
         .file("/srv/fred/domains/off.example/public_html/index.php", b"<?php")
         .file("/mnt/nightly/user.boss.fred.tar.zst", b"a")
         .file("/srv/boss/admin_backups/user.boss.fred.tar.gz", b"a")
-        .file("/srv/boss/admin_backups/user.boss.frederic.tar.gz", b"a");
-    server.answers = vec![("SELECT DISTINCT REPLACE(Db", "fred_wp\nshared\n".into())];
+        .file("/srv/boss/admin_backups/user.boss.frederic.tar.gz", b"a")
+        .file("/opt/da/users/fred/crontab.conf", b"1=5 4 * * * /usr/local/bin/php /srv/fred/x.php\n");
+    let facts = [
+        ("81", "8.1", "disable_functions=exec,show_source"),
+        ("81", "8.1", "allow_url_fopen=Off"),
+        ("83", "8.3", "memory_limit=512M"),
+        ("83", "8.3", "max_execution_time=30"),
+    ]
+    .map(|(at, version, set)| {
+        format!("php\t/usr/local/php{at}/sbin/php-fpm{at}\t{version}\t{set}\n")
+    });
+    server.file("/usr/local/bin/mysql", b"");
+    let compiled = super::client(&server, Panel::Directadmin);
+    assert_eq!(compiled[0], "/usr/local/bin/mysql");
+    server.answers = vec![
+        ("SELECT DISTINCT REPLACE(Db", "fred_wp\nshared\n".into()),
+        (
+            "facts",
+            facts.concat()
+                + "modules\t/usr/local/php83/sbin/php-fpm83\tcore imagick\ncommand\t/usr/local/bin/php\t8.3\nread\n",
+        ),
+    ];
     let (_, file) = server.read(Panel::Directadmin, "fred");
     let (plan, adopt) = (&file["plan"], &file["adopt"]);
+    // `boss` is an administrator there, which root is here.
+    assert_eq!(plan["account"]["owner"], Value::Null);
     assert_eq!(
         names(&plan["domains"], &["name", "docRoot", "phpVersion"]),
         vec![
@@ -1713,6 +1982,19 @@ fn a_directadmin_account_reads_live_from_the_folders_its_settings_name() {
             json!(["off.example", "domains/off.example/public_html", "8.3"]),
         ]
     );
+    // What the server set for every site of a version, asked while its programs still run.
+    let (first, second) = (&plan["domains"][0], &plan["domains"][1]);
+    assert_eq!(
+        first["phpIni"],
+        json!({ "disable_functions": "exec,show_source", "allow_url_fopen": "Off" })
+    );
+    assert_eq!(second["phpIni"], json!({ "memory_limit": "512M" }));
+    assert_eq!(plan["phpExtensions"], json!({ "8.3": ["imagick"] }));
+    let os = xpanel_os::profiles::detect_os().ok();
+    let php = os.and_then(|os| os.php_binary("8.3").ok());
+    let php = php.unwrap_or_else(|| crate::compiler::PHP_COMMAND.to_owned());
+    let task = plan["cronJobs"][0]["command"].as_str().unwrap();
+    assert!(task.starts_with(&format!("{php} ")), "{task}");
     assert_eq!(plan["dnsZones"][0]["zone"], "fred.example");
     assert_eq!(plan["mailboxes"][0]["address"], "info@fred.example");
     assert_eq!(plan["mailFilters"][0]["name"], "DirectAdmin filters");

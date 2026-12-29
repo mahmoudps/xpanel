@@ -2,6 +2,10 @@
 # What no EL repository ships, built from pinned upstream releases. install.sh sources this file; the agent runs it with
 # one module name, inside a resource-limited unit, after a distribution update left that module behind.
 
+EL_POOL="https://deb.debian.org/debian/"
+EL_POOL_ARCHIVE="https://snapshot.debian.org/archive/debian/20261201T000000Z/"
+EL_SOURCES_AHEAD="/var/lib/xpanel-inplace/sources"
+
 # Upstream mpm-itk 2.4.7-04 as archived by Debian (orig tarball); the pin is the SHA-256 in Debian's signed source metadata.
 EL_MPM_ITK_URL="https://deb.debian.org/debian/pool/main/m/mpm-itk/mpm-itk_2.4.7-04.orig.tar.gz"
 EL_MPM_ITK_SHA256="609f83e8995416c5491348e07139f26046a579db20cf8488ebf75d314668efcf"
@@ -37,11 +41,35 @@ el_build_folder() {
   mktemp -d "$EL_SOURCE_BUILD_DIR/.build.XXXXXXXX"
 }
 
+# Downloads a source to a file and tests its digest. Debian drops a source once it has a newer one, and keeps it in its
+# archive of every day.
+download_el_source() {
+  local address
+  for _ in 1 2 3; do
+    for address in "$1" "${1/#$EL_POOL/$EL_POOL_ARCHIVE}"; do
+      if curl -fsSL --proto =https --connect-timeout 20 --max-time 600 -o "$3" "$address" \
+        && printf '%s  %s\n' "$2" "$3" | sha256sum -c --quiet; then return 0; fi
+    done
+    sleep 10
+  done
+  return 1
+}
+
 # Nothing is unpacked before its digest matches.
 fetch_el_source() {
-  curl -fsS --proto =https --max-time 120 -o "$3/source.tar.gz" "$1" \
-    && printf '%s  %s\n' "$2" "$3/source.tar.gz" | sha256sum -c --quiet \
-    && tar -xzf "$3/source.tar.gz" -C "$3" --strip-components=1 --no-same-owner
+  { cp -- "$EL_SOURCES_AHEAD/$2" "$3/source.tar" 2> /dev/null && printf '%s  %s\n' "$2" "$3/source.tar" | sha256sum -c --quiet; } \
+    || download_el_source "$1" "$2" "$3/source.tar" || return 1
+  tar -xf "$3/source.tar" -C "$3" --strip-components=1 --no-same-owner
+}
+
+# A conversion has the source of each build on the server before the old panel stops.
+fetch_el_sources_ahead() {
+  local source
+  install -d -o root -g root -m 0700 -- "$EL_SOURCES_AHEAD"
+  for source in MPM_ITK WEBALIZER AWSTATS FTS; do
+    local -n url="EL_${source}_URL" digest="EL_${source}_SHA256"
+    download_el_source "$url" "$digest" "$EL_SOURCES_AHEAD/$digest" || die "A source that xPanel builds from could not be downloaded: $url."
+  done
 }
 
 # DNS lookups and the Berkeley DB they need stay out: the statistics run never resolves names in Webalizer.
@@ -63,6 +91,25 @@ install_el_webalizer() {
   # -V exits 1 by design, so only its output proves the binary loads.
   output="$("$EL_WEBALIZER_BINARY" -V 2> /dev/null || true)"
   [[ "$output" == "Webalizer V2.23-08"* ]] || die "Webalizer was built but does not run."
+}
+
+# A conversion builds it while the old panel still serves, whose own program may lie in its place. The folder of the
+# in-place engine keeps it until then.
+EL_WEBALIZER_AHEAD="/var/lib/xpanel-inplace/webalizer"
+build_el_webalizer_ahead() {
+  local status
+  rm -f -- "$EL_WEBALIZER_AHEAD"
+  set +e
+  (
+    set -e
+    EL_SOURCE_BUILD_DIR="$(dirname -- "$EL_WEBALIZER_AHEAD")/source-builds"
+    EL_WEBALIZER_BINARY="$EL_WEBALIZER_AHEAD"
+    trap 'rm -rf -- "$EL_SOURCE_BUILD_DIR"' EXIT
+    install_el_webalizer
+  )
+  status=$?
+  set -e
+  ((status == 0)) || echo "Webalizer could not be built ahead; the install builds it." >&2
 }
 
 # awstats.pl is Perl, so nothing is compiled. The sed closes CVE-2025-63261, a two-argument open on a configured path.

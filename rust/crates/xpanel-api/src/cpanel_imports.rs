@@ -32,9 +32,10 @@ use xpanel_state::validate::panel_config_revision;
 use xpanel_state::{
     DatabaseGrant, DnsRecord, DnsZoneState, DomainPatch, DomainRedirect, MutationOptions,
     NewAccount, NewDatabaseUser, NewDomain, NewServiceUser, ServiceUserServices, StateStore,
+    StoredServiceUser,
 };
 
-pub(crate) use report::report;
+pub(crate) use report::{has_mailboxes, report};
 
 use crate::routes::{ApiError, CallerContext};
 use crate::{AppState, default_php_settings, parse_mail_auth_options, provision_default_zone};
@@ -85,6 +86,25 @@ fn taken<T>(made: xpanel_core::Result<T>) -> xpanel_core::Result<Result<T, Strin
             Ok(Err(e.message))
         }
         Err(e) => Err(e),
+    }
+}
+
+/// Makes a moved login with the name it signed in with by FTP at its source, or without that name
+/// and with the reason when it is not free here.
+pub(crate) fn create_moved_login(
+    store: &StateStore,
+    new: NewServiceUser,
+    opts: &MutationOptions,
+) -> xpanel_core::Result<(StoredServiceUser, Option<String>)> {
+    match store.create_service_user(&new, opts) {
+        Err(e) if e.detail.get("field").is_some_and(|f| f == "ftpLogin") => {
+            let unnamed = NewServiceUser {
+                ftp_login: None,
+                ..new
+            };
+            Ok((store.create_service_user(&unnamed, opts)?, Some(e.message)))
+        }
+        made => made.map(|made| (made, None)),
     }
 }
 
@@ -391,10 +411,10 @@ fn archive_rel(id: &str) -> String {
     format!("{UPLOAD_DIR}/{id}.tar.gz")
 }
 
-/// What the host keeps beside the archive: the source server's words of the account, and what the
-/// last restore or sync did.
-fn beside_rel(id: &str) -> [String; 2] {
-    ["facts", "done"].map(|what| format!("{UPLOAD_DIR}/{id}.{what}.json"))
+/// What the host keeps beside the archive: the source server's words of the account, what the last restore or sync did,
+/// and the contacts of the source's webmail.
+fn beside_rel(id: &str) -> [String; 3] {
+    ["facts", "done", "webmail"].map(|what| format!("{UPLOAD_DIR}/{id}.{what}.json"))
 }
 
 fn io_err(e: std::io::Error) -> XpanelError {
@@ -1796,11 +1816,13 @@ fn shortfalls(caps: &xpanel_core::PlanCaps, plan: &Value) -> Vec<(&'static str, 
             .count()
     };
     let mailboxes = list_ref(&plan["mailboxes"]).count();
-    // A mailbox that keeps an FTP folder is an FTP login too.
-    let ftp = list_ref(&plan["ftpAccounts"]).count()
-        + list_ref(&plan["mailboxes"])
-            .filter(|m| m["ftpDir"].is_string())
-            .count();
+    // A mailbox that keeps an FTP folder is an FTP login too; the account's own login is none of
+    // those the plan counts.
+    let own = &plan["sourceUsername"];
+    let ftp = list_ref(&plan["ftpAccounts"])
+        .chain(list_ref(&plan["mailboxes"]).filter(|m| m["ftpDir"].is_string()))
+        .filter(|f| f["sourceLogin"].is_null() || f["sourceLogin"] != *own)
+        .count();
     [
         ("addonDomains", caps.addon_domains, domains("addon")),
         ("aliasDomains", caps.alias_domains, domains("alias")),
@@ -2038,6 +2060,27 @@ fn php_warnings(read: &mut Value, observed: &Value, default: &str) {
             format!(
                 "the installed PHP versions could not be read, so {} would run on PHP {default}, the default here",
                 unchecked.join(", ")
+            ),
+        ));
+    }
+    let mut other = None;
+    let ended: Vec<&str> = list_ref(&read["plan"]["domains"])
+        .filter(|_| host_read)
+        .filter_map(|d| {
+            other = Some(crate::server_php::other_choice(
+                observed,
+                d["phpVersion"].as_str()?,
+            )?);
+            d["name"].as_str()
+        })
+        .collect();
+    if let Some(other) = other {
+        lines.push((
+            "php-version-ended",
+            format!(
+                "PHP {} gets no more fixes from its makers and is meant for {}; the other choice is PHP {other}, which you can set for a site after the import",
+                xpanel_os::validate::PHP_FROM_SOURCE,
+                ended.join(", ")
             ),
         ));
     }
@@ -2590,8 +2633,9 @@ fn build(
                 "quota-converted: in whole MB, and never above the account's disk",
             );
         }
-        let mailbox = store.create_service_user(
-            &NewServiceUser {
+        let (mailbox, refused) = create_moved_login(
+            store,
+            NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
                 login: m["address"].as_str().unwrap_or_default().to_owned(),
@@ -2604,9 +2648,14 @@ fn build(
                 mailbox_quota_mb: quota,
                 ftp_dir: ftp_dir.unwrap_or_default().to_owned(),
                 webdisk_read_only: None,
+                ftp_login: m["ftpLogin"].as_str().map(str::to_owned),
             },
             &opts,
         )?;
+        if let (Some(why), Some(name)) = (refused, m["ftpLogin"].as_str()) {
+            let note = format!("ftp-account-renamed: {why}");
+            report.converted("ftp", name, Some(name), address, &note);
+        }
         if main {
             main_inbox = json!({"address":mailbox.login,"id":mailbox.id});
         }
@@ -2615,11 +2664,12 @@ fn build(
     for f in &ftp_accounts {
         let login = f["login"].as_str().unwrap_or_default();
         let source = f["sourceLogin"].as_str().unwrap_or(login);
-        let made = store.create_service_user(
-            &NewServiceUser {
+        let made = create_moved_login(
+            store,
+            NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
-                login: f["login"].as_str().unwrap_or_default().to_owned(),
+                login: login.to_owned(),
                 password_hash: kept_password(f).unwrap_or_else(|| mailbox_hash.clone()),
                 services: ServiceUserServices {
                     email: false,
@@ -2630,18 +2680,19 @@ fn build(
                 mailbox_quota_mb: Limit::Bounded(512),
                 ftp_dir: f["ftpDir"].as_str().unwrap_or_default().to_owned(),
                 webdisk_read_only: None,
+                ftp_login: f["ftpLogin"].as_str().map(str::to_owned),
             },
             &opts,
         );
         match taken(made)? {
-            Ok(_) if source != login => report.converted(
-                "ftp",
-                source,
-                Some(source),
-                login,
-                "ftp-account-renamed: an FTP login here ends in its domain",
-            ),
-            Ok(_) => report.same("ftp", login, Some(login), login),
+            Ok((made, _)) if source == login || made.ftp_login.is_some() => {
+                report.same("ftp", source, Some(source), source);
+            }
+            Ok((_, refused)) => {
+                let why = refused.unwrap_or("an FTP login here ends in its domain".to_owned());
+                let note = format!("ftp-account-renamed: {why}");
+                report.converted("ftp", source, Some(source), login, &note);
+            }
             Err(why) => report.not_carried(
                 "ftp",
                 source,
@@ -2831,7 +2882,7 @@ fn build(
         "cronJobsPaused": cron_paused,
         "phpFallback": php_missing(&plan["domains"], observed),
         "leechProtection": leech.len(),
-        "certificates": 0,
+        "certificates": null,
         "home": null,
         "passwordResetRequired": kept_password(&plan["account"]).is_none(),
         "mailFiltersNotImported": filters_kept,
@@ -3288,7 +3339,7 @@ async fn restore_steps(
     // Webmail data goes through the mail store, which needs the restored mailboxes; what it
     // cannot take is named and the import goes on.
     let mut report = carry::Report::new(username);
-    carry::webmail(state, plan, &mut report).await;
+    carry::webmail(state, &rec, &mut report).await;
     carry::error_pages(state, caller, &rec, &mut report).await;
     let mut mapping = json!({});
     report.append_to(&mut mapping);
@@ -3446,6 +3497,14 @@ pub(crate) async fn synced(state: AppState, caller: CallerContext, id: String, s
         let mut done = verified_sync(&rec, done)?;
         // A site's `.htaccess` that changed at the source came without its Error Pages.
         carry::error_pages(&state, &caller, &rec, &mut carry::Report::new("")).await;
+        // Contacts that were written there since the last fetch; what the report says of them starts anew.
+        let mut report = carry::Report::new(
+            rec["plan"]["account"]["username"]
+                .as_str()
+                .unwrap_or_default(),
+        );
+        carry::webmail(&state, &rec, &mut report).await;
+        report.append_to(&mut done);
         add_sites(&state, &caller, &rec, &mut done).await;
         Ok(done)
     }
@@ -3503,6 +3562,14 @@ async fn settle_sync(state: &AppState, id: &str, outcome: std::result::Result<Va
                         "databases": done["databases"],
                         "checks": done["checks"],
                     });
+                    if let Some(rows) = rec["result"]["mapping"].as_array_mut()
+                        && let Some(new) = done["mapping"].as_array()
+                    {
+                        rows.retain(|row| {
+                            row["kind"] != "webmail" && row["kind"] != "webmail-details"
+                        });
+                        rows.extend_from_slice(new);
+                    }
                     rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
                     rec["syncReviewRequired"] = json!(false);
                 }
@@ -3816,7 +3883,8 @@ mod tests {
             "domains": [domain("primary")],
             "databases": [{}, {}],
             "mailboxes": [{ "ftpDir": "public_html" }, {}],
-            "ftpAccounts": [],
+            // The account's own login, which no plan counts.
+            "sourceUsername": "bob", "ftpAccounts": [{ "sourceLogin": "bob" }],
         });
         assert!(plan_shortfall("default", &caps, &plan).is_none());
         for _ in 0..8 {
@@ -4057,6 +4125,52 @@ mod tests {
             "PHP 5.4 is not built for this system, so old.example would run on PHP 7.4, the nearest version installed here"
         );
         assert_eq!(read["plan"]["phpInstallable"], json!([]));
+    }
+
+    #[test]
+    fn a_site_older_than_every_packaged_version_goes_to_the_one_built_from_source() {
+        let review = |installable: Value, installed: &[&str]| {
+            let versions: Vec<Value> = installed
+                .iter()
+                .map(|v| json!({ "version": v, "fpmInstalled": true }))
+                .collect();
+            let host = json!({ "state": "read", "installable": installable, "versions": versions });
+            let mut read = json!({ "unmapped": [], "plan": { "warnings": [], "domains": [
+                { "name": "old.example", "phpVersion": "5.3" },
+                { "name": "less.example", "phpVersion": "5.4" },
+                { "name": "none.example", "phpVersion": "5.5" } ] } });
+            php_warnings(&mut read, &host, "8.3");
+            read["plan"].clone()
+        };
+        let messages = |plan: &Value| -> Vec<String> {
+            list_ref(&plan["warnings"])
+                .map(|w| w["message"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let plan = review(json!(["8.4", "5.4"]), &["5.6", "8.3"]);
+        assert_eq!(plan["phpInstallable"], json!(["5.4"]));
+        let mut lines = messages(&plan);
+        assert_eq!(
+            lines.remove(0),
+            "PHP 5.4 gets no more fixes from its makers and is meant for old.example, less.example; the other choice is PHP 5.6, which you can set for a site after the import"
+        );
+        assert_eq!(
+            lines[0],
+            "PHP 5.3 is not built for this system, so old.example would run on PHP 5.4, the nearest version this system can install"
+        );
+        assert!(lines[1].contains("none.example would run on PHP 5.6, the nearest"));
+        assert!(
+            lines[2].starts_with("PHP 5.4 is not installed here and this system can install it")
+                && lines[2].ends_with("or old.example, less.example would run on PHP 5.6")
+        );
+
+        let plan = review(json!(["8.4"]), &["5.4", "5.6", "8.3"]);
+        assert_eq!(plan["phpInstallable"], json!([]));
+        let lines = messages(&plan);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("the other choice is PHP 5.6"));
+        assert!(lines[1].contains("old.example would run on PHP 5.4, the nearest"));
+        assert!(lines[2].contains("none.example would run on PHP 5.6, the nearest"));
     }
 
     #[test]

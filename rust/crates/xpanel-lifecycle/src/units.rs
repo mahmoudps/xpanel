@@ -123,6 +123,8 @@ RuntimeDirectoryPreserve=no
 WorkingDirectory={program_root}
 Environment=XPANEL_ENV=production
 Environment=MALLOC_ARENA_MAX=2
+# What it reads of the messages of other programs is English, whatever language the server speaks.
+Environment=LC_ALL=C.UTF-8 LANGUAGE=
 EnvironmentFile=/etc/xpanel/runtime.env
 Environment=XPANEL_GENERATIONS_DIR=/var/lib/xpanel/generations
 Environment=XPANEL_LOG_DIR=/var/log/xpanel
@@ -396,6 +398,11 @@ mod tests {
             .unwrap();
         assert!(agent.content.contains("Environment=XPANEL_ENV=production"));
         assert!(agent.content.contains("Environment=MALLOC_ARENA_MAX=2"));
+        assert!(
+            agent
+                .content
+                .contains("\nEnvironment=LC_ALL=C.UTF-8 LANGUAGE=\n")
+        );
         assert!(
             agent
                 .content

@@ -2690,7 +2690,9 @@ impl StateStore {
                 .split_once("://")
                 .and_then(|(_, rest)| rest.split(['/', ':']).next())
             {
-                owners.add(host, None);
+                for name in xpanel_os::web::panel_names(host) {
+                    owners.add(&name, None);
+                }
             }
         }
         let forwards = self.read_json_value(&format!("server/{DOMAIN_FORWARDS_FILE}"))?;
@@ -3426,14 +3428,6 @@ impl StateStore {
             let used = acc_users.iter().filter(|u| u.services.email).count() as u64;
             assert_cap_available(eff.caps.mailboxes, used, 1, "mailboxes")?;
         }
-        if input.services.ftp {
-            let used = acc_users.iter().filter(|u| u.services.ftp).count() as u64;
-            assert_cap_available(eff.caps.ftp_accounts, used, 1, "ftpAccounts")?;
-        }
-
-        let mut domains_by_id = BTreeMap::new();
-        domains_by_id.insert(domain.id.clone(), domain.clone());
-
         let id = match &input.id {
             Some(i) => assert_id(i, "id")?,
             None => new_id(),
@@ -3450,13 +3444,24 @@ impl StateStore {
                 mailbox_quota_mb: input.mailbox_quota_mb,
                 ftp_dir: input.ftp_dir.clone(),
                 webdisk_read_only: input.webdisk_read_only,
+                ftp_login: input.ftp_login.clone(),
             },
             &acc,
-            &domains_by_id,
+            &BTreeMap::from([(domain.id.clone(), domain.clone())]),
         )?;
+        if valid.is_limited_ftp(&acc.username) {
+            let used = acc_users
+                .iter()
+                .filter(|u| u.is_limited_ftp(&acc.username))
+                .count() as u64;
+            assert_cap_available(eff.caps.ftp_accounts, used, 1, "ftpAccounts")?;
+        }
         assert_service_user_in_plan(&valid, &eff)?;
         let rel = crate::paths::account_user(&acc.username, &valid.id);
         self.run_locked_mutation_value("create-service-user", opts, |lease| {
+            if let Some(name) = &valid.ftp_login {
+                self.assert_ftp_login_free(name, &acc.id)?;
+            }
             Self::write_entity_locked(
                 lease,
                 &self.config.root,
@@ -3467,6 +3472,28 @@ impl StateStore {
             )
         })?;
         Ok(valid)
+    }
+
+    /// A second FTP name signs in to one login of the server, whatever its capitals, and the name
+    /// of an account only to a login of that account. Asked inside the locked mutation that saves
+    /// it, so two writers cannot both pass.
+    fn assert_ftp_login_free(&self, name: &str, account_id: &str) -> Result<()> {
+        let taken = self
+            .list_stored_service_users(None)?
+            .iter()
+            .filter_map(|u| u.ftp_login.as_deref())
+            .any(|n| n.eq_ignore_ascii_case(name))
+            || self
+                .list_stored_accounts(None)?
+                .iter()
+                .any(|a| a.id != account_id && a.username.eq_ignore_ascii_case(name));
+        if taken {
+            return Err(already_exists(format!(
+                "the FTP name \"{name}\" belongs to another login here"
+            ))
+            .on_field("ftpLogin"));
+        }
+        Ok(())
     }
 
     pub fn update_service_user(
@@ -3503,6 +3530,9 @@ impl StateStore {
         }
         if let Some(ro) = patch.webdisk_read_only {
             current.webdisk_read_only = ro;
+        }
+        if patch.remove_ftp_login {
+            current.ftp_login = None;
         }
         if let Some(pw) = &patch.password_hash {
             current.password_hash = assert_service_hash(pw)?;

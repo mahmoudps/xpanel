@@ -10,20 +10,18 @@ pub mod ops_tree;
 pub mod path;
 pub mod syscall;
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::AsFd;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 use nix::unistd::geteuid;
 use serde_json::Value;
 use xpanel_core::protocol::{
     ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, AccountFileContextPayload, AccountFileRequest,
-    HelperResponseEnvelope, HelperStdinPayload, MAX_ARCHIVE_BYTES, MAX_CONFINED_ACCOUNT_ID,
-    MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDIN_BYTES,
-    MAX_HELPER_STDOUT_BYTES, MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID,
+    HelperResponseEnvelope, MAX_ARCHIVE_BYTES, MAX_CONFINED_ACCOUNT_ID, MAX_DIR_MODE,
+    MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDIN_BYTES, MAX_LIST_ENTRIES_CEILING,
+    MIN_CONFINED_ACCOUNT_ID,
 };
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::{ErrorCode, Result};
 
 use crate::error::{HelperError, HelperResult};
 use crate::ops_archive::{
@@ -47,168 +45,6 @@ pub trait AccountFileDispatcher {
         context: &AccountFileContextPayload,
         request: &AccountFileRequest,
     ) -> Result<Value>;
-}
-
-/// Production confined account file dispatcher delegating out-of-process to the
-/// root-started `xpanel-account-files` helper binary so the caller's UID/GID are never mutated
-/// in-process, while enforcing protocol depth and 4 MiB stdio bounds.
-#[derive(Debug, Clone)]
-pub struct ConfinedAccountFileDispatcher {
-    binary_path: PathBuf,
-}
-
-impl Default for ConfinedAccountFileDispatcher {
-    fn default() -> Self {
-        Self {
-            binary_path: PathBuf::from("/opt/xpanel/bin/xpanel-account-files"),
-        }
-    }
-}
-
-impl ConfinedAccountFileDispatcher {
-    pub fn new(binary_path: impl Into<PathBuf>) -> Self {
-        Self {
-            binary_path: binary_path.into(),
-        }
-    }
-}
-
-impl AccountFileDispatcher for ConfinedAccountFileDispatcher {
-    fn execute(
-        &self,
-        context: &AccountFileContextPayload,
-        request: &AccountFileRequest,
-    ) -> Result<Value> {
-        let payload = HelperStdinPayload {
-            protocol_version: ACCOUNT_FILE_HELPER_PROTOCOL_VERSION,
-            context: context.clone(),
-            request: request.clone(),
-        };
-        let payload_val = serde_json::to_value(&payload)
-            .map_err(|e| XpanelError::new(ErrorCode::Validation, e.to_string()))?;
-        if !json_within_depth(&payload_val, 0) {
-            return Err(XpanelError::new(
-                ErrorCode::Validation,
-                "account file request exceeds maximum JSON nesting depth",
-            ));
-        }
-        let expected_op = payload_val
-            .get("request")
-            .and_then(|r| r.get("op"))
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string();
-        let stdin_bytes = serde_json::to_vec(&payload_val)
-            .map_err(|e| XpanelError::new(ErrorCode::Validation, e.to_string()))?;
-        if stdin_bytes.len() > MAX_HELPER_STDIN_BYTES {
-            return Err(XpanelError::new(
-                ErrorCode::LimitExceeded,
-                "account file request exceeds maximum helper stdin size",
-            ));
-        }
-
-        let mut child = Command::new(&self.binary_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                XpanelError::new(
-                    ErrorCode::PreconditionFailed,
-                    format!("confined account file helper could not be executed: {e}"),
-                )
-            })?;
-
-        if let Some(mut child_stdin) = child.stdin.take() {
-            let write_res = child_stdin.write_all(&stdin_bytes);
-            drop(child_stdin);
-            if let Err(e) = write_res
-                && e.kind() != io::ErrorKind::BrokenPipe
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(XpanelError::new(
-                    ErrorCode::ConfigTestFailed,
-                    format!("failed to write request to confined file helper: {e}"),
-                ));
-            }
-        }
-
-        let mut stdout_bytes = Vec::new();
-        if let Some(child_stdout) = child.stdout.take() {
-            let mut limited = child_stdout.take((MAX_HELPER_STDOUT_BYTES + 1) as u64);
-            if let Err(e) = limited.read_to_end(&mut stdout_bytes) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(XpanelError::new(
-                    ErrorCode::ConfigTestFailed,
-                    format!("failed to read confined file helper stdout: {e}"),
-                ));
-            }
-        }
-        if stdout_bytes.len() > MAX_HELPER_STDOUT_BYTES {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(XpanelError::new(
-                ErrorCode::LimitExceeded,
-                "confined file helper response exceeds maximum stdout size",
-            ));
-        }
-
-        let status = child.wait().map_err(|e| {
-            XpanelError::new(
-                ErrorCode::ConfigTestFailed,
-                format!("confined file helper wait failed: {e}"),
-            )
-        })?;
-
-        let envelope: HelperResponseEnvelope =
-            serde_json::from_slice(&stdout_bytes).map_err(|_| {
-                XpanelError::new(
-                    ErrorCode::ConfigTestFailed,
-                    "confined file helper returned malformed JSON",
-                )
-            })?;
-        if envelope.protocol_version != ACCOUNT_FILE_HELPER_PROTOCOL_VERSION {
-            return Err(XpanelError::new(
-                ErrorCode::ConfigTestFailed,
-                "confined file helper returned an unsupported protocol version",
-            ));
-        }
-        if envelope.op != expected_op && !(!envelope.ok && envelope.op == "init") {
-            return Err(XpanelError::new(
-                ErrorCode::ConfigTestFailed,
-                "confined file helper operation mismatch",
-            ));
-        }
-
-        if !envelope.ok {
-            let Some(err_payload) = envelope.error else {
-                return Err(XpanelError::new(
-                    ErrorCode::ConfigTestFailed,
-                    "confined file helper returned an invalid error payload",
-                ));
-            };
-            let code = serde_json::from_value::<ErrorCode>(Value::String(err_payload.code))
-                .unwrap_or(ErrorCode::ConfigTestFailed);
-            let mut detail = std::collections::BTreeMap::new();
-            detail.insert("errno".to_string(), Value::from(err_payload.errno));
-            detail.insert("errnoName".to_string(), Value::from(err_payload.errno_name));
-            if let Some(reason) = err_payload.reason {
-                detail.insert("reason".to_string(), Value::from(reason));
-            }
-            return Err(XpanelError::with_detail(code, err_payload.message, detail));
-        }
-
-        if !status.success() {
-            return Err(XpanelError::new(
-                ErrorCode::ConfigTestFailed,
-                "confined file helper reported ok with non-zero exit status",
-            ));
-        }
-
-        Ok(envelope.result.unwrap_or(Value::Null))
-    }
 }
 
 fn json_within_depth(v: &Value, depth: usize) -> bool {

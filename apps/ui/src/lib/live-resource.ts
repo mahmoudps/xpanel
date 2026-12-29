@@ -9,6 +9,8 @@ export interface LiveResourceOptions {
   readonly topics?: readonly LiveTopic[]
   /** Values that start a fresh first load when they change (route params, filters). */
   readonly deps?: readonly unknown[]
+  /** Reads again at this interval too, for what changes without an event; `null` reads again only through `reload`. */
+  readonly everyMs?: number | null
 }
 
 export interface LiveResource<T> {
@@ -60,7 +62,7 @@ export function readOrder() {
 /**
  * The one way a view loads server data: it loads once, then refetches when a matching live
  * event arrives, when the tab becomes visible again, when the event socket reconnects, and on a
- * modest interval while the socket is offline. Every refetch goes through the view's own loader,
+ * modest interval while the socket is offline, or at the view's own (`everyMs`). Every refetch goes through the view's own loader,
  * so the server's authorization applies to each read.
  */
 export function useLiveResource<T>(
@@ -126,14 +128,17 @@ export function useLiveResource<T>(
   }, [fetchOnce, ...deps])
 
   const topicsKey = (options.topics ?? DEFAULT_LIVE_TOPICS).join('\n')
+  const { everyMs } = options
   useEffect(() => {
+    if (everyMs === null) return
     const controller = new LiveRefreshController({
       refresh: () => fetchOnce(false),
       topics: topicsKey.split('\n'),
       source: liveWsClient,
+      ...(everyMs === undefined ? {} : { pollWhileConnected: true, offlineIntervalMs: everyMs }),
     })
     return controller.start()
-  }, [fetchOnce, topicsKey])
+  }, [fetchOnce, topicsKey, everyMs])
 
   const id = useId()
   const report = useContext(PageReadsContext)?.report

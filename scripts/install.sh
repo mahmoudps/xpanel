@@ -8,6 +8,9 @@ set -euo pipefail
 # Every file gets the mode this script means, whatever umask it was started with (xpanel-install.sh runs with 077).
 umask 022
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# What it reads of other programs' messages is English, whatever language the server speaks.
+export LC_ALL=C.UTF-8
+unset LANGUAGE
 
 DRY_RUN=0
 EL_SOURCE_BUILD=""
@@ -38,6 +41,7 @@ DNS_ADDRESS=""
 FRESH_DNS=0
 FRESH_MARIADB=0
 INSTALL_JOURNAL="/var/lib/xpanel/install-journal.json"
+ROOT_PASSWORD_FILE=/root/xpanel-root-password
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 CTL_BIN="${XPANEL_CTL_BIN:-}"
 AGENT_GID="ALLOCATED_AT_INSTALL"
@@ -46,8 +50,13 @@ MANAGEMENT_TLS_ARGS=()
 MIGRATE_IN_PLACE=0
 IN_PLACE_RUN=0
 PACKAGE_JOB=0
-PACKAGES_AHEAD=()
+INSTALL_AHEAD=0
+SITES_PHP=()
+PACKAGES_GONE=()
+SOURCES_GONE=()
+PATHS_GONE=()
 PACKAGES_FETCHED=0
+CLOSING_NOTE=""
 INPLACE_ARGS=()
 INSTALLER_ARGS=()
 
@@ -150,21 +159,39 @@ for arg in "$@"; do
     --with-modsecurity)
       WITH_MODSECURITY=1
       ;;
-    --management-hostname=*|--management-address=*|--acme-email=*|--accept-acme-terms)
+    --management-hostname=*|--management-address=*|--accept-acme-terms)
       MANAGEMENT_TLS_ARGS+=("$arg")
       ;;
     --in-place-run)
       IN_PLACE_RUN=1
       ;;
-    --packages-ahead=*)
+    --packages-ahead)
       PACKAGE_JOB=1
-      IFS=, read -r -a PACKAGES_AHEAD <<< "${arg#*=}"
+      INSTALL_AHEAD=1
+      ;;
+    --packages-download)
+      PACKAGE_JOB=1
+      ;;
+    --sites-php=*)
+      IFS=, read -r -a SITES_PHP <<< "${arg#*=}"
+      ;;
+    --packages-gone=*)
+      IFS=, read -r -a PACKAGES_GONE <<< "${arg#*=}"
+      ;;
+    --sources-gone=*)
+      IFS=, read -r -a SOURCES_GONE <<< "${arg#*=}"
+      ;;
+    --paths-gone=*)
+      IFS=, read -r -a PATHS_GONE <<< "${arg#*=}"
       ;;
     --packages-fetched)
       PACKAGES_FETCHED=1
       ;;
+    --closing-note=*)
+      CLOSING_NOTE="${arg#*=}"
+      ;;
     --help|-h)
-      echo "Usage: $0 [--dry-run] [--migrate-in-place [--cleanup-after-verify] [--no-auto-rollback]] [--new-install|--resume-prepared --artifact=FILE --sha256=HEX --signing-key=FILE --key-id=ID] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms]"
+      echo "Usage: $0 [--dry-run] [--migrate-in-place [--cleanup-after-verify] [--no-auto-rollback]] [--new-install|--resume-prepared --artifact=FILE --sha256=HEX --signing-key=FILE --key-id=ID] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --accept-acme-terms]"
       exit 0
       ;;
     *)
@@ -221,7 +248,7 @@ fi
 
 # The panel answers on its management name, so a live install needs it. The name may stand alone: it gives the API
 # its three origins, and the certificate follows later with xpanel-ctl tls apply. Any other management option asks
-# for all four.
+# for all three.
 management_tls_planned() {
   ((${#MANAGEMENT_TLS_ARGS[@]})) && [[ ${#MANAGEMENT_TLS_ARGS[@]} -gt 1 || "${MANAGEMENT_TLS_ARGS[0]}" != --management-hostname=* ]]
 }
@@ -473,7 +500,9 @@ else
     lighttpd-mod_webdav
     "$RADICALE_PACKAGE"
   )
-  PACKAGES+=(perl-GeoIP2 gd-devel libpng-devel zlib-devel make)
+  # What the source builds need and no server comes with. A conversion installs it while the old panel still serves.
+  BUILD_PACKAGES=(gd-devel libpng-devel zlib-devel make)
+  PACKAGES+=(perl-GeoIP2)
   if [[ "$OS_MAJOR" -le 9 ]]; then
     PACKAGES+=(awstats)
   else
@@ -481,9 +510,9 @@ else
   fi
   [[ "$WITH_MARIADB" -eq 1 ]] && PACKAGES+=(mariadb-server)
   [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(postfix opendkim dovecot dovecot-pigeonhole)
-  [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(dovecot-devel xapian-core-devel libicu-devel sqlite-devel gcc-c++ make autoconf automake libtool)
+  [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(dovecot-devel) && BUILD_PACKAGES+=(xapian-core-devel libicu-devel sqlite-devel gcc-c++ autoconf automake libtool)
   # The search index plugin is C++20, newer than the compiler of version 8.
-  [[ "$WITH_MAIL" -eq 1 && "$OS_MAJOR" -eq 8 ]] && PACKAGES+=(gcc-toolset-14-gcc-c++)
+  [[ "$WITH_MAIL" -eq 1 && "$OS_MAJOR" -eq 8 ]] && BUILD_PACKAGES+=(gcc-toolset-14-gcc-c++)
   [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns bind-utils)
   [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd)
   [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(nginx-mod-modsecurity)
@@ -504,8 +533,10 @@ else
 fi
 
 if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then
-  PACKAGES+=(httpd-devel libcap-devel redhat-rpm-config gcc make)
+  PACKAGES+=(httpd-devel)
+  BUILD_PACKAGES+=(libcap-devel redhat-rpm-config gcc)
 fi
+[[ "$OS_FAMILY" == "rhel" ]] && PACKAGES+=("${BUILD_PACKAGES[@]}")
 
 XPANEL_DIRS=(
   "/var/lib/xpanel/state"
@@ -594,10 +625,12 @@ assert_rust_runtime() {
   assert_root_file "$INSTALL_SOURCE_ROOT/apps/ui/dist/index.html"
 }
 
-assert_cgroup_and_quota_preflight() {
+assert_kernel_preflight() {
+  [[ -e /proc/net/if_inet6 ]] \
+    || die "This kernel runs without IPv6 (usually ipv6.disable=1 on its command line), and xPanel's servers listen on IPv6 sockets too. Take that option away and restart. To run without IPv6 addresses, set net.ipv6.conf.all.disable_ipv6=1 in /etc/sysctl.d/ instead. Nothing was changed."
   if [[ ! -f /sys/fs/cgroup/cgroup.controllers ]]; then
     [[ "$OS_FAMILY" == rhel && "$OS_MAJOR" == "8" ]] \
-      && die "Enterprise Linux 8 starts with cgroup v1 and xPanel needs v2. Run this command, wait for the restart, then install again: grubby --update-kernel=ALL --args=systemd.unified_cgroup_hierarchy=1 && grub2-mkconfig -o /etc/grub2.cfg && reboot"
+      && die "Enterprise Linux 8 starts with cgroup v1 and xPanel needs v2. Run this command, wait for the restart, then start again: grubby --update-kernel=ALL --args=systemd.unified_cgroup_hierarchy=1 && grub2-mkconfig -o /etc/grub2.cfg && reboot"
     die "cgroup v2 unified hierarchy (/sys/fs/cgroup/cgroup.controllers) is required."
   fi
   local controllers controller
@@ -718,13 +751,24 @@ switch_off_other_sury_php() {
   done
 }
 
+# Runs a command that asks a server on the network, again where no answer came.
+ask_again() {
+  local try=1
+  until "$@"; do
+    ((try < PACKAGE_TRIES)) || return 1
+    echo "$1 got no answer, asking again in 30 seconds." >&2
+    try=$((try + 1))
+    sleep 30
+  done
+}
+
 # The keyring package is unpacked without running its scripts; only its key is installed, and only
 # when it carries the pinned fingerprint. apt then installs the package itself from the signed source.
 add_sury_php_source() {
   local scratch fingerprint
   scratch="$(mktemp -d)"
   install -d -m 0700 "$scratch/gnupg"
-  if ! curl -fsSL --proto '=https' --tlsv1.2 -o "$scratch/keyring.deb" "$SURY_PHP_KEYRING_PACKAGE_URL" \
+  if ! ask_again curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 300 -o "$scratch/keyring.deb" "$SURY_PHP_KEYRING_PACKAGE_URL" \
     || ! dpkg-deb -x "$scratch/keyring.deb" "$scratch/root"; then
     rm -rf -- "$scratch"
     die "The Sury PHP keyring could not be downloaded or unpacked."
@@ -1002,33 +1046,46 @@ render_map_header() {
   printf '# managed by xPanel: %s\n' "$MAP_WHAT"
 }
 
-# A server converted in place keeps the packages of the servers xPanel runs too, while the old panel's
-# settings of them are in the quarantine: each package lays its own files back, as on a new install.
-restore_server_settings() {
-  local rows row file installed
-  if [[ "$OS_FAMILY" == debian ]]; then
-    rows='/etc/dovecot/dovecot.conf dovecot-*
+# The settings files of the servers xPanel runs too, each with the packages that lay it.
+SERVER_SETTINGS='/etc/dovecot/dovecot.conf dovecot
+/etc/pure-ftpd/pure-ftpd.conf pure-ftpd
+/etc/pdns/pdns.conf pdns
+/etc/postfix/main.cf postfix'
+if [[ "$OS_FAMILY" == debian ]]; then
+  SERVER_SETTINGS='/etc/dovecot/dovecot.conf dovecot-*
 /etc/pure-ftpd/pure-ftpd.conf pure-ftpd pure-ftpd-common
 /etc/powerdns/pdns.conf pdns-server pdns-backend-bind
 /etc/mysql/mariadb.cnf mysql-common mariadb-common mariadb-client mariadb-client-core
 /etc/postfix/main.cf postfix'
+fi
+
+# The names of the installed ones among these packages.
+installed_packages() {
+  if [[ "$OS_FAMILY" == debian ]]; then
+    dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$@" 2> /dev/null | awk '$1 ~ /^.i/ { print $2 }'
   else
-    rows='/etc/dovecot/dovecot.conf dovecot
-/etc/pure-ftpd/pure-ftpd.conf pure-ftpd
-/etc/pdns/pdns.conf pdns
-/etc/postfix/main.cf postfix'
+    rpm -qa --qf '%{NAME}\n' "$@"
+  fi
+}
+
+# A server converted in place keeps those packages, while the old panel's settings of them are in the
+# quarantine: each package lays its own files back, as on a new install.
+restore_server_settings() {
+  local row file installed
+  # A panel's mail plugin can have deleted the key of the default certificate. New packages of mail servers
+  # start with that pair, and only its own package makes it, at its first install.
+  if [[ "$OS_FAMILY" == debian && -x /usr/sbin/make-ssl-cert ]]; then
+    /usr/sbin/make-ssl-cert generate-default-snakeoil --no-overwrite || die "The default certificate of this server cannot be made again."
   fi
   while read -r -a row <&3; do
     file="${row[0]}"
     [[ ! -e "$file" ]] || continue
-    if [[ "$OS_FAMILY" == debian ]]; then
-      mapfile -t installed < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "${row[@]:1}" 2> /dev/null | awk '$1 ~ /^.i/ { print $2 }')
-    else
-      mapfile -t installed < <(rpm -qa --qf '%{NAME}\n' "${row[@]:1}")
-    fi
+    mapfile -t installed < <(installed_packages "${row[@]:1}")
     ((${#installed[@]})) || continue
     if [[ "$OS_FAMILY" != debian ]]; then
-      dnf_command reinstall -y "${installed[@]}"
+      # With keepcache the files of the next change stay. A newer version, which the install would bring, lays its own.
+      dnf_with_fetched install -y --setopt=install_weak_deps=False --setopt=keepcache=True "${installed[@]}"
+      [[ -e "$file" ]] || dnf_with_fetched reinstall -y --setopt=keepcache=True "${installed[@]}"
     elif [[ "$file" == /etc/postfix/main.cf ]]; then
       # Its scripts write main.cf; those of Ubuntu 22.04 stop where there is no master.cf.
       install -o root -g root -m 0644 /usr/share/postfix/master.cf.dist /etc/postfix/master.cf
@@ -1040,7 +1097,7 @@ restore_server_settings() {
         -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold "${installed[@]}"
     fi
     [[ -e "$file" ]] || die "No package laid $file back."
-  done 3<<< "$rows"
+  done 3<<< "$SERVER_SETTINGS"
   # Dovecot's package makes these links at its first install only.
   if [[ "$OS_FAMILY" == debian && -d /etc/dovecot && ! -e /etc/dovecot/private/dovecot.pem && ! -e /etc/dovecot/private/dovecot.key ]]; then
     install -d -o root -g root -m 0700 /etc/dovecot/private
@@ -1092,8 +1149,7 @@ XPANEL_AGENT_TOKEN_FILE=/etc/xpanel/agent.token
 EOF
 }
 
-# The three public origins follow the management names (xpanel-ctl tls): <hostname>, whm.<hostname> and
-# mail.<hostname> on 2083, 2087 and 2096. Only a dry run goes without --management-hostname; it shows them empty.
+# The three public origins follow the management name (xpanel-ctl tls): <hostname> on 2083, 2087 and 2096. Only a dry run goes without --management-hostname; it shows them empty.
 management_hostname() {
   local arg
   for arg in "${MANAGEMENT_TLS_ARGS[@]}"; do
@@ -1103,24 +1159,31 @@ management_hostname() {
 
 # The last words of an install. $1 is the state of the panel's certificate: issued, refused or later.
 closing_note() {
-  local apply="--management-hostname=$MANAGEMENT_NAME --management-address=<public address> --acme-email=<email> --accept-acme-terms"
+  local apply="--management-hostname=$MANAGEMENT_NAME --management-address=${DNS_ADDRESS:-<public address>} --accept-acme-terms"
   echo "xPanel pure-Rust provisioning completed."
   if [[ "$1" == refused ]]; then
     apply="${MANAGEMENT_TLS_ARGS[*]}"
     echo "The panel is installed and running, but it has no certificate yet: the reason is above."
   fi
   if [[ "$1" != issued ]]; then
-    echo "Ports 2083, 2087 and 2096 answer once the panel has its certificate. Point $MANAGEMENT_NAME, whm.$MANAGEMENT_NAME and mail.$MANAGEMENT_NAME at this server and open port 80, then run:"
+    echo "Ports 2083, 2087 and 2096 answer once the panel has its certificate. Give $MANAGEMENT_NAME an A record with this server's address and open port 80, then run:"
     echo "  xpanel-ctl tls apply $apply"
   fi
-  echo "Sign in at https://whm.$MANAGEMENT_NAME:2087/login as root with the password in $ROOT_PASSWORD_FILE, then set a new one."
+  echo "Sign in at https://$MANAGEMENT_NAME:2087/login as root with the password in $ROOT_PASSWORD_FILE, then set a new one."
 }
+
+# A conversion ends long after its install step, and the in-place engine asks for these words then.
+if [[ -n "$CLOSING_NOTE" ]]; then
+  MANAGEMENT_NAME="$(management_hostname)"
+  closing_note "$CLOSING_NOTE"
+  exit 0
+fi
 
 render_api_env() {
   local host
   host="$(management_hostname)"
   if [[ -n "$host" ]]; then
-    printf 'XPANEL_PANEL_PUBLIC_ORIGIN=https://%s:2083\nXPANEL_WHM_PUBLIC_ORIGIN=https://whm.%s:2087\nXPANEL_MAIL_PUBLIC_ORIGIN=https://mail.%s:2096\n' "$host" "$host" "$host"
+    printf 'XPANEL_PANEL_PUBLIC_ORIGIN=https://%s:2083\nXPANEL_WHM_PUBLIC_ORIGIN=https://%s:2087\nXPANEL_MAIL_PUBLIC_ORIGIN=https://%s:2096\n' "$host" "$host" "$host"
   else
     printf 'XPANEL_PANEL_PUBLIC_ORIGIN=\nXPANEL_WHM_PUBLIC_ORIGIN=\nXPANEL_MAIL_PUBLIC_ORIGIN=\n'
   fi
@@ -1291,24 +1354,105 @@ ensure_default_certificate() {
   chmod 0644 "$DEFAULT_TLS_DIR/fullchain.pem"
 }
 
+# What did not arrive, from apt-get's errors: how many, why the first one, and their names. A package list goes by
+# the address of its source.
+missing_downloads() {
+  awk '
+    function add(name, why) {
+      if (seen[name]++) return
+      names = names (count++ ? ", " : "") name
+      if (count == 1) reason = why
+    }
+    /^[EW]: Failed to fetch / {
+      name = $5; why = $0; sub(/^[EW]: Failed to fetch [^ ]+ +/, "", why)
+      if (name ~ /\/dists\//) { sub(/^[^:]*:\/+/, "", name); sub(/\/dists\/.*/, "", name) } else { sub(/.*\//, "", name); sub(/_.*/, "", name) }
+      add(name, why)
+    }
+    /^E: The repository / {
+      name = $4; why = $0; sub(/^[^:]*:\/+/, "", name); sub(/^E: The repository [^ ]+ [^ ]+ [^ ]+ /, "", why)
+      add(name, why)
+    }
+    /^E: Release file for / {
+      name = $5; why = $0; sub(/^[^:]*:\/+/, "", name); sub(/\/dists\/.*/, "", name); sub(/^E: Release file for [^ ]+ /, "", why); sub(/ *Updates for .*/, "", why)
+      add(name, why)
+    }
+    END { if (count) print count " missing (" reason "): " names }' "$1"
+}
+
 # Runs a package command, again while another program holds a lock it needs. A server's own daily
 # update holds them for minutes, a new server's right after its first start. apt-get waits for
 # dpkg's lock by itself and says so (apt_get); on the package lists', the downloads' and debconf's
 # lock it ends at once.
+# A package source can fail for minutes too: in one conversion 5 of 38 packages were missing when apt-get ended,
+# and all of them came later. apt-get has changed nothing then and keeps what arrived, so it is asked for
+# the rest again. A file the source does not have (404) was replaced by a newer one since the lists were read: they
+# are read once more. Nothing comes by waiting from a source without a list or a signature, nor from one that was
+# waited for already.
+PACKAGE_TRIES=6
+UNREAD_SOURCES=""
+DOWNLOAD_SILENCE=300
+# Cut off from the network, apt-get can wait for ever for a helper of its own that has given up. Where it only reads lists
+# or downloads, it is ended once neither it nor a helper has read or written a byte for DOWNLOAD_SILENCE seconds.
+end_silent_download() { # <the shell that runs apt-get> <the file of its errors>
+  local pause apt now seen="" since=$SECONDS
+  exec {pause}<> <(:)
+  while ! read -rt 5 -u "$pause"; do
+    apt="$(pgrep -P "$1" -x apt-get)" || continue
+    now="$(for process in "$apt" $(pgrep -P "$apt"); do grep char "/proc/$process/io"; done)" || true
+    if [[ "$now" != "$seen" ]]; then seen="$now" since=$SECONDS; fi
+    ((SECONDS - since >= DOWNLOAD_SILENCE)) || continue
+    echo "E: The download stood still, nothing arrived for $DOWNLOAD_SILENCE seconds." >> "$2"
+    kill "$apt"
+    read -rt 5 -u "$pause" || kill -KILL "$apt"
+    return 0
+  done
+}
 package_command() {
   local locks='/var/(lib/apt/lists|cache/apt/archives|lib/dpkg)/lock|/var/cache/debconf/.* is locked'
-  local errors status deadline=$((SECONDS + 600))
+  local errors status watch shell=$BASHPID missing="" tries=1 reread=0 deadline=$((SECONDS + 600))
   errors="$(mktemp)"
   while true; do
-    status=0
+    status=0 watch=""
+    if [[ " $* " =~ apt-get\ .*\ (update|--download-only)\  ]]; then
+      end_silent_download "$shell" "$errors" > /dev/null 2>&1 &
+      watch=$!
+    fi
     "$@" 2> "$errors" || status=$?
-    if ((status == 0)) || ! grep -qE "$locks" "$errors" || ((SECONDS >= deadline)); then break; fi
-    echo "Waiting for another package job to end: $(grep -m1 -E "$locks" "$errors")" >&2
-    sleep 5
+    # Another signal makes a watch that has only just started run this script's own EXIT trap.
+    if [[ -n "$watch" ]]; then { kill -KILL "$watch" && wait "$watch"; } 2> /dev/null || true; fi
+    ((status)) || break
+    if ((tries < PACKAGE_TRIES)) && grep '^E: The download stood still' "$errors" >&2; then
+      tries=$((tries + 1))
+      continue
+    fi
+    if grep -qE "$locks" "$errors"; then
+      ((SECONDS < deadline)) || break
+      echo "Waiting for another package job to end: $(grep -m1 -E "$locks" "$errors")" >&2
+      sleep 5
+      continue
+    fi
+    missing="$(missing_downloads "$errors")"
+    if ((!reread)) && awk '/^E: Failed to fetch .*  404 / && !/\/dists\// { found = 1 } END { exit !found }' "$errors"; then
+      echo "The package lists are older than their source, reading them again: $missing" >&2
+      reread=1
+      read_package_lists || true
+      continue
+    fi
+    if [[ -z "$missing" || "$missing" == "$UNREAD_SOURCES" ]] || ((tries >= PACKAGE_TRIES)) \
+      || ! awk '/^[EW]: Failed to fetch / && !/  404 / { found = 1 } END { exit !found }' "$errors"; then break; fi
+    echo "Some packages did not arrive, asking again in 30 seconds: $missing" >&2
+    tries=$((tries + 1))
+    sleep 30
   done
   cat -- "$errors" >&2
+  PACKAGES_MISSING="$missing"
+  # The last line is all that the report of a conversion keeps.
   if ((status)) && grep -qE "$locks" "$errors"; then
     echo "ERROR: another package job still holds its lock after 10 minutes. Run this again once it ended." >&2
+  elif ((status)) && [[ -n "$missing" ]]; then
+    echo "ERROR: packages did not arrive after $tries of $PACKAGE_TRIES tries; run this again later, what arrived is kept. $missing" >&2
+  elif ((status)) && [[ -n "$UNREAD_SOURCES" ]]; then
+    echo "ERROR: $(sed -n 's/^E: //p' "$errors" | head -n 1) These package sources gave no list: $UNREAD_SOURCES" >&2
   fi
   rm -f -- "$errors"
   return "$status"
@@ -1316,6 +1460,20 @@ package_command() {
 
 apt_get() {
   package_command apt-get -o DPkg::Lock::Timeout=600 "$@"
+}
+
+# Reads the package lists. Without the option apt-get ends well although a source gave nothing, and the packages of that
+# source are unknown later without a reason. A source that stays away may be one that nothing here needs, as the dead one of
+# an old panel: the others count, and an install that lacks a package names it.
+read_package_lists() {
+  local PACKAGE_TRIES=6
+  if apt_get -o APT::Update::Error-Mode=any update -y; then
+    UNREAD_SOURCES=""
+  else
+    [[ -n "$PACKAGES_MISSING" ]] || return 1
+    UNREAD_SOURCES="$PACKAGES_MISSING"
+    echo "Going on without the package sources that gave no list: $UNREAD_SOURCES" >&2
+  fi
 }
 
 # A run cut off in a package change leaves apt refusing every other one until dpkg has ended it. The daemons the
@@ -1337,29 +1495,163 @@ leave_out_held_packages() {
   for package in "${!PACKAGES[@]}"; do
     [[ " ${held[*]} " != *" ${PACKAGES[package]} "* ]] || unset "PACKAGES[package]"
   done
-  for package in "${!PACKAGES_AHEAD[@]}"; do
-    [[ " ${held[*]} " != *" ${PACKAGES_AHEAD[package]} "* ]] || unset "PACKAGES_AHEAD[package]"
+  for package in "${!SITES_PHP[@]}"; do
+    [[ " ${held[*]} " != *" ${SITES_PHP[package]} "* ]] || unset "SITES_PHP[package]"
   done
+}
+
+# The packages of the install that no package list names.
+unknown_packages() {
+  comm -23 <(printf '%s\n' "${PACKAGES[@]}" | sort -u) <(apt-cache madison -- "${PACKAGES[@]}" | awk '{ print $1 }' | sort -u)
+}
+
+# Of the packages of the PHP versions the sites run on, those a package source has and that go together: two builds of one
+# extension may exclude each other, and apt would refuse all of them for it. The options are apt's, before its command.
+offered_sites_php() {
+  local offered=() fitting=() name
+  ((${#SITES_PHP[@]})) || return 0
+  mapfile -t offered < <(apt-cache "$@" madison -- "${SITES_PHP[@]}" | awk '{ print $1 }' | sort -u)
+  if ! apt_get "$@" -s install --no-install-recommends "${offered[@]}" > /dev/null; then
+    for name in "${offered[@]}"; do
+      if apt_get "$@" -s install --no-install-recommends "${fitting[@]}" "$name" > /dev/null; then
+        fitting+=("$name")
+      else
+        echo "The package $name cannot be installed beside the others of the sites' PHP versions and is left out." >&2
+      fi
+    done
+    offered=("${fitting[@]}")
+  fi
+  ((${#offered[@]} == 0)) || printf '%s\n' "${offered[@]}"
+}
+
+# The options that have a package command see the server as it will be when the old panel is gone: without its packages, and
+# without the package sources that go with it, whose versions the install would not find again. Nothing is changed for it.
+AFTER_REMOVAL=()
+see_after_removal() {
+  local folder="$1" records name gone=()
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    records="$(rpm --eval '%{_dbpath}')"
+    mkdir -p -- "$folder$records" "$folder/etc/dnf" "$folder/sources"
+    cp -a -- "$records/." "$folder$records/"
+    [[ ! -d /etc/dnf/modules.d ]] || cp -a -- /etc/dnf/modules.d "$folder/etc/dnf/"
+    cp -a -- /etc/yum.repos.d/. "$folder/sources/"
+    for name in "${PACKAGES_GONE[@]}"; do
+      if rpm -q --quiet -- "$name"; then gone+=("$name"); fi
+    done
+    ((${#gone[@]} == 0)) || rpm --root "$folder" --dbpath "$records" -e --justdb --nodeps --noscripts --notriggers --allmatches -- "${gone[@]}"
+    AFTER_REMOVAL=(--installroot="$folder" --releasever=/ --setopt=reposdir="$folder/sources" --setopt=varsdir=/etc/dnf/vars
+      --setopt=cachedir=/var/cache/dnf)
+  else
+    mkdir -p -- "$folder/sources"
+    cp -a -- /etc/apt/sources.list.d/. "$folder/sources/"
+    awk -v gone="${PACKAGES_GONE[*]}" 'BEGIN { RS = ""; ORS = "\n\n"; split(gone, names, " "); for (n in names) left[names[n]] }
+      !($2 in left)' /var/lib/dpkg/status > "$folder/status"
+    AFTER_REMOVAL=(-o Dir::State::status="$folder/status" -o Dir::Etc::sourceparts="$folder/sources"
+      -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=)
+  fi
+  for name in "${SOURCES_GONE[@]}"; do rm -f -- "$folder/sources/${name##*/}"; done
+}
+
+# Tests each package of an install that was only downloaded, and downloads a spoiled one again. apt-get takes a file of the
+# right size as it lies: one that a power cut or a failing disk spoiled would end the install after the old panel stopped.
+test_downloads() {
+  local empty listed file sum spoiled
+  empty="$(mktemp -d)"
+  mkdir -- "$empty/partial"
+  for _ in 1 2; do
+    spoiled=0
+    # Without the option apt-get names an older kind of sum, and none where a source has no such kind.
+    listed="$(apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --print-uris -o Acquire::ForceHash=SHA256 -o Dir::Cache::archives="$empty" "$@")"
+    while read -r _ file _ sum; do
+      [[ "$(sha256sum < "/var/cache/apt/archives/$file")" != "${sum#SHA256:}  -" ]] || continue
+      echo "The package file $file is spoiled, downloading it again." >&2
+      rm -f -- "/var/cache/apt/archives/$file"
+      spoiled=1
+    done < <(grep "^'" <<< "$listed")
+    ((spoiled)) || break
+    apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --download-only "$@"
+  done
+  rm -rf -- "$empty"
+  ((!spoiled)) || die "A package arrived spoiled twice. Look at the disk below /var/cache/apt before the old panel stops."
+}
+
+# The files of the packages that will lay the settings of their server back once the old panel took its own along
+# (restore_server_settings). The version that is installed comes, or a newer one that replaces it.
+fetch_server_settings() {
+  local row name installed path gone from ahead
+  while read -r -a row <&3; do
+    gone=0
+    for path in "${PATHS_GONE[@]}"; do
+      if [[ "${row[0]}" == "$path" || "${row[0]}" == "$path"/* ]]; then gone=1; fi
+    done
+    # On Debian and Ubuntu Postfix's own scripts write that file, from what is installed.
+    [[ -e "${row[0]}" && "$gone" -eq 0 ]] || [[ "$OS_FAMILY" == debian && "${row[0]}" == /etc/postfix/* ]] && continue
+    mapfile -t installed < <(comm -23 <(installed_packages "${row[@]:1}" | sort -u) <(printf '%s\n' "${PACKAGES_GONE[@]}" | sort -u))
+    ((${#installed[@]})) || continue
+    if [[ "$OS_FAMILY" == debian ]]; then
+      apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --reinstall --download-only "${installed[@]}"
+      test_downloads --reinstall "${installed[@]}"
+      from="$(apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --reinstall -s "${installed[@]}")"
+    fi
+    for name in "${installed[@]}"; do
+      if [[ "$OS_FAMILY" == debian ]]; then
+        grep -qE "^Inst $name " <<< "$from" && continue
+      else
+        ahead=("${AFTER_REMOVAL[@]}" --disableexcludes=all --setopt=install_weak_deps=False --setopt=keepcache=True --downloadonly "$name")
+        [[ -n "$(dnf_command -q repoquery "${AFTER_REMOVAL[@]}" --disableexcludes=all --upgrades "$name")" ]] && dnf_command install -y "${ahead[@]}" && continue
+        dnf_command reinstall -y "${ahead[@]}" && continue
+      fi
+      die "No package source has $name in the version installed here or a newer one, so ${row[0]} could not be laid back after the old panel's own went. Update the package, then start again."
+    done
+  done 3<<< "$SERVER_SETTINGS"
 }
 
 # The tools of the install and the package sources of Debian and Ubuntu, with their lists read.
 add_package_sources() {
   local repository
-  apt_get update -y
+  read_package_lists
   apt_get install -y --no-install-recommends "${BOOTSTRAP_PACKAGES[@]}"
   for repository in "${REPOSITORY_SOURCES[@]}"; do
     case "$repository" in
       "$SURY_PHP_URI "*) add_sury_php_source ;;
-      *) add-apt-repository -y -n "$repository" ;;
+      *) ask_again add-apt-repository -y -n "$repository" || die "The package source $repository could not be added: its server gave no answer." ;;
     esac
   done
-  apt_get update -y
+  read_package_lists
+}
+
+add_dnf_sources() {
+  local repository stream stream_options=()
+  dnf_command install -y --setopt=install_weak_deps=False "${BOOTSTRAP_PACKAGES[@]}"
+  for repository in "${REPOSITORY_SOURCES[@]}"; do
+    dnf_command config-manager --set-enabled "$repository"
+  done
+  dnf_command install -y "${EPEL_PACKAGES[@]}"
+  dnf_command install -y "$REMI_RELEASE_PACKAGE"
+  if ((${#MODULE_STREAMS[@]})); then
+    stream_options=()
+    if ((IN_PLACE_RUN)); then
+      # The old panel enabled streams of its own. A database server keeps its stream: a newer one changes
+      # its data for good.
+      for stream in "${!MODULE_STREAMS[@]}"; do
+        case "${MODULE_STREAMS[stream]}" in
+          mariadb:* | postgresql:*)
+            if rpm -q --quiet --whatprovides "${MODULE_STREAMS[stream]%%:*}-server"; then unset "MODULE_STREAMS[stream]"; fi
+            ;;
+        esac
+      done
+      stream_options=(--setopt=module_stream_switch=True)
+    fi
+    dnf_command module enable -y "${stream_options[@]}" "${MODULE_STREAMS[@]}" || die "Enterprise Linux 8 could not switch to the module streams xPanel needs: ${MODULE_STREAMS[*]}."
+  fi
 }
 
 # dnf waits for another dnf too, but then runs the transaction it worked out before that one changed the
 # packages, and rpm refuses it. So it starts only when no other runs, as a new server's own first update.
+# What a source did not give is asked for again, as with apt-get, and one that gives no list is left out: nothing here may need it.
+DNF_LEFT_OUT=()
 dnf_command() {
-  local deadline=$((SECONDS + 600)) said=0
+  local deadline=$((SECONDS + 600)) said=0 errors status tries=1 away reason
   while pgrep -x 'dnf|dnf-3|dnf-automatic|yum' > /dev/null; do
     if ((SECONDS >= deadline)); then
       echo "ERROR: another package job still runs after 10 minutes. Run this again once it ended." >&2
@@ -1369,7 +1661,33 @@ dnf_command() {
     said=1
     sleep 5
   done
-  dnf "$@"
+  errors="$(mktemp)"
+  while true; do
+    status=0
+    dnf "${DNF_LEFT_OUT[@]}" "$@" 2> "$errors" || status=$?
+    ((status)) || break
+    reason="$(grep -m1 -oE 'Curl error \([0-9]+\): .*|Status code: [0-9]+ .*|All mirrors were( already)? tried.*|Cannot prepare internal mirrorlist.*' "$errors")" || break
+    away="$(sed -n "s/^Error: Failed to download metadata for repo '\([^']*\)'.*/\1/p" "$errors" | head -n 1)"
+    if ((tries < PACKAGE_TRIES && (tries < 6 || ! ${#away}))); then
+      echo "Some packages did not arrive, asking again in 30 seconds: $reason" >&2
+      tries=$((tries + 1))
+      sleep 30
+      continue
+    fi
+    [[ -n "$away" && " ${DNF_LEFT_OUT[*]} " != *"=$away.skip_if_unavailable="* ]] || break
+    echo "Going on without the package source $away, which gave no list: $reason" >&2
+    DNF_LEFT_OUT+=("--setopt=$away.skip_if_unavailable=1")
+    UNREAD_SOURCES+="${UNREAD_SOURCES:+, }$away ($reason)"
+    tries=1
+  done
+  cat -- "$errors" >&2
+  if ((status)) && [[ -n "$reason" ]]; then
+    echo "ERROR: packages did not arrive after $tries of $PACKAGE_TRIES tries; run this again later. $reason" >&2
+  elif ((status)) && [[ -n "$UNREAD_SOURCES" ]]; then
+    echo "ERROR: $(sed -n 's/^Error: //p' "$errors" | head -n 1) These package sources gave no list: $UNREAD_SOURCES" >&2
+  fi
+  rm -f -- "$errors"
+  return "$status"
 }
 
 # The apache2 and lighttpd packages start their daemon on port 80 as they install, where nginx, installed
@@ -1597,9 +1915,9 @@ render_lifecycle_socket() { render_managed_unit xpanel-lifecycle.socket; }
 if [[ -n "$EL_SOURCE_BUILD" ]]; then
   [[ "$OS_FAMILY" == "rhel" && "$(id -u)" -eq 0 ]] || die "Source builds run as root on EL only."
   case "$EL_SOURCE_BUILD" in
-    webalizer) install_el_webalizer ;;
-    awstats) install_el_awstats ;;
-    fts-xapian) install_el_fts_xapian ;;
+    webalizer) install_el_webalizer; record_el_source_build webalizer ;;
+    awstats) install_el_awstats; record_el_source_build awstats ;;
+    fts-xapian) install_el_fts_xapian; record_el_source_build fts-xapian dovecot ;;
     *) die "Unknown source build: $EL_SOURCE_BUILD" ;;
   esac
   exit 0
@@ -1621,21 +1939,83 @@ if [[ "$ADD_PHP_REPOSITORY" -eq 1 ]]; then
   exit 0
 fi
 
-# The package job of a conversion, while the old panel still serves its sites. What has no file, port or socket of
-# another panel is installed: the package sources, the kernel's quota modules, the default PHP version and the
-# packages given, as far as the sources have them. Every other package is only downloaded.
+# What was fetched ahead needs no network, and dnf's cache holds no list of a source that gave none. Whatever that lacks
+# comes the usual way, from the sources that answer: the sites stand still by now, so nothing is waited for long.
+dnf_with_fetched() {
+  if ((PACKAGES_FETCHED)); then
+    local PACKAGE_TRIES=3 answering='--setopt=*.skip_if_unavailable=1'
+    dnf_command -C "$answering" "$@" || dnf_command "$answering" "$@"
+  else
+    dnf_command "$@"
+  fi
+}
+
+# The package job of a conversion, while the old panel still serves its sites. For a panel that built its own servers, what
+# has no file, port or socket of it is installed: the package sources, the kernel's quota modules, the default PHP version
+# and the PHP of the sites, as far as the sources have it, and on Enterprise Linux what the source builds need; PHP 5.4,
+# which no source has, is built. Every other package, and for the other panels all of them, is only downloaded. A
+# package that cannot come or be installed is found here, where nothing stands still for it.
 if [[ "$PACKAGE_JOB" -eq 1 ]]; then
-  [[ "$OS_FAMILY" == debian && "$(id -u)" -eq 0 ]] || die "Packages come ahead of a conversion as root, on Debian and Ubuntu only."
+  [[ "$(id -u)" -eq 0 ]] || die "Packages come ahead of a conversion as root only."
+  # The sites still answer, so a source that is away for longer costs nobody anything.
+  PACKAGE_TRIES=40
+  rm -rf -- /var/lib/xpanel-inplace/after.*
+  after="$(mktemp -d /var/lib/xpanel-inplace/after.XXXXXXXX)"
+  trap 'rm -rf -- "$after"' EXIT
+  if [[ "$OS_FAMILY" == rhel ]]; then
+    ensure_kernel_quota_format
+    add_dnf_sources
+    if ((INSTALL_AHEAD)); then
+      mapfile -t default_php < <(printf '%s\n' "${PACKAGES[@]}" | grep "^php$PHP_COMPACT-php-")
+      # The old panel may keep the system's packages of PHP and of its own servers out of every install. A name no source
+      # has, and one of two builds that exclude each other, is left out here.
+      dnf_command install -y --disableexcludes=all --setopt=install_weak_deps=False --skip-broken "${BUILD_PACKAGES[@]}" "${default_php[@]}" "${SITES_PHP[@]}"
+    fi
+    see_after_removal "$after"
+    # Without keepcache the next change of a package would throw these away.
+    fetch=(install -y "${AFTER_REMOVAL[@]}" --disableexcludes=all --setopt=install_weak_deps=False --setopt=keepcache=True --downloadonly)
+    dnf_command "${fetch[@]}" "${PACKAGES[@]}"
+    if ((INSTALL_AHEAD == 0 && ${#SITES_PHP[@]})); then dnf_command "${fetch[@]}" --skip-broken "${SITES_PHP[@]}"; fi
+    fetch_server_settings
+    fetch_el_sources_ahead
+    if ((INSTALL_AHEAD)); then build_el_webalizer_ahead; fi
+    exit 0
+  fi
   export DEBIAN_FRONTEND=noninteractive
   export NEEDRESTART_MODE=l
   finish_package_change
   add_package_sources
+  # A source that gave no list may have the packages that are needed.
+  for _ in {1..8}; do
+    [[ -n "$UNREAD_SOURCES" && -n "$(unknown_packages)" ]] || break
+    sleep 30
+    UNREAD_SOURCES=""
+    read_package_lists
+  done
   ensure_kernel_quota_format
   leave_out_held_packages
-  mapfile -t default_php < <(printf '%s\n' "${PACKAGES[@]}" | grep "^php$PHP_VERSION-")
-  mapfile -t offered < <(apt-cache madison -- "${default_php[@]}" "${PACKAGES_AHEAD[@]}" | awk '{ print $1 }' | sort -u)
-  apt_get install -y --no-install-recommends "${offered[@]}"
-  apt_get install -y --no-install-recommends --download-only "${PACKAGES[@]}"
+  if ((INSTALL_AHEAD)); then
+    mapfile -t -O "${#SITES_PHP[@]}" SITES_PHP < <(printf '%s\n' "${PACKAGES[@]}" | grep "^php$PHP_VERSION-")
+    mapfile -t offered < <(offered_sites_php)
+    apt_get install -y --no-install-recommends "${offered[@]}"
+  fi
+  if [[ " ${SITES_PHP[*]} " == *" php5.4-fpm "* && ! -x /usr/sbin/php-fpm5.4 ]]; then
+    php_build=/var/lib/xpanel-inplace/php-build
+    # One that an earlier run left at work ends first.
+    systemctl stop xpanel-php-build.service 2> /dev/null || true
+    # Behind what the server does, and without the libraries of the old panel below /usr/local, which go with it.
+    systemd-run --quiet --wait --pipe --collect --unit=xpanel-php-build.service --property=Nice=19 \
+      --property=IOSchedulingClass=idle --property=OOMScoreAdjust=1000 --property=TemporaryFileSystem=/usr/local \
+      --property=RuntimeMaxSec=7200 -- /usr/bin/bash "$SCRIPT_DIR/php-source/build.sh" "$php_build" \
+      || die "PHP 5.4 could not be built before the stop of the old panel."
+    apt_get install -y --no-install-recommends "$php_build/php5.4-fpm.deb"
+    rm -rf -- "$php_build"
+  fi
+  see_after_removal "$after"
+  mapfile -t offered < <(offered_sites_php "${AFTER_REMOVAL[@]}")
+  apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --download-only "${PACKAGES[@]}" "${offered[@]}"
+  test_downloads "${PACKAGES[@]}" "${offered[@]}"
+  fetch_server_settings
   exit 0
 fi
 
@@ -1670,6 +2050,8 @@ if [[ -n "$MANAGEMENT_NAME" || "$DRY_RUN" -eq 0 ]]; then
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
+  # A conversion asks before it stops the old panel, on the server it will install on.
+  [[ "$IN_PLACE_RUN" -eq 0 ]] || assert_kernel_preflight
   echo "=== xPanel Pure-Rust Installer Dry-Run ==="
   echo "Rendering only; package availability, services and host permissions are not certified."
   echo "Detected OS       : ${OS_PRETTY_NAME:-$OS_ID $OS_VERSION_ID} (id=${OS_ID}, version=${OS_VERSION_ID}, family=${OS_FAMILY})"
@@ -1718,7 +2100,7 @@ fi
 command -v runuser > /dev/null || die "runuser is required for unprivileged schema initialization."
 command -v systemctl > /dev/null || die "systemd is required for service provisioning."
 [[ -d /run/systemd/system ]] || die "A running systemd instance is required for provisioning."
-assert_cgroup_and_quota_preflight
+assert_kernel_preflight
 command -v flock > /dev/null || die "flock is required to serialize native installation."
 
 INSTALL_LOCK=/run/xpanel-installer.lock
@@ -1804,7 +2186,7 @@ if [[ "$OS_FAMILY" == debian ]]; then
   export DEBIAN_FRONTEND=noninteractive
   export NEEDRESTART_MODE=l
   finish_package_change
-  ((PACKAGES_FETCHED)) || apt_get update -y
+  ((PACKAGES_FETCHED)) || read_package_lists
 fi
 ensure_kernel_quota_format
 
@@ -1884,19 +2266,16 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
     "${PACKAGES[@]}" || package_status=$?
   if ((${#held_daemons[@]})); then systemctl unmask --runtime -- "${held_daemons[@]}"; fi
   ((package_status == 0)) || die "The package install failed: apt-get ended with status ${package_status}."
+  mapfile -t sites_php < <(offered_sites_php)
+  if ((${#sites_php[@]})); then apt_get install -y --no-install-recommends "${sites_php[@]}"; fi
   if ((new_redis)); then systemctl disable -- redis-server.service; fi
 else
-  dnf_command install -y --setopt=install_weak_deps=False "${BOOTSTRAP_PACKAGES[@]}"
-  for repository in "${REPOSITORY_SOURCES[@]}"; do
-    dnf_command config-manager --set-enabled "$repository"
-  done
-  dnf_command install -y "${EPEL_PACKAGES[@]}"
-  dnf_command install -y "$REMI_RELEASE_PACKAGE"
+  ((PACKAGES_FETCHED)) || add_dnf_sources
   restore_server_settings
-  if ((${#MODULE_STREAMS[@]})); then
-    dnf_command module enable -y "${MODULE_STREAMS[@]}" || die "Enterprise Linux 8 could not switch to the module streams xPanel needs: ${MODULE_STREAMS[*]}."
-  fi
-  dnf_command install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"
+  dnf_with_fetched install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"
+  if ((${#SITES_PHP[@]})); then dnf_with_fetched install -y --setopt=install_weak_deps=False --skip-broken "${SITES_PHP[@]}"; fi
+  # The engine laid down what its default site says; Debian's package starts the server by itself.
+  if [[ "$IN_PLACE_RUN" -eq 1 ]]; then systemctl start nginx.service || echo "nginx does not start before its settings are written." >&2; fi
   include_sshd_drop_ins
 fi
 # The packages leave /var/log closed to the group of the system log, which then makes no mail.log until the
@@ -1908,13 +2287,24 @@ if [[ "$OS_FAMILY" == "rhel" && "$APACHE_MPM" == "itk" ]]; then
   record_el_source_build mpm-itk httpd
 fi
 if [[ "$OS_FAMILY" == "rhel" ]]; then
-  optional_el_source_build webalizer "Webalizer statistics"
+  if [[ -x "$EL_WEBALIZER_AHEAD" ]]; then
+    install -o root -g root -m 0755 -- "$EL_WEBALIZER_AHEAD" "$EL_WEBALIZER_BINARY"
+    rm -f -- "$EL_WEBALIZER_AHEAD"
+    record_el_source_build webalizer
+  else
+    optional_el_source_build webalizer "Webalizer statistics"
+  fi
   if [[ "$OS_MAJOR" -ge 10 ]]; then
     optional_el_source_build awstats "AWStats statistics"
   fi
 fi
 if [[ "$OS_FAMILY" == "rhel" && "$WITH_MAIL" -eq 1 ]]; then
-  optional_el_source_build fts-xapian "the mail search index" dovecot
+  # No site of a conversion waits for this one: without a version in its file the agent builds it after the last step.
+  if [[ "$IN_PLACE_RUN" -eq 1 ]]; then
+    record_el_source_build fts-xapian
+  else
+    optional_el_source_build fts-xapian "the mail search index" dovecot
+  fi
 fi
 
 assert_bootable_kernel_quota_format
@@ -2003,7 +2393,6 @@ esac
 echo "[6/6] Finalizing management TLS and lifecycle ownership..."
 # The first root password: kept for the operator in /root (0600) and handed to the API, which takes it once at
 # start and asks for a new one at the first sign-in. A resumed run hands over the same password again.
-ROOT_PASSWORD_FILE=/root/xpanel-root-password
 if [[ ! -s "$ROOT_PASSWORD_FILE" ]]; then
   (umask 077 && head -c 32 /dev/urandom | base64 | tr -d '/+=\n' | head -c 28 > "$ROOT_PASSWORD_FILE")
 fi

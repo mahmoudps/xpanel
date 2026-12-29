@@ -1904,13 +1904,15 @@ pub async fn read_quota_usage(executor: &LinuxHostExecutor, home: &str) -> Quota
     usage
 }
 
+/// `diskBytes` is what the kernel counts against the account's disk limit, the figure xWHM shows
+/// too; without disk quotas it is the size of the home.
 pub async fn read_account_usage(
     executor: &LinuxHostExecutor,
-    username: &str,
-    uid: u32,
-    home: &str,
+    account: &AccountRecord,
     bandwidth: &BandwidthMeterService,
 ) -> serde_json::Value {
+    let username = account.account.username.as_str();
+    let home = account.account.home.as_str();
     let mut php_version: Option<String> = None;
     let mut disk_bytes: Option<u64> = None;
     let mut memory_bytes: Option<u64> = None;
@@ -1933,14 +1935,20 @@ pub async fn read_account_usage(
                 break;
             }
         }
-        if let Ok(du) = executor
-            .run_command(&[
-                "/usr/bin/du".to_string(),
-                "-s".to_string(),
-                "-B1".to_string(),
-                home.to_string(),
-            ])
+        disk_bytes = crate::disk_limits::read(executor, &[account])
             .await
+            .get(username)
+            .map(|quota| quota.used_kb * 1024)
+            .filter(|used| *used > 0);
+        if disk_bytes.is_none()
+            && let Ok(du) = executor
+                .run_command(&[
+                    "/usr/bin/du".to_string(),
+                    "-s".to_string(),
+                    "-B1".to_string(),
+                    home.to_string(),
+                ])
+                .await
             && du.ok
             && let Some(bytes) = du
                 .stdout
@@ -1950,7 +1958,7 @@ pub async fn read_account_usage(
         {
             disk_bytes = Some(bytes);
         }
-        if let Ok(Some(slice)) = executor.read_slice_metrics(uid).await {
+        if let Ok(Some(slice)) = executor.read_slice_metrics(account.account.uid).await {
             memory_bytes = Some(slice.memory_current_bytes);
             process_count = Some(slice.pids_current);
         }
@@ -2393,14 +2401,7 @@ pub async fn read_account_live_resources(
     bandwidth: &BandwidthMeterService,
 ) -> serde_json::Value {
     let uid = account.account.uid;
-    let usage = read_account_usage(
-        executor,
-        &account.account.username,
-        uid,
-        &account.account.home,
-        bandwidth,
-    )
-    .await;
+    let usage = read_account_usage(executor, account, bandwidth).await;
     let sample = metrics.sample_accounts(&[uid]).await;
     let quotas = crate::disk_limits::read(executor, &[account]).await;
     let limits = crate::account_limits::sampled_rows(

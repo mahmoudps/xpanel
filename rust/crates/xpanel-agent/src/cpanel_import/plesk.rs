@@ -256,6 +256,8 @@ struct Plesk {
     left: RefCell<Vec<String>>,
     /// The text of each `<site>/<file>` of [`DIRECTIVES`] a stream holds; None is not readable.
     directives: RefCell<BTreeMap<String, Option<String>>>,
+    /// The line for the character set Apache gave the pages of every site.
+    charset: RefCell<Option<String>>,
     others: BTreeSet<String>,
     content: BTreeMap<String, Content>,
     /// The password file of each (site, directory), as the walk meets `backup_pd`.
@@ -1054,7 +1056,9 @@ impl Plesk {
                 }
                 let www: Vec<String> = names.iter().map(|n| format!("www.{n}")).collect();
                 names.extend(www);
-                let rules = web_rules(&web, &join(&home, &root), &names);
+                let mut rules = web_rules(&web, &join(&home, &root), &names);
+                // The line of the site itself comes after it and counts.
+                rules.lines.splice(0..0, self.charset.borrow().clone());
                 (site.name.clone(), root, rules)
             })
             .filter(|(name, _, rules)| {
@@ -1562,6 +1566,11 @@ fn on_entry(
     if e.path == "left" {
         let text = w.text(body, HTACCESS_MAX, &e.path)?.unwrap_or_default();
         *p.left.borrow_mut() = text.lines().map(|l| clip(l, 200)).collect();
+        return Ok(());
+    }
+    if e.path == "charset" {
+        let text = w.text(body, HTACCESS_MAX, &e.path)?.unwrap_or_default();
+        *p.charset.borrow_mut() = web_config::charset_line(text.trim());
         return Ok(());
     }
     if let Some(file) = under(&e.path, "directives") {
@@ -2210,6 +2219,12 @@ fn finish(
             hash,
         );
     }
+    // Plesk's FTP service lets in the system user the subscription belongs to.
+    if sub.sysuser.is_some() {
+        let password = sub.password.as_deref().unwrap_or_default();
+        let (to, home) = (&mut ftp_accounts, Some(String::new()));
+        super::add_own_ftp(s, &own, &mut mailboxes, to, &primary, home, password);
+    }
     let quotas: Vec<String> = p
         .quotas
         .borrow()
@@ -2296,9 +2311,8 @@ fn finish(
     }
     for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
         let site = all.iter().find(|site| d["name"] == site.name.as_str());
-        if let Some(ini) = site.map(|site| &site.php_ini).filter(|i| !i.is_empty()) {
-            d["phpIni"] = json!(ini);
-        }
+        let ini = site.map(|site| &site.php_ini);
+        super::own_php_ini(d, ini.into_iter().flatten());
     }
     Ok(read)
 }
@@ -3487,15 +3501,15 @@ pub(super) mod tests {
         assert_eq!(boxes.len(), 2);
         assert!(boxes.iter().all(kept), "{boxes:?}");
         let ftp = plan["ftpAccounts"].as_array().unwrap();
-        assert_eq!(ftp.len(), 1, "{ftp:?}");
+        let of = |f: &serde_json::Value| ["login", "ftpLogin", "ftpDir"].map(|k| f[k].clone());
         assert_eq!(
-            (&ftp[0]["login"], &ftp[0]["ftpDir"]),
-            (
-                &json!("deploy@blog.wp1.example"),
-                &json!("blog.wp1.example/up")
-            )
+            ftp.iter().map(of).collect::<Vec<_>>(),
+            [
+                ["deploy@blog.wp1.example", "Deploy", "blog.wp1.example/up"],
+                ["wpuser@wp1.example", "wpuser", ""],
+            ]
         );
-        assert!(kept(&ftp[0]));
+        assert!(ftp.iter().all(kept), "{ftp:?}");
 
         let domain = |name: &str| {
             plan["domains"]
@@ -3596,10 +3610,6 @@ pub(super) mod tests {
             ("site-suspended", "susp.wp1.example"),
             ("domain-without-site", "post.wp1.example has no website"),
             ("autoresponder-subject-changed", "info@wp1.example"),
-            (
-                "ftp-account-renamed",
-                "FTP account Deploy signs in as deploy@blog.wp1.example here",
-            ),
             ("cron-off-at-source", "/home/wpuser/bin/run.sh"),
             ("cron-notify-not-imported", "ops@other.example"),
             (
@@ -3853,12 +3863,18 @@ pub(super) mod tests {
                     "./directives/own.example/vhost.conf",
                     b"ServerAlias *.shop.example\nHeader set X-File 1\n",
                 ),
+                Item::File("./charset", b"UTF-8\n"),
             ],
         );
         // The file the web server reads wins over the setting Plesk recorded.
         assert_eq!(
             String::from_utf8_lossy(&home["own.example/.htaccess"]),
-            "# From the configuration of the old web server\n<IfModule mod_headers.c>\nHeader set X-File 1\n</IfModule>\n"
+            "# From the configuration of the old web server\nAddDefaultCharset UTF-8\n<IfModule mod_headers.c>\nHeader set X-File 1\n</IfModule>\n"
+        );
+        // A site without a setting of its own has the character set of the server too.
+        assert_eq!(
+            String::from_utf8_lossy(&home["blog.example/.htaccess"]),
+            "# From the configuration of the old web server\nAddDefaultCharset UTF-8\n"
         );
         let text = String::from_utf8(home["httpdocs/.htaccess"].clone()).unwrap();
         for line in [
@@ -3898,7 +3914,6 @@ pub(super) mod tests {
             assert!(rest[0].contains(left), "{left} in {}", rest[0]);
         }
         assert!(!rest[0].contains("secret"));
-        assert!(!home.contains_key("blog.example/.htaccess"));
     }
 
     #[test]

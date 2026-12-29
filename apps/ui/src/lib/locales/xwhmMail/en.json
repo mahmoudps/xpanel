@@ -827,8 +827,9 @@
     "installFailed": "Install failed",
     "useMail": "Use for mail",
     "serverSslStorage": "Server SSL storage",
-    "keysSigningRequestsCertificatesServer": "Keys, signing requests and certificates of the server itself.",
-    "certificateRemovedFilesStay": "The HTTPS sites that use this certificate lose it, and browsers warn their visitors. Its files stay on the server and it is not revoked: if its key leaked, revoke it at the issuer."
+    "keysSigningRequestsCertificatesServer": "Keys, signing requests and certificates of the server itself. \"Use for mail\" installs a copy, which stays when you delete the certificate here: to take it from mail, delete \"Server, for mail\" on the tab Certificates.",
+    "serverForMail": "Server, for mail",
+    "certificateRemovedFilesStay": "The HTTPS sites and mail names that use this certificate lose it, and browsers and mail programs warn about them. Its files stay on the server and it is not revoked: if its key leaked, revoke it at the issuer."
   },
   "dnsZones": {
     "dnsToolsUnavailable": "DNS tools unavailable",

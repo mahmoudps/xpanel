@@ -201,7 +201,10 @@ pub(super) fn identity(host: &dyn Host) -> ServerFacts {
 }
 
 /// Every user with a `user.conf` below `data/users`.
-pub(super) fn accounts(host: &dyn Host) -> Result<Vec<String>> {
+///
+/// The second list holds those without a domain in any of the panel's three lists: xPanel makes no
+/// account without one. A list that is there and cannot be read counts as one with a domain.
+pub(super) fn accounts(host: &dyn Host) -> Result<(Vec<String>, Vec<String>)> {
     let users = format!("{}/data/users", base(host));
     Ok(list_dir(host, &users)?
         .into_iter()
@@ -209,7 +212,12 @@ pub(super) fn accounts(host: &dyn Host) -> Result<Vec<String>> {
             *is_dir && valid_user(name) && exists(host, &format!("{users}/{name}/user.conf"))
         })
         .map(|(name, _)| name)
-        .collect())
+        .partition(|name| {
+            ["web.conf", "mail.conf", "dns.conf"].iter().any(|list| {
+                let list = format!("{users}/{name}/{list}");
+                read_text(host, &list).map_or(exists(host, &list), |t| !t.trim().is_empty())
+            })
+        }))
 }
 
 /// Each package of `data/packages/<name>.pkg`.

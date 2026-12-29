@@ -85,14 +85,6 @@ pub struct CreateUpgradeInput {
     pub snapshot_path: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct UpgradeOutcome {
-    pub status: UpgradeStatus,
-    pub health_report: Option<BTreeMap<String, serde_json::Value>>,
-    pub error: Option<String>,
-    pub to_schema_version: Option<i64>,
-}
-
 const UPGRADE_COLS: &str = "id, from_version, to_version, from_schema_version, to_schema_version, status, phase, health_report, snapshot_path, error, actor, created_at, started_at, finished_at";
 
 fn parse_status(s: &str) -> UpgradeStatus {

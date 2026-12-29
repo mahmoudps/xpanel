@@ -11,10 +11,10 @@ use crate::types::{
     ServiceRole, SystemdVerb, XpanelOsProfile,
 };
 use crate::validate::{
-    LSPHP_VERSIONS, SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR, assert_absolute_path,
-    assert_package_name, assert_php_version, assert_php_version_list, assert_safe_argv,
-    assert_system_user, assert_trusted_package_url, assert_unit_name, php_compact,
-    php_module_built_in, remi_json_module, remi_sodium_module, remi_zip_module,
+    LSPHP_VERSIONS, PHP_FROM_SOURCE, SUPPORTED_PHP_VERSIONS, XPANEL_FPM_SOCKET_DIR,
+    assert_absolute_path, assert_package_name, assert_php_version, assert_php_version_list,
+    assert_safe_argv, assert_system_user, assert_trusted_package_url, assert_unit_name,
+    php_compact, php_module_built_in, remi_json_module, remi_sodium_module, remi_zip_module,
 };
 use crate::{InstallBundle, InstallOptions, OsRelease, RenderedFile, SupportedOs, SupportedOsId};
 
@@ -657,10 +657,79 @@ impl XpanelOsProfile {
                 .unwrap_or(0)
         };
         match self.family {
-            OsFamily::Debian => SUPPORTED_PHP_VERSIONS,
-            OsFamily::Rhel if self.major == 8 => SUPPORTED_PHP_VERSIONS,
-            OsFamily::Rhel => &SUPPORTED_PHP_VERSIONS[at(REMI_OLDEST_PHP)..],
+            OsFamily::Rhel if self.major >= 9 => &SUPPORTED_PHP_VERSIONS[at(REMI_OLDEST_PHP)..],
+            _ => &SUPPORTED_PHP_VERSIONS[at(PHP_FROM_SOURCE) + 1..],
         }
+    }
+
+    /// Every version this system can have: those of its package source, oldest first, and last the
+    /// one it builds from the release's own sources, so that no list starts with it.
+    pub fn installable_php_versions(&self) -> Vec<&'static str> {
+        [self.php_versions(), &[PHP_FROM_SOURCE]].concat()
+    }
+
+    /// The one package a server builds PHP 5.4 as, named like the PHP-FPM packages of the others.
+    pub fn php_source_package(&self) -> &'static str {
+        match self.family {
+            OsFamily::Debian => "php5.4-fpm",
+            OsFamily::Rhel => "php54-php-fpm",
+        }
+    }
+
+    /// What that build needs from the system: the compiler, and the libraries PHP 5.4 is linked to.
+    pub fn php_source_build_packages(&self) -> Vec<String> {
+        let names: &[&str] = match self.family {
+            OsFamily::Debian => &[
+                "build-essential",
+                "bzip2",
+                "ca-certificates",
+                "curl",
+                "libcurl4-openssl-dev",
+                "libfreetype-dev",
+                "libicu-dev",
+                "libjpeg-dev",
+                "libmcrypt-dev",
+                "libonig-dev",
+                "libpng-dev",
+                "libsqlite3-dev",
+                "libssl-dev",
+                "libsystemd-dev",
+                "libxml2-dev",
+                "patch",
+                "php-common",
+                "pkg-config",
+                "zlib1g-dev",
+            ],
+            OsFamily::Rhel => &[
+                "bzip2",
+                "curl",
+                "freetype-devel",
+                "gcc",
+                "gcc-c++",
+                "gettext-devel",
+                "libcurl-devel",
+                "libicu-devel",
+                "libjpeg-turbo-devel",
+                "libpng-devel",
+                "libxml2-devel",
+                "make",
+                "oniguruma-devel",
+                "openssl-devel",
+                "patch",
+                "rpm-build",
+                "sqlite-devel",
+                "systemd-devel",
+            ],
+        };
+        // From 10 on zlib's headers are those of its successor, and of mcrypt only the library is in
+        // the enabled repositories: the build takes its headers itself.
+        let own: &[&str] = match self.family {
+            OsFamily::Debian => &[],
+            OsFamily::Rhel if self.major >= 10 => &["libmcrypt", "zlib-ng-compat-devel"],
+            OsFamily::Rhel => &["libmcrypt-devel", "zlib-devel"],
+        };
+        let all = names.iter().chain(own);
+        all.map(|name| (*name).to_string()).collect()
     }
 
     /// A version this system can install, or the refusal an operator reads.
@@ -1488,7 +1557,6 @@ pub fn install_files(
             "<IfModule mime_module>".to_string(),
             "    TypesConfig /etc/mime.types".to_string(),
             "</IfModule>".to_string(),
-            "AddDefaultCharset UTF-8".to_string(),
             "EnableSendfile on".to_string(),
             format!("IncludeOptional {vhost_glob}"),
         ];

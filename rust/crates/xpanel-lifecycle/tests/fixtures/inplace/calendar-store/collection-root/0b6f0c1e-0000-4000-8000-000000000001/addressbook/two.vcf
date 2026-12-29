@@ -1,0 +1,7 @@
+BEGIN:VCARD
+VERSION:3.0
+UID:two
+EMAIL:two@bob.example
+FN:two
+N:two;;;;
+END:VCARD

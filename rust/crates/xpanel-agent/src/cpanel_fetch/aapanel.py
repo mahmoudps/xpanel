@@ -1,5 +1,5 @@
 # Describes one site of aaPanel, or with no account lists them all, with `domains` each of their names
-# as well: the panel's records, what the site's web server really serves, its databases, logins and
+# as well, with `names` the accounts' names alone: the panel's records, what the site's web server really serves, its databases, logins and
 # tasks. Runs on the source with the panel's own Python, which holds nothing but the standard
 # library here.
 import base64, binascii, glob, hashlib, json, os, re, shlex, sqlite3, subprocess, sys, time
@@ -118,6 +118,10 @@ for d in sorted(filter(is_domain, lone)):
     owners[d], titles[alone['id']] = alone['id'], d
     top.append(alone)
 
+if sys.argv[1:] == ['names']:
+    for name in titles.values():
+        print(name)
+    sys.exit()
 if sys.argv[1:] in ([], ['domains']):
     # The list is waited for: a size that is not known by then stays unknown.
     end = time.monotonic() + 60
@@ -146,7 +150,8 @@ children = [s for s in sites if str(s.get('parent_id') or 0) == str(site['id'])]
 ids = {site['id']} | {c['id'] for c in children}
 kind = str(site.get('project_type') or 'PHP')
 name, path = str(site['name']), str(site['path']).rstrip('/')
-if site.get('mail_only') and out != 'folder':
+in_place = sys.argv[4:] == ['1']
+if site.get('mail_only') and out != 'folder' and not in_place:
     # Its mail comes along as that of any site does, and its home is empty.
     path = work + '/empty'
     os.mkdir(path)

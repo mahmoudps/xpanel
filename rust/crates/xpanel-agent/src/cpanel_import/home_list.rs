@@ -549,7 +549,8 @@ impl Home {
     /// no file of the account.
     fn text_here(&self, path: &str) -> Option<String> {
         let (home, uid) = self.sink.home_here.as_ref()?;
-        let (file, _) = crate::share_links::open_below(home, &names::on_disk(path), *uid).ok()?;
+        let (file, _) =
+            xpanel_lifecycle::safe_path::open_below(home, &names::on_disk(path), *uid).ok()?;
         let mut bytes = Vec::new();
         file.take(formats::HTACCESS_MAX + 1)
             .read_to_end(&mut bytes)

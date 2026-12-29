@@ -46,7 +46,9 @@ struct Pear {
 
 impl Pear {
     fn of(op: &HostCall, version: &str) -> Result<Self> {
-        if !SUPPORTED_PHP_VERSIONS.contains(&version) {
+        let profile = profile_for_supported_os(&op.state.os)?;
+        // The version a server builds itself comes without PEAR.
+        if !profile.php_versions().contains(&version) {
             return Err(invalid(
                 "php_version",
                 "a supported PHP version is required",
@@ -64,7 +66,7 @@ impl Pear {
             ),
         };
         Ok(Self {
-            php: profile_for_supported_os(&op.state.os)?.php_binary(version)?,
+            php: profile.php_binary(version)?,
             version: version.to_owned(),
             command,
             package,
@@ -153,7 +155,8 @@ fn parse_search(text: &str) -> Vec<Value> {
 
 async fn view(op: HostCall) -> Result<Value> {
     let profile = profile_for_supported_os(&op.state.os)?;
-    let versions: Vec<&str> = SUPPORTED_PHP_VERSIONS
+    let versions: Vec<&str> = profile
+        .php_versions()
         .iter()
         .copied()
         .filter(|v| {

@@ -107,8 +107,9 @@ pub struct Rule {
     pub daily: u64,
 }
 
+/// A record that lacks a value takes the default of it: limits never end because one is missing.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Policy {
     pub enabled: bool,
     pub mailbox_hourly: u64,
@@ -342,6 +343,19 @@ pub fn hold_maps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_record_without_a_value_keeps_the_default_limit() {
+        let policy: Policy =
+            serde_json::from_value(serde_json::json!({ "accountHourly": 1000 })).expect("read");
+        let expected = Policy {
+            account_hourly: 1000,
+            ..Policy::default()
+        };
+        assert_eq!(policy, expected);
+        let wrong = serde_json::json!({ "accountHourly": "many" });
+        assert!(serde_json::from_value::<Policy>(wrong).is_err());
+    }
 
     #[test]
     fn senders_over_a_limit_are_held_once_and_hourly_counts_roll_over() {

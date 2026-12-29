@@ -81,19 +81,23 @@ impl PartFailures {
             .collect()
     }
 
-    /// Why a change `changing` makes to its own account is refused: a part of it does not render.
-    /// One that failed before for another reason is let go on, as the change ended that reason
+    /// Why a change of the accounts `changing` is refused, with the account's name: a part of it
+    /// does not render. One that failed before for another reason is let go on, as the change ended that reason
     /// and two wrong values are put right one at a time.
-    pub fn refusal(&self, changing: Option<&str>, recorded: &[UnitFailure]) -> Option<&str> {
+    pub fn refusal(
+        &self,
+        changing: &BTreeSet<&str>,
+        recorded: &[UnitFailure],
+    ) -> Option<(&str, &str)> {
         self.0
             .iter()
-            .filter(|p| Some(p.username.as_str()) == changing && !p.keeps.is_empty())
+            .filter(|p| changing.contains(p.username.as_str()) && !p.keeps.is_empty())
             .find(|p| {
                 !recorded
                     .iter()
                     .any(|r| r.settings && r.unit == p.path && *r != p.as_unit_failure())
             })
-            .map(|p| p.message.as_str())
+            .map(|p| (p.username.as_str(), p.message.as_str()))
     }
 
     pub fn into_list(self) -> impl Iterator<Item = UnitFailure> {
@@ -237,15 +241,19 @@ mod tests {
         state["domains"][1]["site"] = refused_site();
         let failures = compile(&state).unwrap().part_failures;
         let recorded: Vec<UnitFailure> = failures.clone().into_list().collect();
-        assert!(failures.refusal(Some("bob"), &[]).is_some());
-        assert!(failures.refusal(Some("bob"), &recorded).is_some());
-        assert_eq!(failures.refusal(Some("alice"), &[]), None);
-        assert_eq!(failures.refusal(None, &[]), None);
+        assert!(failures.refusal(&BTreeSet::from(["bob"]), &[]).is_some());
+        assert!(
+            failures
+                .refusal(&BTreeSet::from(["bob"]), &recorded)
+                .is_some()
+        );
+        assert_eq!(failures.refusal(&BTreeSet::from(["alice"]), &[]), None);
+        assert_eq!(failures.refusal(&BTreeSet::new(), &[]), None);
 
         // The change ended the reason that is recorded: the next wrong value is put right next.
         let mut other = recorded;
         other[0].message = "the site bob.example.test: another value".to_owned();
-        assert_eq!(failures.refusal(Some("bob"), &other), None);
+        assert_eq!(failures.refusal(&BTreeSet::from(["bob"]), &other), None);
     }
 
     #[test]
@@ -260,7 +268,10 @@ mod tests {
             now.part_failures.kept(&now.files, Some(&last)),
             Vec::<&_>::new()
         );
-        assert_eq!(now.part_failures.refusal(Some("bob"), &[]), None);
+        assert_eq!(
+            now.part_failures.refusal(&BTreeSet::from(["bob"]), &[]),
+            None
+        );
     }
 
     #[test]

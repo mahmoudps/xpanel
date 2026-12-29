@@ -45,6 +45,8 @@ interface SshAutobanResponse {
     readonly failures: number
     readonly windowMin: number
     readonly banMin: number
+    /** Refused mail sign-ins count too. */
+    readonly mailSignIns?: boolean
   } | null
   readonly revision: string
   readonly banned: readonly SshAutobanEntry[]
@@ -112,6 +114,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
             failures: autoban.policy ? String(autoban.policy.failures) : '5',
             windowMin: autoban.policy ? String(autoban.policy.windowMin) : '10',
             banMin: autoban.policy ? String(autoban.policy.banMin) : '60',
+            mailSignIns: autoban.policy?.mailSignIns ?? false,
             revision: autoban.revision,
           }
         : null,
@@ -122,9 +125,10 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
     failures: '5',
     windowMin: '10',
     banMin: '60',
+    mailSignIns: false,
     revision: '',
   })
-  const { enabled, failures, windowMin, banMin } = policyForm.values
+  const { enabled, failures, windowMin, banMin, mailSignIns } = policyForm.values
   const setEnabled = (value: boolean) => policyForm.set('enabled', value)
   const setFailures = (value: string) => policyForm.set('failures', value)
   const setWindowMin = (value: string) => policyForm.set('windowMin', value)
@@ -147,6 +151,7 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
             failures: Number(failures),
             windowMin: Number(windowMin),
             banMin: Number(banMin),
+            mailSignIns,
           },
         },
       )
@@ -474,6 +479,15 @@ export function IntrusionDetectionPage(props: WorkspacePageProps) {
                         />
                       )}
                     </Field>
+                  </div>
+                  <div className="mt-4">
+                    <Switch
+                      checked={mailSignIns}
+                      disabled={!enabled}
+                      onCheckedChange={(value) => policyForm.set('mailSignIns', value)}
+                      label={t('xwhmSecurity.intrusionDetection.countRefusedMailSignIns')}
+                      description={t('xwhmSecurity.intrusionDetection.countRefusedMailSignInsHelp')}
+                    />
                   </div>
                 </CardBody>
                 <CardFooter>

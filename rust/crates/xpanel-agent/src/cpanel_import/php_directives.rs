@@ -13,12 +13,14 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::bytes::Regex;
+use serde_json::Value;
 use xpanel_core::telemetry::BYTES_PER_MB;
-use xpanel_core::validation::UPLOAD_SIZE_DIRECTIVES;
+use xpanel_core::validation::{MAX_UPLOAD_MB, UPLOAD_SIZE_DIRECTIVES};
 use xpanel_core::{DomainKind, PhpHandler, SiteType};
 use xpanel_os::types::Domain;
 use xpanel_os::validate::{PhpIniScope, parse_ini_size, php_ini_scope, sanitize_php_ini};
 
+use super::source_php::server_wide;
 use super::{PlanDomain, ReadResult, clip};
 
 /// The file with its PHP lines guarded, and what became of their settings.
@@ -427,26 +429,26 @@ pub(super) fn of_single_sites(sites: &[Domain]) -> Vec<(String, String, String)>
 }
 
 /// [`not_shared`] of the sites a plan names, before the account has any here. `ini` answers what
-/// a site set at the source; a value no site may set here is left out, as the account's state
-/// leaves it out.
+/// a site set at the source over what `server_php` gives every site there; a value no site may set
+/// here is left out, as the account's state leaves it out.
 pub(super) fn of_planned_sites<'i>(
     domains: &[PlanDomain],
+    server_php: &Value,
     ini: impl Fn(&str) -> Option<&'i BTreeMap<String, String>>,
 ) -> Vec<(String, String, String)> {
-    let taken = |name: &str| -> BTreeMap<String, String> {
-        ini(name)
-            .into_iter()
-            .flatten()
-            .filter_map(|(k, v)| {
-                sanitize_php_ini(&BTreeMap::from([(k.clone(), v.clone())]), None).ok()
-            })
+    let taken = |d: &PlanDomain| -> BTreeMap<String, String> {
+        let version = d.php_version.as_deref().unwrap_or_default();
+        let mut set = server_wide(server_php, version, false, MAX_UPLOAD_MB);
+        set.extend(ini(&d.name).cloned().unwrap_or_default());
+        set.into_iter()
+            .filter_map(|one| sanitize_php_ini(&BTreeMap::from([one]), None).ok())
             .flatten()
             .collect()
     };
     let own: Vec<(&PlanDomain, BTreeMap<String, String>)> = domains
         .iter()
         .filter(|d| d.kind != "alias")
-        .map(|d| (d, taken(&d.name)))
+        .map(|d| (d, taken(d)))
         .collect();
     let sites: Vec<PhpSite<'_>> = own
         .iter()

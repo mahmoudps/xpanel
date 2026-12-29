@@ -226,7 +226,7 @@ fn an_in_place_plan_needs_the_panel_name_and_all_four_options_once_one_asks_for_
     let d = detect(&fx).expect("detect");
     let refused = |args: &[&str]| -> Vec<String> {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        plan(&fx, &d, &args)
+        plan(&fx, &d, &args, &[])
             .expect("plan")
             .refusals
             .into_iter()
@@ -245,7 +245,6 @@ fn an_in_place_plan_needs_the_panel_name_and_all_four_options_once_one_asks_for_
         refused(&[
             "--management-hostname=panel.example.com",
             "--management-address=203.0.113.10",
-            "--acme-email=hostmaster@example.com",
             "--accept-acme-terms",
         ])
         .is_empty()
@@ -256,18 +255,16 @@ fn an_in_place_plan_needs_the_panel_name_and_all_four_options_once_one_asks_for_
         &["--management-address=203.0.113.10"],
         &[
             "--management-hostname=panel.example.com",
-            "--acme-email=hostmaster@example.com",
+            "--accept-acme-terms",
         ],
         &[
             "--management-hostname=panel.example.com",
             "--management-address=203.0.113.10",
-            "--accept-acme-terms",
         ],
         // With a certificate asked for, `tls plan`'s refusal of a lab name and a private address holds.
         &[
             "--management-hostname=panel.example.test",
             "--management-address=192.0.2.11",
-            "--acme-email=hostmaster@example.com",
             "--accept-acme-terms",
         ],
     ] {
@@ -283,6 +280,7 @@ fn a_mailbox_that_is_not_a_maildir_is_refused() {
     bob.mailboxes = ["info", "sales"]
         .map(|local| Mailbox {
             address: format!("{local}@example.test"),
+            own_inbox: false,
             maildir: format!("/home/bob/mail/example.test/{local}").into(),
             password: None,
             quota_bytes: None,
@@ -310,7 +308,7 @@ fn a_database_the_plan_renames_without_its_adoption_renaming_it_is_refused() {
     }
     let fx = cpanel_server_reading(read.to_string());
     let d = detect(&fx).expect("detect");
-    let plan = plan(&fx, &d, &named()).expect("plan");
+    let plan = plan(&fx, &d, &named(), &[]).expect("plan");
     let refused: Vec<(&str, Option<&str>)> = plan
         .refusals
         .iter()
@@ -329,7 +327,7 @@ fn a_database_the_plan_renames_without_its_adoption_renaming_it_is_refused() {
 fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
     let fx = cpanel_server();
     let d = detect(&fx).expect("detect");
-    let plan = plan(&fx, &d, &named()).expect("plan");
+    let plan = plan(&fx, &d, &named(), &[]).expect("plan");
     assert_reads(&fx.calls());
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
     assert_eq!(
@@ -596,7 +594,6 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
         codes.contains(&("shell-jailed", Some("bob"))),
         "bash becomes a jailed shell"
     );
-    assert!(!codes.iter().any(|(c, _)| *c == "panel-layout-documented"));
     let bare = plan
         .notices
         .iter()
@@ -786,10 +783,24 @@ fn every_refusal_is_named_before_anything_changes() {
     .answer_with(&["df", "-P", "-B1"], |args, _| {
         let mut out = String::from("Filesystem 1-blocks Used Available Capacity Mounted on\n");
         for p in &args[3..] {
-            out.push_str(&format!("/dev/sda1 1000 1 10 1% {p}\n"));
+            // `/var` lies on a disk of its own.
+            let mount = if p == "/var" { "/var" } else { "/" };
+            out.push_str(&format!("/dev/sda1 1000 1 10 1% {mount}\n"));
         }
         ok(out)
     })
+    .answer(
+        &["df", "-P", "-i"],
+        "Filesystem Inodes IUsed IFree IUse% Mounted on\n/dev/sda1 0 0 0 - /\n/dev/sdb1 200000 199000 1000 99% /var\n",
+    )
+    .answer(
+        &["lsattr", "-R", "--", "/etc"],
+        "--------------e------- /etc/hosts\n----i---------e------- /etc/passwd\n----i---------e------- /etc/resolv.conf\n\n/etc/cron.d:\n-----a--------e------- /etc/cron.d/own\n",
+    )
+    .answer(
+        &["lsattr", "-d", "--"],
+        "----i---------e------- /usr/local/cpanel\n--------------e------- /usr/bin\n",
+    )
     .answer_with(&["mysql"], |args, _| {
         if arg_after(args, "-e").is_some_and(|s| s.starts_with("SELECT VERSION()")) {
             ok("8.0.36-0ubuntu0.20.04.1\t/var/lib/mysql\n")
@@ -819,7 +830,7 @@ fn every_refusal_is_named_before_anything_changes() {
     );
     assert_eq!(d.os.container.as_deref(), Some("lxc"));
     assert!(!d.os.supported);
-    let plan = plan(&fx, &d, &[]).expect("plan");
+    let plan = plan(&fx, &d, &[], &[]).expect("plan");
     assert_reads(&fx.calls());
     let codes: Vec<(&str, Option<&str>)> = plan
         .refusals
@@ -840,10 +851,20 @@ fn every_refusal_is_named_before_anything_changes() {
         ("database-mysql8", Some("8.0.36-0ubuntu0.20.04.1")),
         ("database-users-unreadable", Some("8.0.36-0ubuntu0.20.04.1")),
         ("space-short", Some("/var")),
+        ("space-short", Some("/")),
+        ("files-short", Some("/var")),
+        ("write-protected", None),
         ("management-options", None),
     ] {
         assert!(codes.contains(&want), "{want:?} in {codes:?}");
     }
+    // A filesystem without a limit of files says 0, and xPanel leaves the resolver's file alone.
+    assert!(!codes.contains(&("files-short", Some("/"))));
+    let protected = plan.refusals.iter().find(|n| n.code == "write-protected");
+    let unlock = "`chattr -i -a /etc/cron.d/own /etc/passwd /usr/local/cpanel`";
+    assert!(protected.is_some_and(|n| n.message.contains(unlock)));
+    let system = plan.refusals.iter().find(|n| n.code == "os-unsupported");
+    assert!(system.is_some_and(|n| n.message.contains("AlmaLinux and Rocky Linux 8, 9 and 10")));
     assert!(
         !codes
             .iter()
@@ -916,17 +937,36 @@ fn root_login_is_read_as_sshd_reads_it() {
 #[test]
 fn each_panel_lists_its_accounts_and_packages_from_its_own_records() {
     let fx = Fixture::new();
-    fx.file("/usr/local/directadmin/data/users/alice/user.conf", "")
-        .file("/usr/local/directadmin/data/users/admin/user.conf", "")
-        .file(
-            "/usr/local/directadmin/data/users/admin/packages/basic.pkg",
-            "quota=1000\nvdomains=unlimited\n",
-        )
-        .dir("/usr/local/directadmin/data/users/nouser")
-        .dir("/usr/local/directadmin/data/users/bad$name");
+    fx.file(
+        "/usr/local/directadmin/data/users/alice/user.conf",
+        "domain=alice.example\n",
+    )
+    .file(
+        "/usr/local/directadmin/data/users/bob/user.conf",
+        "domain=\n",
+    )
+    .file(
+        "/usr/local/directadmin/data/users/bob/domains.list",
+        "bob.example\n",
+    )
+    .file(
+        "/usr/local/directadmin/data/users/admin/user.conf",
+        "domain=\n",
+    )
+    .file("/usr/local/directadmin/data/users/admin/domains.list", "\n")
+    .file(
+        "/usr/local/directadmin/data/users/admin/packages/basic.pkg",
+        "quota=1000\nvdomains=unlimited\n",
+    )
+    .dir("/usr/local/directadmin/data/users/nouser")
+    .dir("/usr/local/directadmin/data/users/bad$name");
     assert_eq!(
         directadmin::accounts(&fx).expect("accounts"),
-        ["admin", "alice"]
+        (
+            vec!["alice".to_owned(), "bob".to_owned()],
+            vec!["admin".to_owned()]
+        ),
+        "the administrator has no domain"
     );
     let packages = directadmin::packages(&fx).expect("packages");
     assert_eq!(packages.len(), 1);
@@ -944,11 +984,32 @@ fn each_panel_lists_its_accounts_and_packages_from_its_own_records() {
             "PACKAGE='default'\n",
         )
         .file(
+            "/usr/local/vesta/data/users/carol/web.conf",
+            "DOMAIN='carol.example' IP='192.0.2.5'\n",
+        )
+        .file("/usr/local/vesta/data/users/dave/user.conf", "")
+        .file("/usr/local/vesta/data/users/dave/web.conf", "")
+        .file(
+            "/usr/local/vesta/data/users/dave/mail.conf",
+            "DOMAIN='dave.example' DKIM='yes'\n",
+        )
+        .file("/usr/local/vesta/data/users/erin/user.conf", "")
+        .dir("/usr/local/vesta/data/users/erin/dns.conf")
+        .file("/usr/local/vesta/data/users/admin/user.conf", "")
+        .file("/usr/local/vesta/data/users/admin/web.conf", "\n")
+        .file(
             "/usr/local/vesta/data/packages/default.pkg",
             "WEB_DOMAINS='10'\nBANDWIDTH='unlimited'\n",
         );
     assert_eq!(hestia::version(&fx).as_deref(), Some("0.9.8"));
-    assert_eq!(hestia::accounts(&fx).expect("accounts"), ["carol"]);
+    assert_eq!(
+        hestia::accounts(&fx).expect("accounts"),
+        (
+            ["carol", "dave", "erin"].map(str::to_owned).to_vec(),
+            vec!["admin".to_owned()]
+        ),
+        "mail alone names a domain too, and a list that cannot be read is not an empty one"
+    );
     assert_eq!(
         hestia::packages(&fx).expect("packages")[0].limits[0],
         ("WEB_DOMAINS".to_owned(), "10".to_owned())
@@ -1123,15 +1184,11 @@ fn a_web_server_whose_test_fails_is_read_from_its_folders() {
 }
 
 #[test]
-fn every_panel_has_its_facts_and_only_directadmin_is_documented_only() {
+fn every_panel_has_its_facts_and_each_was_read_on_a_server_of_it() {
     for panel in Panel::ALL {
         let f = facts(panel);
         assert_eq!(f.panel, panel);
-        assert_eq!(
-            f.measured.is_none(),
-            matches!(panel, Panel::Directadmin | Panel::Generic),
-            "{panel:?}"
-        );
+        assert_eq!(f.measured.is_none(), panel == Panel::Generic, "{panel:?}");
         for p in f
             .paths
             .iter()
@@ -1182,46 +1239,199 @@ fn every_panel_has_its_facts_and_only_directadmin_is_documented_only() {
     );
 }
 
-#[test]
-fn a_directadmin_plan_says_its_lists_come_from_the_documented_layout() {
+/// A DirectAdmin server on AlmaLinux 9 whose servers CustomBuild compiled into the system's
+/// folders, with a package's files among them, one account, an address of the panel's and a
+/// MariaDB of a series the system does not offer.
+fn directadmin_server() -> Fixture {
     let mut fx = Fixture::new();
     fx.file("/etc/os-release", "ID=almalinux\nVERSION_ID=9.4\n")
         .file("/usr/local/directadmin/directadmin", "")
         .file(
             "/usr/local/directadmin/conf/directadmin.conf",
-            "servername=da.example.test\nns1=ns1.example.test\nns2=ns2.example.test\n",
+            "servername=da.example.test\nns1=ns1.example.test\nns2=ns2.example.test\nadmindir=./data/admin\nusersdir=/srv/da/users/\n",
         )
         .file("/usr/local/directadmin/data/admin/admin.list", "admin\n")
         .file(
-            "/usr/local/directadmin/data/users/admin/user.conf",
-            "email=admin@example.test\n",
+            "/usr/local/directadmin/data/admin/ip.list",
+            "192.0.2.5\n192.0.2.6\n192.0.2.7\n",
         )
         .file(
-            "/usr/local/php82/lib/php.ini",
-            "upload_max_filesize = 32M\n",
+            "/usr/local/directadmin/data/admin/ips/192.0.2.5",
+            "netmask=255.255.255.0\nstatus=server\n",
         )
+        .file(
+            "/usr/local/directadmin/data/admin/ips/192.0.2.7",
+            "add_to_device=no\nstatus=free\n",
+        )
+        .file("/etc/sysconfig/network-scripts/ifcfg-eth0", "IPADDR=192.0.2.5\nPREFIX=24\n")
+        .file("/srv/da/users/admin/user.conf", "domain=example.test\nemail=admin@example.test\n")
+        .file("/srv/da/users/helper/user.conf", "domain=\n")
+        .file("/usr/local/php82/lib/php.ini", "upload_max_filesize = 32M\n")
+        .file("/usr/local/php82/bin/php", "")
         .file("/root/.ssh/authorized_keys", "ssh-ed25519 placeholder\n")
         .file("/etc/passwd", "admin:x:1000:1000::/home/admin:/bin/bash\n")
+        .file("/usr/sbin/httpd", "")
+        .file("/usr/bin/apr-1-config", "")
+        .file("/usr/sbin/exim-4.98-1", "")
+        .file("/usr/sbin/nologin", "")
+        .file("/usr/bin/rsync", "")
+        .file("/usr/local/bin/composer", "")
+        .file("/usr/local/installatron/etc/settings.ini", "")
+        .file("/usr/local/mariadb-10.11.20-Ab12/bin/mariadb", "")
+        .file("/usr/local/mariadb-10.11.20-Ab12/bin/mariadbd", "")
+        .file("/etc/my.cnf.d/directadmin-infile.cnf", "[mysqld]\n")
+        .file("/etc/systemd/system/mysqld.service", "")
+        .file("/usr/local/directadmin/conf/my.cnf", "[client]\nuser=\"da_admin\"\n")
+        .file("/var/spool/exim/input/1vAbCd-0000-H", "")
+        .file("/var/spool/exim/input/a/1vAbCe-0000-H", "")
+        .file("/var/spool/exim/input/a/1vAbCe-0000-D", "")
+        .file("/etc/httpd/conf/httpd.conf", "")
+        .file("/etc/httpd/conf.d/tool.conf", "")
+        .file("/etc/exim.easy_spam_fighter/variables.conf", "")
+        .file("/etc/systemd/system/directadmin.service", "")
+        .file("/etc/systemd/system/httpd.service", "")
+        .file("/etc/systemd/system/httpd.service.d/limits.conf", "")
+        .file("/etc/systemd/system/php-fpm82.service", "")
+        .file("/etc/systemd/system/php-isolated-fpm82@.socket", "")
+        .file("/etc/systemd/system/redis@.service", "")
+        .file(
+            "/etc/systemd/system/queue.service",
+            "[Service]\nExecStart=-/usr/local/php82/bin/php /srv/queue.php\n",
+        )
+        .file(
+            "/etc/systemd/system/backup.service",
+            "[Service]\nExecStart=/usr/bin/rsync -a /srv /mnt\n",
+        )
         .dir("/home/admin");
-    fx.answer(&["rpm", "-qa"], "");
+    for (link, to) in [
+        ("/usr/sbin/sendmail", "exim"),
+        ("/usr/local/bin/php82", "../php82/bin/php"),
+        ("/usr/bin/php", "/usr/local/bin/php82"),
+        ("/usr/local/mysql", "mariadb-10.11.20-Ab12"),
+        ("/usr/local/bin/mysql", "/usr/local/mysql/bin/mariadb"),
+        ("/usr/bin/ld", "/etc/alternatives/ld"),
+        ("/etc/systemd/system/lsws.service", "openlitespeed.service"),
+    ] {
+        std::os::unix::fs::symlink(to, fx.path(Path::new(link))).expect("link");
+    }
+    fx.answer(
+        &["rpm", "-qa", "--qf", "[%{FILENAMES}\n]"],
+        "/usr/local/bin\n/usr/sbin/nologin\n/usr/bin/rsync\n/etc/httpd/conf.d/tool.conf\n",
+    )
+    .answer(&["rpm", "-qa"], "")
+    .answer_with(&["systemctl", "list-units"], |args, _| {
+        ok(match args.last().map(String::as_str) {
+            Some("php-isolated-fpm82@*.socket") => {
+                "php-isolated-fpm82@1000.socket loaded active listening PHP\n"
+            }
+            Some("redis@*.service") => "redis@admin.service loaded active running Redis\n",
+            _ => "",
+        })
+    })
+    .answer_with(&["mysql"], |args, _| {
+        let statement = arg_after(args, "-e").unwrap_or("");
+        if statement.starts_with("SELECT @@version") {
+            ok("10.11.20-MariaDB\t/usr/local/mariadb-10.11.20-Ab12/\t/var/lib/mysql/\t/run/mysql/mysql.sock\n")
+        } else if statement.contains("SYSTEM_VARIABLES") {
+            ok("LOCAL_INFILE\tCONFIG\tOFF\nSQL_MODE\tCOMPILE-TIME\tSTRICT_TRANS_TABLES\n")
+        } else {
+            ok("")
+        }
+    })
+    .answer(&["dnf", "-q"], "10.5.29\n").answer(&["rpm", "-qf"], "AlmaLinux\n")
+    .answer(&["rpm", "-e", "--test"], "")
+    .answer(&["curl"], "")
+    .answer(&["directadmin", "version"], "DirectAdmin 1.718 0a1b2c\n")
+    .answer(
+        &["ip", "-j", "address", "show"],
+        r#"[{"ifname":"eth0","addr_info":[{"local":"192.0.2.5","prefixlen":24},{"local":"192.0.2.6","prefixlen":24},{"local":"192.0.2.7","prefixlen":24}]}]"#,
+    );
     let admin = serde_json::json!({
         "plan": {"sourceUsername": "admin", "account": {"username": "admin"}, "domains": []},
         "unmapped": [],
         "adopt": {"home": "/home/admin"}
     });
     reader(&mut fx, vec![("admin", admin.to_string())]);
+    fx
+}
+
+#[test]
+fn a_directadmin_plan_moves_what_was_compiled_and_nothing_a_package_brought() {
+    let fx = directadmin_server();
     let d = detect(&fx).expect("detect");
     assert_eq!(
-        (d.panel, d.panel_version.as_deref()),
-        (Panel::Directadmin, None)
+        (d.panel, d.panel_version.as_deref(), &d.stack.php[..]),
+        (Panel::Directadmin, Some("1.718"), &["8.2".to_owned()][..])
     );
-    let plan = plan(&fx, &d, &named()).expect("plan");
-    assert!(
+    let plan = plan(&fx, &d, &with_mariadb(), &[]).expect("plan");
+    assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+    let mut paths: Vec<&str> = plan
+        .retired
+        .paths
+        .iter()
+        .filter_map(|p| p.to_str())
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            "/etc/exim.easy_spam_fighter",
+            "/etc/httpd/conf",
+            "/etc/my.cnf.d/directadmin-infile.cnf",
+            "/etc/systemd/system/directadmin.service",
+            "/etc/systemd/system/httpd.service",
+            "/etc/systemd/system/httpd.service.d",
+            "/etc/systemd/system/mysqld.service",
+            "/etc/systemd/system/php-fpm82.service",
+            "/etc/systemd/system/php-isolated-fpm82@.socket",
+            "/etc/systemd/system/redis@.service",
+            "/usr/bin/apr-1-config",
+            "/usr/bin/php",
+            "/usr/local/bin/mysql",
+            "/usr/local/bin/php82",
+            "/usr/local/directadmin",
+            "/usr/local/mariadb-10.11.20-Ab12",
+            "/usr/local/mysql",
+            "/usr/local/php82",
+            "/usr/sbin/exim-4.98-1",
+            "/usr/sbin/httpd",
+            "/usr/sbin/sendmail",
+            "/var/spool/exim",
+        ],
+        "a package's file in /etc/httpd stays, and so do the administrator's program and services"
+    );
+    assert_eq!(
+        plan.retired.units,
+        [
+            "directadmin.service",
+            "php-fpm82.service",
+            "php-isolated-fpm82@1000.socket",
+            "redis@admin.service"
+        ],
+        "the web and database servers' units stop as every panel's do; an account's by its instance"
+    );
+    let said = |code: &str| {
         plan.notices
             .iter()
-            .any(|n| n.code == "panel-layout-documented")
+            .find(|n| n.code == code)
+            .map(|n| n.message.as_str())
+            .unwrap_or_else(|| panic!("{code} in {:?}", plan.notices))
+    };
+    assert!(
+        said("programs-without-package")
+            .ends_with(": /usr/local/bin/composer, /usr/local/installatron")
     );
-    assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+    assert!(said("account-without-domain").starts_with("helper has no domain"));
+    assert!(said("service-loses-program").contains("queue.service"));
+    assert!(said("account-redis-ends").contains("of 1 accounts"));
+    assert!(said("addresses-kept").contains(": 192.0.2.6;"));
+    assert!(said("mail-waits").starts_with("2 messages"));
+    let replaced = said("database-server-replaced");
+    assert!(
+        replaced.contains("MariaDB's own package repository") && replaced.contains("stay where"),
+        "{replaced}"
+    );
+    assert_eq!(plan.addresses.len(), 1, "{:?}", plan.addresses);
     assert_eq!(
         (
             plan.server.hostname.as_deref(),
@@ -1235,6 +1445,120 @@ fn a_directadmin_plan_says_its_lists_come_from_the_documented_layout() {
         )
     );
     assert_reads(&fx.calls());
+}
+
+#[test]
+fn the_servers_own_address_is_kept_when_only_directadmin_gives_it() {
+    let fx = directadmin_server();
+    let kept = || {
+        let all = super::directadmin::addresses(&fx).expect("addresses");
+        all.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(kept(), ["192.0.2.6"]);
+    let settings = Path::new("/etc/sysconfig/network-scripts/ifcfg-eth0");
+    std::fs::remove_file(fx.path(settings)).expect("remove the settings");
+    assert_eq!(kept(), ["192.0.2.5", "192.0.2.6"]);
+}
+
+/// The options of a run on a server whose database server goes with the panel.
+fn with_mariadb() -> Vec<String> {
+    let mut args = named();
+    args.push("--with-mariadb".to_owned());
+    args
+}
+
+#[test]
+fn a_database_directadmin_compiled_is_refused_where_no_package_can_take_it() {
+    let refused = |change: &dyn Fn(&mut Fixture), args: &[String]| -> Vec<(String, String)> {
+        let mut fx = directadmin_server();
+        change(&mut fx);
+        let d = detect(&fx).expect("detect");
+        let refusals = plan(&fx, &d, args, &[]).expect("plan").refusals;
+        refusals.into_iter().map(|n| (n.code, n.message)).collect()
+    };
+    let one = |found: Vec<(String, String)>, code: &str, words: &str| {
+        assert!(
+            found.len() == 1 && found[0].0 == code && found[0].1.contains(words),
+            "{code}: {found:?}"
+        );
+    };
+    let same = |_: &mut Fixture| {};
+    one(
+        refused(&same, &named()),
+        "panel-shape-unsupported",
+        "--with-mariadb",
+    );
+    let args = with_mariadb();
+    let silent = |fx: &mut Fixture| {
+        fx.first(
+            &["mysql"],
+            Output {
+                status: 1,
+                ..Output::default()
+            },
+        )
+    };
+    one(
+        refused(&silent, &args),
+        "panel-shape-unsupported",
+        "did not answer",
+    );
+    let linked = |fx: &mut Fixture| {
+        let link = fx.dir("/data/mysql").path(Path::new("/var/lib/mysql"));
+        std::fs::create_dir_all(link.parent().expect("a folder")).expect("make /var/lib");
+        std::os::unix::fs::symlink("/data/mysql", link).expect("link");
+    };
+    one(
+        refused(&linked, &args),
+        "panel-shape-unsupported",
+        "/var/lib/mysql itself",
+    );
+    let nowhere = |fx: &mut Fixture| {
+        fx.first(
+            &["curl"],
+            Output {
+                status: 22,
+                ..Output::default()
+            },
+        )
+    };
+    one(
+        refused(&nowhere, &args),
+        "database-series-differs",
+        "MariaDB 10.11",
+    );
+}
+
+#[test]
+fn an_openlitespeed_that_is_no_package_goes_whatever_engine_xpanel_runs() {
+    let fx = directadmin_server();
+    fx.file("/usr/local/lsws/bin/lswsctrl", "")
+        .file("/etc/systemd/system/openlitespeed.service", "");
+    let d = detect(&fx).expect("detect");
+    let mut installer = with_mariadb();
+    installer.push("--engine=openlitespeed".to_owned());
+    let retired = plan(&fx, &d, &installer, &[]).expect("plan").retired;
+    for path in [
+        "/usr/local/lsws",
+        "/etc/systemd/system/openlitespeed.service",
+    ] {
+        assert!(retired.paths.contains(&path.into()), "{path}");
+    }
+    assert!(retired.units.contains(&"openlitespeed.service".to_owned()));
+}
+
+#[test]
+fn a_cpanel_plan_keeps_the_addresses_cpanel_adds_at_each_start() {
+    let mut fx = cpanel_server();
+    fx.file("/etc/ips", "192.0.2.6:255.255.255.0:192.0.2.255\n");
+    fx.answer(
+        &["ip", "-j", "address", "show"],
+        r#"[{"ifname":"eth0","addr_info":[{"local":"192.0.2.5","prefixlen":24},{"local":"192.0.2.6","prefixlen":24}]}]"#,
+    );
+    let d = detect(&fx).expect("detect");
+    let kept = plan(&fx, &d, &named(), &[]).expect("plan").addresses;
+    assert_eq!(kept.len(), 1, "not the server's own: {kept:?}");
+    assert_eq!(kept[0].address.to_string(), "192.0.2.6");
 }
 
 #[test]
@@ -1289,13 +1613,9 @@ fn the_server_settings_come_from_the_old_panel_and_a_value_it_did_not_give_gets_
     );
 
     // A Plesk that does not answer gives none of the three, and the host name here is no domain
-    // name: the run's own name and email stand in, and the name servers most zones here name.
+    // name: the run's own name stands in, and the name servers most zones here name.
     fx.file("/etc/hostname", "bad host\n");
-    let given = [
-        "--management-hostname=panel.example.test",
-        "--acme-email=ops@example.test",
-    ]
-    .map(str::to_owned);
+    let given = ["--management-hostname=panel.example.test".to_owned()];
     let zone = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     let zones = [
         zone(&["ns1.old.test."]),
@@ -1325,7 +1645,7 @@ fn the_server_settings_come_from_the_old_panel_and_a_value_it_did_not_give_gets_
         ),
         (
             format!(
-                "Plesk gave no administrator's email: the run goes on with ops@example.test, {on}"
+                "Plesk gave no administrator's email: the run goes on with root@panel.example.test, {on}"
             ),
             "administrator's email",
         ),
@@ -1336,10 +1656,10 @@ fn the_server_settings_come_from_the_old_panel_and_a_value_it_did_not_give_gets_
         .collect();
     assert_eq!(said[..3], expected[..]);
     assert_eq!(read.hostname.as_deref(), Some("panel.example.test"));
-    assert_eq!(read.admin_email.as_deref(), Some("ops@example.test"));
+    assert_eq!(read.admin_email.as_deref(), Some("root@panel.example.test"));
 
     // With no zone here either, the names are the server's own.
-    let read = settings::read(&fx, Panel::Plesk, &given[..1], &[], &mut Vec::new());
+    let read = settings::read(&fx, Panel::Plesk, &given, &[], &mut Vec::new());
     assert_eq!(
         (read.nameservers, read.admin_email),
         (
@@ -1424,7 +1744,7 @@ fn every_panel_names_units_the_run_can_stop() {
 }
 
 #[test]
-fn cpanels_exclusions_leave_dnfs_settings_and_the_administrators_stay() {
+fn the_panels_exclusions_leave_dnfs_settings_and_the_administrators_stay() {
     let left = |line: &str| cpanel::without_exclusions(&format!("[main]\n{line}\nbest=True\n"));
     assert_eq!(
         left("exclude=bind-chroot dovecot* exim* filesystem p0f php* proftpd* pure-ftpd*")
@@ -1434,6 +1754,18 @@ fn cpanels_exclusions_leave_dnfs_settings_and_the_administrators_stay() {
     assert_eq!(
         left("excludepkgs = php*, kernel*,dovecot*").as_deref(),
         Some("[main]\nexcludepkgs=kernel*\nbest=True\n")
+    );
+    assert_eq!(
+        left("exclude=MariaDB-server* apache* bind-chroot* dovecot* exim* httpd* mariadb-server* mod_* mysql-community-server* mysql-server* nginx* php* proftpd* pure-ftpd* sendmail* vsftpd")
+            .as_deref(),
+        Some("[main]\nbest=True\n"),
+        "DirectAdmin's"
+    );
+    assert_eq!(
+        left("exclude=httpd nginx php mysql mairadb python-psutil python2-psutil kernel")
+            .as_deref(),
+        Some("[main]\nexclude=kernel\nbest=True\n"),
+        "aaPanel's"
     );
     assert_eq!(left("exclude=kernel*"), None);
     assert_eq!(left("gpgcheck=1"), None);
@@ -1594,6 +1926,41 @@ fn what_is_retired_never_holds_mail_backups_or_the_database_server() {
 }
 
 #[test]
+fn a_disk_of_homes_that_xpanel_keeps_no_account_on_is_refused_once_by_name() {
+    let mounts = ["/", "/www", "/home2"].map(PathBuf::from);
+    let on = |homes: &[&str]| {
+        let accounts: Vec<Account> = (homes.iter())
+            .map(|home| {
+                let mut a = account("bob");
+                a.home = PathBuf::from(home);
+                a.home_base = home_base(&mounts, Path::new(home));
+                a
+            })
+            .collect();
+        let mut out = Vec::new();
+        let retired = Retired::default();
+        pair_refusals(
+            &mounts,
+            facts(Panel::Aapanel),
+            &accounts,
+            &retired,
+            &mut out,
+        );
+        out
+    };
+    let said = on(&["/www/wwwroot/shop.test", "/www/wwwroot/post.test"]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].code, "home-disk-unsupported");
+    assert_eq!(said[0].subject.as_deref(), Some("/www"));
+    assert!(
+        said[0]
+            .message
+            .contains("mounted at /www, and /home does not")
+    );
+    assert!(on(&["/home/bob", "/home2/bob"]).is_empty());
+}
+
+#[test]
 fn a_home_stays_on_its_own_filesystem_and_backups_are_named_by_their_account() {
     let mounts = [PathBuf::from("/"), PathBuf::from("/var/www")];
     assert_eq!(
@@ -1749,6 +2116,43 @@ fn hestias_sftp_block_ends_at_the_next_match() {
     for none in ["Port 22\n", "# Hestia SFTP Chroot\n", ""] {
         assert_eq!(hestia::without_sftp_jail(none), None);
     }
+}
+
+/// logrotate fails for every log of the server, and cron skips a whole file, for one unknown login.
+#[test]
+fn files_of_the_server_that_name_a_login_that_leaves_are_set_aside_or_named() {
+    let fx = Fixture::new();
+    fx.file(
+        "/etc/logrotate.d/weblogs",
+        "/www/wwwlogs/*_log {\n  daily\n  su www www\n}\n",
+    )
+    .file(
+        "/etc/logrotate.d/nginx",
+        "/var/log/nginx/*.log {\n  create 0640 www-data adm\n}\n",
+    )
+    .file(
+        "/etc/crontab",
+        "SHELL=/bin/sh\n17 * * * * root run-parts /etc/cron.hourly\n",
+    )
+    .file(
+        "/etc/cron.d/shop",
+        "# 1 1 * * * www no\n@daily www /srv/shop/daily\n",
+    )
+    .file("/etc/cron.d/own", "5 5 * * * root echo www\n");
+    let leaving = BTreeSet::from(["www".to_owned()]);
+    let (mut retired, mut notices) = (Retired::default(), Vec::new());
+    retire_rotations(&fx, &leaving, &mut retired, &mut notices).expect("rotations");
+    server_task_notices(&fx, &leaving, &mut notices).expect("tasks");
+    assert_eq!(retired.paths, [PathBuf::from("/etc/logrotate.d/weblogs")]);
+    let said: Vec<_> = notices
+        .iter()
+        .map(|n| (n.code.as_str(), &n.message))
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].0 == "log-rotation-set-aside" && said[0].1.contains("/etc/logrotate.d/weblogs")
+    );
+    assert!(said[1].0 == "server-task-login" && said[1].1.starts_with("/etc/cron.d/shop "));
 }
 
 #[test]
@@ -2048,7 +2452,7 @@ fn plesk_php_versions_are_read_from_its_own_folders() {
 
 /// aaPanel's sites share one login, so it does not make a service the program of a site.
 #[test]
-fn a_service_with_the_login_of_every_aapanel_site_is_no_sites_program() {
+fn a_service_with_the_login_of_every_aapanel_site_goes_on_beside_them() {
     let fx = Fixture::new();
     for (name, line) in [
         ("feed", "ExecStart=/opt/feed/run"),
@@ -2059,22 +2463,24 @@ fn a_service_with_the_login_of_every_aapanel_site_is_no_sites_program() {
             &format!("[Service]\nUser=www\n{line}\n"),
         );
     }
-    let mut bob = account("www");
-    bob.xpanel_user = Some("bobexample".into());
+    let mut bob = account("bobexample");
+    bob.shared_login = Some("www".into());
     bob.home = "/www/wwwroot/bob.example".into();
+    bob.home_place = Some("public_html".into());
     let mut notices = Vec::new();
     let retired = Retired::default();
 
-    let found = account_services(&fx, Panel::Aapanel, &[bob], &retired, &mut notices).unwrap();
+    let found = account_services(&fx, &[bob], &retired, &mut notices).unwrap();
 
-    // The login has another name after the conversion, so neither can start again as it is.
-    assert!(found.len() == 2 && found.iter().all(|s| s.outdated));
+    // The login stays, and the folder of the site does not.
+    let outdated: Vec<(&str, bool)> = found.iter().map(|s| (&*s.unit, s.outdated)).collect();
+    assert_eq!(outdated, [("app.service", true), ("feed.service", false)]);
     let said = |unit: &str| {
         let mut all = notices.iter().map(|n| n.message.as_str());
         all.find(|m| m.contains(unit))
             .expect("the service is named")
     };
-    assert!(said("app.service").contains("name bobexample and /home/bobexample in"));
+    assert!(said("app.service").contains("name bobexample and /home/bobexample/public_html in"));
     let other = said("feed.service");
     assert!(other.contains("names no site's folder") && !other.contains("name bobexample"));
 }
@@ -2115,14 +2521,7 @@ fn the_accounts_own_services_are_read_from_the_administrators_unit_files() {
     };
     let mut notices = Vec::new();
 
-    let found = account_services(
-        &fx,
-        Panel::Hestia,
-        &[account("bob"), shop],
-        &retired,
-        &mut notices,
-    )
-    .unwrap();
+    let found = account_services(&fx, &[account("bob"), shop], &retired, &mut notices).unwrap();
 
     let mut found: Vec<(&str, bool)> = found
         .iter()
@@ -2165,6 +2564,27 @@ fn a_server_without_mail_is_told_that_its_sites_begin_to_send() {
 }
 
 #[test]
+fn the_plan_names_the_certificates_browsers_already_refuse() {
+    let mut fx = cpanel_server();
+    fx.answer(
+        &["openssl", "s_client"],
+        "-----BEGIN CERTIFICATE-----\nits own\n",
+    )
+    .answer(
+        &["openssl", "x509"],
+        "sha256 Fingerprint=AB:12\nnotAfter=Mar  1 12:00:00 2020 GMT\n    DNS:example.test\n",
+    );
+    let d = detect(&fx).expect("detect");
+    let plan = plan(&fx, &d, &named(), &[]).expect("plan");
+    let said = (plan.notices.iter()).find(|n| n.code == "certificate-not-trusted");
+    assert!(
+        said.is_some_and(|n| n.message.contains("gives for example.test: ")),
+        "{:?}",
+        plan.notices
+    );
+}
+
+#[test]
 fn a_plan_says_when_mail_programs_outside_will_not_be_able_to_send() {
     let fx = cpanel_server();
     let d = detect(&fx).expect("detect");
@@ -2172,7 +2592,7 @@ fn a_plan_says_when_mail_programs_outside_will_not_be_able_to_send() {
     let said = |name: &str, more: &[&str]| -> Vec<String> {
         let mut args = vec![format!("--management-hostname={name}")];
         args.extend(more.iter().map(|a| (*a).to_owned()));
-        let plan = plan(&fx, &d, &args).expect("plan");
+        let plan = plan(&fx, &d, &args, &[]).expect("plan");
         let said = plan.notices.into_iter();
         said.filter(|n| n.code == "mail-programs-cannot-send")
             .map(|n| n.message)
@@ -2181,12 +2601,13 @@ fn a_plan_says_when_mail_programs_outside_will_not_be_able_to_send() {
     let ordered = [
         "--with-mail",
         "--management-address=203.0.113.7",
-        "--acme-email=root@example.test",
         "--accept-acme-terms",
     ];
     for (name, options) in [
         ("whm.example.test", &ordered[..1]),
         ("panel.example.test", &ordered[..]),
+        // `whm.` of the panel's name is in the certificate only where it points here.
+        ("example.test", &ordered[..]),
     ] {
         let said = said(name, options);
         assert!(
@@ -2197,13 +2618,243 @@ fn a_plan_says_when_mail_programs_outside_will_not_be_able_to_send() {
             "{said:?}"
         );
     }
-    // The ordered certificate names the panel and its two other addresses.
-    for covered in ["whm.example.test", "example.test"] {
-        assert_eq!(said(covered, &ordered), [""; 0], "{covered}");
-    }
+    assert_eq!(said("whm.example.test", &ordered), [""; 0]);
     assert_eq!(
         said("panel.example.test", &[]),
         [""; 0],
         "no mail is asked for"
     );
+    // A certificate of the old panel opens the ports for its own name.
+    let mut accounts = plan(&fx, &d, &["--management-hostname=x.test".to_owned()], &[])
+        .expect("plan")
+        .inventory
+        .accounts;
+    let options = ["--with-mail", "--management-hostname=panel.test"].map(str::to_owned);
+    let state = |accounts: &[Account]| {
+        submission_notice(&options, Some("srv.test"), accounts)
+            .expect("notice")
+            .message
+    };
+    assert!(state(&accounts).contains("such as example.test, and refuse the server's host name"));
+    accounts.iter_mut().for_each(|a| a.certificates.clear());
+    assert!(state(&accounts).contains("can read mail but not send"));
+}
+
+/// rpm lays no file over that of another package, so `postfix3` of GhettoForge, which CyberPanel
+/// installs on Enterprise Linux 8 and 9, leaves before `postfix` comes.
+#[test]
+fn a_package_of_another_source_that_holds_a_file_xpanel_installs_leaves_with_what_needs_it() {
+    let mut fx = Fixture::new();
+    fx.file(
+        "/etc/yum.repos.d/almalinux-baseos.repo",
+        "[baseos]\nenabled=1\n[baseos-debuginfo]\nenabled=0\n",
+    );
+    fx.file("/etc/yum.repos.d/gone-panel.repo", "[gone-panel]\n");
+    fx.answer_with(&["rpm", "-qf"], |call, _| {
+        ok(match call.last().map(String::as_str) {
+            Some("/etc/yum.repos.d/gone-panel.repo") => "file is not owned by any package\n",
+            _ => "AlmaLinux\n",
+        })
+    });
+    fx.answer(
+        &[
+            "dnf",
+            "-q",
+            "--disableexcludes=all",
+            "repoquery",
+            "--latest-limit=1",
+            "-l",
+            "postfix",
+            "pdns",
+            // A dead source of the old panel stops nothing, and one of the system's own does.
+            "--setopt=*.skip_if_unavailable=1",
+            "--setopt=baseos.skip_if_unavailable=0",
+            "--setopt=baseos-debuginfo.skip_if_unavailable=0",
+        ],
+        "/usr/sbin/postfix\n/usr/sbin/pdns_server\n/usr/sbin/sendmail\n/etc/postfix\n/etc/my.cnf\n\
+         /usr/bin/openssl\n/usr/lib/.build-id/01\n",
+    );
+    fx.answer(
+        &["rpm", "-qa"],
+        "almalinux-release\tAlmaLinux\t\t-rw-r--r--\t/etc/redhat-release\n\
+         openssl\tAlmaLinux\t\t-rwxr-xr-x\t/usr/bin/openssl\n\
+         pdns\tFedora Project\t\t-rwxr-xr-x\t/usr/sbin/pdns_server\n\
+         esmtp\tFedora Project\tg\tlrwxrwxrwx\t/usr/sbin/sendmail\n\
+         MariaDB-common\tMariaDB Foundation\tcn\t-rw-r--r--\t/etc/my.cnf\n\
+         libtlsrpt\tGhettoForge\ta\tlrwxrwxrwx\t/usr/lib/.build-id/01\n\
+         libtlsrpt\tGhettoForge\t\tdrwxr-xr-x\t/etc/postfix\n\
+         postfix3\tGhettoForge\t\t-rwxr-xr-x\t/usr/sbin/postfix\n\
+         postfix3-mysql\tGhettoForge\t\t-rwxr-xr-x\t/usr/lib64/postfix/mysql.so\n\
+         clamav-milter\tFedora Project\t\t-rwxr-xr-x\t/usr/sbin/clamav-milter\n",
+    );
+    fx.answer_with(&["rpm", "-e", "--test"], |call, _| Output {
+        status: 1,
+        stdout: Vec::new(),
+        stderr: (["postfix3-mysql", "clamav-milter"].iter())
+            .filter(|n| !call.iter().any(|c| c == *n))
+            .map(|n| format!("\tpostfix3 is needed by (installed) {n}-2:3.11.8-1.el9.x86_64\n"))
+            .collect::<String>()
+            .into_bytes(),
+    });
+    fx.answer_with(&["rpm", "-q", "--qf"], |call, _| {
+        ok(call[4..]
+            .iter()
+            .map(|n| format!("{}\n", n.split("-2:").next().unwrap()))
+            .collect::<String>())
+    });
+    let incoming = ["postfix", "pdns"].map(str::to_owned);
+    // Another source's package that needs it stays in the way: the stage names it and stops.
+    let leaves = rivals(&fx, &incoming).expect("compared");
+    assert_eq!(leaves, ["postfix3", "postfix3-mysql"]);
+    assert!(rivals(&fx, &[]).expect("nothing to ask").is_empty());
+}
+
+#[test]
+fn a_mariadb_older_than_any_xpanel_installs_on_is_refused_and_a_mysql_is_not_taken_for_one() {
+    let package = |engine: &str, version: &str| DatabaseServer {
+        engine: engine.to_owned(),
+        version: version.to_owned(),
+        package: format!("{engine}-server"),
+        source: None,
+    };
+    let el8 = package("mariadb", "10.3.39");
+    for (running, package, found) in [
+        (Some("10.3.39-MariaDB"), Some(&el8), "10.3.39"),
+        (Some("10.4.34-MariaDB-log"), None, "10.4.34"),
+        (Some("5.5.68-MariaDB"), None, "5.5.68"),
+        (None, Some(&el8), "10.3.39"),
+    ] {
+        let refusal = mariadb_too_old(running, package).expect(found);
+        assert!(refusal.message.contains(&format!("runs MariaDB {found},")));
+        // The dump comes before the commands, and the other way stays open.
+        let at = |text: &str| refusal.message.find(text).expect(text);
+        assert!(at("dump") < at("switch-to") && at("switch-to") < at("Transfers"));
+    }
+    let mysql = package("mysql", "8.0.36");
+    for (running, package) in [
+        (Some("10.5.27-MariaDB"), None),
+        (Some("10.11.14-MariaDB-ubu2204"), Some(&el8)),
+        (Some("11.4.2-MariaDB"), None),
+        (Some("8.0.36"), Some(&mysql)),
+        (Some("5.7.44-log"), None),
+        (None, Some(&mysql)),
+        (None, None),
+    ] {
+        assert!(mariadb_too_old(running, package).is_none(), "{running:?}");
+    }
+}
+
+/// CyberPanel 2.0 writes no sign-in of root to its database, and runs on systems older than any
+/// xPanel installs on: the system is named beside the accounts that cannot be listed.
+#[test]
+fn accounts_that_cannot_be_listed_are_refused_beside_every_other_reason() {
+    let mut fx = Fixture::new();
+    fx.file("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"20.04\"\n")
+        .file(
+            "/usr/local/CyberCP/version.txt",
+            r#"{"version": "2.0", "build": 3}"#,
+        )
+        .file("/root/.ssh/authorized_keys", "ssh-ed25519 placeholder\n");
+    fx.answer(&["dpkg-query", "-W"], "")
+        .answer(&["du", "-s", "-b", "-c", "--"], "5000\ttotal\n");
+    let d = detect(&fx).expect("detect");
+    assert_eq!(d.panel, Panel::Cyberpanel);
+    let plan = plan(&fx, &d, &named(), &[]).expect("plan");
+    let codes: Vec<&str> = plan.refusals.iter().map(|n| n.code.as_str()).collect();
+    assert_eq!(codes, ["os-unsupported", "accounts-unlisted"]);
+    assert!(plan.refusals[1].message.contains("/root/.my.cnf"));
+}
+
+#[test]
+fn the_plan_names_what_the_command_php_runs_before_and_after() {
+    let fx = Fixture::new();
+    let mut gone = Retired::default();
+    assert_eq!(php_command_notice(&fx, &gone), None, "a server without it");
+    fx.dir("/usr/bin")
+        .dir("/etc/alternatives")
+        .file("/usr/bin/php8.3", "");
+    for (target, at) in [
+        ("/etc/alternatives/php", "/usr/bin/php"),
+        ("/usr/bin/php8.3", "/etc/alternatives/php"),
+    ] {
+        std::os::unix::fs::symlink(target, fx.path(Path::new(at))).expect("link");
+    }
+    let said = |gone: &Retired| php_command_notice(&fx, gone).map(|n| n.message);
+    assert!(said(&gone).is_some_and(|m| m.contains("runs /usr/bin/php8.3 now;")));
+    fx.file("/usr/local/bin/php", "");
+    assert_eq!(said(&gone), None, "someone else's program stays");
+    gone.paths = vec!["/usr/local/bin/php".into()];
+    assert!(said(&gone).is_some_and(|m| m.contains("runs /usr/local/bin/php now;")));
+}
+
+#[test]
+fn the_plan_names_the_sites_whose_php_no_conversion_builds() {
+    let named = |panel: Panel, system: &str| {
+        let fx = Fixture::new();
+        fx.file("/etc/os-release", system);
+        let mut bob = crate::inplace::panels::fixture::account("bob");
+        bob.domains = [
+            ("old.example", "5.4"),
+            ("older.example", "5.2"),
+            ("new.example", "7.4"),
+        ]
+        .map(|(name, php)| {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "kind": "addon", "parent": null, "docRoot": null,
+                "wildcard": false, "php": php, "dkimSelector": null
+            }))
+            .expect("domain")
+        })
+        .into();
+        let mut out = Vec::new();
+        account_notices_of_plan(&fx, panel, &[bob], &mut out);
+        out.into_iter()
+            .find(|n| n.code == "php-version-installable")
+            .map(|n| n.message)
+    };
+    let ubuntu = "ID=ubuntu\nVERSION_ID=\"24.04\"\n";
+    let said = named(Panel::Hestia, ubuntu).expect("the sites are named");
+    assert!(
+        said.starts_with("PHP 5.6 will run old.example, older.example, whose PHP is 5.4 or older:")
+            && said.contains("after the conversion, xwhmapi php install 5.4 builds it"),
+        "{said}"
+    );
+    let said = named(Panel::Plesk, "ID=almalinux\nVERSION_ID=\"9.4\"\n").expect("named");
+    assert!(said.starts_with("PHP 7.4 will run old.example"), "{said}");
+    // Its conversion builds PHP 5.4 before the stop.
+    assert_eq!(named(Panel::Aapanel, ubuntu), None);
+}
+
+#[test]
+fn a_server_that_asks_only_itself_for_names_is_refused() {
+    let named = [PortUse {
+        port: 53,
+        program: "named".to_owned(),
+    }];
+    let asks = |resolv: &str, behind: &str, ports: &[PortUse]| {
+        let mut fx = Fixture::new();
+        fx.answer(&["hostname", "-I"], "192.0.2.7 2001:db8::7\n");
+        fx.file("/etc/resolv.conf", resolv)
+            .file("/run/systemd/resolve/resolv.conf", behind);
+        asks_itself(&fx, ports)
+    };
+    assert!(asks(
+        "search a.test\nnameserver 127.0.0.1\nnameserver 192.0.2.7\n",
+        "",
+        &named
+    ));
+    assert!(asks("nameserver 127.0.0.53\n", "nameserver ::1\n", &named));
+    // A second resolver answers when the first refuses.
+    assert!(!asks(
+        "nameserver 127.0.0.1\nnameserver 192.0.2.53\n",
+        "",
+        &named
+    ));
+    assert!(!asks(
+        "nameserver 127.0.0.53\n",
+        "nameserver 192.0.2.53\n",
+        &named
+    ));
+    // Something else answers there, and it stays.
+    assert!(!asks("nameserver 127.0.0.1\n", "", &[]));
 }

@@ -79,13 +79,6 @@ impl Default for SessionLimits {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TeamMemberResolved {
-    pub username: String,
-    pub roles: Vec<TeamRole>,
-}
-
 pub fn now_ms() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp_nanos() as i64 / 1_000_000
 }

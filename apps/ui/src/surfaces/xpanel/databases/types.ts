@@ -2,8 +2,6 @@ import type { WorkspaceViewProps } from '../../WorkspaceView.tsx'
 
 export type WorkspacePageProps = WorkspaceViewProps
 
-export type DbEngineKind = 'mariadb' | 'postgresql'
-
 export type DbPrivilege =
   | 'ALL PRIVILEGES'
   | 'SELECT'

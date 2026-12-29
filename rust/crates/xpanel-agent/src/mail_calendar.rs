@@ -9,6 +9,9 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_lifecycle::account_calendars::{
+    Entry, entries, fold, split_line, unfold, valid_timestamp,
+};
 
 use crate::crypto_util::sha256_hex;
 use crate::error::xpanel_err_detail;
@@ -16,9 +19,13 @@ use crate::mail_ops::ResolvedMailbox;
 use crate::ports::now_iso_millis_utc;
 use crate::state_store::FileDesiredStateStore;
 
-pub const CALDAV_SOCKET_DIR: &str = "/run/xpanel-caldav";
+#[cfg(not(test))]
+const CALDAV_SOCKET_DIR: &str = "/run/xpanel-caldav";
+/// A test names its own socket as the user.
+#[cfg(test)]
+const CALDAV_SOCKET_DIR: &str = "";
 const STORE_PATH: &str = "/.xpanel/store";
-const DEFAULT_CALENDAR: &str = "calendar";
+pub(crate) const DEFAULT_CALENDAR: &str = "calendar";
 const DEFAULT_COLOR: &str = "#2563eb";
 const ZONEINFO: &str = "/usr/share/zoneinfo";
 const MAX_REPLY_BYTES: usize = 7 * 1024 * 1024;
@@ -325,38 +332,6 @@ async fn read_pages(user: &str, principal: &str) -> Result<Vec<Value>> {
 
 // ---- iCalendar -------------------------------------------------------------------------------
 
-pub(crate) fn unfold(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for raw in text.split('\n') {
-        let raw = raw.strip_suffix('\r').unwrap_or(raw);
-        if (raw.starts_with(' ') || raw.starts_with('\t')) && !lines.is_empty() {
-            if let Some(last) = lines.last_mut() {
-                last.push_str(&raw[1..]);
-            }
-        } else if !raw.is_empty() {
-            lines.push(raw.to_owned());
-        }
-    }
-    lines
-}
-
-/// `NAME;PARAMS:VALUE` as name, params and value.
-pub(crate) fn split_line(line: &str) -> Option<(String, &str, &str)> {
-    let mut quoted = false;
-    let colon = line.char_indices().find_map(|(i, c)| {
-        if c == '"' {
-            quoted = !quoted;
-        }
-        (c == ':' && !quoted).then_some(i)
-    })?;
-    let (left, value) = (&line[..colon], &line[colon + 1..]);
-    let (name, params) = left.split_once(';').unwrap_or((left, ""));
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return None;
-    }
-    Some((name.to_ascii_uppercase(), params, value))
-}
-
 pub(crate) fn decode_text(v: &str) -> String {
     let mut out = String::new();
     let mut chars = v.chars();
@@ -388,28 +363,14 @@ fn clean_line(v: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-/// Folds a content line at 75 octets, on character boundaries.
-pub(crate) fn fold(line: &str) -> String {
-    let mut out = String::new();
-    let mut width = 0;
-    for c in line.chars() {
-        if width + c.len_utf8() > 75 {
-            out.push_str("\r\n ");
-            width = 1;
-        }
-        out.push(c);
-        width += c.len_utf8();
-    }
-    out
-}
-
-/// The first VEVENT that is not an override of one occurrence: its lines at depth 0.
-fn master_event(text: &str) -> Option<Vec<String>> {
+/// The first component `kind` that is not an override of one occurrence: its lines at depth 0.
+fn master(text: &str, kind: &str) -> Option<Vec<String>> {
+    let begins = format!("BEGIN:{kind}");
     let lines = unfold(text);
     let mut i = 0;
     let mut first = None;
     while i < lines.len() {
-        if lines[i].eq_ignore_ascii_case("BEGIN:VEVENT") {
+        if lines[i].eq_ignore_ascii_case(&begins) {
             let mut depth = 0;
             let mut own = Vec::new();
             let mut j = i + 1;
@@ -441,30 +402,9 @@ fn master_event(text: &str) -> Option<Vec<String>> {
     first
 }
 
-pub fn valid_timestamp(v: &str) -> bool {
-    let b = v.as_bytes();
-    let date_ok = |d: &[u8]| {
-        d.len() == 8 && d.iter().all(u8::is_ascii_digit) && {
-            let m = (d[4] - b'0') * 10 + (d[5] - b'0');
-            let day = (d[6] - b'0') * 10 + (d[7] - b'0');
-            (1..=12).contains(&m) && (1..=31).contains(&day)
-        }
-    };
-    match b.len() {
-        8 => date_ok(b),
-        15 | 16 => {
-            date_ok(&b[..8])
-                && b[8] == b'T'
-                && b[9..15].iter().all(u8::is_ascii_digit)
-                && (b.len() == 15 || b[15] == b'Z')
-        }
-        _ => false,
-    }
-}
-
 /// One event as the calendar page shows it; null for an item without a usable event.
 pub fn parse_event(text: &str, id: &str, fallback_zone: &str) -> Option<Value> {
-    let lines = master_event(text)?;
+    let lines = master(text, "VEVENT")?;
     let mut props: Vec<(String, String, String)> = Vec::new();
     for l in &lines {
         if let Some((n, p, v)) = split_line(l)
@@ -781,6 +721,43 @@ pub fn render_event(e: &Value, uid: &str, zone: Vec<String>) -> String {
         + "\r\n"
 }
 
+/// What the panel reads of an entry and nothing else of it, for a store that refuses the whole.
+pub(crate) fn plain_entry(entry: &Entry, uid: &str) -> Option<String> {
+    if entry.kind == "VEVENT" {
+        let event = parse_event(&entry.text, uid, "UTC")?;
+        let zone = zone_lines(&event).unwrap_or_default();
+        return Some(render_event(&event, uid, zone));
+    }
+    let own = master(&entry.text, &entry.kind)?;
+    let line = |name: &str, max: usize| {
+        let mut said = own.iter().filter_map(|l| split_line(l));
+        let (_, _, value) = said.find(|(n, _, _)| n == name)?;
+        let text = clean_line(&decode_text(value), max);
+        (!text.is_empty()).then(|| format!("{name}:{}", encode_text(&text)))
+    };
+    let due = own.iter().filter_map(|l| split_line(l));
+    let due = due.filter(|(n, _, v)| n == "DUE" && valid_timestamp(v) && entry.kind == "VTODO");
+    let mut lines = vec![
+        "BEGIN:VCALENDAR".to_owned(),
+        "VERSION:2.0".into(),
+        "PRODID:-//xPanel//xMail//EN".into(),
+        format!("BEGIN:{}", entry.kind),
+        format!("UID:{}", encode_text(uid)),
+        format!("DTSTAMP:{}", stamp()),
+    ];
+    lines.extend(line("SUMMARY", 300));
+    lines.extend(line("DESCRIPTION", 5000));
+    lines.extend(due.map(|(_, _, v)| date_line("DUE", v, "UTC")).take(1));
+    lines.extend([format!("END:{}", entry.kind), "END:VCALENDAR\r\n".into()]);
+    Some(
+        lines
+            .iter()
+            .map(|l| fold(l))
+            .collect::<Vec<_>>()
+            .join("\r\n"),
+    )
+}
+
 /// Writes the event's own fields into the stored item and keeps everything else in it: alarms,
 /// attendees, repeat rules and the overrides of single occurrences.
 pub fn rewrite_event(source: &str, after: &Value, zone: Vec<String>) -> String {
@@ -813,7 +790,7 @@ pub fn rewrite_event(source: &str, after: &Value, zone: Vec<String>) -> String {
         }
         i += 1;
     }
-    let uid = master_event(source)
+    let uid = master(source, "VEVENT")
         .and_then(|l| {
             l.iter().find_map(|x| {
                 split_line(x)
@@ -862,74 +839,12 @@ pub fn rewrite_event(source: &str, after: &Value, zone: Vec<String>) -> String {
     out.iter().map(|l| fold(l)).collect::<Vec<_>>().join("\r\n") + "\r\n"
 }
 
-/// The VTIMEZONE and VEVENT components of an iCalendar file, each VEVENT grouped by UID with
-/// its overrides, as whole items to store.
+/// The events of an iCalendar file, each with its overrides and time zones as a whole item to store.
 pub fn split_import(ics: &str) -> Result<Vec<String>> {
-    let lines = unfold(ics);
-    if !lines
-        .first()
-        .is_some_and(|l| l.eq_ignore_ascii_case("BEGIN:VCALENDAR"))
-    {
-        return Err(invalid("the file is not an iCalendar file"));
-    }
-    let mut zones: Vec<String> = Vec::new();
-    let mut events: Vec<(String, Vec<String>)> = Vec::new();
-    let mut i = 1;
-    while i < lines.len() {
-        let u = lines[i].to_ascii_uppercase();
-        if let Some(kind) = u.strip_prefix("BEGIN:") {
-            let kind = kind.to_owned();
-            let mut depth = 0;
-            let mut j = i + 1;
-            while j < lines.len() {
-                let x = lines[j].to_ascii_uppercase();
-                if x.starts_with("BEGIN:") {
-                    depth += 1;
-                } else if x.starts_with("END:") {
-                    if depth == 0 {
-                        break;
-                    }
-                    depth -= 1;
-                }
-                j += 1;
-            }
-            let block = lines[i..=j.min(lines.len() - 1)].to_vec();
-            match kind.as_str() {
-                "VTIMEZONE" => zones.extend(block),
-                "VEVENT" => {
-                    let uid = block
-                        .iter()
-                        .find_map(|l| {
-                            split_line(l)
-                                .filter(|(n, _, _)| n == "UID")
-                                .map(|(_, _, v)| v.to_owned())
-                        })
-                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                    match events.iter_mut().find(|(u, _)| *u == uid) {
-                        Some((_, b)) => b.extend(block),
-                        None => events.push((uid, block)),
-                    }
-                }
-                _ => {}
-            }
-            i = j;
-        }
-        i += 1;
-    }
-    Ok(events
-        .into_iter()
-        .map(|(_, block)| {
-            let mut out = vec![
-                "BEGIN:VCALENDAR".to_owned(),
-                "VERSION:2.0".into(),
-                "PRODID:-//xPanel//xMail//EN".into(),
-            ];
-            out.extend(zones.iter().cloned());
-            out.extend(block);
-            out.push("END:VCALENDAR".into());
-            out.iter().map(|l| fold(l)).collect::<Vec<_>>().join("\r\n") + "\r\n"
-        })
-        .collect())
+    let all = entries(ics, &uuid::Uuid::new_v4().to_string())
+        .ok_or_else(|| invalid("the file is not an iCalendar file"))?;
+    let events = all.into_iter().filter(|e| e.kind == "VEVENT");
+    Ok(events.map(|e| e.text).collect())
 }
 
 pub(crate) fn xml_escape(v: &str) -> String {
@@ -1220,7 +1135,37 @@ impl Session {
         }
     }
 
-    async fn put_item(
+    /// Makes the calendar `id` for `components` unless there is one.
+    pub(crate) async fn ensure_calendar(
+        &self,
+        id: &str,
+        name: &str,
+        color: Option<&str>,
+        components: &[&str],
+    ) -> Result<()> {
+        let props = props_xml(Some(name), color, None, Some(&now_iso_millis_utc()));
+        self.send(self.new_calendar(id, &props, components), &[201, 409])
+            .await
+            .map(|_| ())
+    }
+
+    fn new_calendar(&self, id: &str, props: &str, components: &[&str]) -> DavRequest {
+        let takes: String = (components.iter())
+            .map(|c| format!("<C:comp name=\"{c}\"/>"))
+            .collect();
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<C:mkcalendar xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:I=\"http://apple.com/ns/ical/\" xmlns:X=\"urn:xpanel:dav\"><D:set><D:prop>{props}<C:supported-calendar-component-set>{takes}</C:supported-calendar-component-set></D:prop></D:set></C:mkcalendar>"
+        );
+        DavRequest {
+            method: "MKCALENDAR",
+            path: self.path(id, None),
+            body: Some((xml, "application/xml")),
+            if_match: None,
+            if_none_match: false,
+        }
+    }
+
+    pub(crate) async fn put_item(
         &self,
         collection: &str,
         href: &str,
@@ -1428,26 +1373,14 @@ async fn create_calendar(s: &Session, body: &Value) -> Result<Value> {
         ));
     }
     let id = uuid::Uuid::new_v4().to_string();
-    let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<C:mkcalendar xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:I=\"http://apple.com/ns/ical/\" xmlns:X=\"urn:xpanel:dav\"><D:set><D:prop>{}<C:supported-calendar-component-set><C:comp name=\"VEVENT\"/></C:supported-calendar-component-set></D:prop></D:set></C:mkcalendar>",
-        props_xml(
-            name.as_deref(),
-            Some(color.as_deref().unwrap_or(DEFAULT_COLOR)),
-            Some(zone.as_deref().unwrap_or("UTC")),
-            Some(&now_iso_millis_utc())
-        )
+    let props = props_xml(
+        name.as_deref(),
+        Some(color.as_deref().unwrap_or(DEFAULT_COLOR)),
+        Some(zone.as_deref().unwrap_or("UTC")),
+        Some(&now_iso_millis_utc()),
     );
-    s.send(
-        DavRequest {
-            method: "MKCALENDAR",
-            path: s.path(&id, None),
-            body: Some((xml, "application/xml")),
-            if_match: None,
-            if_none_match: false,
-        },
-        &[201],
-    )
-    .await?;
+    s.send(s.new_calendar(&id, &props, &["VEVENT"]), &[201])
+        .await?;
     Ok(json!({ "calendar": calendar_view(&s.calendar(&id).await?, &[]) }))
 }
 

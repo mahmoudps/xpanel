@@ -270,7 +270,6 @@
   },
   "connectDevices": {
     "copiedClipboard": "تم النسخ إلى الحافظة",
-    "enterRecipientEmailAddress": "أدخل عنوان بريد إلكتروني مستلم.",
     "setupInstructionsSent": "تم إرسال تعليمات الإعداد",
     "serverHostnameUnavailable": "اسم مضيف الخادم غير متاح",
     "downloadSetupFile": "تنزيل ملف الإعداد",

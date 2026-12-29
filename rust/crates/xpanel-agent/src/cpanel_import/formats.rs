@@ -217,7 +217,7 @@ pub(super) fn survey_tar(
                     && (site
                         || matches!(
                             e.path.as_str(),
-                            "pam/passwd" | "addresses" | "hestia/error-pages"
+                            "pam/passwd" | "addresses" | "hestia/error-pages" | "hestia/ftp-system"
                         ))
                     && let Some(t) = w.text(body, super::META_CAP, &e.path)?
                 {
@@ -482,7 +482,7 @@ impl<'k> Walk<'k> {
         ini: impl Fn(&str) -> Option<&'i BTreeMap<String, String>>,
     ) {
         if self.s.recorder.is_some() {
-            self.s.site_php = php_directives::of_planned_sites(domains, ini);
+            self.s.site_php = php_directives::of_planned_sites(domains, &self.s.server_php, ini);
         }
     }
 
@@ -811,7 +811,7 @@ impl<'k> Walk<'k> {
             body: text.as_bytes().to_vec(),
             made: false,
         };
-        let here = crate::share_links::open_below(home, &names::on_disk(&path), *uid);
+        let here = xpanel_lifecycle::safe_path::open_below(home, &names::on_disk(&path), *uid);
         let held = match here {
             Ok((opened, meta)) => {
                 let mut text = String::new();
@@ -1446,6 +1446,47 @@ pub(super) fn unlimited_account(s: &mut ReadState, primary: &str, ips: Vec<Strin
     let mut account = account_json(s, primary, facts);
     account["resources"] = json!(unlimited(&["memoryMb", "maxProcesses", "cpuPercent"]));
     account
+}
+
+/// What the old panel let the account use, in the words of systemd it stores (`150%`, `2G`, `400`),
+/// as this account's `resources`. A value below the least this panel takes becomes that; one that
+/// is empty or no such number is left out.
+pub(super) fn slice_limits(cpu: Option<&str>, memory: Option<&str>, tasks: Option<&str>) -> Value {
+    let number = |raw: &str| raw.parse::<f64>().ok().filter(|n| *n > 0.0 && *n <= 1e15);
+    let cpu = cpu.and_then(|v| number(v.trim().strip_suffix('%')?));
+    let memory = memory.map(str::trim).and_then(|v| {
+        let unit = v.chars().last().map(|c| c.to_ascii_uppercase());
+        let power = unit.and_then(|c| "KMGT".find(c));
+        let digits = if power.is_some() {
+            &v[..v.len() - 1]
+        } else {
+            v
+        };
+        Some(number(digits)? * 1024f64.powi(power.map_or(0, |at| at as i32 + 1)))
+    });
+    let mut out = serde_json::Map::new();
+    let mut put = |key: &str, value: Option<f64>, least: f64, most: f64| {
+        if let Some(value) = value {
+            out.insert(
+                key.to_owned(),
+                json!(value.ceil().clamp(least, most) as u64),
+            );
+        }
+    };
+    put("cpuPercent", cpu, 1.0, 409_600.0);
+    put(
+        "memoryMb",
+        memory.map(|bytes| bytes / 1_048_576.0),
+        64.0,
+        1e9,
+    );
+    put(
+        "maxProcesses",
+        tasks.and_then(|v| number(v.trim())),
+        10.0,
+        4_194_304.0,
+    );
+    Value::Object(out)
 }
 
 /// Notes each limit of `values` that `keys` names, in the panel's words and with the plan limit
@@ -2282,6 +2323,34 @@ pub(super) mod tests {
 
     /// pkgacct writes a hard link with its file's size and no data after the header; the `tar`
     /// crate takes the size for data and loses its place in the archive.
+    #[test]
+    fn limits_of_a_systemd_slice_become_those_of_the_account() {
+        let of = |cpu, memory, tasks| slice_limits(Some(cpu), Some(memory), Some(tasks));
+        assert_eq!(
+            of("12.5%", "1.5g", "4915"),
+            json!({ "cpuPercent": 13, "memoryMb": 1536, "maxProcesses": 4915 })
+        );
+        // Less than this panel takes becomes its least; plain bytes are bytes.
+        assert_eq!(
+            of("20000000%", "1048576", "5"),
+            json!({ "cpuPercent": 409_600, "memoryMb": 64, "maxProcesses": 10 })
+        );
+        for none in [
+            "",
+            " ",
+            "0",
+            "0%",
+            "infinity",
+            "unlimited",
+            "-5M",
+            "nan",
+            "٥",
+        ] {
+            assert_eq!(of(none, none, none), json!({}), "{none}");
+        }
+        assert_eq!(slice_limits(None, None, None), json!({}));
+    }
+
     #[test]
     fn the_first_walk_reads_a_hard_link_that_carries_a_size_and_no_data() {
         let mut archive = tar_of(&[Item::File("./web/bob.example/a.txt", b"fifteen bytes.\n")]);

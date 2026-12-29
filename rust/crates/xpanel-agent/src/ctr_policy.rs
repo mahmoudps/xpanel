@@ -29,6 +29,7 @@ pub const STATE_DIR: &str = "server/containers";
 pub const REGISTRIES_CONF: &str = "/etc/containers/registries.conf.d/90-xpanel.conf";
 /// Podman reads it as the account, so every level of it is open to all.
 pub const CONTAINERS_CONF_DIR: &str = "/etc/containers/containers.conf.d";
+pub const STORAGE_CONF: &str = "/etc/containers/storage.conf";
 const MAX_REGISTRIES: usize = 32;
 const MAX_TEMPLATES: usize = 50;
 const CATALOG_MAX_BYTES: usize = 1024 * 1024;
@@ -257,6 +258,29 @@ pub fn render_network_conf(os: &xpanel_os::SupportedOs) -> Option<RenderedConfig
         content:
             "# Managed by xPanel.\n[network]\ndefault_rootless_network_cmd = \"slirp4netns\"\n"
                 .to_owned(),
+        mode: 0o644,
+        owner: "root".to_owned(),
+        group: "root".to_owned(),
+    })
+}
+
+/// The kernel's overlay for the image store of each account. Podman 3.4 and 4.3 choose `vfs`, a full
+/// copy of every layer, before they enter the account's user namespace, where overlay works. Podman
+/// needs all three lines, and a store keeps the driver it began with. `live` is the file on the
+/// server: one the administrator wrote stays.
+pub fn render_storage_conf(
+    os: &xpanel_os::SupportedOs,
+    live: Option<&str>,
+) -> Option<RenderedConfigFile> {
+    use xpanel_os::SupportedOsId::{Debian, Ubuntu};
+    const HEAD: &str = "# Managed by xPanel.\n";
+    let ours = live.is_none_or(|text| text.starts_with(HEAD));
+    (matches!((os.id, os.major), (Debian, 12) | (Ubuntu, 22)) && ours).then(|| RenderedConfigFile {
+        path: STORAGE_CONF.to_owned(),
+        content: format!(
+            "{HEAD}[storage]\ndriver = \"overlay\"\nrunroot = \"/run/containers/storage\"\n\
+             graphroot = \"/var/lib/containers/storage\"\n"
+        ),
         mode: 0o644,
         owner: "root".to_owned(),
         group: "root".to_owned(),
@@ -695,15 +719,14 @@ mod tests {
                 .contains("location = \"mirror.example.net/cache\"\n")
         );
         assert!(render_registries_conf(&CtrPolicy::default()).is_none());
-        let network = |id, major: u16| {
-            render_network_conf(&xpanel_os::SupportedOs {
-                family: xpanel_core::OsFamily::Debian,
-                id,
-                version_id: major.to_string(),
-                major,
-                codename: String::new(),
-            })
+        let system = |id, major: u16| xpanel_os::SupportedOs {
+            family: xpanel_core::OsFamily::Debian,
+            id,
+            version_id: major.to_string(),
+            major,
+            codename: String::new(),
         };
+        let network = |id, major| render_network_conf(&system(id, major));
         use xpanel_os::SupportedOsId::{Debian, Ubuntu};
         assert!(network(Debian, 12).is_none() && network(Ubuntu, 24).is_none());
         assert_eq!(network(Debian, 13), network(Ubuntu, 26));
@@ -713,6 +736,14 @@ mod tests {
                 .content
                 .contains("= \"slirp4netns\"")
         );
+        let storage = |id, major, live| render_storage_conf(&system(id, major), live);
+        let written = storage(Ubuntu, 22, None).unwrap();
+        let again = storage(Debian, 12, Some(&written.content));
+        assert_eq!(again.as_ref(), Some(&written));
+        assert!(storage(Ubuntu, 22, Some("[storage]\ndriver = \"btrfs\"\n")).is_none());
+        for (id, major) in [(Ubuntu, 24), (Ubuntu, 26), (Debian, 13)] {
+            assert!(storage(id, major, None).is_none());
+        }
         for bad in [
             json!({ "registries": [{ "host": "Bad_Host", "namespace": null, "mirror": null }], "templates": [], "feedUrl": null }),
             json!({ "registries": [{ "host": "a.example.com", "namespace": null, "mirror": "x\"y" }], "templates": [], "feedUrl": null }),

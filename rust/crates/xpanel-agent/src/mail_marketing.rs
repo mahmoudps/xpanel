@@ -13,11 +13,12 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use xpanel_core::i18n::msgid;
 use xpanel_core::{ErrorCode, Locale, Result, XpanelError};
+use xpanel_os::pages::{Symbol, link_page};
 use xpanel_state::mail_marketing::{
     Counters, FILE, FlowEntry, MAX_FLOW_RUNS, MAX_SUPPRESSED, MESSAGE_PREFIX, MarketingFile,
-    MarketingRun, RUN_FILE, Step, Suppressed, Template, UNSUBSCRIBE_PATH, html_value, read,
-    read_run, render,
+    MarketingRun, RUN_FILE, Step, Suppressed, Template, UNSUBSCRIBE_PATH, read, read_run, render,
 };
 use xpanel_state::{StateStore, format_iso_utc};
 
@@ -123,18 +124,9 @@ pub fn read_token(key: &[u8], token: &str) -> Option<(String, String)> {
         .then(|| (group.to_owned(), address))
 }
 
-fn page(locale: Locale, title: &str, form: &str) -> String {
-    let title = html_value(title);
-    format!(
-        "<!doctype html><html lang=\"{}\" dir=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><meta name=\"robots\" content=\"noindex\"><title>{title}</title></head><body><h1>{title}</h1>{form}</body></html>",
-        locale.as_str(),
-        if locale == Locale::Ar { "rtl" } else { "ltr" },
-    )
-}
-
 /// `GET|POST /mail/unsubscribe?t=<token>&lang=<en|ar>`: a link scanner's GET only shows the
 /// button; the recipient's POST, or a mail client's RFC 8058 one-click POST, unsubscribes the
-/// address from the group. Returns the status and the page; an unknown token is a bare 404.
+/// address from the group. Returns the status and the page; without one nginx shows its own.
 pub fn unsubscribe(store: &StateStore, post: bool, query: &str) -> (u16, String) {
     let mut token = String::new();
     let mut locale = Locale::En;
@@ -145,7 +137,6 @@ pub fn unsubscribe(store: &StateStore, post: bool, query: &str) -> (u16, String)
             _ => {}
         }
     }
-    let t = xpanel_core::translator(locale);
     let Ok(key) = signing_key(store) else {
         return (503, String::new());
     };
@@ -153,15 +144,10 @@ pub fn unsubscribe(store: &StateStore, post: bool, query: &str) -> (u16, String)
         return (404, String::new());
     };
     if !post {
-        let form = format!(
-            "<form method=\"post\" action=\"{}\"><button type=\"submit\">{}</button></form>",
-            html_value(&format!("{UNSUBSCRIBE_PATH}?t={token}")),
-            html_value(&t.t("Unsubscribe")),
-        );
-        return (
-            200,
-            page(locale, &t.t("Unsubscribe from this list?"), &form),
-        );
+        let title = msgid("Unsubscribe from this list?");
+        let button = Some(msgid("Unsubscribe"));
+        let html = link_page(Symbol::Ready, None, locale, title, None, button);
+        return (200, html);
     }
     let done = change_file(store, |f| {
         if let Some(s) = f.subscribers.iter_mut().find(|s| s.address == address) {
@@ -169,10 +155,11 @@ pub fn unsubscribe(store: &StateStore, post: bool, query: &str) -> (u16, String)
         }
     });
     match done {
-        Ok(()) => (
-            200,
-            page(locale, &t.t("You are unsubscribed from this list."), ""),
-        ),
+        Ok(()) => {
+            let title = msgid("You are unsubscribed from this list.");
+            let html = link_page(Symbol::Ready, None, locale, title, None, None);
+            (200, html)
+        }
         Err(_) => (503, String::new()),
     }
 }

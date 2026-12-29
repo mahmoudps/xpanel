@@ -312,7 +312,7 @@ pub(crate) async fn call(
                     xpanel_core::AuditOutcome::Denied
                 },
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -695,7 +695,7 @@ pub(crate) async fn read(
                     xpanel_core::AuditOutcome::Denied
                 },
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )

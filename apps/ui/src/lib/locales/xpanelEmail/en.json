@@ -204,6 +204,7 @@
     "suspended": "Suspended",
     "webmailOpensOnlyWhenAccount": "Webmail opens only when the account owner signs in. A session opened from xWHM cannot open it.",
     "openWebmail": "Open Webmail",
+    "openXmailSignIn": "Open the xMail sign-in page",
     "devices": "Devices",
     "editQuota": "Edit quota",
     "changePassword": "Change password",

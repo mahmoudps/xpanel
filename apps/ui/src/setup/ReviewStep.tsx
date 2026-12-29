@@ -53,9 +53,9 @@ export function ReviewStep({ survey, choices, plan, lines, onEdit, onStart, onBa
     ] },
     { id: 'name', step: 1, rows: [
       ['xpanel', <Bdi key="x" className="font-mono">{`https://${choices.hostname}:2083`}</Bdi>],
-      ['xwhm', <Bdi key="w" className="font-mono">{`https://whm.${choices.hostname}:2087`}</Bdi>],
-      ['xmail', <Bdi key="m" className="font-mono">{`https://mail.${choices.hostname}:2096`}</Bdi>],
-      ['certificate', choices.certificate ? <span key="c">{t('setup.summary.certificateNow')} · <Bdi>{choices.email}</Bdi></span> : t('setup.summary.certificateLater')],
+      ['xwhm', <Bdi key="w" className="font-mono">{`https://${choices.hostname}:2087`}</Bdi>],
+      ['xmail', <Bdi key="m" className="font-mono">{`https://${choices.hostname}:2096`}</Bdi>],
+      ['certificate', t(choices.certificate ? 'setup.summary.certificateNow' : 'setup.summary.certificateLater')],
     ] },
     { id: 'services', step: 2, rows: [
       ...SERVICES.map(({ id }) => [id, choices[id] && !survey.unavailable.includes(id)

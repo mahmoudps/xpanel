@@ -129,7 +129,7 @@ async fn audit(state: &AppState, caller: &CallerContext, action: &str, detail: V
                 detail,
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -884,8 +884,6 @@ fn hosting_address(raw: &str) -> bool {
     }
 }
 
-/// `POST /api/ips/rebuild`: every hosting address bound to an interface and missing from the
-/// pool joins it as a free root-owned dedicated address.
 /// Gives a new server its primary shared IPv4, the address it sends from by default, when the pool
 /// has none: accounts take it as their address. A pool that has one is left as the owner set it.
 pub(crate) async fn ensure_primary_ipv4(
@@ -971,25 +969,25 @@ pub(crate) async fn ensure_primary_ipv4(
 
 /// The default-route IPv4, unless it is private while the host also holds a public IPv4: then the
 /// public one, since sites published on a private address are unreachable (outbound NAT through a
-/// gateway makes the default route private on such hosts).
+/// gateway makes the default route private on such hosts). A host without a way out, as in a closed
+/// network or while its own is down, has the one IPv4 it holds.
 fn primary_ipv4_candidate(host: &Value) -> Option<String> {
-    let default = host["defaultIpv4"].as_str()?;
-    if !xpanel_state::account_moves::is_private_address(default) {
-        return Some(default.to_owned());
+    let private = xpanel_state::account_moves::is_private_address;
+    let default = host["defaultIpv4"].as_str();
+    if let Some(address) = default.filter(|a| !private(a)) {
+        return Some(address.to_owned());
     }
-    let public = host["interfaces"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let held: Vec<&str> = (host["interfaces"].as_array().into_iter().flatten())
         .filter_map(|i| i["address"].as_str())
-        .find(|a| {
-            !a.contains(':')
-                && hosting_address(a)
-                && !xpanel_state::account_moves::is_private_address(a)
-        });
-    Some(public.unwrap_or(default).to_owned())
+        .filter(|a| !a.contains(':') && hosting_address(a))
+        .collect();
+    let public = held.iter().copied().find(|a| !private(a));
+    let only = (held.len() == 1).then(|| held[0]);
+    public.or(default).or(only).map(str::to_owned)
 }
 
+/// `POST /api/ips/rebuild`: every hosting address bound to an interface and missing from the
+/// pool joins it as a free root-owned dedicated address.
 async fn rebuild_ip_pool(state: &AppState, caller: &CallerContext) -> Result<Value, ApiError> {
     let host = state
         .forward_agent_json(Some(caller), Method::GET, "/host/addresses", None)
@@ -1125,11 +1123,11 @@ mod tests {
         let pick = |h: serde_json::Value| super::primary_ipv4_candidate(&h);
         assert_eq!(
             pick(host(
-                "172.30.193.2",
-                &["127.0.0.1", "172.30.193.2", "95.217.35.145"]
+                "10.30.193.2",
+                &["127.0.0.1", "10.30.193.2", "198.51.100.9"]
             ))
             .as_deref(),
-            Some("95.217.35.145")
+            Some("198.51.100.9")
         );
         assert_eq!(
             pick(host("203.0.113.5", &["203.0.113.5", "198.51.100.9"])).as_deref(),
@@ -1141,6 +1139,17 @@ mod tests {
             Some("10.0.0.5")
         );
         assert_eq!(pick(json!({ "interfaces": [] })), None);
+        // Without a way out the one address the host holds is no guess, and one of several is.
+        let closed = |addresses: &[&str]| {
+            let mut host = host("", addresses);
+            host["defaultIpv4"] = json!(null);
+            pick(host)
+        };
+        let only = closed(&["127.0.0.1", "10.0.0.5", "2001:db8::5"]);
+        assert_eq!(only.as_deref(), Some("10.0.0.5"));
+        let public = closed(&["10.0.0.5", "203.0.113.5"]);
+        assert_eq!(public.as_deref(), Some("203.0.113.5"));
+        assert_eq!(closed(&["10.0.0.5", "10.88.0.1"]), None);
     }
 
     use super::*;

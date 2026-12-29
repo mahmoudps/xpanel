@@ -1040,7 +1040,9 @@ export function DatabaseServersPage(props: WorkspacePageProps) {
       header: translate(locale, 'xwhmSoftware.dbAdmin.validation'),
       cell: row =>
         !row.validation ? (
-          <span className="text-muted">{translate(locale, 'xwhmSoftware.dbAdmin.notValidated')}</span>
+          <span className="text-muted">
+            {translate(locale, row.name === profiles?.localProfile ? 'xwhmSoftware.dbAdmin.localNeedsNoValidation' : 'xwhmSoftware.dbAdmin.notValidated')}
+          </span>
         ) : (
           <StatusBadge
             tone={stateTone(row.validation.state)}

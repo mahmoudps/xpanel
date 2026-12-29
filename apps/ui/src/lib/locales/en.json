@@ -92,6 +92,7 @@
     "signOut": "Sign out",
     "changePassword": "Change password",
     "impersonatingBanner": "Signed in via handoff as {target} (issued by {issuer})",
+    "returnTo": "Return to {panel}",
     "surfaceXpanel": "xPanel",
     "surfaceXwhm": "xWHM",
     "surfaceXmail": "xMail",
@@ -251,8 +252,7 @@
     "preflightChecking": "Checking prerequisites...",
     "preflightPassed": "Preflight checks passed",
     "preflightWarning": "Review preflight warnings",
-    "dryRunTitle": "Planned changes",
-    "liveProgressTitle": "Execution progress"
+    "dryRunTitle": "Planned changes"
   },
   "workspace": {
     "viewMissing": "Registered workspace view \"{view}\" is missing from the surface registry."

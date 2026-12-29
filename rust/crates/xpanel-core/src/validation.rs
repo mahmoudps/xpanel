@@ -628,16 +628,6 @@ pub fn validate_wildcard_name(input: &str) -> Result<String> {
     Ok(name)
 }
 
-pub fn normalize_host(host: &str) -> Option<String> {
-    if host.is_empty() || host.len() > 300 {
-        return None;
-    }
-    static PORT_TAIL_RE: OnceLock<Regex> = OnceLock::new();
-    let re = PORT_TAIL_RE.get_or_init(|| Regex::new(r":\d{1,5}$").expect("valid port tail re"));
-    let bare = re.replace(host, "");
-    validate_domain_name(bare.as_ref()).ok()
-}
-
 // ---- Database Names & Email Logins ----------------------------------------------------------
 
 fn grant_pattern_length(name: &str) -> usize {
@@ -1252,79 +1242,6 @@ pub fn parse_forward_target(input: &str) -> Option<(IpAddr, u16)> {
     Some((ip, port as u16))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpstreamTarget {
-    pub url: String,
-    pub loopback_port: Option<u16>,
-}
-
-pub fn assert_upstream(v: &str) -> Result<UpstreamTarget> {
-    static UPSTREAM_RE: OnceLock<Regex> = OnceLock::new();
-    let re = UPSTREAM_RE.get_or_init(|| {
-        Regex::new(
-            r"^https?://([a-z0-9.-]+|\[[0-9a-f:]+\])(?::([0-9]{1,5}))?(/[A-Za-z0-9._~%/-]*)?$",
-        )
-        .expect("valid upstream re")
-    });
-    if v.len() > 512 {
-        return Err(invalid("invalid upstream: like http://127.0.0.1:3000"));
-    }
-    let caps = re
-        .captures(v)
-        .ok_or_else(|| invalid("invalid upstream: like http://127.0.0.1:3000"))?;
-    let port: u32 = match caps.get(2) {
-        None => {
-            if v.starts_with("https:") {
-                443
-            } else {
-                80
-            }
-        }
-        Some(m) => m.as_str().parse::<u32>().unwrap_or(0),
-    };
-    if !(1..=65_535).contains(&port) {
-        return Err(invalid("invalid upstream: port must be 1..65535"));
-    }
-    let host_raw = caps.get(1).expect("group 1 exists").as_str();
-    let host = host_raw.trim_start_matches('[').trim_end_matches(']');
-    let ip = parse_ip(host);
-    if ip.is_none() && host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return Err(invalid("invalid upstream: malformed IPv4 address"));
-    }
-    const FORBIDDEN: [&str; 7] = [
-        "0.0.0.0/8",
-        "169.254.0.0/16",
-        "224.0.0.0/3",
-        "::/128",
-        "fe80::/10",
-        "ff00::/8",
-        "fd00:ec2::254",
-    ];
-    if let Some(ip_addr) = ip {
-        for cidr_str in FORBIDDEN {
-            if let Some(net) = parse_cidr(cidr_str)
-                && cidr_contains(&net, &ip_addr)
-            {
-                return Err(invalid(
-                    "invalid upstream: link-local, unspecified and multicast addresses are not allowed",
-                ));
-            }
-        }
-    }
-    let is_loopback = ip.is_some_and(|ip_addr| {
-        parse_cidr("127.0.0.0/8").is_some_and(|n| cidr_contains(&n, &ip_addr))
-            || parse_cidr("::1").is_some_and(|n| cidr_contains(&n, &ip_addr))
-    });
-    Ok(UpstreamTarget {
-        url: v.to_string(),
-        loopback_port: if is_loopback || host == "localhost" {
-            Some(port as u16)
-        } else {
-            None
-        },
-    })
-}
-
 // ---- Hashes, Text Lines, Names, SemVer, Dates, Privileges ----------------------------------
 
 pub fn assert_sha256_hex(v: &str, what: &str) -> Result<String> {
@@ -1417,19 +1334,6 @@ pub fn assert_name(v: &str, what: &str) -> Result<String> {
         Err(invalid(format!(
             "invalid {what}: letters, digits, space . _ -; at most 64; starts with a letter or digit"
         )))
-    }
-}
-
-pub fn assert_semver(v: &str, what: &str) -> Result<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
-            .expect("valid semver re")
-    });
-    if v.len() <= 64 && re.is_match(v) {
-        Ok(v.to_string())
-    } else {
-        Err(invalid(format!("{what} must be SemVer")))
     }
 }
 

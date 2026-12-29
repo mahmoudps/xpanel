@@ -16,7 +16,6 @@ await loadNamespace('setup')
 const TONES: Record<NameState, StatusTone> = { here: 'ok', elsewhere: 'warn', missing: 'neutral' }
 /** The rule scripts/install.sh holds: lowercase labels, two or more, the last one a word. */
 const NAME = /^(?=.{1,248}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
-const EMAIL = /^[A-Za-z0-9._%+-]+@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/
 
 export function NameStep({ survey, choices, onChange, onBack, onNext }: {
   readonly survey: Survey
@@ -32,9 +31,10 @@ export function NameStep({ survey, choices, onChange, onBack, onNext }: {
   const [round, setRound] = useState(0)
   const [stopped, setStopped] = useState(false)
   const valid = NAME.test(choices.hostname)
-  const pointed = names !== null && names.every(name => name.state === 'here')
+  // The two names before it only spare the port in the address, so nothing waits for them.
+  const pointed = names?.find(item => item.name === choices.hostname)?.state === 'here'
 
-  // The names are looked up from the server itself, as the certificate's issuer will find them, and again until they point here.
+  // The names are looked up from the server itself, as the certificate's issuer will find them, and again and again.
   useEffect(() => {
     if (!valid) { setNames(null); return }
     const stop = new AbortController()
@@ -83,16 +83,17 @@ export function NameStep({ survey, choices, onChange, onBack, onNext }: {
                 {['', 'whm.', 'mail.'].map(prefix => {
                   const name = prefix + choices.hostname
                   const found = names?.find(item => item.name === name)
+                  const optional = prefix !== '' && found?.state === 'missing'
                   return (
                     <li key={prefix} className="grid gap-x-4 gap-y-1 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
                       <div className="min-w-0">
                         <Bdi className="block font-mono text-[14px] leading-(--ds-lh-14) font-medium wrap-anywhere">{name}</Bdi>
                         <span className="text-[13px] leading-(--ds-lh-13) text-muted">
                           {t(`setup.name.opens.${prefix === '' ? 'xpanel' : prefix === 'whm.' ? 'xwhm' : 'xmail'}`)}
-                          {found && found.state !== 'here' && survey.addresses[0] && <> · {t('setup.name.record')} <Bdi className="font-mono">A {survey.addresses[0]}</Bdi></>}
+                          {found && found.state !== 'here' && !optional && survey.addresses[0] && <> · {t('setup.name.record')} <Bdi className="font-mono">A {survey.addresses[0]}</Bdi></>}
                         </span>
                       </div>
-                      <StatusBadge className="justify-self-start" tone={found ? TONES[found.state] : 'neutral'} label={found ? t(`setup.name.states.${found.state}`, { address: found.addresses[0] ?? '' }) : t('setup.name.states.asking')} />
+                      <StatusBadge className="justify-self-start" tone={found ? TONES[found.state] : 'neutral'} label={found ? t(`setup.name.states.${optional ? 'optional' : found.state}`, { address: found.addresses[0] ?? '' }) : t('setup.name.states.asking')} />
                     </li>
                   )
                 })}
@@ -103,12 +104,7 @@ export function NameStep({ survey, choices, onChange, onBack, onNext }: {
           <section className="rounded-control border border-line p-4">
             <Switch checked={choices.certificate} onCheckedChange={certificate => { onChange({ ...choices, certificate }); setStopped(false) }} label={t('setup.name.certificate')} description={t('setup.name.certificateText')} />
             {choices.certificate && (
-              <div className="mt-4 grid gap-4 border-t border-line pt-4">
-                <Field label={t('setup.name.email')} hint={t('setup.name.emailHint')} required problem={choices.email && !EMAIL.test(choices.email) ? t('forms.email') : null}>
-                  {({ id, describedBy, invalid }) => (
-                    <Input id={id} aria-describedby={describedBy} aria-invalid={invalid} technicalLtr type="email" autoComplete="email" value={choices.email} onChange={event => onChange({ ...choices, email: event.target.value.trim() })} />
-                  )}
-                </Field>
+              <div className="mt-4 border-t border-line pt-4">
                 <label className="flex min-h-11 cursor-pointer items-center gap-3 text-[14px] leading-(--ds-lh-14)">
                   <input id="setup-terms" type="checkbox" className="size-5 shrink-0 accent-accent" checked={choices.acceptTerms} aria-describedby={stopped && !choices.acceptTerms ? 'setup-stopped' : undefined} onChange={event => { onChange({ ...choices, acceptTerms: event.target.checked }); setStopped(false) }} />
                   <span>{t('setup.name.terms')} <a className="text-accent underline underline-offset-4" href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">{t('setup.name.readTerms')}<span className="sr-only"> {t('shell.opensInNewTab')}</span></a></span>

@@ -231,7 +231,7 @@ refuses() {
         sed 's/<\/td><td[^>]*>/ => /g; s/<[^>]*>//g' | awk -F ' => ' -v at="$at" '
         $1 ~ /^PHP Version *$/ && v == "" { split($2, n, "."); v = n[1] "." n[2] }
         $1 ~ /^Server API *$/ { cli = $2 ~ /^Command Line/ }
-        $1 ~ /^(memory_limit|post_max_size|upload_max_filesize|max_execution_time|max_input_time|max_input_vars|date\.timezone|session\.gc_maxlifetime|short_open_tag|error_reporting)$/ { said[$1] = $3 }
+        $1 ~ /^(memory_limit|post_max_size|upload_max_filesize|max_execution_time|max_input_time|max_input_vars|date\.timezone|session\.gc_maxlifetime|short_open_tag|allow_url_fopen|file_uploads|error_reporting|disable_functions|disable_classes)$/ { said[$1] = $3 }
         # Before PHP 5.6 a page went out without a character set unless its program named one.
         $1 == "default_charset" { said[$1] = $3 == "no value" ? "" : $3 }
         /Zend.+(Guard.+Loader|Optimizer).+v[0-9]/ { loader["Zend Guard"] }
@@ -497,7 +497,12 @@ mod tests {
         std::fs::write(at("php"), format!("#!/bin/sh\n: >{}\n", at("started"))).unwrap();
         std::fs::set_permissions(at("php"), std::fs::Permissions::from_mode(0o755)).unwrap();
         // Two database servers: a program that lies here, and one that an ordinary user runs.
-        std::fs::copy("/bin/bash", at("mysqld")).unwrap();
+        // `cp` writes it: a file this process holds open for writing would not start (ETXTBSY)
+        // where another test starts a program at that moment.
+        let copied = std::process::Command::new("cp")
+            .args(["/bin/bash", &at("mysqld")])
+            .status();
+        assert!(copied.unwrap().success());
         let mut server = std::process::Command::new(at("mysqld"))
             .args(["-c", "read -r word"])
             .stdin(std::process::Stdio::piped())

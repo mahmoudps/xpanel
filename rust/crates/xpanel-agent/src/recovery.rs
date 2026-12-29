@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
-use crate::backup_restore::{mariadb_dump_argv, postgres_dump_argv};
+use crate::backup_restore::{mariadb_dump_argv, postgres_dump_argv, root_writer_argv};
 use crate::backups::file_sha256;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
@@ -316,11 +316,7 @@ pub async fn dump(
     let file_s = file.to_string_lossy().into_owned();
     let free = || free_bytes(file);
     if engine == "mariadb" {
-        let base = crate::mariadb_ops::admin_args(crate::mariadb_ops::client_bin(&[
-            "/usr/bin/mariadb-dump",
-            "/usr/bin/mysqldump",
-        ])?);
-        let argv = mariadb_dump_argv(base, name, &file_s);
+        let argv = mariadb_dump_argv(crate::mariadb_ops::dump_args()?, name, Some(&file_s));
         let r = within_room(free, executor.run_command(&argv)).await?;
         if !r.ok {
             return Err(xpanel_err(
@@ -329,7 +325,7 @@ pub async fn dump(
             ));
         }
     } else {
-        let (reader, writer) = postgres_dump_argv(name, &file_s);
+        let (reader, writer) = (postgres_dump_argv(name), root_writer_argv(&file_s));
         let dumped = executor.run_pipeline(&reader, None, &writer, None, TIMEOUT);
         within_room(free, dumped).await?;
     }

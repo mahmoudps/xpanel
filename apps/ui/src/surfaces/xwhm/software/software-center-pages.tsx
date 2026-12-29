@@ -1260,11 +1260,7 @@ export function SiteSoftwarePage(props: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={
-          <LiveReadState
-            state={siteView?.host?.catalog.state === 'read' ? 'verified' : 'host-gated'}
-          />
-        }
+        statusPill={siteView && <LiveReadState state={siteView.host?.catalog.state === 'read' ? 'verified' : 'host-gated'} />}
         primaryAction={{
           label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,

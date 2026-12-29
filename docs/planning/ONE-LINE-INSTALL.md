@@ -11,10 +11,11 @@ from the options an operator picks. Section 6 lists what the release publisher s
   `--dry-run`, `--engine=apache` and `--apache-mpm=itk` (the only accepted pair), `--php=` (one version for the default
   pool; 5.6 to 8.6 on Ubuntu and Debian, 7.4 to 8.6 on Enterprise Linux, default 8.3), `--with-mail`, `--with-dns --dns-address=`,
   `--with-ftp`, `--with-mariadb`, `--with-modsecurity`, the management TLS options (`--management-hostname=`,
-  `--management-address=` repeated, `--acme-email=`, `--accept-acme-terms`), the release inputs (`--artifact=`,
-  `--artifact-sha256=`, `--release-keys-file=`, `--release-trust-file=`, `--signing-key=`, `--key-id=`) and six
+  `--management-address=` repeated, `--accept-acme-terms`), the release inputs (`--artifact=`,
+  `--artifact-sha256=`, `--release-keys-file=`, `--release-trust-file=`, `--signing-key=`, `--key-id=`) and the
   internal ones (`--kernel-snapshot=`, `--os-release=`, `--el-source-build=`, `--add-php-repository`, and the in-place
-  engine's `--packages-ahead=` and `--packages-fetched`).
+  engine's `--packages-ahead`, `--packages-download`, `--sites-php=`, `--packages-gone=`, `--sources-gone=`, `--paths-gone=`, `--packages-fetched` and
+  `--closing-note=`).
 - **Systems.** Ubuntu 22.04, 24.04 and 26.04; Debian 12 and 13; AlmaLinux, Rocky Linux and CentOS Stream 9 and 10. Releases are built for
   x86_64 only (`linux-x64`, glibc 2.34 floor, `scripts/build-release-binaries.sh`).
 - **A release** (`xpanel-ctl release package`, `rust/crates/xpanel-lifecycle/src/release.rs`) is two files:

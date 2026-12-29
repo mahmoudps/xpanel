@@ -107,28 +107,27 @@
       "reverse-dns": "Taken from the name your provider gave this address. Change it if you want another."
     },
     "invalid": "Use lowercase letters, digits, hyphens and dots, such as panel.example.com.",
-    "records": "The three names of the panel",
+    "records": "Names in the DNS",
     "check": "Check again",
     "record": "Add the record",
     "opens": {
-      "xpanel": "xPanel, for hosting accounts",
-      "xwhm": "xWHM, for you as the administrator",
-      "xmail": "xMail, for mailboxes"
+      "xpanel": "Opens xPanel, xWHM and xMail, each on its own port",
+      "xwhm": "Leads to xWHM without a port",
+      "xmail": "Leads to xMail without a port"
     },
     "states": {
       "asking": "Checking…",
       "here": "Points here",
       "elsewhere": "Points to {address}",
-      "missing": "No record yet"
+      "missing": "No record yet",
+      "optional": "Optional"
     },
     "certificate": "Get a free certificate during the install",
     "certificateText": "Let's Encrypt issues it, and it renews by itself. The panel then opens with no browser warning.",
-    "email": "Contact email",
-    "emailHint": "Let's Encrypt keeps it with the certificate.",
     "terms": "I accept the Let's Encrypt terms of service.",
     "readTerms": "Read the terms",
     "termsMissing": "Accept the terms to get the certificate, or turn the certificate off.",
-    "notPointed": "The names do not all point at this server yet, so the certificate would be refused. Add the records and check again, or install now and add the certificate later.",
+    "notPointed": "This name does not point at this server yet, so the certificate would be refused. Add the record and check again, or install now and add the certificate later.",
     "later": "Add the certificate later"
   },
   "services": {
@@ -243,7 +242,7 @@
     "openButton": "Open xWHM",
     "refused": "The password could not be read here. On the server it is in",
     "certificate": "Add the certificate",
-    "certificateText": "Point the three names at this server, open port 80, then ask for the certificate.",
+    "certificateText": "Point the panel name at this server, open port 80, then ask for the certificate.",
     "certificateButton": "Get the certificate",
     "password": "First password",
     "passwordText": "Works until you replace it at your first sign-in.",
@@ -265,7 +264,7 @@
     "php": "This PHP version is not built for this system.",
     "modsecurity": "The web application firewall is not available on this system.",
     "address": "One of the chosen addresses is not assigned to this server. Measure the server again.",
-    "certificate": "The certificate needs a public name, a valid email and the accepted terms. Go back and correct them.",
+    "certificate": "The certificate needs a public name and the accepted terms. Go back and correct them.",
     "running": "An install is already running. Open this page again to see it.",
     "unmeasured": "The server was not measured yet. Open this page again.",
     "server": "The server check found a point that stops the install. Go back to the first step.",

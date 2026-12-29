@@ -5,6 +5,7 @@
 pub mod audit;
 pub mod authz;
 pub mod catalog;
+pub mod completion;
 pub mod cron;
 pub mod display;
 pub mod domain_names;

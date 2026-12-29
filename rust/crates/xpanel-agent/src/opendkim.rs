@@ -387,6 +387,35 @@ pub async fn ensure_signing(executor: &LinuxHostExecutor, domains: &[String]) ->
     Ok(())
 }
 
+/// Removes the keys of `gone`, the domains of a removed account, but those `held` still sends mail
+/// for. The tables stop naming them first: OpenDKIM reads every key they name.
+pub async fn forget_domains(
+    executor: &LinuxHostExecutor,
+    gone: &[&str],
+    held: &[String],
+) -> Result<()> {
+    let folders = left_keys(Path::new(KEYS), gone, held);
+    if folders.is_empty() {
+        return Ok(());
+    }
+    ensure_signing(executor, held).await?;
+    for folder in folders {
+        executor.remove_path(&folder).await?;
+    }
+    Ok(())
+}
+
+/// The folders below `keys` that `gone` has and `held` does not name.
+fn left_keys(keys: &Path, gone: &[&str], held: &[String]) -> Vec<String> {
+    gone.iter()
+        .filter_map(|d| is_valid_domain_name(d).ok())
+        .filter(|d| !held.contains(d))
+        .map(|d| keys.join(d))
+        .filter(|folder| folder.is_dir())
+        .map(|folder| folder.to_string_lossy().into_owned())
+        .collect()
+}
+
 /// The public key and selector of a domain, only when the private key on disk still matches it.
 pub async fn read_public_material(
     executor: &LinuxHostExecutor,
@@ -419,6 +448,26 @@ pub async fn read_public_material(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_account_leaves_no_key_but_those_of_a_domain_still_held() {
+        let keys = crate::test_dir::TestDir::new("xpanel-dkim");
+        for domain in ["gone.test", "held.test", "other.test"] {
+            std::fs::create_dir(keys.join(domain)).unwrap();
+        }
+        let gone = [
+            "gone.test",
+            "held.test",
+            "never-signed.test",
+            "..",
+            "*.gone.test",
+        ];
+        let held = ["held.test".to_owned(), "other.test".to_owned()];
+        assert_eq!(
+            left_keys(&keys, &gone, &held),
+            [keys.join("gone.test").to_string_lossy()]
+        );
+    }
 
     #[test]
     fn selectors_follow_the_month_and_reject_other_text() {

@@ -16,7 +16,6 @@ pub struct Choices {
     pub hostname: String,
     pub certificate: bool,
     pub addresses: Vec<String>,
-    pub email: String,
     pub accept_terms: bool,
     pub php: String,
     pub mail: bool,
@@ -34,7 +33,7 @@ pub enum Refused {
     Php,
     Modsecurity,
     Address,
-    /// The name, addresses or email the certificate step does not take, or terms not accepted.
+    /// The name or addresses the certificate step does not take, or terms not accepted.
     Certificate,
 }
 
@@ -77,13 +76,12 @@ pub fn is_panel_name(name: &str) -> bool {
 }
 
 impl Choices {
-    /// The management options of the certificate step, all four together.
+    /// The management options of the certificate step, all three together.
     pub fn certificate_arguments(&self) -> Result<Vec<String>, Refused> {
         validate_management_tls_config(&json!({
             "schemaVersion": 1,
             "hostname": self.hostname,
             "addresses": self.addresses,
-            "acmeEmail": self.email,
             "acceptAcmeTerms": self.accept_terms,
         }))
         .map_err(|_| Refused::Certificate)?;
@@ -93,7 +91,6 @@ impl Choices {
                 .iter()
                 .map(|a| format!("--management-address={a}")),
         );
-        args.push(format!("--acme-email={}", self.email));
         args.push("--accept-acme-terms".to_owned());
         Ok(args)
     }
@@ -171,7 +168,6 @@ pub mod tests {
             hostname: "panel.example.com".to_owned(),
             certificate: true,
             addresses: vec!["203.0.113.10".to_owned()],
-            email: "ops@example.com".to_owned(),
             accept_terms: true,
             php: "8.5".to_owned(),
             mail: true,
@@ -195,7 +191,6 @@ pub mod tests {
                 "--with-mariadb",
                 "--management-hostname=panel.example.com",
                 "--management-address=203.0.113.10",
-                "--acme-email=ops@example.com",
                 "--accept-acme-terms"
             ]
         );
@@ -233,7 +228,7 @@ pub mod tests {
             assert!(bad.arguments(&offer()).is_err(), "{hostname}");
         }
         type Change = (fn(&mut Choices), Refused);
-        let changed: [Change; 7] = [
+        let changed: [Change; 6] = [
             (|c| c.php = "8.4".to_owned(), Refused::Php),
             (
                 |c| c.dns_address = "198.51.100.1".to_owned(),
@@ -246,10 +241,6 @@ pub mod tests {
             (
                 |c| c.addresses = vec!["198.51.100.1".to_owned()],
                 Refused::Address,
-            ),
-            (
-                |c| c.email = "ops@example.com --x".to_owned(),
-                Refused::Certificate,
             ),
             (|c| c.accept_terms = false, Refused::Certificate),
             (|c| c.addresses.clear(), Refused::Certificate),

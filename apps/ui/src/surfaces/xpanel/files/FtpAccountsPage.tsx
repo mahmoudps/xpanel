@@ -1,4 +1,4 @@
-import { Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Unplug } from 'lucide-react'
+import { Pencil, Plus, RefreshCw, ShieldCheck, Trash2, Unplug, X } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -49,6 +49,8 @@ interface ServiceUserRow {
   }
   readonly mailboxQuotaMb: LimitValue
   readonly ftpDir: string
+  /** The name a moved login had at its old server, which signs in too. */
+  readonly ftpLogin?: string
 }
 
 interface DomainItem {
@@ -176,6 +178,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
 
   // Delete ConfirmDialog
   const [deleteTarget, setDeleteTarget] = useState<ServiceUserRow | null>(null)
+  const [nameTarget, setNameTarget] = useState<ServiceUserRow | null>(null)
 
   // Active Sessions state
   const {
@@ -353,6 +356,17 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
     })
   }
 
+  const handleConfirmRemoveName = async () => {
+    if (!nameTarget) return
+    await apiPatch(`/api/service-users/${encodeURIComponent(nameTarget.id)}`, { ftpLogin: null })
+    await loadAccounts()
+    pushToast({
+      title: translate(locale, 'xpanelFiles.ftpAccounts.ftpNameRemoved'),
+      description: nameTarget.ftpLogin,
+      tone: 'ok',
+    })
+  }
+
   const handleConfirmDisconnect = async () => {
     if (disconnectTarget === null) return
     const res = await apiPost<{ disconnected: number }>('/api/account/ftp/sessions/disconnect', {
@@ -399,6 +413,21 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
           <Bdi className="font-mono text-[13px] leading-[20px] font-semibold text-text block truncate">
             {row.login}
           </Bdi>
+          {row.ftpLogin && (
+            <div className="flex flex-wrap items-center gap-x-1 text-[12px] text-muted">
+              <span>
+                {translate(locale, 'xpanelFiles.ftpAccounts.alsoSignsInAs')} <Bdi className="font-mono">{row.ftpLogin}</Bdi>
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={translate(locale, 'xpanelFiles.ftpAccounts.removeName', { name: row.ftpLogin })}
+                onClick={() => setNameTarget(row)}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </div>
+          )}
           <div className="flex flex-wrap gap-1">
             {row.services.email && <StatusBadge tone="neutral" label={translate(locale, 'xpanelFiles.ftpAccounts.email')} />}
             {row.services.webdisk && <StatusBadge tone="neutral" label={translate(locale, 'xpanelFiles.ftpAccounts.webDisk')} />}
@@ -583,7 +612,7 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
                 getRowLabel={row => row.login}
                 searchable
                 searchPlaceholder={translate(locale, 'xpanelFiles.ftpAccounts.searchFtpAccounts')}
-                searchMatcher={(row, q) => row.login.toLowerCase().includes(q) || row.ftpDir.toLowerCase().includes(q)}
+                searchMatcher={(row, q) => [row.login, row.ftpLogin ?? '', row.ftpDir].some(v => v.toLowerCase().includes(q))}
                 pageSize={25}
                 emptyTitle={translate(locale, 'xpanelFiles.ftpAccounts.noFtpAccountsYet')}
                 emptyDescription={translate(locale, 'xpanelFiles.ftpAccounts.createFtpAccountScopedDirectory')}
@@ -1011,6 +1040,20 @@ export function FtpAccountsPage(props: WorkspacePageProps) {
         confirmLabel={t('common.delete')}
         destructive
         onConfirm={handleConfirmDelete}
+      />
+
+      <ConfirmDialog
+        reversible={false}
+        open={nameTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setNameTarget(null)
+        }}
+        title={translate(locale, 'xpanelFiles.ftpAccounts.removeFtpName')}
+        description={translate(locale, 'xpanelFiles.ftpAccounts.ftpNameStopsLoginStays')}
+        targetLabel={nameTarget?.ftpLogin ?? ''}
+        confirmLabel={translate(locale, 'xpanelFiles.ftpAccounts.removeThisName')}
+        destructive
+        onConfirm={handleConfirmRemoveName}
       />
 
       <ConfirmDialog

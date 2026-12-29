@@ -105,7 +105,11 @@ export interface AuthMeResponse {
     readonly target: string
     readonly issuer: string
     readonly teamMemberId?: string
+    /** The page of the other panel this session was opened from; null for a support link. */
+    readonly returnUrl?: string | null
   } | null
+  /** xPanel: the address of xMail; null on a server without one. */
+  readonly webmailUrl?: string | null
   readonly personalPreferences?: PersonalPreferencesData | null
   readonly adminPreferences?: AdminPreferencesData | null
   readonly qualificationMode?: boolean

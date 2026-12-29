@@ -30,15 +30,17 @@ use serde_json::{Value, json};
 use xpanel_core::validation::MAX_UPLOAD_MB;
 use xpanel_core::{ErrorCode, Result};
 use xpanel_lifecycle::inplace::model::{Host, Output, Panel};
+use xpanel_lifecycle::inplace::panels::{mysql_program, panel_name};
 use xpanel_lifecycle::safe_path;
 
 use super::formats::{self, Entry, Origin, Source, Walk};
 use super::{
-    HomeEntry, Kind, Limits, ReadResult, ReadState, SqlRef, clip, invalid, is_domain, mail_route,
-    maildir_on_disk, server_facts, source_php, unreadable,
+    HomeEntry, Kind, Limits, ReadResult, ReadState, Rehomed, SqlRef, clip, invalid, is_domain,
+    mail_route, maildir_on_disk, server_facts, source_php, unreadable, webmail,
 };
 use crate::cpanel_fetch::facts;
 use crate::error::xpanel_err;
+use crate::inplace_adopt;
 
 /// The most entries one live account may hold; a backup's limit guards against a crafted
 /// archive, which a server's own folders are not.
@@ -560,11 +562,7 @@ pub(super) fn client(host: &dyn Host, panel: Panel) -> Vec<String> {
             .map(str::to_owned)
             .to_vec();
     }
-    let program = ["/usr/bin/mariadb", "/usr/bin/mysql"]
-        .into_iter()
-        .find(|p| host.path(Path::new(p)).exists())
-        .unwrap_or("/usr/bin/mysql");
-    let mut argv = vec![program.to_owned()];
+    let mut argv = vec![mysql_program(host)];
     // The client takes the file of settings as its first option only.
     argv.extend(xpanel_os::db::panel_sign_in(host.root()));
     argv.extend(["-N", "-B", "-e"].map(str::to_owned));
@@ -1062,12 +1060,15 @@ fn directadmin(host: &dyn Host, user: &str) -> Result<Layout> {
     };
     let data = format!("{}/{user}", folder("usersdir", "./data/users"));
     let mut t = Settings::new();
-    if !t.copy(host, "backup/user.conf", &format!("{data}/user.conf"))? {
+    let Some(conf) = record_text(host, &format!("{data}/user.conf"))? else {
         return Err(invalid(format!(
             "DirectAdmin has no account {}",
             clip(user, 64)
         )));
-    }
+    };
+    t.add("backup/user.conf", conf.as_bytes())?;
+    let admins = da_admins(host, &folder("admindir", "./data/admin"))?;
+    t.add("backup/server/admin.list", admins.as_bytes())?;
     let login = login(host, user)?
         .ok_or_else(|| invalid(format!("the system has no user {}", clip(user, 64))))?;
     let home = login.home.clone();
@@ -1085,6 +1086,15 @@ fn directadmin(host: &dyn Host, user: &str) -> Result<Layout> {
     for file in super::directadmin::GENERATED {
         if let Some(text) = record(host, &format!("{data}/{file}"), super::GRANTS_CAP)? {
             t.add(&format!("backup/server/{file}"), &text)?;
+        }
+    }
+    for file in names(host, &format!("{data}/php")) {
+        if file.starts_with("php-fpm") && file.ends_with(".conf") {
+            t.copy(
+                host,
+                &format!("backup/server/{file}"),
+                &format!("{data}/php/{file}"),
+            )?;
         }
     }
     let options = format!("{DIRECTADMIN}/custombuild/options.conf");
@@ -1163,7 +1173,7 @@ fn directadmin(host: &dyn Host, user: &str) -> Result<Layout> {
         }
         t.add(
             &format!("backup/{d}/ftp.passwd"),
-            da_ftp_logins(&ftp, d).as_bytes(),
+            da_ftp_logins(&ftp, user, d).as_bytes(),
         )?;
         if t.copy(
             host,
@@ -1305,6 +1315,11 @@ fn da_other_databases(host: &dyn Host, client: &[String], user: &str) -> Result<
         .collect())
 }
 
+/// The names of DirectAdmin's administrators, one on each line.
+fn da_admins(host: &dyn Host, admin: &str) -> Result<String> {
+    Ok(record_text(host, &format!("{admin}/admin.list"))?.unwrap_or_else(|| "admin".to_owned()))
+}
+
 /// Where the administrators keep the backups they make of accounts: the folders of their scheduled
 /// backups, and the usual ones in their homes.
 fn da_backup_folders(host: &dyn Host, admin: &str) -> Result<BTreeSet<String>> {
@@ -1319,9 +1334,11 @@ fn da_backup_folders(host: &dyn Host, admin: &str) -> Result<BTreeSet<String>> {
         .filter(|(name, dir)| name == "local_path" && dir.starts_with('/'))
         .map(|(_, dir)| dir.trim_end_matches('/').to_owned())
         .collect();
-    let admins =
-        record_text(host, &format!("{admin}/admin.list"))?.unwrap_or_else(|| "admin".to_owned());
-    for name in admins.lines().map(str::trim).filter(|n| !n.is_empty()) {
+    for name in da_admins(host, admin)?
+        .lines()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
         let home = login(host, name)?.map_or_else(|| Path::new("/home").join(name), |l| l.home);
         for folder in ["admin_backups", "user_backups"] {
             out.insert(home.join(folder).to_string_lossy().into_owned());
@@ -1330,14 +1347,15 @@ fn da_backup_folders(host: &dyn Host, admin: &str) -> Result<BTreeSet<String>> {
     Ok(out)
 }
 
-/// The logins of domain `d` in ProFTPD's `<login>:<hash>:<uid>:<gid>:<type>:<folder>:<shell>`
-/// lines, as a backup's `ftp.passwd` writes them.
-fn da_ftp_logins(passwd: &str, d: &str) -> String {
+/// The logins of account `user` and of its domain `d` in ProFTPD's
+/// `<login>:<hash>:<uid>:<gid>:<type>:<folder>:<shell>` lines, as a backup's `ftp.passwd` writes
+/// them.
+fn da_ftp_logins(passwd: &str, user: &str, d: &str) -> String {
     let own = format!("@{d}");
     passwd
         .lines()
         .map(|l| l.split(':').collect::<Vec<_>>())
-        .filter(|f| f.len() >= 6 && f[0].ends_with(&own))
+        .filter(|f| f.len() >= 6 && (f[0] == user || f[0].ends_with(&own)))
         .map(|f| {
             let fields = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("passwd", f[1])
@@ -1626,9 +1644,20 @@ fn streamed(host: &dyn Host, panel: Panel, account: &str, folder: &Path) -> Resu
             );
             let site = account.to_owned();
             let log = account.to_owned();
+            let mail: Vec<(String, PathBuf)> = (listed("mail", b'\n').iter())
+                .filter_map(|line| line.split_once('\t'))
+                .filter(|(d, _)| is_domain(d))
+                .map(|(d, folder)| (d.to_owned(), Path::new("/").join(folder)))
+                .collect();
+            let mut roots = Vec::new();
+            // A mail domain without a site has no other folder than that of its mail.
+            if !mail.iter().any(|(_, folder)| *folder == home) {
+                roots.push(Root::new("home", &home));
+            }
+            roots.extend((mail.iter()).map(|(d, folder)| Root::new(format!("mail/{d}"), folder)));
             Layout {
                 reader: Some(Origin::AaPanel),
-                roots: vec![Root::new("home", &home)],
+                roots,
                 home,
                 databases,
                 client: client(host, panel),
@@ -1806,6 +1835,10 @@ pub(super) struct Recorder {
     root: PathBuf,
     /// The account's home where it lies now.
     home: PathBuf,
+    /// The home it gets here, and the folder of that one which `home` becomes: empty where it
+    /// becomes the home itself.
+    new_home: PathBuf,
+    place: String,
     panel: Panel,
     /// The archive path of each folder of the tree and the folder, longest first.
     places: Vec<(String, PathBuf)>,
@@ -1861,7 +1894,9 @@ pub(super) fn name_lost_passwords(s: &mut ReadState, folder: &str, file: &str) {
     let mut lost = false;
     s.recorded(|r| {
         let path = file.strip_prefix('/').map(|rel| r.root.join(rel));
-        lost = path.is_some_and(|p| !p.exists());
+        // Of a home that is yet to be made, the reader writes the file itself.
+        let made = !r.new_home.as_os_str().is_empty() && Path::new(file).starts_with(&r.new_home);
+        lost = !made && path.is_some_and(|p| !p.exists());
     });
     if lost {
         s.warn(
@@ -1918,6 +1953,8 @@ impl Recorder {
         Self {
             root: root.to_owned(),
             home: home.to_owned(),
+            new_home: PathBuf::new(),
+            place: String::new(),
             panel,
             places,
             sidecars,
@@ -1934,6 +1971,25 @@ impl Recorder {
             dovecot: Vec::new(),
             texts: Vec::new(),
             owners: BTreeMap::new(),
+        }
+    }
+
+    /// Has `home` become the folder `place` of `new_home`.
+    pub(super) fn put_home_at(&mut self, new_home: String, place: &str) {
+        self.new_home = PathBuf::from(new_home);
+        self.place = place.to_owned();
+    }
+
+    /// Where `rel`, a path below the home here, lies until the home is renamed. What lies beside
+    /// the renamed folder has no place yet but its new one.
+    fn lies(&self, rel: &str) -> PathBuf {
+        if self.place.is_empty() {
+            return self.home.join(rel);
+        }
+        match formats::under(rel, &self.place) {
+            Some(rest) => self.home.join(rest),
+            None if rel == self.place => self.home.clone(),
+            None => self.new_home.join(rel),
         }
     }
 
@@ -2065,7 +2121,7 @@ impl Recorder {
             if e.kind == Kind::File {
                 let bytes = fin.unwrap_or_default();
                 let sidecar = self.sidecar(&bytes)?;
-                self.edits.push(json!({ "path": self.home.join(&dest).to_string_lossy(), "action": "rewrite", "sidecar": sidecar, "mode": e.mode & 0o777, "reason": "created" }));
+                self.edits.push(json!({ "path": self.lies(&dest).to_string_lossy(), "action": "rewrite", "sidecar": sidecar, "mode": e.mode & 0o777, "reason": "created" }));
             }
             return Ok(());
         };
@@ -2127,15 +2183,14 @@ impl Recorder {
             }
             return Ok(());
         }
-        let target = self.home.join(&dest);
-        let natural = server.strip_prefix(&self.home).ok().map(Path::to_path_buf);
-        if natural.as_deref() != Some(Path::new(&dest)) && !self.inherited(&server, &target) {
+        let target = self.lies(&dest);
+        if server != target && !self.inherited(&server, &target) {
             self.edits.push(json!({ "path": server.to_string_lossy(), "action": "rename", "to": target.to_string_lossy() }));
             if e.kind == Kind::Dir {
                 self.renamed.push((server.clone(), target));
             }
         }
-        let new = PathBuf::from(s.new_home());
+        let new = PathBuf::from(formats::join(&s.new_home(), &self.place));
         if self.home != new
             && e.kind == Kind::File
             && seen.size < TEXT_CAP
@@ -2149,9 +2204,8 @@ impl Recorder {
             } else if let Some(o) = self.original(&seen) {
                 bytes = o;
             }
-            if crate::inplace_adopt::moved_paths(self.panel, &bytes, &self.home, &new)
-                != super::Rehomed::Same
-            {
+            // Bytes, for old sites are written in the character sets of their time.
+            if inplace_adopt::moved_paths(self.panel, &bytes, &self.home, &new) != Rehomed::Same {
                 self.texts.push(server);
             }
         }
@@ -2161,7 +2215,7 @@ impl Recorder {
     /// Notes each `.user.ini` the reader made or merged, which the copy writes after the home.
     fn user_ini(&mut self, files: &[super::UserIniFile]) -> Result<()> {
         for f in files {
-            let path = self.home.join(&f.rel);
+            let path = self.lies(&f.rel);
             self.pending.remove(&path);
             let now = open_file(&self.root, &path).and_then(|file| {
                 let mut bytes = Vec::new();
@@ -2196,7 +2250,7 @@ impl Recorder {
                 && let Some(target) = item["target"].as_str()
             {
                 trashed.push((
-                    self.home.join(target),
+                    self.lies(target),
                     json!({ "action": "trash", "reason": item["reason"], "cleanup": target }),
                 ));
             }
@@ -2322,14 +2376,14 @@ impl Recorder {
 pub struct Request {
     pub panel: Panel,
     pub account: String,
+    /// The account's name here; the reader finds one where there is none.
+    pub user: Option<String>,
     /// The plan file; its folder must exist, and holds the new bytes of rewritten files.
     pub out: PathBuf,
 }
 
 fn panel_of(name: &str) -> Option<Panel> {
-    Panel::ALL
-        .into_iter()
-        .find(|p| xpanel_lifecycle::inplace::panels::panel_name(*p) == name)
+    Panel::ALL.into_iter().find(|p| panel_name(*p) == name)
 }
 
 /// A Linux user or a site's domain: one plain path segment.
@@ -2372,43 +2426,41 @@ fn found(host: &dyn Host, dir: &str, test: &NameTest) -> Vec<Value> {
         .collect()
 }
 
-/// What aaPanel's records do not say of its site: the login it runs as, which is no login of the
-/// panel's, and the PHP settings its server gives every site.
-fn shared_login(host: &dyn Host, req: &Request, home: &Path, read: &mut ReadResult) -> Result<()> {
+/// The login aaPanel's site runs as: it is no login of the panel's, and no record names it.
+fn shared_login(host: &dyn Host, account: &str, home: &Path) -> Result<String> {
     let owner = std::fs::symlink_metadata(host.path(home))
         .map_err(unreadable)?
         .uid();
     let text = record_text(host, "/etc/passwd")?.unwrap_or_default();
-    let login = text.lines().find_map(|line| {
-        let mut f = line.split(':');
-        let name = f.next()?;
-        (f.nth(1)?.parse() == Ok(owner)).then(|| name.to_owned())
-    });
-    read.plan["sourceUsername"] = json!(login.ok_or_else(|| {
-        invalid(format!(
-            "the folder of {} belongs to no login",
-            clip(&req.account, 80)
-        ))
-    })?);
-    let argv = ["/bin/bash", "-s", "--", "aapanel", &req.account];
+    text.lines()
+        .find_map(|line| {
+            let mut f = line.split(':');
+            let name = f.next()?;
+            (f.nth(1)?.parse() == Ok(owner)).then(|| name.to_owned())
+        })
+        .ok_or_else(|| {
+            invalid(format!(
+                "the folder of {} belongs to no login",
+                clip(account, 80)
+            ))
+        })
+}
+
+/// What the server's PHP programs say while they still run ([`facts`]): the settings each gives
+/// every site, its extensions, and the encoded files of the account's `home` it runs.
+fn php_facts(host: &dyn Host, account: &str, home: &Path) -> Result<Value> {
+    let script = facts::script(Some(&home.to_string_lossy()));
     let said = host
-        .run(&argv, Some(facts::script(None).as_bytes()))
+        .run(
+            &["/bin/bash", "-s", "--", "linux", account],
+            Some(script.as_bytes()),
+        )
         .map_err(|e| invalid(format!("the server's PHP was not read: {e}")))?;
     let facts = facts::parse(&String::from_utf8_lossy(&said.stdout));
     if facts.is_null() {
         return Err(invalid("the PHP settings of the server were not read"));
     }
-    // The largest upload of the old server becomes this server's own limit.
-    source_php::inherit(read, &facts["php"], MAX_UPLOAD_MB);
-    if let Ok(os) = xpanel_os::profiles::detect_os() {
-        source_php::task_settings(read, &facts["php"], &os);
-    }
-    source_php::encoded(read, &facts);
-    source_php::extensions(read, &facts);
-    // The database server that takes over keeps the character set of this one.
-    source_php::connections(read, &facts, None);
-    server_facts::unstarted(read, &facts);
-    Ok(())
+    Ok(facts)
 }
 
 /// Reads one account and writes its plan, with `adopt`, to `req.out` (mode 0600). Returns what
@@ -2438,6 +2490,7 @@ pub fn read(
         }
         Panel::Generic => super::generic::layout(host, &req.account)?,
     };
+    let facts = php_facts(host, &req.account, &layout.home)?;
     let mut databases = BTreeMap::new();
     for db in &layout.databases {
         databases.insert(db.clone(), database_facts(host, &layout.client, db)?);
@@ -2487,6 +2540,7 @@ pub fn read(
         old_homes: vec![layout.home.to_string_lossy().into_owned()],
         home_base: (base != Path::new("/home")).then(|| base.to_string_lossy().into_owned()),
         shell: account_login.map(|l| l.shell),
+        server_php: facts["php"].clone(),
         ..ReadState::default()
     };
     for (code, message) in &layout.notices {
@@ -2497,12 +2551,18 @@ pub fn read(
         ..Limits::default()
     };
     let mut read: ReadResult = match layout.reader {
+        None if req.user.is_some() => {
+            return Err(invalid(
+                "the accounts of this panel keep the names they have",
+            ));
+        }
         None => super::read_live(s, &tree, &layout.server, limits, now_iso)?,
         Some(origin) => {
             let (_, docs) = formats::survey_tar(Cursor::new(&tree.settings), limits)?;
             let mut w = Walk::new(limits, None);
             std::mem::swap(&mut w.s, &mut s);
-            formats::read_walk(origin, Source::Live(&tree), w, &docs, None, now_iso)?
+            let user = req.user.as_deref();
+            formats::read_walk(origin, Source::Live(&tree), w, &docs, user, now_iso)?
         }
     };
     let argv = ["/bin/bash", "-s", "--", "phtml"];
@@ -2511,12 +2571,53 @@ pub fn read(
         .map_err(|e| invalid(format!("the server's PHP was not read: {e}")))?;
     let ran = facts::runs_phtml(&String::from_utf8_lossy(&said.stdout));
     source_php::phtml(&mut read, ran);
+    let (panel, mail) = (panel_name(req.panel), webmail::mail_domains(&read.plan));
+    let argv = [
+        "/bin/bash",
+        "-s",
+        "--",
+        "webmail",
+        panel,
+        &req.account,
+        "count",
+    ];
+    let said = host
+        .run(&argv, Some(webmail::script(Some(&mail)).as_bytes()))
+        .map_err(|e| invalid(format!("the server's webmail was not read: {e}")))?;
+    webmail::settle_live(
+        &mut read,
+        panel,
+        &req.account,
+        &String::from_utf8_lossy(&said.stdout),
+    );
     let own = host.run(&["hostname", "-I"], None).unwrap_or_default();
     let own = String::from_utf8_lossy(&own.stdout);
     let own = own.split_whitespace().map(str::to_owned).collect();
     mail_route::look_up(&mut read, &own, ask);
     if req.panel == Panel::Aapanel {
-        shared_login(host, req, &layout.home, &mut read)?;
+        read.plan["sourceUsername"] = json!(shared_login(host, &req.account, &layout.home)?);
+    }
+    // The largest upload of the old server becomes this server's own limit.
+    source_php::inherit(&mut read, &facts["php"], MAX_UPLOAD_MB);
+    source_php::encoded(&mut read, &facts);
+    source_php::extensions(&mut read, &facts);
+    // The database server that goes on, or takes over, keeps the character set of the old one.
+    source_php::connections(&mut read, &facts, None);
+    server_facts::unstarted(&mut read, &facts);
+    // The versions of the sites are installed before their tasks run.
+    let sites: BTreeSet<String> = read.plan["domains"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["phpVersion"].as_str().map(str::to_owned))
+        .collect();
+    let os = xpanel_os::profiles::detect_os().ok();
+    source_php::tasks(&mut read, &facts["phpCommands"], |version| {
+        let program = os.as_ref()?.php_binary(version).ok()?;
+        sites.contains(version).then_some(program)
+    });
+    if let Some(os) = &os {
+        source_php::task_settings(&mut read, &facts["php"], os);
     }
     let username = read.plan["account"]["username"]
         .as_str()
@@ -2533,6 +2634,10 @@ pub fn read(
     }
     adopt["home"] = json!(layout.home.to_string_lossy());
     adopt["homeTarget"] = json!(new_home.to_string_lossy());
+    let place = lock(&recording).place.clone();
+    if !place.is_empty() {
+        adopt["place"] = json!(place);
+    }
     adopt["databases"] = adopted_databases(tree.databases.keys(), &read.plan);
     adopt["certificates"] = json!(
         layout
@@ -2647,21 +2752,55 @@ impl Host for LocalHost {
     }
 }
 
-const USAGE: &str = "usage: xpanel-agent inplace-read --panel <cpanel|directadmin|plesk|hestia|cyberpanel|aapanel|generic> --account <name> [--root DIR] --out FILE";
+/// The accounts of an aaPanel server, one name a line as [`Request::account`] takes it.
+fn aapanel_accounts(host: &dyn Host) -> Result<String> {
+    let said = host
+        .run(
+            &["/www/server/panel/pyenv/bin/python3", "-", "names"],
+            Some(crate::cpanel_fetch::aapanel_script().as_bytes()),
+        )
+        .map_err(|e| invalid(format!("aaPanel's records were not read: {e}")))?;
+    let why = String::from_utf8_lossy(&said.stderr);
+    if !said.ok() {
+        return Err(invalid(format!(
+            "aaPanel's records were not read: {}",
+            clip(why.lines().last().unwrap_or("its Python failed"), 300)
+        )));
+    }
+    Ok(String::from_utf8_lossy(&said.stdout).into_owned())
+}
+
+const USAGE: &str = "usage: xpanel-agent inplace-read --panel <cpanel|directadmin|plesk|hestia|cyberpanel|aapanel|generic> --account <name> [--user <name here>] [--root DIR] --out FILE
+       xpanel-agent inplace-read --panel aapanel --list";
 
 /// `xpanel-agent inplace-read ...`: prints the read's counts, or its error on standard error.
 /// Exit status 0 when the plan was written, 1 when the read failed, 2 for a usage error.
 pub fn main(args: &[String]) -> u8 {
     let mut panel = None;
     let mut account = None;
+    let mut user = None;
     let mut root = PathBuf::from("/");
     let mut out = None;
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if words == ["--panel", panel_name(Panel::Aapanel), "--list"] {
+        return match aapanel_accounts(&LocalHost { root }) {
+            Ok(names) => {
+                print!("{names}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{}", e.message);
+                1
+            }
+        };
+    }
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let value = it.next();
         match (flag.as_str(), value) {
             ("--panel", Some(v)) => panel = panel_of(v),
             ("--account", Some(v)) => account = Some(v.clone()),
+            ("--user", Some(v)) => user = Some(v.clone()),
             ("--root", Some(v)) => root = PathBuf::from(v),
             ("--out", Some(v)) => out = Some(PathBuf::from(v)),
             _ => {
@@ -2699,6 +2838,7 @@ pub fn main(args: &[String]) -> u8 {
         &Request {
             panel,
             account,
+            user,
             out,
         },
         &now,

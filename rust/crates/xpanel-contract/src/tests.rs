@@ -87,6 +87,7 @@ fn excluded(file: &str, path: &str) -> bool {
         || matches!(
             path,
             "/api/server/account-trash"
+                | "/api/server/inplace/runs/{id}/accounts"
                 | "/api/server/inplace/runs/{id}/accounts/{user}"
                 | "/api/server/assistant"
                 | "/api/server/assistant/{action}"

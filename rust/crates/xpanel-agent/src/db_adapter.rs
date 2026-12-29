@@ -801,6 +801,7 @@ impl AgentDbPort for SqliteAgentDb {
                         webdisk: su.services.webdisk,
                         mailbox_quota_mb: su.mail_quota_mb.unwrap_or(Limit::Unlimited),
                         ftp_dir: String::new(),
+                        ftp_login: su.ftp_login.clone(),
                     }
                 })
                 .collect();

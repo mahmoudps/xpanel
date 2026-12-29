@@ -100,6 +100,7 @@ Ship `.woff2` files exclusively from same-origin `/fonts/plex/` (zero external C
 ### 4.2 Layout Grid & Chrome
 - **Grid:** pages are arranged as in section 4.3; the content is at most `1680px` wide (`--ds-max-width`) and centred beside the navigation.
 - **Sidebar:** `264px` expanded, `72px` collapsed (`data-sidebar-collapsed="true"`), drawer overlay below `960px`. Its colour runs down to the end of the page while its links stay in the window.
+- **Opening a page:** it opens at its start and, in the same step, the navigation brings the section of its entry to the top (`usePageStart` and `revealCurrentEntry` in `components/NavigationDrawer.tsx`, both themes). Back, forward and a reload keep the place the browser remembers. The navigation never scrolls the page.
 - **Topbar:** `64px` compact sticky desktop header containing navigation trigger (mobile), Quick Search (`Ctrl+K`), live WebSocket status dot, server/account context, the **Alerts** button, locale/theme controls, and user menu.
 - **Alerts button:** a bell in the topbar of both themes (`HeaderAlerts`), shown to a reader who can open an Alerts page or is xWHM root. Its badge counts the open (firing) alerts plus, for root, the failed operations not read yet; a list it could not read is never counted as empty. It opens a drawer: open alerts with a link to the Alerts page, then failed operations with **Mark all read** and a link to the audit log. Pages never carry their own notification lists. Below `960px` the language and theme switches move from the topbar into the account menu, so the bell fits at `320px`.
 - **Density Modes:** `comfortable` (default) and `compact` (`[data-density="compact"]`).
@@ -136,6 +137,7 @@ A page is read by someone with a task. What needs action comes first with its re
 - **Single-Band Page Header:** Breadcrumb + `h1` + status pill + 1 primary CTA + secondary `ActionMenu`. Never repeat `h1` inside a nested card heading above the workspace, and never stack static informational banners above primary KPIs or tables.
   - A host-gated read (the API answers `ENGINE_UNAVAILABLE` or `PRECONDITION_FAILED`) is a state, not an error: the status pill reads `Host-gated` and names what is missing as its detail. The error banner stays for real failures.
   - While the server does not answer a read of the page, a `Verified` pill reads `Unavailable` (`PageHeader` follows the page's `useLiveResource` reads). A lost read is tried again by itself after 3 seconds, then later each time up to a minute; a refused one is not.
+  - A view of what changes without an event reads at its own interval (`everyMs` of `useLiveResource`), and a switch on the header's status line pauses it.
   - A page-wide scope (a time window) sits on the header's status line; a create form opens in a `Dialog` or `Drawer` from the primary CTA; a per-table scope (domain, account) and its filters sit in the table's attached toolbar, where each control sizes to its content.
 - **Y-Budget Thresholds:**
   - List / Table pages: table `thead` top `y <= 290px`, first visible data row top `y <= 340px`.
@@ -168,6 +170,10 @@ A page is read by someone with a task. What needs action comes first with its re
 - `--dur-overlay: 200ms` (dialogs, drawers)
 - `--ease-out: cubic-bezier(0.2, 0.8, 0.2, 1)`
 - `@media (prefers-reduced-motion: reduce)` collapses all transition/animation durations to `0ms` without `!important`. Keep `CLS < 0.05`.
+
+### 5.3 Pages Outside the Application
+
+An answer of the panel's own services that no React page shows (an error of nginx, a panel that is closed for a moment, a used sign-in link, an unsubscribe page) uses one frame, `rust/crates/xpanel-os/src/pages.rs`: a mark, one heading, one sentence with the next step, at most one action, and the code in small type. It is one file under 8 KB with its own styles and no request to anything else, follows the light or dark choice of the system, and carries both languages with a link between them. Its colours, sizes and radii are those of the tokens above. No page names a program, a version or the address of a panel that has a name of its own.
 
 ---
 

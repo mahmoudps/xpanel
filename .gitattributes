@@ -3,3 +3,6 @@
 *.jpg binary
 *.ico binary
 *.woff2 binary
+# Text of other projects, kept as they wrote it.
+scripts/php-source/*.patch -whitespace
+scripts/php-source/LICENSE -whitespace

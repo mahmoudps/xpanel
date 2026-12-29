@@ -1,7 +1,7 @@
 //! SSH auto-ban: every minute the agent counts sshd authentication failures inside the policy
-//! window and adds each address over the threshold to the firewall ban sets
-//! (`xpanel_banned`/`xpanel_banned6`, which drop SSH and the panel ports) with an nftables
-//! timeout of the ban length. Panel bans are kept in `ssh-autoban-bans.json` so a firewall
+//! window, with those of the mail services when the policy says so, and adds each address over the
+//! threshold to the firewall ban sets (`xpanel_banned`/`xpanel_banned6`, which drop SSH, the panel
+//! ports and the ports mail programs sign in at) with an nftables timeout of the ban length. Panel bans are kept in `ssh-autoban-bans.json` so a firewall
 //! generation swap, which empties the sets, is healed on the next pass, and a manual unban
 //! is not undone by the same failures. Addresses inside the xWHM panel-access allowlist are never
 //! banned, and every firewall generation puts the running bans back right after `nft -f`.
@@ -36,6 +36,10 @@ pub struct Policy {
     pub failures: u32,
     pub window_min: u32,
     pub ban_min: u32,
+    /// Whether refused mail sign-ins count too. An office behind one address can hold a phone with
+    /// an old password, so an administrator chooses it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mail_sign_ins: bool,
 }
 
 pub const DEFAULT_POLICY: Policy = Policy {
@@ -43,20 +47,28 @@ pub const DEFAULT_POLICY: Policy = Policy {
     failures: 5,
     window_min: 10,
     ban_min: 60,
+    mail_sign_ins: false,
 };
 
-/// Only the four policy fields, each inside its bound.
+/// The ports mail programs sign in at: POP3, IMAP, submission and ManageSieve.
+pub const MAIL_PORTS: [u16; 7] = [110, 143, 465, 587, 993, 995, 4190];
+
+/// Only the policy fields, each inside its bound; `mailSignIns` may be left out.
 pub fn parse_policy(value: &Value) -> Result<Policy> {
     let invalid = || {
         XpanelError::new(
             ErrorCode::Validation,
             format!(
-                "policy takes enabled, failures (1-{MAX_FAILURES}), windowMin (1-{MAX_WINDOW_MIN}) and banMin (1-{MAX_BAN_MIN})"
+                "policy takes enabled, failures (1-{MAX_FAILURES}), windowMin (1-{MAX_WINDOW_MIN}), banMin (1-{MAX_BAN_MIN}) and mailSignIns"
             ),
         )
     };
     let obj = value.as_object().ok_or_else(invalid)?;
-    if obj.len() != 4 {
+    let mail = obj
+        .get("mailSignIns")
+        .map(|v| v.as_bool().ok_or_else(invalid));
+    let mail = mail.transpose()?;
+    if obj.len() != 4 + usize::from(mail.is_some()) {
         return Err(invalid());
     }
     let bounded = |key: &str, max: u32| {
@@ -73,6 +85,7 @@ pub fn parse_policy(value: &Value) -> Result<Policy> {
         failures: bounded("failures", MAX_FAILURES).ok_or_else(invalid)?,
         window_min: bounded("windowMin", MAX_WINDOW_MIN).ok_or_else(invalid)?,
         ban_min: bounded("banMin", MAX_BAN_MIN).ok_or_else(invalid)?,
+        mail_sign_ins: mail.unwrap_or(false),
     })
 }
 
@@ -189,41 +202,49 @@ pub fn restore_argvs_from_root(root: &std::path::Path, now: i64) -> Vec<Vec<Stri
     }
 }
 
-/// What the root sshd wrote inside the window; Debian names the unit `ssh`, EL `sshd`.
-fn journal_args(window_min: u32) -> Vec<String> {
-    [
-        "--reverse",
-        "-u",
-        "ssh.service",
-        "-u",
-        "sshd.service",
-        "--since",
-        &format!("-{window_min}min"),
-        "-o",
-        "short-unix",
-        "-q",
-        "--no-pager",
-        "_UID=0",
-        "_COMM=sshd",
-        "_COMM=sshd-session",
-    ]
-    .map(str::to_owned)
-    .to_vec()
+/// What the root sshd wrote inside the window, and with `mail` what Dovecot's log process and the
+/// SMTP servers of Postfix wrote; Debian names the units `ssh` and `postfix@-`, EL `sshd` and
+/// `postfix`.
+fn journal_args(window_min: u32, mail: bool) -> Vec<String> {
+    let since = format!("-{window_min}min");
+    let mut args = vec!["--reverse", "--since", &since];
+    args.extend(["-o", "short-unix", "-q", "--no-pager"]);
+    args.extend(["_SYSTEMD_UNIT=ssh.service", "_SYSTEMD_UNIT=sshd.service"]);
+    args.extend(["_UID=0", "_COMM=sshd", "_COMM=sshd-session"]);
+    if mail {
+        args.extend(["+", "_SYSTEMD_UNIT=dovecot.service", "_UID=0", "_COMM=log"]);
+        args.extend(["+", "_SYSTEMD_UNIT=postfix.service"]);
+        args.extend(["_SYSTEMD_UNIT=postfix@-.service", "_COMM=smtpd"]);
+    }
+    args.into_iter().map(str::to_owned).collect()
 }
 
-/// The address of a refused sign-in: the last one of its message, which is the connection's own.
-fn refused_address(message: &str) -> Option<IpAddrVal> {
+/// The address of a refused sign-in and how many it was: the last address of its message, which is
+/// the connection's own. Dovecot writes one line for all tries of a connection.
+fn refused(message: &str) -> Option<(IpAddrVal, usize)> {
     static FORMS: OnceLock<Regex> = OnceLock::new();
     let forms = FORMS.get_or_init(|| {
         Regex::new(concat!(
             r"^(?:Failed (?:password|keyboard-interactive/pam) for .* from (\S+) port \d{1,5} ssh2",
             r"|Invalid user .* from (\S+) port \d{1,5}",
-            r"|error: PAM: .* for .* from (\S+))$",
+            r"|error: PAM: .* for .* from (\S+)",
+            r"|warning: [^\[\]]+\[([^\]]+)\]: SASL \S+ authentication failed:.*",
+            r"|(?:imap|pop3|submission|managesieve)-login: .*?",
+            r"\(auth failed, (?<times>\d{1,4}) attempts .* rip=([^,\s]+), lip=.*)$",
         ))
         .expect("static regex")
     });
-    let address = forms.captures(message)?.iter().skip(1).flatten().next()?;
-    parse_ip(address.as_str())
+    // Postfix could not ask: that says nothing of the password.
+    if message.contains("Connection lost to authentication server")
+        || message.contains("Temporary authentication failure")
+    {
+        return None;
+    }
+    let found = forms.captures(message)?;
+    let times = found.name("times");
+    let address = found.iter().skip(1).flatten().last()?;
+    let times = times.map_or(Some(1), |n| n.as_str().parse().ok())?;
+    Some((parse_ip(address.as_str())?, times))
 }
 
 /// The refusals of one address.
@@ -242,13 +263,14 @@ fn count(refusals: &mut Refusals, line: &str) {
         return;
     };
     let at = head.split_once('.').and_then(|(at, _)| at.parse().ok());
-    if let (Some(at), Some(address)) = (at, refused_address(message).map(format_ip))
+    let found = refused(message).map(|(address, times)| (format_ip(address), times));
+    if let (Some(at), Some((address, times))) = (at, found)
         && (refusals.len() < MAX_ADDRESSES || refusals.contains_key(&address))
     {
         let refused = refusals
             .entry(address)
             .or_insert(Refused { times: 0, last: at });
-        refused.times += 1;
+        refused.times += times;
         refused.last = refused.last.max(at);
     }
 }
@@ -258,7 +280,7 @@ fn count(refusals: &mut Refusals, line: &str) {
 /// and the oldest part of the window is not.
 pub async fn read_refusals(
     journal: &Journal<'_>,
-    window_min: u32,
+    policy: &Policy,
     time: Duration,
 ) -> (Refusals, bool) {
     let deadline = Instant::now() + time;
@@ -267,7 +289,8 @@ pub async fn read_refusals(
         count(&mut refusals, line);
         Instant::now() < deadline
     };
-    let end = journal.each(journal_args(window_min), &mut take).await;
+    let args = journal_args(policy.window_min, policy.mail_sign_ins);
+    let end = journal.each(args, &mut take).await;
     (refusals, !matches!(end, End::Failed(_)))
 }
 
@@ -472,7 +495,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
         std::fs::write(&file, log).unwrap();
         // Longer than a pass, so that a busy machine does not cut the read short.
         let time = Duration::from_secs(60);
-        let (refusals, read) = read_refusals(&journal, 10, time).await;
+        let (refusals, read) = read_refusals(&journal, &policy(true), time).await;
         assert!(read && refusals.len() == 40_002);
         let live = BTreeSet::new();
         let pass = plan(
@@ -487,7 +510,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
         assert_eq!(banned, ["203.0.113.8", "203.0.113.9"]);
 
         let missing = Journal::of_file(&executor, &dir.join("missing"));
-        assert!(!read_refusals(&missing, 10, time).await.1);
+        assert!(!read_refusals(&missing, &policy(true), time).await.1);
     }
 
     fn policy(enabled: bool) -> Policy {
@@ -496,7 +519,41 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
             failures: 3,
             window_min: 10,
             ban_min: 60,
+            mail_sign_ins: false,
         }
+    }
+
+    #[test]
+    fn a_refused_mail_sign_in_counts_to_the_address_of_its_connection() {
+        let tries = refusals(
+            "imap-login: Disconnected: Connection closed (auth failed, 3 attempts in 6 secs): user=<a@b.test>, rip=192.0.2.9, lip=x (auth failed, 9 attempts in 2 secs)>, method=PLAIN, rip=203.0.113.5, lip=198.51.100.1, TLS, session=<x>\n\
+pop3-login: Login aborted: Connection closed (auth failed, 1 attempts in 2 secs) (auth_failed): user=<x>, method=PLAIN, rip=2001:db8::5, lip=2001:db8::1, TLS, session=<y>\n\
+warning: mail.example.net[203.0.113.5]: SASL LOGIN authentication failed: UGFzc3dvcmQ6, sasl_username=a@b.test\n\
+warning: unknown[203.0.113.6]: SASL PLAIN authentication failed: Connection lost to authentication server\n\
+warning: unknown[203.0.113.8]: SASL PLAIN authentication failed:\n\
+imap-login: Disconnected: Connection closed (no auth attempts in 0 secs): user=<>, rip=203.0.113.7, lip=198.51.100.1, session=<z>\n",
+        );
+        let times = |ip: &str| tries.get(ip).map(|r| r.times);
+        assert_eq!(times("2001:db8::5"), Some(1));
+        assert_eq!(times("203.0.113.5"), Some(4));
+        // Postfix 3.6 names no reason, and the journal drops the space before it.
+        assert_eq!(times("203.0.113.8"), Some(1));
+        assert_eq!(tries.len(), 3, "{tries:?}");
+    }
+
+    #[test]
+    fn the_mail_services_are_read_only_when_the_policy_says_so() {
+        assert!(!journal_args(10, false).contains(&"+".to_owned()));
+        assert!(journal_args(10, true).contains(&"_COMM=smtpd".to_owned()));
+        let saved = json!({"enabled": true, "failures": 5, "windowMin": 10, "banMin": 60});
+        assert!(!parse_policy(&saved).unwrap().mail_sign_ins);
+        // A release that does not know the choice reads what is saved without it.
+        assert_eq!(json!(parse_policy(&saved).unwrap()), saved);
+        let mut with = saved.clone();
+        with["mailSignIns"] = json!(true);
+        assert!(parse_policy(&with).unwrap().mail_sign_ins);
+        with["mailSignIns"] = json!("yes");
+        assert!(parse_policy(&with).is_err());
     }
 
     #[test]
@@ -624,7 +681,7 @@ Failed password for bob from 2001:db8::7 port 9 ssh2\n";
 
     #[test]
     fn a_refused_sign_in_counts_to_the_address_of_its_connection() {
-        let read = |line: &str| refused_address(line).map(format_ip);
+        let read = |line: &str| refused(line).map(|(address, _)| format_ip(address));
         for (name, connection) in [
             ("root", "203.0.113.9"),
             ("invalid user a from 198.51.100.7", "203.0.113.9"),

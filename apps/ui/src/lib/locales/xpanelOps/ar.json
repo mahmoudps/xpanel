@@ -243,8 +243,6 @@
     "iniPreview": "معاينة INI",
     "application": "التطبيق",
     "updated": "آخر تحديث",
-    "updateJobSubmitted": "تم إرسال مهمة التحديث",
-    "removalJobSubmitted": "تم إرسال مهمة الإزالة",
     "installedApps": "التطبيقات المثبتة",
     "noApplicationsInstalled": "لا توجد تطبيقات مثبتة",
     "switchInstallWizardTabDeploy": "انتقل إلى تبويب معالج التثبيت لنشر تطبيق من الكتالوج الموقّع.",
@@ -259,7 +257,6 @@
     "installApplication": "تثبيت التطبيق",
     "reviewInstall": "المراجعة والتثبيت",
     "targetRevisionUnavailable": "مراجعة الهدف غير متاحة",
-    "installationStarted": "تم بدء التثبيت",
     "operationCompleted": "تم تنفيذ العملية",
     "applications": "التطبيقات",
     "running": "قيد التشغيل",
@@ -577,6 +574,6 @@
     "noScanHistoryYet": "لا يوجد سجل فحص بعد",
     "runScanHomeDirectoryInspect": "شغّل فحصًا لمجلدك الرئيسي عبر ClamAV.",
     "scanFindings": "نتائج الفحص",
-    "certificateRemovedFilesStay": "تفقد مواقع HTTPS التي تستخدم هذه الشهادة شهادتها، وتحذّر المتصفحات زوارها. تبقى ملفاتها على الخادم ولا تُبطَل: إذا تسرّب مفتاحها فأبطلها لدى الجهة المُصدرة."
+    "certificateRemovedFilesStay": "تفقد مواقع HTTPS وأسماء البريد التي تستخدم هذه الشهادة شهادتها، فتحذّر منها المتصفحات وبرامج البريد. تبقى ملفاتها على الخادم ولا تُبطَل: إذا تسرّب مفتاحها فأبطلها لدى الجهة المُصدرة."
   }
 }

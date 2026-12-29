@@ -167,8 +167,6 @@ pub fn account_login_resells(
         && account_owner.is_none_or(|owner| owner == login_id)
 }
 
-// ---- Account visibility & Reseller ACL enforcement ------------------------------------------
-
 // ---- Entry-point listener isolation (`apps/api/src/entry-points.ts`) ------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2919,15 +2917,6 @@ pub enum MfaRuntimeMode {
     Disabled,
     Optional,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MfaRuntimePolicy {
-    pub mode: MfaRuntimeMode,
-}
-
-pub const DEFAULT_MFA_RUNTIME_POLICY: MfaRuntimePolicy = MfaRuntimePolicy {
-    mode: MfaRuntimeMode::Optional,
-};
 
 #[cfg(test)]
 mod tests {

@@ -1186,6 +1186,46 @@ pub async fn run_once<H: StatsHost>(
     Ok(format!("{ran} engine runs"))
 }
 
+/// Removes what is kept of a removed account: its spools, its report and its AWStats configuration.
+/// A scheduled run drops only spools, and runs only while an engine is installed.
+pub async fn forget_account(paths: &StatsPaths, account_id: &str, username: &str) -> Result<()> {
+    if uuid::Uuid::parse_str(account_id).is_err() {
+        return Err(xpanel_err(ErrorCode::Validation, "account id is invalid"));
+    }
+    let _g = STATE_LOCK.lock().await;
+    let mut files = vec![paths.reports(account_id)];
+    if let Ok(entries) = fs::read_dir(paths.spool_dir()) {
+        let own = format!("{account_id}_");
+        files.extend(entries.flatten().map(|e| e.path()).filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(&own))
+        }));
+    }
+    let removed = files
+        .iter()
+        .map(fs::remove_file)
+        .chain([fs::remove_dir_all(paths.conf_dir().join(username))]);
+    for done in removed {
+        if let Err(e) = done
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(io_err("statistics of a removed account", e));
+        }
+    }
+    let before = load_state(paths);
+    let mut state = before.clone();
+    let own = format!("{account_id}/");
+    let logs = format!("{}/", xpanel_os::account_logs::account_dir(username));
+    state.spools.retain(|key, _| !key.starts_with(&own));
+    state.batches.retain(|key, _| !key.starts_with(&own));
+    state.accounts.remove(account_id);
+    state.marks.retain(|log, _| !log.starts_with(&logs));
+    if state == before {
+        return Ok(());
+    }
+    save_state(paths, &state)
+}
+
 /// Starts `work` in the background unless a run holds the slot.
 fn launch(work: impl Future<Output = Result<String>> + Send + 'static) -> bool {
     if RUNNING.swap(true, Ordering::SeqCst) {
@@ -1703,6 +1743,43 @@ mod tests {
         off.ingest(log, "a1", "1:2", 0, 1, lines.as_bytes());
         off.save().await.unwrap();
         assert!(!root.join("off").exists());
+    }
+
+    #[tokio::test]
+    async fn a_removed_account_leaves_no_statistics_and_another_keeps_its_own() {
+        const GONE: &str = "11111111-1111-4111-8111-111111111111";
+        const KEPT: &str = "22222222-2222-4222-8222-222222222222";
+        let root = crate::test_dir::TestDir::new("xpanel-stats");
+        let paths = StatsPaths {
+            root: root.to_path_buf(),
+        };
+        let line = edge("http", "/x");
+        let mut tee = Tee::load(&paths, true);
+        for (id, user) in [(GONE, "alice"), (KEPT, "bob")] {
+            let log = xpanel_os::account_logs::nginx_access_log(user, "a.test").unwrap();
+            let size = line.len() as u64;
+            tee.ingest(Path::new(&log), id, "1:2", 0, size, line.as_bytes());
+            for file in [
+                paths.reports(id),
+                paths.conf_dir().join(user).join("http/awstats.a.test.conf"),
+            ] {
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "{}").unwrap();
+            }
+        }
+        tee.save().await.unwrap();
+        let spool = |id: &str| paths.spool(&spool_key(id, "a.test", "http"), false);
+        assert!(spool(GONE).exists() && spool(KEPT).exists());
+        for _ in 0..2 {
+            forget_account(&paths, GONE, "alice").await.unwrap();
+        }
+        assert!(!spool(GONE).exists() && spool(KEPT).exists());
+        assert!(!paths.reports(GONE).exists() && paths.reports(KEPT).exists());
+        assert!(!paths.conf_dir().join("alice").exists() && paths.conf_dir().join("bob").exists());
+        let state = load_state(&paths);
+        assert!(state.spools.keys().all(|k| k.starts_with(KEPT)));
+        assert_eq!((state.spools.len(), state.marks.len()), (1, 1));
+        assert!(forget_account(&paths, "../..", "alice").await.is_err());
     }
 
     #[tokio::test]

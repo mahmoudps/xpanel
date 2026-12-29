@@ -178,50 +178,6 @@ pub struct AcquireJobLeaseInput {
     pub now: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct RenewJobLeaseInput {
-    pub job_id: Id,
-    pub worker_id: String,
-    pub fencing_token: i64,
-    pub lease_duration_ms: Option<i64>,
-    pub now: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct SaveJobCheckpointInput {
-    pub job_id: Id,
-    pub worker_id: String,
-    pub fencing_token: i64,
-    pub step: String,
-    pub progress: Option<i64>,
-    pub summary: Option<String>,
-    pub data: Option<BTreeMap<String, serde_json::Value>>,
-    pub now: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct RequestJobCancellationInput {
-    pub job_id: Id,
-    pub actor: String,
-    pub reason: Option<String>,
-    pub now: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct CompleteJobWithLeaseInput {
-    pub job_id: Id,
-    pub worker_id: String,
-    pub fencing_token: i64,
-    pub status: JobStatus,
-    pub summary: Option<String>,
-    pub detail: Option<BTreeMap<String, serde_json::Value>>,
-    pub error: Option<String>,
-    pub failure_class: Option<JobFailureClass>,
-    pub needs_attention: bool,
-    pub requeue_on_retryable: bool,
-    pub now: Option<String>,
-}
-
 fn parse_status(s: &str) -> JobStatus {
     match s {
         "running" => JobStatus::Running,

@@ -149,36 +149,38 @@ fn args(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// `mariadb-dump` with the admin defaults file (`base`), writing the dump file itself.
-pub(crate) fn mariadb_dump_argv(mut base: Vec<String>, name: &str, file: &str) -> Vec<String> {
+/// `mariadb-dump` with the admin defaults file (`base`), writing the dump file itself, or to its
+/// standard output without one.
+pub(crate) fn mariadb_dump_argv(
+    mut base: Vec<String>,
+    name: &str,
+    file: Option<&str>,
+) -> Vec<String> {
     base.extend(xpanel_os::db::DUMP_OPTIONS.map(str::to_owned));
-    base.push(format!("--result-file={file}"));
+    base.extend(file.map(|f| format!("--result-file={f}")));
     base.extend(["--".to_owned(), name.to_owned()]);
     base
 }
 
-/// `pg_dump` (run as `postgres`) piped into `dd`, which root runs to write the root-owned file.
-/// `postgres` is a system user, not an account, so it is named in the argv rather than through
-/// the account run-as path, which accepts account names only.
-pub(crate) fn postgres_dump_argv(name: &str, file: &str) -> (Vec<String>, Vec<String>) {
-    (
-        args(&[
-            "/usr/sbin/runuser",
-            "-u",
-            "postgres",
-            "--",
-            "/usr/bin/pg_dump",
-            "--no-owner",
-            "--no-acl",
-            "--",
-            name,
-        ]),
-        vec![
-            "/usr/bin/dd".to_owned(),
-            format!("of={file}"),
-            "status=none".to_owned(),
-        ],
-    )
+/// `pg_dump` run as `postgres`. That is a system user, not an account, so it is named in the argv
+/// rather than through the account run-as path, which accepts account names only.
+pub(crate) fn postgres_dump_argv(name: &str) -> Vec<String> {
+    args(&[
+        "/usr/sbin/runuser",
+        "-u",
+        "postgres",
+        "--",
+        "/usr/bin/pg_dump",
+        "--no-owner",
+        "--no-acl",
+        "--",
+        name,
+    ])
+}
+
+/// `dd`, which root runs to write what a dump prints to a root-owned file.
+pub(crate) fn root_writer_argv(file: &str) -> Vec<String> {
+    args(&["/usr/bin/dd", &format!("of={file}"), "status=none"])
 }
 
 /// The archive member of a saved zone: its saved records as JSON. Never the rendered zone
@@ -400,22 +402,19 @@ pub async fn stage_database_dumps(
             };
             // The dump's size so far is the bytes of this phase; a dump has no known total.
             if *engine == "mariadb" {
-                let dump = crate::mariadb_ops::admin_args(crate::mariadb_ops::client_bin(&[
-                    "/usr/bin/mariadb-dump",
-                    "/usr/bin/mysqldump",
-                ])?);
+                let dump = crate::mariadb_ops::dump_args()?;
                 job_progress::watch_size(
                     &file,
                     None,
                     exec(
                         executor,
-                        writer(mariadb_dump_argv(dump, name, &file_s))?,
+                        writer(mariadb_dump_argv(dump, name, Some(&file_s)))?,
                         None,
                     ),
                 )
                 .await?;
             } else {
-                let (reader, sink) = postgres_dump_argv(name, &file_s);
+                let (reader, sink) = (postgres_dump_argv(name), root_writer_argv(&file_s));
                 let timeout = local_deadline.map_or(DUMP_TIMEOUT, |end| {
                     end.saturating_duration_since(Instant::now())
                         .min(executor.timeout)
@@ -2935,14 +2934,22 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
 
     #[test]
     fn database_dumps_use_the_admin_defaults_file_and_the_postgres_user_pipe() {
+        let base = || {
+            args(&[
+                "/usr/bin/mariadb-dump",
+                "--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf",
+            ])
+        };
+        let printed = mariadb_dump_argv(base(), "alice_wp", None);
         let argv = mariadb_dump_argv(
-            vec![
-                "/usr/bin/mariadb-dump".into(),
-                "--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf".into(),
-            ],
+            base(),
             "alice_wp",
-            "/var/lib/xpanel-backup-staging/alice-1/.xpanel-backup-data/databases/mariadb/alice_wp.sql",
+            Some(
+                "/var/lib/xpanel-backup-staging/alice-1/.xpanel-backup-data/databases/mariadb/alice_wp.sql",
+            ),
         );
+        assert_eq!(printed[..9], argv[..9]);
+        assert_eq!(printed[9..], ["--", "alice_wp"], "to standard output");
         assert_eq!(
             argv[1],
             "--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf"
@@ -2950,9 +2957,8 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
         assert_eq!(argv[2..9], xpanel_os::db::DUMP_OPTIONS);
         assert!(argv.iter().all(|a| !a.contains("password")));
         assert_eq!(&argv[argv.len() - 2..], ["--", "alice_wp"]);
-        let (reader, writer) = postgres_dump_argv("alice_pg", "/stage/x.sql");
         assert_eq!(
-            reader,
+            postgres_dump_argv("alice_pg"),
             [
                 "/usr/sbin/runuser",
                 "-u",
@@ -2965,7 +2971,10 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
                 "alice_pg"
             ]
         );
-        assert_eq!(writer, ["/usr/bin/dd", "of=/stage/x.sql", "status=none"]);
+        assert_eq!(
+            root_writer_argv("/stage/x.sql"),
+            ["/usr/bin/dd", "of=/stage/x.sql", "status=none"]
+        );
     }
 
     #[test]

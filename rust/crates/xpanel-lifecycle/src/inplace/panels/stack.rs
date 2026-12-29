@@ -76,6 +76,9 @@ pub const REPLACED_STATE: &[&str] = &[
     "/var/log/exim",
 ];
 
+/// The messages that wait in a queue moved aside, one file each, in one folder or in 62.
+pub const WAITING_MAIL: &[&str] = &["/var/spool/exim*/input/*-H", "/var/spool/exim*/input/*/*-H"];
+
 /// Packages never retired, whatever a panel's lists say: the database server and its client
 /// libraries.
 pub const KEPT_PACKAGES: &[&str] = &[
@@ -126,26 +129,6 @@ pub const OPENLITESPEED_PATHS: &[&str] = &[
 pub fn kept(package: &str) -> bool {
     KEPT_PACKAGES.iter().any(|g| glob_match(g, package))
 }
-
-/// What serves or changes an account: stopped before the cutover moves anything.
-pub const FREEZE_SERVICES: &[&str] = &[
-    "apache2",
-    "httpd",
-    "nginx",
-    "lshttpd",
-    "lsws",
-    "openlitespeed",
-    "exim4",
-    "exim",
-    "postfix",
-    "dovecot",
-    "vsftpd",
-    "pure-ftpd",
-    "pure-ftpd-mysql",
-    "proftpd",
-    "cron",
-    "crond",
-];
 
 /// Schemas that belong to a panel or to the database server, never to an account.
 pub const SYSTEM_SCHEMAS: &[&str] = &[
@@ -248,7 +231,7 @@ pub(super) fn read(installed: &[Installed], active: &[String], php: &[String]) -
     add(
         &mut stack.firewall,
         "firewalld",
-        has(&["firewalld"]) || runs(&["firewalld"]),
+        has(&["firewalld"]) && runs(&["firewalld"]),
     );
     add(&mut stack.firewall, "csf", runs(&["csf", "lfd"]));
     add(&mut stack.firewall, "ufw", has(&["ufw"]) && runs(&["ufw"]));
@@ -306,7 +289,7 @@ fn database_engine(package: &str) -> Option<&'static str> {
 }
 
 /// `1:10.11.8+maria~ubu2204` or `10.11.8-1.el9` as `10.11.8`.
-pub(super) fn upstream_version(raw: &str) -> String {
+pub(crate) fn upstream_version(raw: &str) -> String {
     let v = raw.split_once(':').map_or(raw, |(_, v)| v);
     v.split(['+', '-', '~']).next().unwrap_or(v).to_owned()
 }

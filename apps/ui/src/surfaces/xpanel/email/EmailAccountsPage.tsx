@@ -35,6 +35,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { formatBytes, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
+import { isEmail } from '../../../lib/form-rules.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { mailFolderLabel } from '../../../lib/mail-folders.ts'
 import { AddressImport } from './AddressImport.tsx'
@@ -48,6 +49,7 @@ import {
   QuotaBar,
 } from './shared.tsx'
 import type { DomainItem, ServiceUserItem, WorkspacePageProps } from './types.ts'
+import { MailSendingBadge, MailSendingNotice, type MailSending } from '../../MailSending.tsx'
 import './messages.ts'
 
 interface MailEndpoint {
@@ -64,7 +66,8 @@ interface ConnectDevicesResponse {
   readonly incoming: readonly MailEndpoint[]
   readonly outgoing: readonly MailEndpoint[]
   readonly authentication: string
-  readonly certificate: string
+  /** Null without a mailbox. */
+  readonly sending: MailSending | null
   readonly downloads: readonly {
     readonly kind: 'autoconfig' | 'apple'
     readonly path: string
@@ -78,8 +81,10 @@ interface DiskUsageFolder {
   readonly bytes: number
 }
 
+/** The folders of the one mailbox a request names; without a name the used space of all, null where it could not be measured. */
 interface DiskUsageResponse {
-  readonly mailbox: string
+  readonly mailboxes?: readonly { readonly mailbox: string; readonly totalBytes: number | null }[]
+  readonly mailbox?: string
   readonly totalBytes?: number
   readonly folders?: readonly DiskUsageFolder[]
 }
@@ -102,6 +107,15 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       domains: domainsRes ? extractDomainList(domainsRes) : [],
     }
   }, { topics: ['state', 'job'], deps: [canReadDomains] })
+  // Beside the list, which does not wait for the mailboxes to be measured.
+  const { data: usage, loading: usageLoading, apply: applyUsage } = useLiveResource(
+    async signal => canReadUsage ? apiGet<DiskUsageResponse>('/api/account/email/disk-usage', { signal }) : null,
+    { topics: ['state'], deps: [canReadUsage] },
+  )
+  const usageByLogin = useMemo(
+    () => new Map(usage?.mailboxes?.map(row => [row.mailbox, row.totalBytes === null ? null : row.totalBytes / 1024 ** 2])),
+    [usage],
+  )
   const error = useMemo(
     () => (loadError ? getErrorDetail(loadError, t('states.errorDefaultBody')) : null),
     [loadError, t],
@@ -110,7 +124,6 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
   const domains = useMemo<DomainItem[]>(() => data?.domains ?? [], [data])
   const [domainFilter, setDomainFilter] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<string>('email')
-  const [usageByLogin, setUsageByLogin] = useState<Record<string, number>>({})
   const [handoffBusyLogin, setHandoffBusyLogin] = useState<string | null>(null)
   const handedOff = Boolean(me?.impersonation)
 
@@ -324,7 +337,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
 
   const handleSendInstructions = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!setupLogin || !sendToEmail.trim() || sendPending) return
+    if (!setupLogin || sendPending) return
     setSendPending(true)
     try {
       await apiPost('/api/account/email/connect-devices/send-instructions', {
@@ -358,9 +371,9 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         `/api/account/email/disk-usage?mailbox=${encodeURIComponent(login)}`,
       )
       setDiskData(data)
-      if (typeof data.totalBytes === 'number') {
-        setUsageByLogin(prev => ({ ...prev, [login]: data.totalBytes! / (1024 * 1024) }))
-      }
+      applyUsage(current => current && {
+        mailboxes: current.mailboxes?.map(row => row.mailbox === data.mailbox ? { ...row, totalBytes: data.totalBytes ?? null } : row),
+      })
     } catch (err) {
       setDiskError({
         message: getErrorDetail(err, t('xpanelEmail.emailAccounts.diskUsageRequiresActiveHost')).message,
@@ -453,7 +466,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       mobileRole: 'metric',
       cell: row => (
         <QuotaBar
-          usedMb={usageByLogin[row.login] ?? null}
+          usedMb={usageLoading ? undefined : usageByLogin.get(row.login.toLowerCase()) ?? null}
           quotaMb={row.mailboxQuotaMb}
           label={t('xpanelEmail.emailAccounts.quotaLogin', { login: row.login })}
         />
@@ -471,7 +484,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
         />
       ),
     },
-  ], [t, usageByLogin])
+  ], [t, usageByLogin, usageLoading])
 
   const rowActions: readonly RowAction<ServiceUserItem>[] = [
     {
@@ -583,6 +596,12 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
           disabled: domains.length === 0,
           onSelect: () => setImportOpen(true),
         },
+        ...(me?.webmailUrl ? [{
+          id: 'webmail',
+          label: t('xpanelEmail.emailAccounts.openXmailSignIn'),
+          icon: <ExternalLink className="size-4" />,
+          onSelect: () => { window.open(me.webmailUrl!, '_blank', 'noopener') },
+        }] : []),
         {
           id: 'refresh',
           label: t('common.refresh'),
@@ -879,6 +898,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
               <h3 className="text-[16px] leading-[24px] font-semibold text-text">
                 {t('xpanelEmail.emailAccounts.outgoingSmtp')}
               </h3>
+              {setupData.sending && <MailSendingNotice sending={setupData.sending} />}
               <div className="space-y-2">
                 {setupData.outgoing.map(ep => (
                   <div
@@ -888,10 +908,16 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
                     <span className="font-medium text-text">{ep.protocol.toUpperCase()}</span>
                     <div className="flex items-center gap-3 tabular-nums">
                       <LtrCode>{ep.port}</LtrCode>
-                      <StatusBadge tone="ok" label={ep.security === 'implicit-tls' ? 'SSL/TLS' : 'STARTTLS'} />
+                      <StatusBadge tone={setupData.sending?.state === 'open' ? 'ok' : 'neutral'} label={ep.security === 'implicit-tls' ? 'SSL/TLS' : 'STARTTLS'} />
                     </div>
                   </div>
                 ))}
+                {setupData.sending && (
+                  <div className="flex items-center justify-between gap-2 text-[13px]">
+                    <span className="text-muted">{t('mailSending.label')}</span>
+                    <MailSendingBadge sending={setupData.sending} />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -918,7 +944,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
             )}
 
             <Form className="ds-form pt-4 border-t border-line" onSubmit={e => { void handleSendInstructions(e) }}>
-              <Field label={t('xpanelEmail.emailAccounts.emailInstructions')}>
+              <Field label={t('xpanelEmail.emailAccounts.emailInstructions')} required problem={isEmail(sendToEmail.trim()) ? null : t('forms.email')}>
                 {({ id }) => (
                   <div className="flex flex-wrap items-center gap-2">
                     <Input

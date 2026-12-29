@@ -110,4 +110,17 @@ describe('account plan features', () => {
     session.disabledFeatures = []
     expect(renderAccount('/email/accounts', EmailAccountsPage)).toContain('Devices')
   })
+
+  it('names the other FTP name of a moved login, with the button that removes it', () => {
+    session.disabledFeatures = ['ftp-connections', 'anonymous-ftp', 'web-stats-ftp']
+    const login = { id: 'f', login: 'bob@bob.example', services: { email: false, ftp: true, webdisk: false }, mailboxQuotaMb: 'unlimited', ftpDir: '' }
+    const page = (names: object) => {
+      session.data = { users: [{ ...login, ...names }], domains: [], primaryDomain: 'bob.example', sessions: [] }
+      return renderAccount('/files/ftp', FtpAccountsPage)
+    }
+    const moved = page({ ftpLogin: 'bob' })
+    expect(moved.replace(/<[^>]+>/g, '')).toContain('Also signs in as bob')
+    expect(moved).toContain('aria-label="Remove the name bob"')
+    expect(page({})).not.toContain('Also signs in as')
+  })
 })

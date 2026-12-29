@@ -12,10 +12,6 @@ pub const XPANEL_BACKEND_PORT: u16 = 12083;
 pub const XWHM_BACKEND_PORT: u16 = 12087;
 pub const XMAIL_BACKEND_PORT: u16 = 12096;
 
-pub const XPANEL_PUBLIC_PORT: u16 = 2083;
-pub const XWHM_PUBLIC_PORT: u16 = 2087;
-pub const XMAIL_PUBLIC_PORT: u16 = 2096;
-
 pub const DEFAULT_DB_PATH: &str = "/var/lib/xpanel/control.db";
 pub const DEFAULT_AGENT_SOCKET_PATH: &str = "/run/xpanel/agent.sock";
 pub const DEFAULT_CLI_SOCKET_DIR: &str = "/run/xpanel-api";
@@ -173,7 +169,7 @@ impl ApiConfig {
 
         let mut listeners = Vec::with_capacity(3);
         let mut ports = HashSet::new();
-        let mut origin_hosts = HashSet::new();
+        let mut origins = HashSet::new();
 
         let is_production = std::env::var("XPANEL_ENV").ok().as_deref() != Some("development");
         for (ep, port_env, default_port, origin_env) in specs {
@@ -205,12 +201,10 @@ impl ApiConfig {
             let public_origin = match std::env::var(origin_env) {
                 Ok(raw) if !raw.trim().is_empty() => {
                     let parsed = validate_https_origin(&raw, origin_env)?;
-                    if let Some(h) = parsed.host_str()
-                        && !origin_hosts.insert(h.to_ascii_lowercase())
-                    {
+                    if !origins.insert(parsed.origin().ascii_serialization()) {
                         return Err(XpanelError::new(
                             ErrorCode::PreconditionFailed,
-                            "the xPanel, xWHM and xMail origins must use three distinct hostnames",
+                            "the xPanel, xWHM and xMail origins must be three different addresses",
                         ));
                     }
                     Some(raw)
@@ -326,31 +320,6 @@ impl ApiConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EntryPointKey(pub EntryPoint);
-
-impl EntryPointKey {
-    const fn rank(self) -> u8 {
-        match self.0 {
-            EntryPoint::Xpanel => 0,
-            EntryPoint::Xwhm => 1,
-            EntryPoint::Xmail => 2,
-        }
-    }
-}
-
-impl Ord for EntryPointKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.rank().cmp(&other.rank())
-    }
-}
-
-impl PartialOrd for EntryPointKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 pub fn validate_https_origin(raw: &str, name: &str) -> Result<Url> {
     let parsed = Url::parse(raw).map_err(|_| {
         XpanelError::new(
@@ -462,11 +431,8 @@ mod tests {
         ] {
             assert!(is_valid_hostname(name), "{name}");
             // As scripts/install.sh render_api_env writes them.
-            for origin in [
-                format!("https://{name}:2083"),
-                format!("https://whm.{name}:2087"),
-                format!("https://mail.{name}:2096"),
-            ] {
+            for port in [2083, 2087, 2096] {
+                let origin = format!("https://{name}:{port}");
                 validate_https_origin(&origin, "origin")
                     .unwrap_or_else(|e| panic!("{origin}: {e}"));
             }

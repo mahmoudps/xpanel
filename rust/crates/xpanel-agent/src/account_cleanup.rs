@@ -1,4 +1,5 @@
-//! What a removed account leaves on the host: its units, databases, system user, home and logs.
+//! What a removed account leaves on the host: its units, databases, DKIM keys, system user, home,
+//! logs and web statistics.
 //! Its backup archives stay, out of its name.
 //! The account is gone from the saved state before any of it runs, so its names are free again as
 //! soon as [`release`] ends; the files of its home are removed after that, under another name.
@@ -35,7 +36,7 @@ pub struct RemovedAccount {
     has_user: bool,
     has_group: bool,
     home: String,
-    /// The account's MariaDB names as the API listed them: `databases` and `dbUsers`.
+    /// What the API listed of the account: its `id`, `domains`, `databases` and `dbUsers`.
     names: Value,
 }
 
@@ -51,8 +52,8 @@ pub fn validate_cleanup_id(id: u32, kind: &str) -> Result<()> {
     Ok(())
 }
 
-/// `{ "uid", "home", "databases", "dbUsers" }` of the account `username`, which must no longer be
-/// in the saved state.
+/// `{ "id", "uid", "home", "domains", "databases", "dbUsers" }` of the account `username`, which
+/// must no longer be in the saved state.
 pub fn removed_account(
     state: &AgentAppState,
     username: &str,
@@ -114,6 +115,15 @@ fn assert_not_saved(state: &AgentAppState, username: &str) -> Result<()> {
     Ok(())
 }
 
+/// The names the API listed below `key`.
+fn names<'a>(listed: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+    listed[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
 /// What a removed account leaves in MariaDB, as `DROP` statements and user names. Its own
 /// records are gone by then, so the names are the caller's list of them (`databases`,
 /// `dbUsers`), less any name another account's state holds.
@@ -122,23 +132,44 @@ fn account_leftovers<'a>(
     held_databases: &BTreeSet<String>,
     held_users: &BTreeSet<String>,
 ) -> (Vec<String>, Vec<&'a str>) {
-    let names = |key: &str| {
-        listed
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-    };
-    let statements = names("databases")
+    let statements = names(listed, "databases")
         .filter(|name| !held_databases.contains(*name))
         .filter_map(|name| xpanel_os::db::drop_database(name).ok())
         .flatten()
         .collect();
-    let users = names("dbUsers")
+    let users = names(listed, "dbUsers")
         .filter(|name| !held_users.contains(*name) && xpanel_os::db::assert_db_user(name).is_ok())
         .collect();
     (statements, users)
+}
+
+/// How the name of each unit made for the account begins. A username holds no `-`, so none of them
+/// begins the name of another account's unit.
+fn unit_prefixes(username: &str) -> [String; 5] {
+    [
+        format!("xpanel-php-fpm-{username}-"),
+        format!("xpanel-cron-{username}-"),
+        format!("xpanel-caldav-{username}."),
+        format!("xpanel-webdisk-{username}-"),
+        format!("xpanel-webdiskd-{username}-"),
+    ]
+}
+
+/// When each persistent timer of the account last ran: systemd keeps it after the unit is gone, and
+/// a task of a new account of that name would start with it.
+fn timer_stamps(stamps: &Path, username: &str) -> Vec<String> {
+    let prefixes = unit_prefixes(username);
+    std::fs::read_dir(stamps)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let unit = name.to_str().and_then(|n| n.strip_prefix("stamp-"));
+            unit.is_some_and(|unit| prefixes.iter().any(|p| unit.starts_with(p)))
+        })
+        .map(|entry| entry.path().to_string_lossy().into_owned())
+        .collect()
 }
 
 /// What the host keeps per account name, outside its home: the mail file the system made with the
@@ -220,13 +251,7 @@ async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String>
         units.push(format!("user-{}.slice", account.uid));
     }
     if let Ok(rd) = std::fs::read_dir("/etc/systemd/system") {
-        let prefixes = [
-            format!("xpanel-php-fpm-{username}-"),
-            format!("xpanel-cron-{username}-"),
-            format!("xpanel-caldav-{username}."),
-            format!("xpanel-webdisk-{username}-"),
-            format!("xpanel-webdiskd-{username}-"),
-        ];
+        let prefixes = unit_prefixes(username);
         for entry in rd.flatten() {
             if let Some(name) = entry.file_name().to_str()
                 && prefixes.iter().any(|p| name.starts_with(p))
@@ -243,6 +268,11 @@ async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String>
             let _ = state.executor.run_command(&argv).await;
         }
     }
+    for stamp in timer_stamps(Path::new(crate::host_ops::TIMER_STAMPS), username) {
+        if let Err(e) = state.executor.remove_path(&stamp).await {
+            failures.push(format!("scheduled task times: {}", e.message));
+        }
+    }
     // An FTP session runs in no unit of the account, and userdel refuses a user with processes.
     if account.has_user && account.uid >= MIN_MANAGED_ACCOUNT_UID {
         let argv = ["/usr/bin/kill", "-KILL", "--", "-1"].map(str::to_owned);
@@ -250,11 +280,19 @@ async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String>
     }
 
     let (statements, users) = match state.store.read_snapshot() {
-        Ok(snap) => account_leftovers(
-            &account.names,
-            &snap.databases.into_iter().map(|d| d.name).collect(),
-            &snap.database_users.into_iter().map(|u| u.name).collect(),
-        ),
+        Ok(snap) => {
+            let domains: Vec<&str> = names(&account.names, "domains").collect();
+            let held = crate::reconciler::mail_domains(&snap);
+            if let Err(e) = crate::opendkim::forget_domains(&state.executor, &domains, &held).await
+            {
+                failures.push(format!("DKIM keys: {}", e.message));
+            }
+            account_leftovers(
+                &account.names,
+                &snap.databases.into_iter().map(|d| d.name).collect(),
+                &snap.database_users.into_iter().map(|u| u.name).collect(),
+            )
+        }
         Err(e) => {
             failures.push(format!("databases: {}", e.message));
             Default::default()
@@ -327,6 +365,12 @@ async fn release(state: &AgentAppState, account: &RemovedAccount) -> Vec<String>
     for (label, dir) in account_leavings(username) {
         if let Err(e) = state.executor.remove_path(&dir).await {
             failures.push(format!("{label}: {}", e.message));
+        }
+    }
+    if let Some(id) = account.names["id"].as_str() {
+        let stats = crate::web_stats::StatsPaths::host();
+        if let Err(e) = crate::web_stats::forget_account(&stats, id, username).await {
+            failures.push(format!("web statistics: {}", e.message));
         }
     }
     if let Err(e) = crate::removed_backups::set_aside(&state.backup_root, username) {
@@ -450,6 +494,26 @@ mod tests {
             ]
         );
         assert_eq!(users, ["psrc1_shopuser", "alice_wp"]);
+    }
+
+    #[test]
+    fn the_task_times_of_a_removed_account_go_and_those_of_a_longer_name_stay() {
+        let stamps = crate::test_dir::TestDir::new("xpanel-stamps");
+        for name in [
+            "stamp-xpanel-cron-alice-job1.timer",
+            "stamp-xpanel-cron-alice2-job1.timer",
+            "stamp-xpanel-cron-bob-job1.timer",
+            "stamp-logrotate.timer",
+        ] {
+            std::fs::write(stamps.join(name), "").unwrap();
+        }
+        assert_eq!(
+            timer_stamps(&stamps, "alice"),
+            [stamps
+                .join("stamp-xpanel-cron-alice-job1.timer")
+                .to_string_lossy()]
+        );
+        assert!(timer_stamps(&stamps.join("none"), "alice").is_empty());
     }
 
     #[test]

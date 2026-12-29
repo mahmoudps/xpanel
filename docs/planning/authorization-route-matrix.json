@@ -14,7 +14,7 @@
   ],
   "surfaces": {
     "httpApi": "rust/crates/xpanel-api/src/lib.rs + rust/crates/xpanel-api/src/routes/{xpanel,xwhm,xmail,hooks}.rs",
-    "htmlUi": "apps/ui/src/router.tsx (static SPA served via deploy/nginx/entrypoints.conf.example behind rust/crates/xpanel-api/src/ingress_gate.rs)",
+    "htmlUi": "apps/ui/src/router.tsx (static SPA served by the site of rust/crates/xpanel-lifecycle/src/tls.rs behind rust/crates/xpanel-api/src/ingress_gate.rs)",
     "cli": "rust/crates/xpanel-cli/src/main.rs + rust/crates/xpanel-api/src/cli_socket.rs + rust/crates/xpanel-lifecycle/src/bin/xpanel_ctl.rs",
     "agent": "rust/crates/xpanel-agent/src/listener.rs + rust/crates/xpanel-agent/src/routes.rs",
     "websocket": "rust/crates/xpanel-api/src/ws.rs + rust/crates/xpanel-api/src/terminal_ws.rs"

@@ -356,7 +356,9 @@ export function WafPage(props: WorkspacePageProps) {
     <SecurityPageShell
       {...props}
       statusPill={
-        wafResp?.policy ? (
+        gated ? (
+          <StatusBadge tone="warn" label={t('xwhmSecurity.common.notInstalled')} />
+        ) : wafResp?.policy ? (
           <RunningBadge
             state={runningState(wafResp.policy.modsecurity, obs?.active.modsecurity)}
             running={t('xwhmSecurity.waf.modsecurityActive')}

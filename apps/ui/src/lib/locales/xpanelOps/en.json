@@ -243,8 +243,6 @@
     "iniPreview": "INI preview",
     "application": "Application",
     "updated": "Updated",
-    "updateJobSubmitted": "Update job submitted",
-    "removalJobSubmitted": "Removal job submitted",
     "installedApps": "Installed apps",
     "noApplicationsInstalled": "No applications installed",
     "switchInstallWizardTabDeploy": "Switch to the Install wizard tab to deploy an application from the signed catalog.",
@@ -259,7 +257,6 @@
     "installApplication": "Install application",
     "reviewInstall": "Review & install",
     "targetRevisionUnavailable": "Target revision unavailable",
-    "installationStarted": "Installation started",
     "operationCompleted": "Operation completed",
     "applications": "Applications",
     "running": "Running",
@@ -577,6 +574,6 @@
     "noScanHistoryYet": "No scan history yet",
     "runScanHomeDirectoryInspect": "Run a scan of your home directory to inspect files with ClamAV.",
     "scanFindings": "Scan findings",
-    "certificateRemovedFilesStay": "The HTTPS sites that use this certificate lose it, and browsers warn their visitors. Its files stay on the server and it is not revoked: if its key leaked, revoke it at the issuer."
+    "certificateRemovedFilesStay": "The HTTPS sites and mail names that use this certificate lose it, and browsers and mail programs warn about them. Its files stay on the server and it is not revoked: if its key leaked, revoke it at the issuer."
   }
 }

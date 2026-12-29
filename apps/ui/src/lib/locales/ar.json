@@ -92,6 +92,7 @@
     "signOut": "تسجيل الخروج",
     "changePassword": "تغيير كلمة المرور",
     "impersonatingBanner": "تم تسجيل الدخول عبر تمرير الجلسة بصفة {target} (صادر عن {issuer})",
+    "returnTo": "العودة إلى {panel}",
     "surfaceXpanel": "xPanel",
     "surfaceXwhm": "xWHM",
     "surfaceXmail": "xMail",
@@ -251,8 +252,7 @@
     "preflightChecking": "جارٍ التحقق المسبق...",
     "preflightPassed": "اجتاز الفحص المسبق",
     "preflightWarning": "راجع تنبيهات الفحص المسبق",
-    "dryRunTitle": "التغييرات المخططة",
-    "liveProgressTitle": "تقدم التنفيذ"
+    "dryRunTitle": "التغييرات المخططة"
   },
   "workspace": {
     "viewMissing": "الصفحة المسجلة \"{view}\" غير موجودة في سجل واجهات اللوحة."

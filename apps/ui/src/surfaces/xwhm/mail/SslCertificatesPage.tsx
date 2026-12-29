@@ -25,6 +25,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
+import type { LocaleCode } from '../../../lib/types.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   buildBreadcrumbs,
@@ -110,6 +111,11 @@ interface AutoSslResponse {
 }
 
 const SOON_MS = 30 * 86_400_000
+
+/** Whose certificate it is. AutoSSL's own ones without an account are those of forwarded domains; the others were installed for mail. */
+function holder(cert: CertWorkspaceCert, locale: LocaleCode): string {
+  return cert.username ?? translate(locale, cert.source === 'acme' ? 'xwhmMail.common.server' : 'xwhmMail.sslCertificates.serverForMail')
+}
 
 export default function SslCertificatesPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n()
@@ -360,7 +366,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
     {
       id: 'account',
       header: translate(locale, 'xwhmMail.common.account'),
-      cell: row => <Bdi className="font-mono text-[13px]">{row.username ?? translate(locale, 'xwhmMail.common.server')}</Bdi>,
+      cell: row => <Bdi className="font-mono text-[13px]">{holder(row, locale)}</Bdi>,
       sortValue: row => row.username ?? '',
       mobileRole: 'secondary',
     },
@@ -757,7 +763,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
           if (!open) setDetailCert(null)
         }}
         title={detailCert?.names[0] ?? ''}
-        description={detailCert ? `${stateLabel(locale, detailCert.source)} · ${detailCert.username ?? translate(locale, 'xwhmMail.common.server')}` : undefined}
+        description={detailCert ? `${stateLabel(locale, detailCert.source)} · ${holder(detailCert, locale)}` : undefined}
         footer={
           detailCert && (
             <>

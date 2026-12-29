@@ -13,6 +13,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { isEmail } from '../../../lib/form-rules.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import {
   CopyButton,
@@ -25,6 +26,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
+import { MailSendingBadge, MailSendingNotice, type MailSending } from '../../MailSending.tsx'
 import './messages.ts'
 
 interface MailClientEndpoint {
@@ -39,6 +41,7 @@ interface DeviceSetupView {
   readonly hostname: string | null
   readonly incoming: readonly MailClientEndpoint[]
   readonly outgoing: readonly MailClientEndpoint[]
+  readonly sending: MailSending
   readonly pop3: 'not-offered'
   readonly authentication: 'password'
   readonly passwordIncluded: false
@@ -93,15 +96,10 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
   const handleSendInstructions = async (e: FormEvent) => {
     e.preventDefault()
     if (sending || targetForm.changedUnderneath) return
-    const trimmed = targetEmail.trim()
-    if (!trimmed) {
-      setSendError(translate(locale, 'xmailSettings.connectDevices.enterRecipientEmailAddress'))
-      return
-    }
     setSending(true)
     setSendError(null)
     try {
-      await apiPost('/api/webmail/connect-devices/send-instructions', { email: trimmed })
+      await apiPost('/api/webmail/connect-devices/send-instructions', { email: targetEmail.trim() })
       pushToast({ title: translate(locale, 'xmailSettings.connectDevices.setupInstructionsSent'), tone: 'ok' })
     } catch (err) {
       setSendError(formatApiError(err, locale).message)
@@ -187,6 +185,8 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                     />
                   )}
 
+                  <MailSendingNotice sending={mailSetup.sending} />
+
                   <Columns peers>
                     <Card>
                       <CardHeader
@@ -245,13 +245,17 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                               <div className="flex flex-wrap items-center gap-2">
                                 <TechnicalValue value={`${ep.protocol.toUpperCase()} : ${String(ep.port)}`} />
                                 <StatusBadge
-                                  tone="ok"
+                                  tone={mailSetup.sending.state === 'open' ? 'ok' : 'neutral'}
                                   label={ep.security === 'implicit-tls' ? 'SSL/TLS' : 'STARTTLS'}
                                 />
                               </div>
                             }
                           />
                         ))}
+                        <KeyValueRow
+                          label={translate(locale, 'mailSending.label')}
+                          value={<MailSendingBadge sending={mailSetup.sending} />}
+                        />
                       </CardBody>
                     </Card>
                   </Columns>
@@ -267,7 +271,11 @@ export function ConnectDevicesPage(props: WorkspacePageProps) {
                         {sendError && <ErrorState failedAction={translate(locale, 'xmailSettings.connectDevices.sendInstructions')} message={sendError} />}
                         <div className="flex flex-wrap items-end gap-3">
                           <div className="min-w-0 grow basis-56">
-                            <Field label={translate(locale, 'xmailSettings.connectDevices.recipientEmail')} required>
+                            <Field
+                              label={translate(locale, 'xmailSettings.connectDevices.recipientEmail')}
+                              required
+                              problem={isEmail(targetEmail.trim()) ? null : translate(locale, 'forms.email')}
+                            >
                               {({ id }) => (
                                 <Input
                                   id={id}

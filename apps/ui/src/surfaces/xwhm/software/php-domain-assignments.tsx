@@ -18,6 +18,8 @@ export interface PhpDomainRow {
   readonly version: string
   readonly handler: string
   readonly inherited: boolean
+  /** What the old server kept from this site, beside the functions every exception can free. */
+  readonly disabledFunctions: readonly string[]
 }
 
 export interface PhpDomainAssignmentsProps {

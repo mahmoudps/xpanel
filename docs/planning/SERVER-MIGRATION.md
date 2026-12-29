@@ -178,6 +178,79 @@ A line that could not be compared is `unverified` with its reason, never `passed
 repeats every check. Files, databases and mail are proven or named: an import with a failed line shows it in the list
 of archives, and the report puts it first.
 
+### 6.1 The contacts of the old webmail
+
+One reader serves the move and the conversion (`cpanel_import/webmail.sh` and `webmail.rs` of the agent). It only reads.
+
+| Source | Where its contacts are read |
+|---|---|
+| DirectAdmin, HestiaCP, VestaCP, Plesk | Roundcube's MySQL database, which its own configuration names; for a DirectAdmin backup that is uploaded, its `email/data/roundcube.xml` |
+| cPanel | `~/etc/<domain>/<name>.rcube.db` of each mailbox, and `~/etc/<account>.rcube.db` of the main inbox, from the home that arrived |
+| CyberPanel | The `wm_` tables of its own database |
+
+**Trust.** Roundcube's configuration is parsed as text and never run. Only root, `webapps` (DirectAdmin) or `hestiamail`
+(HestiaCP) may own it and the folders above it, and nobody else may write there; a customer's file, or one that two
+users can change, is named and not read. The file is read and the database is asked as that owner, never with more
+rights. Only a database of the same server is asked, with fixed `SELECT` statements, a time limit and a limit on the
+bytes. Its password goes to the client in the environment, not in an argument, a log or a message. A cPanel file belongs
+to the customer: it is opened once, must be a plain file of the account of at most 256 MB, and a private copy of what
+was opened is read, for ten seconds at most (`account_database.rs`; the conversion's count uses it too). One that is
+damaged, planted, too large or has a journal with changes beside it is named with its mailbox and not read. The file
+is opened with `openat2`; a kernel of Enterprise Linux 8 that lacks it needs the system's kernel update first, and the
+message says so.
+
+**Whose contact it is.** Roundcube knows a user by name and mail server together. One of another mail server is counted
+and stays. The account's own login is its main inbox. Deleted contacts stay out.
+
+**Between reading and writing.** A move keeps the answer in `<import>.webmail.json` beside the import, for root alone;
+it goes with the archive when the import is finished or deleted. A conversion keeps nothing: it reads each mailbox where
+it lies when the mailbox gets it, 100 contacts at a time; CyberPanel is asked where the conversion moved it. The plan,
+the report, the messages and the log hold counts and mailbox names only, never a contact.
+
+**What arrives.** The whole vCard with every address, number, note and picture, the groups, and the sender names and
+signatures of the mailbox itself. The contacts page shows the first address and number of a contact; the others stay in
+its card. A repeat or a sync adds nothing twice: the mailbox remembers the number that each contact, group and identity
+had there (`webmail-carried.json` in its state, without any text of them). What its user changed or deleted here stays
+so, and so a change made on the old server after a contact came does not arrive.
+
+**What does not, each named with its number:** the address books over 24 MiB of an account in a move (the smallest come
+first; a conversion has no such limit); a vCard over 256 KiB or one the store refuses, whose name, addresses and groups
+come; groups over 256 in a mailbox or 32 of a contact; identities of another address, their Bcc and organization, and a
+signature over 20,000 bytes; the settings of the old webmail; the addresses Roundcube gathers by itself (not named for
+cPanel); the contacts in SnappyMail, RainLoop and Plesk's Horde, those of a cPanel server whose Roundcube uses MySQL,
+and those of a backup file of HestiaCP, Plesk or CyberPanel, which does not hold them.
+
+**cPanel's calendar server** keeps a webmail user's calendars, task lists and address books in
+`~/.caldav/<user>/<collection>/`, one `.ics` or `.vcf` file for each entry as the device sent it, and their names and
+colours in `.metadata`. The user is the mailbox, or the account's login for its own inbox. After the contacts of the
+webmail file the same loop brings these files into the mailbox:
+
+- The default calendar comes into the default one here, each other calendar or task list into one of its own with its
+  name and colour. The contacts of all address books come into the one address book that xMail shows; those of a further
+  address book get its name as their group. A vCard that is a group of others becomes a group.
+- A file with several entries is split, and an entry without a UID gets one, because the store here takes neither. An
+  entry it refuses for its form (a repeat rule that is none, say) comes with its title, time, place and text.
+- The mailbox remembers each entry by its file name there. A repeat adds nothing twice, and what its user deleted or
+  changed here stays so.
+- An empty file is no entry: cPanel leaves one behind when it refuses what a device sent.
+
+It does not bring the files attached to entries (`<name>.cpd/`), the shares between users (`.sharing`), and the entries
+of a user who has no mailbox. The review and the report name each with its number (`webmail-calendars-not-imported`). A
+file that is damaged, over 4 MiB or no plain file of the account is named with the mailbox; so are those over 50,000
+files or 256 MiB of one mailbox. All files stay in the home.
+
+**In a conversion** a mailbox that lacks a contact which was counted before the cutover fails the verification, and so
+does a count that this server cannot make (no room for the copy). The parts above do not, and neither does a webmail file
+or database whose contacts cannot be counted through a fault of its own: it is a check `not probed` with its mailbox. The
+count reads every row and every calendar file that the reader will ask for, with the same code, so what is counted can
+also be read. A calendar entry that was counted and is missing here fails the verification as well.
+
+**Tried.** The statements ran against MariaDB 10.6 and 11.8 with Roundcube's own tables. The form of `~/.caldav` is the one
+that cPanel 11.138 gave the entries, tasks and contacts that its own service took; what the store here answers to such
+entries was tried with Radicale 3.1.8, 3.3.3 and 3.9.4. **Not tried:** a contact from a real panel, a further calendar, a
+share or an attachment that cPanel made itself, and a CyberPanel that is asked after its folder moved. The place of
+Roundcube's settings on Plesk and of SnappyMail's data are not confirmed on a server.
+
 ### The report of what is left by hand
 
 **Download the report** on an import, or **Report of all accounts** above the list, saves one HTML file from
@@ -185,8 +258,9 @@ of archives, and the report puts it first.
 account, first, any file, database or mailbox that did not arrive, then the result of the checks, then the work a
 person has to do: permissions, settings and services that have no equal here, each group with the page where it is
 done and a box to tick. A notice the report has no group for is listed under its own words, so nothing is
-left out. Before the accounts it says when mail programs outside cannot send to this server yet, and the step that
-ends it (`mailClosed`). The file opens without the panel and prints.
+left out. When an account in it has mailboxes, it says before the accounts that mail programs outside cannot send to
+this server yet, as long as they cannot, and the step that ends it (`mailClosed`). The file opens without the panel and
+prints.
 
 ### Mail that is not in Maildir
 
@@ -428,7 +502,7 @@ sections of section 7 came on 2026-12-20.
   the cut-over. The key never enters the plan or the import record; the restore leaves it in
   `/etc/opendkim/keys/<domain>/moved.json` (root, 0600), and OpenDKIM's reconcile, the only writer of the signing
   tables, takes it in place of a key it made meanwhile. A domain without a usable key gets a new one, and the review
-  names it.
+  names it when the domain has mail at the source (a mailbox, a forward or a list) or a DKIM key in its DNS.
 - cPanel internals (the `access-logs` link, bandwidth and SSL storage files, `cache.json`, the empty `psql` folder,
   `addons`) are skipped. The archive review lists the source panel directories that can be moved to Trash.
 - A move between xPanel servers cut off by a panel restart is read back as failed. A retry of an ordinary partial
@@ -592,7 +666,7 @@ not replace mail routing.
 Goal (2026-12-21): site migration by every method (an uploaded archive, incremental, a source short of disk
 space), from every panel; server-to-server moves from every panel; a move from a plain cPanel account with its
 username and password, without root or reseller access; and the conversion of a server that already runs a panel
-into an xPanel server in place (section 15).
+into an xPanel server in place (section 18).
 
 ### 14.1 The methods
 
@@ -773,9 +847,9 @@ the site's names, from any zone, with its time and whether it is switched off) a
   in the home here. While Directory Privacy protects that site's folder, the block's `Require all granted` is a comment.
 - An `accessControl` of OpenLiteSpeed with only an `allow` list refuses nobody (checked on 1.9.6), so it needs no rule.
 
-- An FTP account `<owner>_<name>` signs in here as `<name>@<main domain>` (`ftp-account-renamed`), with its folder
-  below the new home and its SHA-512 password; one with a folder outside the site, or switched off, is named and
-  left out.
+- An FTP account `<owner>_<name>` is `<name>@<main domain>` here and keeps signing in under its old name too, with its
+  folder below the new home and its SHA-512 password; one with a folder outside the site, or switched off, is named
+  and left out.
 - A forwarding from a mailbox to itself is the copy that mailbox keeps, which every forwarded mailbox keeps here; a
   mailbox that forwarded without a copy is named (`forwarder-keeps-copy`). The first valid catch-all destination
   becomes the domain's default address; that there were more is named (`default-address-truncated`).
@@ -805,8 +879,9 @@ the plan warns that the selection holds suspended accounts.
 DirectAdmin has no stream and no sync. Its accounts
 come from its own backup, and the export script adds behind it a second tar with what the server knows and the backup
 leaves out (`backup/server/`): the account's `passwd` line, `httpd.conf`, `nginx.conf` or `openlitespeed.conf` as
-DirectAdmin wrote them for the account, the PHP releases of `options.conf` and the DKIM selector. The plan blocks on `panelBackup` or `sourceSpace` as before, and a sync of such an import
-is refused in plain words.
+DirectAdmin wrote them for the account, the PHP releases of `options.conf`, the DKIM selector and the administrators
+(`admin.list`): an account one of them made belongs to root here, a reseller's to the reseller. The plan blocks on
+`panelBackup` or `sourceSpace` as before, and a sync of such an import is refused in plain words.
 
 ### 14.6 A backup that is already on this server
 
@@ -841,7 +916,9 @@ The panel holds the queue, so the move does not depend on the command or the pag
 `queue`, and works through them: fetch, read, import, remove the archive. `importWith` names the plan (`planId` or
 `planFromSource`), `cleanup` (`all`, which is the default, or `none`) and `importMailRouting` (on by default). Without
 `importWith` a fetched account waits for its review as before. The review of a move lists under `skipped` the accounts it
-leaves out, each with its state and reason, and `blocking` names only what stops the whole move.
+leaves out, each with its state and reason, and `blocking` names only what stops the whole move. A user of HestiaCP or
+DirectAdmin whose records name no domain is one of them: an account here needs a domain. A conversion leaves such a user
+out for the same reason (`account-without-domain`, 18.4).
 `POST /api/transfers/cpanel-imports/ssh/stop` ends the queue of a source after the account at work.
 
 Before an account is imported, the PHP versions its sites need and this system builds are installed (16.3).
@@ -943,8 +1020,16 @@ then backed up with the panel's own tool and imported. What the readers and the 
   own. It moves to `error/` in the document root, its address at the source, and is set as Plesk's are (below): `403`,
   `404`, and `50x` for 500, 502 and 503.
   A conversion moves it out of that folder before the folder goes to the trash.
-- **FTP names.** A login that ends in its domain here (`ftp-account-renamed`) is listed in the report under its old name
-  and its new one.
+- **FTP names.** An FTP login is an address here, and a moved one also signs in with the name it had at the source
+  (`ftpLogin`), so the name saved in an FTP program keeps working. The account's own name does the same for the whole
+  home, on the account's main address, or as `<name>-ftp@<main domain>` when that address is a mailbox with another
+  password. A name another login here has, a reserved one, and the name of an account that is given another name here
+  are not kept: `ftp-account-renamed` lists the old name and the new one. Such an account keeps a name no account here
+  can take (one with a dot, `-` or `_`, or longer than 16 characters), as Plesk's system users often have.
+- **What a program has to sign in with here.** FTP takes a sign-in with encryption only, unless the server's FTP settings
+  say otherwise, so a plan with an FTP account says it (`ftp-needs-encryption`). A mailbox signs in with its whole
+  address: where cPanel and DirectAdmin took the account's name alone for its own inbox, the plan names the address
+  (`mail-sign-in-address`).
 - **Plesk.** One `backup_domainmail` archive holds every mailbox of a domain and each mailbox names its folder
   there (`offset`); an address with `mailbox enabled="false"` and forwarding is a forwarder, not a mailbox, and its
   aliases forward where it does. An SRV record's priority, weight and port come from `opt`. A domain alias gets the
@@ -1101,7 +1186,7 @@ The same plan fields carry these for every panel; a reader fills them from what 
   another type and a command that runs a program of the source panel (`/opt/plesk/php/…`, `/opt/cpanel/…`) are
   each named in the review.
 - **Plesk FTP accounts** become FTP accounts named `<name>@<domain>`, the domain whose folder holds theirs, in
-  their folder under the new home, with the hash of their password.
+  their folder under the new home, with the hash of their password and their old name beside the address.
 - **Suspension.** `account.suspended` and `domains[].suspended` carry a suspended account (cPanel `SUSPENDED=1`,
   HestiaCP `SUSPENDED='yes'` of the user, a Plesk subscription that is not `enabled`) and a site switched off on
   its own. The apply step creates such a site suspended and suspends the account through the account suspension
@@ -1160,7 +1245,7 @@ The same plan fields carry these for every panel; a reader fills them from what 
   with "numeric field was not a number". It reads a hard link as the entry without data that
   `cpanel_import/tar_links.rs` already gave the other passes; the same archive now reads into a plan.
 - **A mixed-case HestiaCP account's FTP logins** lose the account's prefix whatever its capitals: HestiaCP writes
-  the prefix as the account is spelled, and the list is read in lowercase.
+  the prefix as the account is spelled, and the address is lowercase. The old name stays as it was spelled.
 
 Open after this round: the server adds no `*` record of its own for a wildcard domain; cron
 jobs have one notification address per account, not one per job. A redirect keeps the path since round 3 (14.8,
@@ -1203,7 +1288,14 @@ file by file, row by row and page by page. What an archive alone does not say de
   each PHP program there and compared with what PHP ships with. A site of that version takes the values that differ, unless
   it has its own; an upload size is taken only above this server's limit. A task reads neither a site's settings nor its
   `.user.ini`, so the ones that decide how PHP reads a program and what its texts and times mean (`short_open_tag`,
-  `default_charset`, `date.timezone`) stand in its command: `/usr/bin/php5.6 -d short_open_tag=On …`.
+  `default_charset`, `date.timezone`) stand in its command: `/usr/bin/php5.6 -d short_open_tag=On …`. A conversion asks
+  the same programs before they stop, on a server of every panel, and names the extensions and the encoded files as an
+  import does.
+- **What PHP forbade a site.** `allow_url_fopen` and `file_uploads` turned off, and the functions of `disable_functions`
+  (the server's list with the site's own, as PHP-FPM joins them), stay so for the site. This server's own list is not
+  touched: the site keeps the other names beside it (`php.disabledFunctions` of the site), and an owner cannot change
+  them. The administrator frees one with an exception for the account. `disable_classes` has no counterpart here and is
+  named in the report.
 - **PHP of a scheduled task.** A task that names a version (`/opt/cpanel/ea-php82/…`, `/usr/bin/php8.2`) gets this
   server's program of that version, or of the nearest one it can have. For one that says only `php`, `/usr/bin/php` or `/usr/local/bin/php`, the source is
   asked which version that is; without an answer, or where this server lacks the version, a full path becomes
@@ -1432,14 +1524,17 @@ folder as `home/` and its mail as `mail/<domain>/` into one stream.
   (`web-config-kept`), whatever panel it comes from.
 - **The size of a site's PHP pool** (`pm.max_children`) comes along as `domains[].phpWorkers`, up to 1024 and up to the
   account's limit: on aaPanel from the pool of the PHP version, on a server without a panel from the pool behind the
-  site's socket, on cPanel, Plesk and HestiaCP from the site's own pool, and on CyberPanel from the connections its PHP
+  site's socket, on cPanel, Plesk and HestiaCP from the site's own pool, on DirectAdmin from the account's pool of the
+  site's PHP version, and on CyberPanel from the connections its PHP
   program takes. The sites of an account on one PHP version share a pool here, so the largest of their numbers counts,
-  and the account may run as many when the source sets no limit on them. DirectAdmin's pool files are not read. A pool
+  and the account may run as many when the source sets no limit on them. A pool
   here ends a page after 300 seconds; a source whose pool gives it more time (`request_terminate_timeout`) is named with
   both (`php-time-limit`).
 - A limit the source says nothing of is that of the account's plan, and a plan that is made for it gets this server's
   defaults. The review and the report name these limits once per account with their values (`limits-not-stated`), such
-  as memory, CPU time and processes on every panel that has no such limits or none the reader knows.
+  as memory, CPU time and processes on every panel that has no such limits or none the reader knows. DirectAdmin's
+  (`CPUQuota`, `MemoryHigh`, `TasksMax`) come along, and CyberPanel's where the package enforces its limits. HestiaCP's
+  are named only: they hold the user's own sessions there, and none of the PHP of its sites.
 - A child site and a domain bound to a folder become domains of the account.
 - The panel stores a mailbox password in a form this server refuses and, beside it, a reversible one. The script checks
   the word against the stored hash on the source and sends only a SHA-512-crypt hash of it; a word that does not fit
@@ -1478,178 +1573,15 @@ they run with, and the transfer, the list of accounts and the in-place read all 
   The rest are named (`databases-unassigned`), and so are databases on another server and PostgreSQL. When the database
   server refuses its list, the review stops (`databaseList`): no database is taken for none.
 - The certificate, key and password files a site names are read as root, but never through a link that root did not make.
-- The user's crontab arrives paused. Lines of `/etc/cron.d` that run as the user, FTP logins into the folder and mail the
+- The user's crontab arrives paused. FTP logins that ProFTPD (`AuthUserFile`) or Pure-FTPd (`pureftpd.passwd`) keeps with
+  a password come along. Lines of `/etc/cron.d` that run as the user, other FTP logins into the folder and mail the
   server delivers for its domains are named, with every line of the configuration that has no counterpart.
 - Names served by an application or from a folder that is not there are named beside the list (`source.unlisted`).
 
-## 15. Converting a server that runs another panel (2026-12-21)
+## 15. Converting a server that runs another panel
 
-Goal (2026-12-21): one tidy installer that turns a server running a control panel into an xPanel server in
-place, removes the old panel's traces, and loses nothing of value; where something cannot be carried over (a PHP
-version the system cannot install), the conversion goes on and says so.
-
-Built as `scripts/convert-server.sh`, shipped in every release beside `install.sh`
-(`INSTALLER_SCRIPTS`, `xpanel-lifecycle/src/release.rs`). The operator's guide is [docs/CONVERT.md](../CONVERT.md);
-this section records the decisions.
-
-The converter is not a second migration path. It is an order of work around what exists: the panel readers of
-sections 12 to 14, the import record with its inbox origin (14.6), and the product installer. It adds only what an
-in-place move needs: taking the accounts out of the old panel on the same disk, retiring that panel so the installer
-finds a clean host, and proving the result.
-
-### 15.1 Steps and state
-
-| Step | Changes the server |
-|---|---|
-| `survey` | no |
-| `capture [account ...]` | writes only under `/var/xpanel-conversion` |
-| `convert [--dry-run] [--yes] [--this-terminal] [--autoremove] -- <installer options>` | yes: the one step past the danger line, and the only one that asks before it changes the server |
-| `report` | writes `report.json` |
-| `forget [--yes] [--accept-loss]` | deletes the conversion folder, after its own confirmation |
-
-`/var/xpanel-conversion/state.json` holds the panel, each step (`running`, `done`, `failed`; `skipped` for the
-packages left installed, `differs` for a comparison that found a difference), each account (its user and home, its
-backup, what the reader found, its import), the notices raised on the way and the lines taken out of root's schedule.
-A finished step is not repeated and a finished import is not done again. A backup is never reused: `capture` and
-`convert` take each account's backup again, and a run of every account takes out of the record an account the panel
-no longer lists, with the backup made of it earlier, so that nothing is imported that the panel gave up. Once the
-retire step has started the old panel's table and the account list come from that record, because the panel can no
-longer answer. `capture` refuses then, and `forget` refuses until xPanel is installed.
-
-The record fails loudly. A write that fails ends the run, and a record that cannot be parsed stops every step: none
-takes it for a server where nothing has started. `capture`, `convert` and `forget` hold one lock (`flock` on
-`/run/xpanel-conversion.lock`), so a second one refuses while one runs.
-
-### 15.2 One table for the panels
-
-`panel_<id>` in the script sets every fact of a panel (its marker file, services, package patterns, package sources,
-files to move, data folders, users, settings to keep, mail folder layout, the service monitor to stop first, the mark
-of its lines in root's schedule, `P_EXPORT`: how an account leaves); `<id>_accounts`, `<id>_facts`, `<id>_php` and
-`<id>_mysql` are its own ways to list and read. A panel that changed the system outside its own files has
-`<id>_retire` to undo that (cPanel only: its names in `dnf.conf`'s `exclude=` line and its nftables tables); a panel
-with nothing to undo has no such function. `P_EXPORT=stream` (HestiaCP, Plesk, CyberPanel) takes each account with
-the transfer's own export, `PANEL_STREAM` (14.5), which `xpanel-agent panel-stream-script` prints and the script runs
-as a transfer does (`nice -n 19 ionice -c 3 bash -s -- <panel> <account> <private folder> 0`); one shared function
-serves the three, with no wrapper per panel. `P_EXPORT=backup` (cPanel) takes it with `<id>_backup`, the
-`pkgacct --skipbwdata` a transfer runs on a cPanel source. A test fails when a panel lacks a fact, when a streamed
-panel keeps a backup function or when a backed-up one has none. What all panels share (the
-web, mail, DNS, FTP and database servers every one of them installs, their settings folders, mail queues and log
-folders) is one set of lists beside the table, because xPanel installs those from the system's own packages and one
-server keeps one stack.
-
-Each list was read on a lab server of that panel and the table says which (`P_MEASURED`). DirectAdmin has no table:
-its program file is detected and every step refuses it, because the conversion does not read it.
-
-### 15.3 Decisions
-
-- **The transfer's own export, then the product's own import.** Nothing reads the old panel's live files into
-  xPanel. Each account leaves the way a server-to-server transfer takes it from such a panel (the stream, and
-  `pkgacct` for cPanel) and enters through the import record, so an in-place conversion and a transfer give the same
-  account, and every fix to an export or a reader serves both. The stream, not the panel's own backup, because the
-  backups lose or refuse what matters: CyberPanel's leaves out forwarders, FTP accounts, scheduled jobs, the mail of
-  child domains, database grants and the suspension, and HestiaCP's refuses a suspended account. The stream also
-  carries routines, events and HestiaCP's grants, and keeps one compressed copy on the disk, where a panel's backup
-  stages the account and then packs it.
-- **Refuse before the danger line, not repair after it.** `xpanel-agent read-backup <file>` runs the import's reader
-  on a path with no server running (`cpanel_import/check.rs`) and never prints a password hash. Before `convert`
-  asks its question it checks everything it would move (a mount point, a mount below, a filesystem that cannot be
-  written, a folder of the system itself), the sign-in that is left when the old panel's users are gone (the invoking
-  administrator, or a key for root and `PermitRootLogin`), the package sources (`apt-get update`, `dnf makecache`),
-  the simulated removal of the old panel's packages, a database server package that no list holds, and the
-  installer's own dry run. A dry run of `convert` makes the same checks and ends with status 2 when one refuses.
-  It runs only in `tmux`, `screen` or a systemd unit unless `--this-terminal` says otherwise, and never without a
-  terminal unless `--yes` answers its question.
-- **A frozen server for the last backups.** Before them the panel's own service monitor (cPanel's `tailwatchd`), the
-  web, SMTP, IMAP/POP and FTP servers and the scheduler stop, so that no file, message or row changes between a
-  backup and the retire step. A unit that cannot be stopped ends the run. A run that ends before the retire step
-  begins, for any reason, starts what it stopped again (`trap`).
-- **Moved, never deleted.** Files go to `old-panel/` or `data/` at their old path below it, and `moved.tsv` lists each
-  move. A path on another filesystem stays on it (`.xpanel-conversion/` at its mount point, mode 700): a move is a
-  rename. Data, settings folders, mail queues and log folders are moved before any package is removed, because the
-  packages' removal scripts delete queues and logs with them (read on the lab servers); a package that stays and
-  owned a file in a moved settings folder gets it back from its own package (`--force-confmiss`, `dnf reinstall`).
-  What a removed package deletes of its own caches and runtime state (`/var/cache/*`, `/var/lib/nginx`,
-  `/var/lib/postfix`, PHP sessions in `/var/lib/php`, `/run/*`) is not kept, and the guide says so. Users are deleted
-  after the four identity files were copied. The packages nothing needs any more stay unless `--autoremove` asks.
-- **Guards on the destructive lists.** A user with uid 0 is never deleted; a home is moved only when it is a folder of
-  its own below another one; a system folder (`/home`, `/etc`, `/var/lib`, ...) is refused by name; an account list
-  that cannot be read is an error, never an empty server. Only cPanel's own names leave `dnf.conf`'s `exclude=` line,
-  after a `.bak.<time>` copy. A line of root's schedule goes only when it matches the panel's mark (cPanel's
-  `/scripts/` only as a top-level path), and each removed line is recorded.
-- **One reader for the API.** `xwhmapi` wraps an answer as `{"status", "data"}` and a refusal as `{"status",
-  "error"}`. One helper reads every answer below `data`; a refused or unanswered call ends its step with the API's
-  own message, never with an empty value taken for an answer.
-- **Ignore with notice.** The script keeps no list of PHP versions. After the install it asks the product
-  (`GET /api/server/php/manage`: installed versions and `installable`) and installs each version the sites use
-  through the same reviewed change as **Software, PHP** (`install-version`, bound to the view's revision, its job
-  waited for). A version the product does not build, or whose install fails, is a notice; the import puts those
-  sites on the nearest installed version and says which in its own review line (`php-version-not-built`), which the
-  report repeats for each account. A failed account is reported with the API's reason and with where its backup is
-  (xPanel's inbox, or its import record); the others go on.
-- **Space.** While an account is converted it is on the disk three times: as it was, as its backup (one compressed
-  archive) and as its new copy; while its backup is taken, the dumps of its databases wait beside it, and the survey
-  adds the largest account's. The survey refuses when the free space is below twice what the accounts hold and names
-  the server-to-server move (section 14), which needs no room on the source.
-- **Settings.** The roles of the old panel become installer options (mail, FTP, MariaDB, DNS on the server's own
-  address); hosting packages arrive with each account (`planFromSource`); root's own scheduled jobs stay and only the
-  old panel's lines go. Firewall rules and PHP, MariaDB and mail tuning are kept in `server/` and reported for a
-  person to review: they are not translated automatically.
-- **Comparison.** Site answers (the status of `http://<domain>/` and the number of redirects before it, asked on each
-  of the server's own addresses), mailbox message counts and database table and row counts are taken before the sites
-  stop and after the import. The sites, mailboxes and databases come from the panel's own lists at that moment, not
-  from what a folder or the database server happens to show. A name is data: the counting statements are built from
-  hex-read names with backticks doubled. What gave no answer before is `not probed`, never "the same". What was
-  there before must be there after; what xPanel added (a new main inbox) is no difference. A difference sets the
-  comparison step to `differs`, ends `convert` with an error and blocks `forget`.
-- **`forget` deletes the only copy, so it proves first.** It refuses while xPanel is not installed, whatever the
-  options. After that it names every account that is not imported, every file the old panel's tool left in no
-  backup and a comparison that did not pass or did not run, and deletes only with `--accept-loss`; `--yes` answers
-  its question and nothing else. It refuses while anything is mounted below a folder it would delete.
-- **What a backup could not read.** The stream's `log` (or `pkgacct`'s output) is kept beside each backup as the
-  account's log; a file it reports as unreadable marks the account `NOT IN THE BACKUP` in the report, and the file
-  stays in the old home under `data/`.
-- **The stream's private folder.** It is made for one account below the conversion folder (mode 700) and removed
-  when that account is done, however the run ends, because it holds HestiaCP's database sign-in while the dumps run.
-  The panels' own backup folders and lists are never touched.
-- **Undo without a snapshot.** A streamed account's archive is xPanel's import format, which its old panel cannot
-  restore; the confirmation says so and names `moved.tsv` instead. A cPanel account's `pkgacct` backup restores with
-  cPanel's own tool.
-
-### 15.4 Verified and open
-
-Verified 2026-12-21 by `scripts/test-convert-server.test.mjs`, which runs the real steps in a fixture tree with
-stand-ins for the system's tools, the installer and `xwhmapi` (answers in the wrapper's own shape): the table; the
-survey and its refusals (system, DirectAdmin, mount point, mount below, the sign-in); capture with a failed and an
-unreadable backup, every backup taken again, the account the panel dropped, each streamed account run with its private
-folder removed after and HestiaCP's own backups untouched, a suspended HestiaCP account and a CyberPanel site taken by
-the stream, the space with the largest account's dumps; the confirmation's undo for a streamed account; the lock and
-the record that cannot be parsed; the probes with `not probed` and a table name that holds a backtick; the dry run's
-order, that it changes nothing and that it reports the same refusals as the real run; the session, the terminal and
-the question; a failed last backup and a unit that cannot be stopped, with the services started again; the whole
-retire, upgrade and install with the queue and logs moved before the purge; an API that does not answer; PHP from the
-product's list; imports through the API, a refused upload, a refused import, a record xPanel no longer lists; a
-difference that fails the comparison; `forget` and each of its refusals; cPanel's schedule mark, `dnf.conf` and
-monitor. The counting statements were also run against a MariaDB 11.8 server with a schema and tables whose names hold
-a backtick, a quote and a `;`: the counts were right and no other schema was touched.
-
-Verified earlier the same day: the reader command's unit test; `survey` on lab servers of cPanel, Plesk, HestiaCP and
-CyberPanel with their scenario accounts; `capture` of one account on HestiaCP, CyberPanel and Plesk with the panels'
-own backup tools (before the stream took their place), each read by the reader; the package removal simulated
-(`apt-get -s`, `dnf --assumeno`) on all four: 49, 189, 176 and 977 packages, none outside the panel and its servers;
-the removal scripts of the mail, web and database packages read on those servers for what they delete.
-
-Found by the cPanel capture and fixed: `pkgacct` wrote the account's backup, and the reader refused it. The archive
-holds hard links (one message in two mailboxes, as Dovecot stores a copy) with their size in the header and no data
-after it, which GNU tar reads and the `tar` crate (0.4.47) takes as data, losing its place. The reader now reads a
-hard link as an entry without data, as GNU tar does, in the archive and in the packed home
-(`cpanel_import/tar_links.rs`), so the same archive reads as an upload, from the inbox, in a whole-archive transfer
-and in `capture`.
-
-Open: `capture` by the stream on a lab server of HestiaCP, Plesk and CyberPanel (the stream has run in transfers from
-a source over SSH, and in the converter only as the fixture's stand-in); a whole `convert` on a lab server of each
-panel from a snapshot, which is the qualification of the freeze, the retire lists and the packages' removal scripts on
-a live system, of the installer on a host that had a panel, and of the comparison against xPanel's own mail layout;
-translating firewall rules into xPanel's firewall.
+The first design, a script that packed every account, removed the panel and imported the accounts again, is gone: it kept
+each account on the disk three times and had no way back but a snapshot of the machine. Section 18 is what ships.
 
 ## 16. PHP versions of a moved server (2026-12-21)
 
@@ -1660,8 +1592,9 @@ the new system the work goes on, the site runs on the nearest version, and the r
 
 `XpanelOsProfile::php_versions` lists the versions the system's package source builds (`docs/INSTALL.md`, PHP
 versions): 5.6 and 7.0 to 8.6 on the Debian family, 7.4 to 8.6 on Enterprise Linux. `GET /api/server/php/manage`
-reports them as `installable` (not installed yet) and `buildable` (all of them, each with its upstream lifecycle).
-A version in neither list and not installed is not built for this system.
+reports them as `installable` (not installed yet) and `buildable` (all of them, each with its upstream lifecycle),
+and in both lists PHP 5.4, which every system builds from source (`fromSource`,
+`XpanelOsProfile::installable_php_versions`). A version in neither list and not installed is not built for this system.
 
 ### 16.2 The rule for a site
 
@@ -1669,7 +1602,8 @@ A version in neither list and not installed is not built for this system.
 |---|---|---|
 | installed here | that version | nothing |
 | not installed, built for this system | that version, once it is installed (16.3); until then the nearest installed | "PHP 7.2 is not installed here and this system can install it" |
-| not built for this system | the nearest version above it that is installed or that this system can install, else the highest below it; one that is not installed yet is installed as the line above says | "PHP 5.4 is not built for this system, so old.example would run on PHP 5.6, the nearest version this system can install" |
+| not built for this system | the nearest version above it that is installed or that this system can install, else the highest below it; one that is not installed yet is installed as the line above says | "PHP 5.3 is not built for this system, so old.example would run on PHP 5.4, the nearest version this system can install" |
+| 5.4 or older, going to PHP 5.4 | PHP 5.4, by the lines above | as above, and "PHP 5.4 gets no more fixes from its makers and is meant for old.example; the other choice is PHP 5.6, which you can set for a site after the import" |
 | not named by the source, whose default is known (below) | the source's default, by the lines above | as above |
 | not named by the source | the server default | "the source names no PHP version for old.example: each would run on PHP 8.3, the default here" |
 | named, with the host's PHP unreadable | the server default for an import; the source's own version for a transfer | "the installed PHP versions could not be read, so old.example would run on PHP 8.3, the default here" |
@@ -1687,7 +1621,8 @@ is named (`php-setting-not-carried`). An uploaded archive that leaves the versio
 A source that names no version and a version missing here are different lines of the review (`php-version-unknown`
 against `php-version-installable` and `php-version-not-built`; `php-versions-unread` for the unread host), so a
 reader that passes no version shows as that, never as a clean import. One function decides
-(`xpanel_os::validate::nearest_php_version`), for archive imports (`cpanel_imports::php_for`) and for transfers
+(`xpanel_os::validate::nearest_php_version`, which takes PHP 5.4 only for a site that asked for 5.4 or older;
+`php_other_choice` beside it names the version to offer instead), for archive imports (`cpanel_imports::php_for`) and for transfers
 between xPanel servers (`transfer_runs::moved_php`).
 
 ### 16.3 Who installs a missing version
@@ -1710,15 +1645,18 @@ between xPanel servers (`transfer_runs::moved_php`).
   `php-version-installable` or `php-version-not-built`. An operator installs under **Software, PHP** first, or
   imports and accepts the nearest version.
 - **Server settings from a cPanel source** (section 12): a default PHP version this system can install stays
-  blocked until it is installed under **Software, PHP**; one this system does not build leaves the default here
-  as it is, and the row says so.
-- **The in-place conversion** (section 15) has the same function to call with the versions its accounts' backups
-  name, before it imports the captured accounts; the call belongs to the conversion's own change.
+  blocked until it is installed under **Software, PHP**; one this system does not build, and PHP 5.4, leave the
+  default here as it is, and the row says so.
+- **The in-place conversion** (section 18) has the same function to call with the versions its accounts' backups
+  name, before it imports the captured accounts. It never builds PHP 5.4 there: the sites are stopped then, and the
+  build takes minutes to an hour. A conversion of aaPanel builds it before the stop (18.8); elsewhere the sites run on
+  the other version of 16.2. The plan names those sites and that version before anything starts, and how to install PHP
+  5.4 and choose it afterwards.
 
 ### 16.4 What is checked for old and new versions
 
-- The FPM pool and master files the product renders use only directives PHP-FPM 5.6 knows; a test renders them for
-  5.6, 7.0, 7.4, 8.5 and 8.6.
+- The FPM pool and master files the product renders use only directives PHP-FPM 5.4 knows; a test renders them for
+  5.4, 5.6, 7.0, 7.4, 8.5 and 8.6.
 - The account probe script keeps to syntax PHP 5.6 reads.
 - opcache is tuned on the PHP-FPM command line, so the same unit serves a version that packages opcache and one that
   builds it in. The Software, PHP page lists a built-in module as loaded, with no package to install.
@@ -1813,9 +1751,8 @@ machine. It keeps every site's files, mail and databases where they lie (no copy
 database server serves), proves the result, rolls back by itself when a critical check fails, and removes the old
 panel only on request (`cleanup`) or with `--cleanup-after-verify`.
 
-It replaces `scripts/convert-server.sh` (section 15), which copies every account through a backup and an import and
-cannot go back without a machine snapshot. The script, its test, its release entry and [CONVERT.md](../CONVERT.md)
-are removed in the change that lands the engine; until then section 15 describes what ships.
+The operator's guide is [CONVERT.md](../CONVERT.md). A real run is open for the panels and systems on which a whole one
+and its way back have passed (`PASSED` in `inplace/cli.rs`); everywhere else the engine plans.
 
 ### 18.1 Commands
 
@@ -1858,9 +1795,17 @@ once. `status`, `plan` and `detect` take no lock.
 
 A run writes a line with the time and the step's name to its error output as each step starts, and one with the error
 when it fails; the answer is on the output. A run in a systemd unit of its own with a log file can so be followed, left
-and followed again. Nothing goes on by itself after a killed run or a restart of the server: `status` names both
-commands, `apply --run-id=<id>` and `rollback <id>`, and while a run is open root's sign-in on a terminal says to ask
-it (`/etc/profile.d/xpanel-conversion.sh`, which goes with the end of the run).
+and followed again. Every `inplace` command ignores the end of its terminal (`SIGHUP`), and so does what it starts, so a
+connection that drops ends no run.
+
+A restart of the server while the sites are down for a run or its return is not left to an operator either. Before the
+cutover and before a return the engine lays `/etc/systemd/system/server-conversion.service` ready (`restart.rs`), which
+the next start of the server runs: `xpanel-ctl inplace after-restart <id>` goes on with the run, or back where it cannot
+go on. The command that laid it takes it away when it ends, however it ends, so only a restart or a killed command
+leaves it. After three restarts in one run it waits for the operator (`INPLACE_RESTARTS`), as a run does that a restart
+cut before the stop, one with `--no-auto-rollback` cut among its packages, and one that was killed without a restart:
+`status` names both commands, `apply --run-id=<id>` and `rollback <id>`, and while a run is open root's sign-in on a
+terminal says to ask it (`/etc/profile.d/xpanel-conversion.sh`, which goes with the end of the run).
 
 Before the journal calls a step done or undone, the engine has the kernel write everything out (`sync`), so the journal
 never knows more than the disk after a power cut. Inside a step that brings packages this is not enough: what their
@@ -1876,7 +1821,13 @@ each program it starts gets it as `TMPDIR`, so a `/tmp` that is small, shared or
 stop the installer. Its mode is `/tmp`'s (1777), since a program that runs as its own user writes there too: MariaDB's
 package makes the first tables as `mysql`, and with a folder only root enters it ends without them and without an
 error. The folder goes when the command ends, after a rollback too, and the next command removes what a killed one
-left. The preflight counts 1 GiB in `/var` for it and the fetched packages, beside the snapshot.
+left. The preflight counts 1 GiB in `/var` for it and the fetched packages, beside the snapshot, and 2 GiB in `/` for
+xPanel's packages, whose files lie in `/usr` and `/opt`; on one filesystem it asks for the sum. A conversion of one site
+that also built PHP 5.4 took 1,560 MiB at its peak.
+
+A return writes too: the journal, the old packages, the files it puts back. So the step `snapshot-space` makes
+`/var/lib/xpanel-inplace/reserve`, a file of 512 MiB whose blocks are taken from the disk. It goes before the first
+write of a return, when a run ends before the cutover, and when a run is verified.
 
 ### 18.2.1 Critical or a warning
 
@@ -1895,7 +1846,7 @@ and names it in the plan, in `inplace status`, and in xWHM under Warnings and as
 
 A server setting's default: the host name is `--management-hostname`; the nameservers are the ones most of the
 server's own zones name at their top, since every imported zone is written with them, and `ns1.` and `ns2.` of the host
-name only where no zone names any; the email is `--acme-email`, or `root@` the host name; the upload limit is xPanel's
+name only where no zone names any; the email is `root@` the host name; the upload limit is xPanel's
 own.
 
 The old MariaDB's default character set, collation and SQL mode become xPanel's own setting (Tweak Settings,
@@ -1980,8 +1931,10 @@ what it holds.
    retired package brought (apt would leave it there, and the panel's daily jobs would run on), move into `/var/lib/xpanel-inplace/quarantine/<run>/` (a rename; on another filesystem a folder
    `.xpanel-inplace-quarantine/` at its mount point). The old panel's lines leave root's schedule (step
    `root-schedule`; those holding one of the panel's marks: `/scripts/` only as a whole path, `acme.sh` on
-   CyberPanel): what they call lies in the quarantine, and each would send root a mail at every run. A return puts
-   the schedule back with the other settings. Where Postfix was installed and did not run, the programs of the server
+   CyberPanel): what they call lies in the quarantine, and each would send root a mail at every run. A user who gets no
+   account here keeps the crontab without those lines too: HestiaCP before 1.9 ran the panel's tasks from its
+   administrator's. A return puts the schedules back with the other settings. Where Postfix was installed and did not
+   run, the programs of the server
    still left letters in its queue, and xPanel's Postfix would send them all, however old: each folder of the queue with
    something in it moves to `quarantine/<run>.mail/` (step `old-mail <folder>`), which the cleanup leaves. The run's
    warnings name the folder with the command that sends and the one that deletes them (`old-mail-kept`), the plan says
@@ -1990,7 +1943,8 @@ what it holds.
    sites send what `mail()` lost until then: the plan says so, with the DNS records and the host name the letters need
    (`sites-begin-to-send`). Without `--with-mail` no mail service is installed and `mail()` fails as before.
    Mail programs outside send through ports 587 and 465, which open to them only with a trusted certificate for the
-   server's host name. The plan says when the run brings none (`mail-programs-cannot-send`): it is not told to ask for the
+   server's host name or for a mail name of a domain with mailboxes. The plan says when the run brings none for the host
+   name, and whether a mail name has one (`mail-programs-cannot-send`): it is not told to ask for the
    panel's certificate, or that one has other names.
    Conflicting packages are removed, xPanel is installed
    (`install.sh --new-install` with the roles the panel served; an existing MariaDB data folder is kept, as the
@@ -2039,10 +1993,11 @@ what it holds.
    account. Webmail contacts are counted in every
    store the old panel keeps them in: Roundcube's databases (`<database>.contacts`), CyberPanel's
    `cyberpanel.wm_contacts` (by the one text column whose values are the plan's mailboxes; otherwise `not probed`
-   with the reason), a cPanel mailbox's `~/etc/<domain>/<local>.rcube.db` (opened read-only) and, before the
-   cutover, its cPanel address book in `~/.caldav`. Each store is one mapping row whose source starts with the store,
-   which the cleanup reads. A `dav` check counts each account's events and cards: before, in `~/.caldav` (links not
-   followed) plus its webmail contacts; after, in Radicale's `~/.caldav/collection-root`. Each row is `same`, `converted` (with
+   with the reason), a cPanel mailbox's `~/etc/<domain>/<local>.rcube.db` (opened read-only) and its
+   address books in cPanel's `~/.caldav`. Each store is one mapping row whose source starts with the store,
+   which the cleanup reads. A `dav` check counts each account's events and cards: before, those of its mailboxes in
+   `~/.caldav` plus their webmail contacts; after, in Radicale's `~/.caldav/collection-root`. Fewer fail it; more do not,
+   because a device may have added one here. Each row is `same`, `converted` (with
    how: a renamed database, a limit in other units) or `not-carried` (with the reason and the review's code), which is
    critical for the kinds 18.2.1 names. A critical failure rolls back (18.5) unless `--no-auto-rollback`, and the report names each failure.
    An import leaves every task paused until the owner has looked at it, since the old server still runs its own. Here
@@ -2055,7 +2010,7 @@ what it holds.
    crontabs come back, so no task runs twice.
 5. **Cleanup**, on request or with `--cleanup-after-verify` once phase 4 passed. Removes the quarantine folders, the
    cached packages, the panel's units, and its own
-   databases (a webmail database only once its contacts, identities and settings are carried; each database is
+   databases (a webmail database only once its contacts are carried, 6.1; each database is
    checked against the accounts' databases first). Last go its system users and the FTP logins that shared an account's
    user id, without their homes, which are account folders; one that dpkg's file settings (`dpkg-statoverride`) name
    stays, since dpkg refuses every package while such a user is missing. A folder with something mounted below it is
@@ -2075,7 +2030,9 @@ what it holds.
   `<home base>/<user>`, with the account's home base set to the folder on the same filesystem, such as
   `/var/www/vhosts`). The readers'
   changes (an `.htaccess` that answers 500 here, a Maildir folder name, a link into the old home, the old panel's
-  leftovers to the account's Trash) are applied in place, each one small. Owner and group are set to the new
+  leftovers to the account's Trash) are applied in place, each one small. The calendars and address books an earlier
+  conversion left in `~/.caldav/collection-root` go to the Trash too, named, since the calendar server deletes what belongs to
+  no mailbox of now. Owner and group are set to the new
   account's user; the snapshot keeps the old ones. A home is refused only when no target folder on its own filesystem exists, never
   copied. Each account gets a new uid and gid in xPanel's range: the login and group are renamed where xPanel's
   naming rules need it, `/etc/passwd` and `/etc/group` take the new ids (never `usermod -u`, which changes only the
@@ -2147,6 +2104,8 @@ output names counts only, never a hash.
   that no user owns is named (`site-without-user`). HestiaCP,
   Plesk, CyberPanel and aaPanel run the stream script's settings part, which lists the databases instead of dumping them and
   names the folders the stream would take. DirectAdmin's layout is the one of version 1.718 on a lab server.
+- **A user without a domain** in the records of DirectAdmin or HestiaCP, as their administrator may be one, gets no
+  account here: the plan names it (`account-without-domain`) and leaves its login, files, databases and tasks as they are.
 - **Files.** The folders are walked with `openat` and `lstat`, never through a link and never into another
   filesystem; a name that is not UTF-8, a device, socket or FIFO, and a link out of the home stay where they are and
   are named. Each change the copy would make is an edit instead.
@@ -2174,21 +2133,24 @@ the entry; each is put back by the adoption's own undo.
 
 ### 18.4.2 Into xPanel's state
 
-Once the services run, the cutover's `state <user>` step makes each adopted account exist in xPanel's state. It runs
+Once the services run, the cutover saves the adopted accounts in xPanel's state one by one (`state <user>`), then has
+the host serve them all with one apply (`serve-accounts <n>`, one step for each hundred accounts, as the agent ends an
+apply after ten minutes): an apply costs seconds however many accounts it brings. A `state` step runs
 `xwhmapi PUT /api/server/inplace/runs/<run>/accounts/<user> uid:=<uid> home=<home> read:=@-` with the job's user,
 uid and home, the reader's plan and unmapped items, and each certificate the old panel served with its key
 (`read.certificates`, from the reader's root-only job file, never the plan), on standard input (never in the
 arguments). While the API that
 `start-units` started is not answering yet, or fails, the call is made again for up to 90 seconds; a refusal ends
-the step at once. The route answers
+the step at once. `serve-accounts` runs `xwhmapi POST .../accounts users:=[...]`, which applies the saved accounts,
+and then `xwhmapi POST .../accounts/<user>` for each, which ends its import. These routes answer
 only this server's own command line as root (the CLI socket, in person); a session, a token or a team member is
-refused, and it is left out of the public API contract.
+refused, and they are left out of the public API contract.
 
 - **The record.** An import record of origin `inplace` (`transfers/cpanel-imports.json`), named by the run and the
   user, with no upload and no archive. The transfer workspace does not list it. It goes through the same import
   as an uploaded archive (`planFromSource`, cleanup none, mail routing when the plan has any): plan, feature list,
   reseller, account, domains, zones, mailboxes, forwarders, databases, their users and grants, and the rest of the
-  plan, then the agent's apply.
+  plan.
 - **PHP.** Before the import, each PHP version the account's sites ran on that this host lacks and this system builds
   is installed, as the Software, PHP page installs one. One that could not be installed, or a host whose versions
   could not be read, refuses the account (`412`), and nothing is saved; one this system does not build is the
@@ -2203,14 +2165,19 @@ refused, and it is left out of the public API contract.
   the mapping shows both values. CyberPanel's disk limit is carried only where the package enforces it
   (`disk-limit-not-enforced`).
 - **No restore.** The files, mail and databases are already where xPanel keeps them, so the import restores nothing:
-  no archive is opened and the database names the import keeps are not checked against the server's. After the
-  apply it applies the leech protection, installs each certificate pair as the SSL page installs one and binds it
+  no archive is opened and the database names the import keeps are not checked against the server's. Before the
+  apply it installs each certificate pair as the SSL page installs one and binds it
   to its domain as a restore does (one the host refuses, such as one whose names are not the account's, is a
   `not-carried` certificate row, and AutoSSL issues one; an expired pair is installed too, and its row says
   `certificate-expired`; one the reader left out is a `not-carried` row from the plan's `certificatesLeft`, with its
-  end date and reason), carries the webmail contacts, suspends an account suspended at the source, and
-  completes the record with the import's per-item mapping (`result.mapping`). The keys go to the host's
+  end date and reason). After the apply it applies the leech protection, carries the webmail contacts (6.1), suspends an
+  account suspended at the source, and
+  completes the record with the import's per-item mapping (`result.mapping`). The suspended accounts end first and
+  are applied once more before the others end. The keys go to the host's
   certificate store only: never into the record, the state or the audit.
+- **A refusal.** What the host does not take of one account refuses the whole apply, names the account, and leaves the
+  host as it was before; a unit that fails after an earlier apply reached it is refused by name too. The step fails as
+  every other one: the run rolls back, or waits to be gone on with.
 - **The reconcile.** The agent's apply leaves what the adoption made as it is: an existing user with the same uid and
   gid is kept (only its shell and home in `/etc/passwd` change when they differ); the home, `public_html`, `tmp`,
   `logs` and `mail` get xPanel's owner and mode one by one, never their contents; nothing is copied, written or
@@ -2218,23 +2185,26 @@ refused, and it is left out of the public API contract.
   and their users are made only when missing (`IF NOT EXISTS`), each user keeps its stored hash, and nothing is
   dropped or emptied. A database user whose hash is not native or `ed25519` gets a new password, which the review
   names (`passwordResetRequired`).
-- **Resume.** A step done is not run again. A record already imported answers at once; one whose account exists but
-  whose host steps stopped finishes them (without installing the certificates or carrying the webmail contacts
-  again); one with no account is
-  imported again from the start.
-- **The report.** The step keeps the import's mapping rows, named by the plan's account. At each check they join the
+- **Resume.** A step done is not run again. A record already imported answers at once; one whose account exists goes on
+  with what is left (the certificates are bound once; the webmail contacts it already brought
+  are known); one with no account is imported again from the start. An apply made again changes nothing that is in place.
+- **The report.** `serve-accounts` keeps the import's mapping rows, named by the plan's account. At each check they join the
   mapping report: a row for the same account, kind and subject that the servers gave stays as it is (taking the
   import's note when it has none and both agree); every other import row is added.
 - **Undo.** `Undo::State` runs before the undo of any adoption change: when the state holds the account,
   `xwhmapi DELETE /api/server/inplace/runs/<run>/accounts/<user>` takes it and its panel login out of the state and
-  removes the record, leaving its files, mail and databases where they are. A state that never held it is left as
+  removes the record, leaving its files, mail and databases where they are. After the last of them one apply
+  (`users:=[]`) takes them off the host, when the host had served any. A state that never held it is left as
   it is. The plan, feature list and reseller the import made stay in the state until the installer's own files are
   removed by the rest of the rollback.
 
 ### 18.5 Rollback
 
 `rollback` (and the automatic one) reads the run's steps newest first and runs each `Undo`: each adopted account
-leaves xPanel's state (18.4.2); xPanel's units stop and
+leaves xPanel's state (18.4.2), and before the host serves them no more, xPanel's nginx says "later" again as in
+18.3: 503 with `Retry-After` for every name no site answers, by HTTPS under the certificates the old panel served. It
+does so until it stops, and the copies of the certificates and their keys go then; an nginx the old panel had itself
+runs on and says so until it starts again with its own settings. xPanel's units stop and
 are disabled, and so is every recorded unit the server lacked before the run, while its unit file is still there (a
 server its package's scripts leave running, PowerDNS on Ubuntu 22.04, would otherwise run on without a unit and hold
 port 53 against the old panel's BIND); what its installer and its agent added is set aside, every entry named after
@@ -2259,7 +2229,8 @@ is missing after that, taken away by the install of a server it conflicts with, 
 its mode back, and a folder the run made there goes while it is empty; the accounts' database users come back as the
 snapshot recorded them, a host xPanel dropped included, and a user it made under a new name goes; the indexes Dovecot
 built in a Maildir since are set aside, while a `dovecot-uidlist` made since stays, since mail programs hold the ids it
-gave; `/etc` and the other settings (the schedules, Apache's and PHP's notes of the modules turned on, PowerDNS's
+gave; the calendars and address books xPanel made in a home (`~/.caldav/collection-root`) are set aside whole, with what
+came into them since, while cPanel's own beside them stay; `/etc` and the other settings (the schedules, Apache's and PHP's notes of the modules turned on, PowerDNS's
 files, the system's alternatives, whose missing links are made again) come back from the snapshot archive only then, after the packages (the database server's packages stay,
 18.4): a package's removal needs the system users its install made, and dpkg refuses every package while a stat
 override names a user the identity files lack. A Debian package the install only took to a newer version, such as PHP
@@ -2274,6 +2245,8 @@ the old panel's units are enabled and started as the snapshot recorded them, aft
 (a package's removal masks its units; an install that stopped may leave the installer's runtime mask). The `before` probes are then taken
 again and compared: every site answers over HTTP and HTTPS as before, each certificate, mailbox and database too, and
 a worse answer of any of them, one of the server's default certificate included, fails the rollback. The run ends `rolled-back`, or `rollback-failed` naming each step left with its error.
+A run that ended `rolled-back`, or `failed` before the cutover, keeps nothing the stage read: its folder below
+`/var/lib/xpanel-inplace/work` holds the sites' keys and goes at once.
 Rollback is possible until `cleanup` removed the quarantine; after that the snapshot's packages and archive are
 gone with it, and `rollback` refuses.
 
@@ -2291,8 +2264,10 @@ answer it cannot read is `503`, never an empty list. Root only, with the audit o
 | `POST .../{id}/verify` | The checks again, as a host job. |
 | `POST .../{id}/rollback` | A host job; refused (`409`) when the run can no longer be rolled back. |
 | `POST .../{id}/cleanup` | `{"dryRun": true}` lists what goes and changes nothing; `{"dryRun": false}` is a host job, refused (`409`) when cleanup is not possible. |
-| `PUT .../{id}/accounts/{user}` | The engine's own step (18.4.2): this server's command line as root only, never the view. |
-| `DELETE .../{id}/accounts/{user}` | Its undo: the account out of xPanel's state, its data left as it lies. |
+| `PUT .../{id}/accounts/{user}` | The engine's own step (18.4.2), as the three below: this server's command line as root only, never the view. Saves the account in xPanel's state. |
+| `POST .../{id}/accounts` | `{"users": [...]}`: applies the state to the host once, for the accounts saved since. |
+| `POST .../{id}/accounts/{user}` | Ends the import of an account the host serves. |
+| `DELETE .../{id}/accounts/{user}` | The undo: the account out of xPanel's state, its data left as it lies. |
 
 A job's command runs as its own transient unit (`systemd-run --wait`, named `inplace-migration-<action>-<id>`, not
 `xpanel-*`), so a rollback that stops xPanel and the agent does not stop it; the job then checks the run's state in
@@ -2315,7 +2290,8 @@ your own without a machine snapshot.
 | CyberPanel | Ubuntu 22.04, 2 processors, 3 GB; 12 accounts, 20 hosted names | passed | passed |
 | Plesk | Ubuntu 24.04, 2 processors, 3 GB; 2 accounts, 16 hosted names | passed | passed |
 | cPanel 11.138 | AlmaLinux 9.9, 2 processors, 4 GB; 1 account, 12 hosted names | passed | passed |
-| DirectAdmin, no panel | read and planned only, or not at all | not run | not run |
+| DirectAdmin 1.718 | AlmaLinux 9.9, 4 GB, MariaDB 10.11; 4 accounts (18.9) | passed three times | passed twice |
+| No panel | not at all | not run | not run |
 
 The first two HestiaCP rounds of 2026-12-23 each started from the same machine snapshot and used one build of this source:
 
@@ -2394,35 +2370,58 @@ new one.
 
 aaPanel is no set of packages. Its web server, PHP, database server and FTP server are compiled below `/www/server` and
 started by scripts in `/etc/init.d`, every site runs as the one user `www`, a site's folder lies wherever the panel's
-record says, and the certificates and the tasks are the panel's own files. The facts below were read on a lab server
-(aaPanel 8.0.2, Ubuntu 24.04, Apache, MariaDB 10.11, PHP 5.4 and 5.6). The engine lists the site from the panel's SQLite
-records, and the import's own reader (`cpanel_fetch/aapanel.py`) reads it; there is no second reader.
+record says, and the certificates and the tasks are the panel's own files. The facts below were read on lab servers
+(aaPanel 8.0.2 on Ubuntu 24.04 with Apache, 7.65.0 on Ubuntu 22.04 and 8.0.9 on Debian 12, AlmaLinux 8 and Rocky Linux 9
+with nginx, MariaDB 10.11, PHP 5.4 to 8.2). The import's own reader (`cpanel_fetch/aapanel.py`) lists the sites from the
+panel's SQLite records (`inplace-read --list`) and reads each of them; there is no second reader.
 
-**One shape is converted**, and everything else is refused before anything changes (`panel-shape-unsupported`, one
-reason each): aaPanel 8 on Ubuntu 24.04; aaPanel's Apache alone; its own MariaDB with one database at most; one PHP site
-with any number of names, without folders that have a site or a name of their own; no FTP login, mail plugin, Redis,
-Memcached, MongoDB or PostgreSQL of its app store; no nginx, BIND, PowerDNS, Dovecot, Exim, vsftpd or ProFTPD of the
-system beside it, since xPanel puts its own servers there and aaPanel's records do not know what these serve. A server
-with the mail plugin is moved to a new server instead, and the refusal says so.
-Also refused:
+**What is converted**: aaPanel 7.65 and 8 on Ubuntu 22.04 and 24.04, Debian 12 and Rocky Linux 9, with aaPanel's Apache
+or nginx, its own MariaDB and its FTP server; any number of PHP sites, databases and FTP logins, with the names and
+folders of each site; its mail plugin and the PowerDNS of its DNS manager. Everything else is refused before anything
+changes (`panel-shape-unsupported`, one reason each): OpenLiteSpeed, Redis, Memcached, MongoDB or PostgreSQL of its app
+store; nginx, BIND, Exim, vsftpd or ProFTPD of the system beside it, and a Dovecot or PowerDNS that aaPanel did not
+install, since xPanel puts its own servers there and aaPanel's records do not know what these serve. Also refused:
 
-- a document root that is the site's own folder: that folder becomes the home, so what lies beside it would be served;
+- a site that is a project of another language than PHP;
+- a site whose folder is that of another site, or lies inside it: each folder is renamed into a home of its own;
+- a site whose folder is a link, or whose served folder is outside its own;
+- a database of another server than aaPanel's own, or of another kind;
 - a PHP version that xPanel does not have, and encoded PHP files that the site's PHP runs today and the version here would
   not. Encoded files the source refuses too are named and refuse nothing;
-- a database server whose series (`10.11`) is not the one the system offers (`database-series-differs`). A newer one
-  would open the data too, but the old server could not take them back, so a return would be lost;
-- a data folder on another filesystem than `/var/lib`, or a `/var/lib/mysql` that holds data already;
+- a database server whose series (`10.11`) neither the system nor MariaDB's own repository offers
+  (`database-series-differs`). A newer one would open the data too, but the old server could not take them back, so a
+  return would be lost;
+- a zone of its name server that no site and no mail domain here has, since nobody would answer for it afterwards;
+- homes on a disk that `/home` is not on, as where `/www` is a data disk (`home-disk-unsupported`, on every panel): a
+  home is renamed, never copied, and xPanel keeps accounts below `/home`, or `/home1` to `/home99`, only;
+- a data folder that is a link or lies on another filesystem than `/var/lib`, or a `/var/lib/mysql` that holds data
+  already;
 - an installation without `--with-mariadb`;
 - `nftables.service` turned on: it loads `/etc/nftables.conf`, which xPanel writes itself;
-- country rules or port forwards in the panel's firewall, and addresses it blocks while ufw is off.
+- SELinux turned on: the installation of aaPanel turns it off, and nothing here was tried with it;
+- country rules or port forwards in the panel's firewall, and addresses it blocks while ufw or firewalld is off.
 
 **Taken over where it lies**
 
-- **The site** becomes an account. Its folder is renamed to `/home/<login>` in one step; the served folder keeps its place
-  inside it, and what lay beside it stays beside it. The account's login is new, since `www` is every site's: the
-  entries of `www` are given to it, and their owners and modes are written down first. So is what root owns in it,
-  except an entry locked with `chattr +i`: the file manager and the tasks of aaPanel work as root, and here both work as
-  the account.
+- **Each site** becomes an account. A folder that is served as a whole is renamed to `/home/<login>/public_html` in one
+  step, so that nothing the account gets beside it is open to visitors; one with a served folder inside is renamed to
+  `/home/<login>`, and what lay beside the served folder stays beside it. The account's login is new, since `www` is
+  every site's and stays as it is: the entries of `www` are given to it, and their owners and modes are written down
+  first. So is what root owns in it, except an entry locked with `chattr +i`: the file manager and the tasks of aaPanel
+  work as root, and here both work as the account. The login is the site's name without its dots; where the server has
+  such a login, group or home already, it gets a number (`account-renamed`).
+- **A database** belongs to the account of the site aaPanel records it with. Another site that signs in to it goes on
+  using it (`database-shared`). One that has no site stays in the server with its users, and no account has it
+  (`databases-unassigned`).
+- **FTP logins** keep their passwords and folders and become `<login>@<domain>` of the site's account.
+- **Mail.** The plugin's Postfix, Dovecot and rspamd give way to xPanel's servers. Each mailbox lies in
+  `/www/vmail/<domain>/<name>`, or where Dovecot itself says, and is renamed to `~/mail/<domain>/<name>` of the account
+  that has the domain, with Dovecot's list of message numbers, so no mail program reads its mail again. A domain with
+  mail and without a site is an account of its own: the folder of its mail is renamed into a new home beside an empty
+  site, never into one that is served. Passwords, sizes, filters, forwards, automatic replies and DKIM keys come as the
+  import reads them, and `mail-not-carried` names the rest. The old server's own `.dovecot.sieve` lies aside from the
+  cutover on, since xPanel writes its filters there, and comes back with a return.
+- **DNS.** The zones of the PowerDNS that the DNS manager installed go to the accounts of their domains.
 - **`.user.ini`** is root's and locked (`chattr +i`). `unlock` takes the flag off and gives the file to the account; its
   undo gives it back and locks it again.
 - **A folder that asks for a password** by a file the server does not have lets nobody in, before and after. No file is
@@ -2433,37 +2432,80 @@ Also refused:
   own, so a link there would lead nowhere. The files of the site that name it name the system's socket instead. The same
   step rewrites the old home's path in them, and its undo writes the old bytes back, so after a return the name is the
   old server's again.
-- **The database.** `database-data` waits until the old server has ended, renames its data folder to `/var/lib/mysql` and
-  writes the settings the data depend on, as the running server named them, to
+- **The database.** `database-data` waits until the old server has ended, renames its data folder to `/var/lib/mysql`
+  and writes the settings the data depend on, as the running server named them, to
   `/etc/mysql/mariadb.conf.d/80-previous-server.cnf`. No update writes this file, and the return moves it away. The
   install then starts the system's MariaDB on it. No row is copied or dumped. Root signs in with the password of the
   panel's record, kept in `/var/lib/xpanel-inplace/database.cnf` (0600) while a run is open.
 - **The site's archives** in `/www/backup/site` go into its home, and its web logs to the account, as for every panel.
 
+- **The default certificate.** The mail plugin deletes the key of `ssl-cert-snakeoil.pem` and leaves the certificate, also
+  once the plugin is gone. Dovecot's package does not start then, so the install has the pair's own package make it again.
+
 **Stopped.** The panel starts its servers through their scripts, so systemd can call a unit inactive whose programs run. The
 snapshot records what runs by the programs, and the cutover ends the programs below `/www/server` one folder after the
 other, the panel first and the database server last. None is killed: one that goes on after its time stops the run
 (`INPLACE_PROGRAM_RUNS`). A restart of the server in the middle starts them again from boot scripts not moved yet, so the
-steps that need them gone ask once more.
+steps that need them gone ask once more. The run itself goes on only when the server has started its services, five
+minutes at the longest: a check asked earlier takes a database server that still starts for one without its tables.
 
-**Before the stop.** `packages-ahead` runs `install.sh --packages-ahead=` while the old panel serves: it reads the package
-sources, installs the kernel's quota modules, the default PHP version and the PHP versions of the sites with their
-extensions, and only downloads every other package. No file, port or socket of these is the old panel's, and a
+**Before the stop.** `packages-ahead` runs `install.sh --packages-ahead --sites-php=` while the old panel serves: it reads
+the package sources, installs the kernel's quota modules, the default PHP version and the PHP versions of the sites with
+their extensions, and only downloads every other package. PHP 5.4, which no source has, is built there from the release's own
+sources, behind all other work of the server and without the libraries of `/usr/local`, which aaPanel fills with its own.
+No file, port or socket of these is the old panel's, and a
 `policy-rc.d` keeps their services from starting. One name is shared: the packages' alternative would overwrite the
 panel's link `/usr/bin/php`, so a file that runs the same program stands in its place meanwhile. The packages with a
 server of their own (nginx, Apache, MariaDB, PostgreSQL, Postfix, Dovecot, Pure-FTPd, PowerDNS) wait for the stop: each
 would hold a port of the old server after a restart in the middle, or lay a program over one of its links
-(`/usr/bin/mysql`, `/usr/bin/pear`). A failure here ends the run with the old site still up. The return removes these
-packages again by the snapshot's list. The other panels do not have the step yet: their web server and PHP are packages
-of the system, and each needs a trial of its own.
+(`/usr/bin/mysql`, `/usr/bin/pear`). A failure here ends the run with the old site still up, and its reason names the
+packages that are missing. The return removes these packages again by the snapshot's list, and sets the package sources
+back.
+
+Every panel has the step. DirectAdmin installs packages ahead as well (18.9). The servers of the other panels are packages of
+the system in the places of xPanel's, so for them every package is only downloaded (`--packages-download`), the PHP of
+the sites as well, and the install lays it down with the rest: no site waits for a network after the stop. The first
+conversion of a real server went back because 5 of 38 packages did not arrive; what else can go wrong outside the server
+is met here, while its sites still answer:
+
+- **What will be needed is worked out for the server without its old panel.** The engine names the packages that leave
+  (`--packages-gone=`, with all that needs them), the package sources that go with the panel (`--sources-gone=`) and the
+  settings folders that do (`--paths-gone=`), whose packages come too. The package manager then reads a copy of the package records without those packages, and the sources without those files: a
+  package that is there today and leaves is downloaded too, and none is taken in a version that only the old panel's source
+  has. A set of packages that cannot be installed together is refused here, not after the stop.
+- **A source that does not answer** is asked up to 40 times here, 30 seconds apart, and 6 times after the stop.
+  `apt-get` keeps what arrived.
+- **A package replaced at its source** since the lists were read (404): the lists are read again, once.
+- **A source without a list** (its server is gone, its list is unsigned, expired or not valid yet by the server's clock):
+  the others count, since an old panel leaves such entries behind. Where a package is then unknown, the lists are read again
+  for some minutes, and the reason of a failure names the source.
+- **A spoiled file.** `apt-get` takes a file of the right size as it lies, so every package is compared with its SHA-256
+  and downloaded again. dnf compares by itself.
+- **MariaDB's own repository**, where the series of the data needs it, is asked here alone and as often as a source. That it
+  has no such series is an answer and ends the run at once.
+- **A package of the old panel that its source no longer has.** The return needs the files of the packages that leave, in
+  the versions installed. One that cannot be downloaded is kept as it lies on this server, and the others are downloaded.
+- **The sources xPanel builds from** on Enterprise Linux are downloaded and compared too. Debian drops a source once it
+  has a newer one, so its archive by day (`snapshot.debian.org`) is the second address.
+
+dnf does nothing at all while one source is dead. The plan, the install and the return therefore go on without one that gives
+no list; for the plan the system's own sources, which its vendor's packages brought, have to answer.
+
+After the stop the install reads no list and needs no network. On Enterprise Linux it asks dnf's cache alone first. Only what
+that lacks is downloaded then. The address of the accounts is the one the server sends from; while it has no way out, the
+only IPv4 it holds.
 
 **What a visitor gets during the stop.** No page says "later" during the whole stop. In a trial with 54,000 files, a
 database of 6.5 million rows and a restart of the server in the middle, a page asked for by HTTPS each second had no right
 answer for 322 seconds: about 275 refused connections, 34 while the server restarted, 4 answers with 404 and 5 with 503.
 The time goes to the packages. Between the stop of the old web server and the start of the new one, nothing listens on 80
-or 443. From then on port 80 answers 503 with `Retry-After`. Port 443 goes on refusing until xPanel has written its own
-settings, 95 seconds later in that trial, because the package's nginx knows no certificate of the sites. The return left the
-same page without its right answer for 138 seconds, and one that reads the database for 155.
+or 443. A later trial measured 104 seconds of it on port 80, so nginx is the first package to come after the stop, before
+the settings of the other servers are laid back; the seconds since then are not measured yet with apt. From then on port 80 answers 503 with `Retry-After`, and port 443 does so for the names of the certificates
+the old panel served: nginx gets copies of them and their keys in `/etc/nginx/xpanel-converting.d`, which only root reads,
+until the accounts are served. A name without a certificate is refused as before, and so is one
+whose certificate nginx cannot load; the answer on port 80 does not depend on them. Before that, port 443 refused for
+95 seconds longer in that trial, until xPanel had written its own settings; the new way is not measured yet. The return
+left the same page without its right answer for 138 seconds, and one that reads the database for 155.
 
 **Memory of the database server.** The settings file of the old server is not read: the running server names its values.
 Those the data and the sites depend on come along as they are. The memory ones come along as far as this server has room
@@ -2471,20 +2513,27 @@ beside xPanel: the shared caches (buffer pool, key buffer, query cache) up to a 
 one connection up to a small part of that. The plan names what was taken, what was made smaller and what was left
 (`database-settings`).
 
-**Retired by name**: the panel, Apache, each PHP version, the database program, the FTP server, phpMyAdmin and the task scripts
+**Retired by name**: the panel, its web server, each PHP version, the database program, the FTP server, phpMyAdmin and the task scripts
 below `/www/server`, `/etc/my.cnf`, the boot scripts, units and library lists that name them, and each link in the
 system's program folders that leads into them. Some of those links lie in the place of a package's file (`/usr/bin/mysql`):
 `package-files` has the package lay it again.
 
-**The firewall.** ufw stays with its rules, and `firewall` opens xPanel's ports in it. The panel keeps the addresses it
-blocks beside ufw, in a list its own program makes at each start of the server; `blocked-addresses` puts those without an
-end before ufw's other rules (`ufw prepend deny from`). The plan names the addresses the panel's list lets in, which end
-with the next restart (`panel-allowed-addresses`), and the ports of the panel and of its phpMyAdmin, which ufw keeps open
-with nothing behind them (`panel-ports-left`). xPanel has a table of its own (`inet xpanel`). Its settings replace the
-stop of `nftables.service`, which empties the tables of every program and which an update of the package runs too: now it
+**On Enterprise Linux.** Where the server has no `chkconfig`, aaPanel makes units in `/usr/lib/systemd/system`
+(`mysqld.service`, `php-fpm-<version>.service`); they go aside with it, since MariaDB's package has a file of the first
+name. MariaDB's own packages take the place of `mariadb`, `mariadb-common` and `mysql-common`. What needs the last one in
+its own version (`mysql-libs`) leaves with the panel, and a return installs them all again. `package-settings` takes
+`httpd`, `nginx`, `php` and `mysql` out of what dnf is told to leave alone, as aaPanel wrote it there.
+
+**The firewall.** ufw stays with its rules, on Enterprise Linux firewalld, and `firewall` opens xPanel's ports in it.
+The panel keeps the addresses it blocks beside that, in a list its own program makes at each start of the server;
+`blocked-addresses` puts those without an end before ufw's other rules (`ufw prepend deny from`), or into firewalld as
+rules that drop. The plan names the addresses the panel's list lets in, which end with the next restart
+(`panel-allowed-addresses`), and the ports of the panel and of its phpMyAdmin, which the firewall keeps open with
+nothing behind them (`panel-ports-left`). xPanel has a table of its own (`inet xpanel`). Its settings replace the stop
+of `nftables.service`, which empties the tables of every program and which an update of the package runs too: now it
 takes away that one table. Tables and rules of others stay through the conversion, the updates after it and the return.
-The database server listened on every address when the old settings said so, and listens on 127.0.0.1 here
-(`database-shut-outside`).
+Where the old database server listened on every address, its port is closed to other machines here: by the address the
+new one listens on, or by xPanel's own table (`database-shut-outside`).
 
 **Named and never touched** (`panel-files-left`): every other entry of `/www`, `/www/wwwroot`, `/www/server` and
 `/www/server/php`: the Node versions, copies of a PHP version, the recycle bin, the default site, the swap file, old logs.
@@ -2494,3 +2543,100 @@ packages are removed, for their purge removes what they marked. Unlike the other
 packages of MariaDB go too, and the question of their purge, whether the data goes as well, is answered with no before.
 While a database server of this system still runs on the data (one in a container is another), the return stops at that
 step: it starts no server, removes no package and names the process, and the same command goes on later.
+
+### 18.9 DirectAdmin
+
+DirectAdmin's program and its records lie in `/usr/local/directadmin`; the servers beside it are built by its
+CustomBuild from source, straight into the system's folders and without packages. What it lays down was read on a lab
+server (1.718 on AlmaLinux 9.9 with Apache, PHP-FPM, Exim, Dovecot, ProFTPD and MariaDB 10.11) and, for the other
+servers it can build, in the vendor's own package and changelogs. DirectAdmin on Debian
+or Ubuntu was never read on a server. The accounts are read by the reader of 18.4 (`cpanel_import/live.rs`); there is no
+second one. The steps are those of 18.3 with `database-data` of 18.8 and cPanel's `package-settings`.
+
+**Before the stop** on Enterprise Linux, `packages-ahead` (18.8) adds the package sources, MariaDB's own where the series
+of the data needs it, and installs what no server comes with: PHP from Remi's folders in `/opt/remi` and the compilers and
+libraries of the source builds. The panel's `exclude` entries do not count for it. Every other package is downloaded and
+kept in dnf's cache, and Webalizer is built into the engine's folder. After the stop nginx is installed first (18.8) and answers 503
+with `Retry-After` (`/etc/nginx/default.d/xpanel-later.conf`, which only the package's own settings read), then the
+database server and every other package. Of the source builds only Apache's module `mpm-itk` is made then, since it needs the headers of the
+installed Apache; its source is there already. The mail search index of Dovecot is left to the agent on Enterprise Linux, for every panel: it builds it
+within 15 minutes of the last step, and mail is found without an index until then. The agent's own package jobs wait for
+the end of a conversion as well. When the step fails, the return sets
+`/etc/yum.repos.d`, `/etc/dnf/modules.d` and the keys back.
+
+**Taken over where it lies**
+
+- **The accounts.** The home `/home/<user>` keeps its place; the sites stay in `domains/<domain>/public_html`. A
+  `private_html` that is a link to `public_html` is that; one that is a folder of its own is named, since HTTP and HTTPS
+  show one folder here. `imap/<domain>/<mailbox>/Maildir` is renamed to `mail/<domain>/<mailbox>`.
+- **The administrator** that DirectAdmin's own installation makes has no domain and so gets no account here
+  (`account-without-domain`, 18.4). What an administrator of `admin.list` made belongs to root here; a reseller's
+  accounts belong to the reseller.
+- **The databases.** A server that is a package is kept, as for every panel: MariaDB's own on Enterprise Linux 8, except
+  10.5 and 10.6, which 1.718 compiles there too. Elsewhere it is a program folder (`/usr/local/mariadb-<version>-<id>`,
+  which `/usr/local/mysql` names) with the unit `mysqld`, which gets no update once the panel is gone: a MariaDB package
+  of the same series, the system's or else that of MariaDB's own repository, takes over the data. They lie in
+  `/var/lib/mysql` already, so not even a rename is needed, and no row is copied; only the link `mysql.sock` there goes,
+  which DirectAdmin's unit makes again at each start. The program folder, the data folder and the version are asked of
+  the running server. The panel's own administrator (`da_admin`) signs xPanel in.
+- **The settings** the panel gave that server (its drop-ins `directadmin-*.cnf`) go with it. The values its data and the
+  sites depend on, as the running server gives them, go into `/etc/my.cnf.d/80-previous-server.cnf`
+  (`/etc/mysql/mariadb.conf.d/` on Debian and Ubuntu).
+
+**Retired by name**, each moved aside by a rename: the panel, its units (`directadmin`, `directadmin-userd@`,
+`startips`), tasks and logs; the servers it built with their units, programs, modules and settings: Apache
+(`/etc/httpd`, `/usr/lib/apache`), nginx, OpenLiteSpeed or LiteSpeed (`/usr/local/lsws`), PHP (`/usr/local/php<NN>`, its
+units and the instances of its isolated pools), Exim, Dovecot, ProFTPD, Pure-FTPd, Rspamd, SpamAssassin's and ClamAV's
+units, Redis (`redis@<uid>`) and NGINX Unit. A program in a system folder is moved only when no package owns it: the
+package manager is asked for every file it owns, once. `package-settings` lifts what the panel keeps `dnf` from
+installing (`exclude` in `/etc/dnf/dnf.conf`; an administrator's own entries stay) and takes Exim out of the system's
+alternatives, where it would stay the program `sendmail` stands for.
+
+**Kept by a service of the server's own**: the addresses only the panel adds, at each start. DirectAdmin's `startips`
+reads them from `data/admin/ip.list` (without those marked `add_to_device=no`, and without the server's own where the
+system's network settings name it), cPanel's `ipaliases` from `/etc/ips`; the system's network settings know neither, so
+the sites on them would be gone at the next restart. Those the server holds when the plan is made go, with their interface and prefix, into `/etc/xpanel/addresses`,
+one `ip` command a line, and `xpanel-addresses.service` runs that file at each start and after each restart of the
+network service. `install` writes both and its undo takes them away; the old panel then adds its addresses itself again.
+
+**Named and never touched**: every other file in the system's program folders that no package owns, and everything below
+`/usr/local` the list does not know (a second control program such as Installatron, an administrator's own builds).
+
+**Refused before anything changes**
+
+- MySQL 8 or later, as for every panel; a database server that does not answer here, or is on another machine;
+- a compiled MariaDB whose data are not in `/var/lib/mysql` itself (another folder, or a link to one), since the package
+  that takes them over reads them there, and a run without the installer's option `--with-mariadb`;
+- a MariaDB series that no source offers for this system: the system's own packages are asked first, then MariaDB's own
+  repository. CustomBuild itself changes to a newer one while the panel still runs. A newer series is never taken
+  silently, because the old server could not open the data again after a return. Enterprise Linux 8 with MariaDB 10.5 is
+  such a server;
+- on Ubuntu 26.04, data that do not name their version (`mysql_upgrade_info`): its package would start with empty ones;
+- a system xPanel does not run on, CloudLinux among them, as for every panel.
+
+**Said in the plan before the start**: how many messages wait in Exim's queue, which goes with it; that mail
+programs outside cannot send when the run brings no certificate for the server's name (18.3); the PHP version each
+site gets where its own is not built here; LiteSpeed's and OpenLiteSpeed's cache rules; a site's own Redis or NGINX Unit
+program, which xPanel does not run; CSF, which stays with its rules and gets xPanel's ports opened, since it knows
+DirectAdmin's port 2222 only.
+
+**The return** is that of 18.5: every folder and program is renamed back, the package manager's own files are not
+touched, and the old database server starts on its data again. The folder `~/public_html` leads to, the main site's own,
+gets its mode back like the folders of the home itself.
+
+**Tried** on that server on 2026-12-28. The first conversion stopped at
+the package install, and the first return after a complete one left eight pages answering 403; both were corrected. The
+runs since then:
+
+| Run | Whole run | A site had no right answer for |
+|---|---|---|
+| Conversion | 288 s | 137 s |
+| Its return | 97 s | 80 s |
+| Conversion with a restart of the server a minute into `install`, continued with `apply --run-id` | 353 s | 203 s |
+| Its return | 79 s | 61 s |
+
+After the last return no package differed, and of 364 pages compared 332 were the same; the other 32 hold a session's
+token of the webmail or the time of a site's own scheduled task. Of 20 database tables one differed, the webmail's
+sessions. The third row is of an earlier engine: a run whose server restarts among the packages now only goes back (18.2).
+Not tried: a server with more accounts, Enterprise Linux 8, the cleanup, a restart in a later step, and the change that
+has nginx answer by HTTPS during the stop.

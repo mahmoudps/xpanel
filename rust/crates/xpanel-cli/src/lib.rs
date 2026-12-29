@@ -1,6 +1,7 @@
 //! Native CLI client library for `xuapi` and `xwhmapi` over the `xpanel-api` AF_UNIX socket.
 
 pub mod commands;
+mod complete;
 mod follow;
 pub mod functions;
 mod host_key;
@@ -23,6 +24,7 @@ use tokio::net::UnixStream;
 
 pub use commands::{CliCommand, XUAPI_COMMANDS, XWHMAPI_COMMANDS, commands_for, find_command};
 use commands::{Take, commands_of};
+pub use complete::complete;
 pub use functions::{
     CliApiCommand, CliApiFunction, CliApiMethod, XUAPI_FUNCTIONS, XWHMAPI_FUNCTIONS, find_function,
     functions_for,
@@ -975,8 +977,8 @@ where
     Ok((call, params))
 }
 
-/// The one entry with this id, or with this value at one of the pointers `by`. A server is saved
-/// under the name of its panel, `whm.<server>`, and answers to the server's own name too.
+/// The one entry with this id, or with this value at one of the pointers `by`. A server saved under
+/// `whm.<server>`, a name that leads to its xWHM, answers to the server's own name too.
 fn find_entry<'a>(
     list: &'a Value,
     given: &str,
@@ -1972,12 +1974,13 @@ pub(crate) mod tests {
         assert_eq!(sent[1].0, "DELETE /api/databases/d1");
 
         let logins = || {
-            let rows = json!([{ "id": "s1", "login": "info@alice.test" }, { "id": "s2", "login": "up@alice.test" }]);
+            let rows = json!([{ "id": "s1", "login": "info@alice.test" }, { "id": "s2", "login": "up@alice.test", "ftpLogin": "alice_up" }]);
             (200, json!({ "serviceUsers": rows }))
         };
         for (noun, login, path) in [
             ("mailbox", "info@alice.test", "PATCH /api/service-users/s1"),
             ("ftp-login", "up@alice.test", "PATCH /api/service-users/s2"),
+            ("ftp-login", "alice_up", "PATCH /api/service-users/s2"),
         ] {
             let argv = [noun, "set-password", login, "password=@-"];
             let (exit, io, sent) = run(&argv, Some("New-pass-1\n"), vec![logins(), ok()]).await;

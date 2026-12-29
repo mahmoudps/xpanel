@@ -10,16 +10,19 @@ use super::cleanup;
 use super::journal::{Journal, RunRow, StepRow};
 use super::lock;
 use super::machine::{Applied, ApplyRequest, Engine, apply, restarted_in_install, valid_run_id};
-use super::model::{CheckState, Host, Notice, Panel, Pass, RunState, StepState, Undo};
+use super::model::{CheckState, Detection, Host, Notice, Panel, Pass, RunState, StepState, Undo};
 use super::parts::Parts;
+use super::restart;
 use super::rollback;
+use super::snapshot;
 use super::system::{
-    beside_quarantine, mib, others_in, own_program, set_aside_list, set_aside_paths,
+    beside_quarantine, exists, mib, others_in, own_program, set_aside_list, set_aside_paths,
     without_updates,
 };
 use crate::error::{
     EXIT_ATTENTION, EXIT_OK, EXIT_PREREQUISITE, EXIT_PREVIOUS_FAILURE, LifecycleError, Result,
 };
+use crate::tls;
 use crate::transition::LifecycleOutcome;
 
 pub const USAGE: &str = "\
@@ -36,6 +39,8 @@ Commands:
   status [ID] [--json]                 Every run, or one run with its steps and checks
   verify ID [--json]                   Run the checks again and record them
   rollback ID [--json]                 Put back what the run changed, newest first
+  after-restart ID [--json]            Go on with a run that a restart cut, or back where it cannot go on;
+                                       the server's own start runs it
   cleanup ID [--dry-run] [--json]      Remove the quarantined panel, then the final checks
 ";
 
@@ -93,7 +98,7 @@ fn parse(args: &[String]) -> Result<Args> {
         return Err(usage("too many arguments"));
     }
     let allowed: &[&str] = match a.command.as_str() {
-        "help" | "detect" | "status" | "verify" | "rollback" => &["json"],
+        "help" | "detect" | "status" | "verify" | "rollback" | "after-restart" => &["json"],
         "plan" => &["json", "installer"],
         "apply" => &[
             "json",
@@ -117,7 +122,10 @@ fn parse(args: &[String]) -> Result<Args> {
             return Err(usage(format!("{} does not take that option", a.command)));
         }
     }
-    let needs_id = matches!(a.command.as_str(), "verify" | "rollback" | "cleanup");
+    let needs_id = matches!(
+        a.command.as_str(),
+        "verify" | "rollback" | "after-restart" | "cleanup"
+    );
     match (&a.id, needs_id) {
         (None, true) => return Err(usage(format!("{} needs a run id", a.command))),
         (Some(_), false) if a.command != "status" => return Err(usage("too many arguments")),
@@ -132,8 +140,25 @@ fn parse(args: &[String]) -> Result<Args> {
 /// Names, set to `1`, a machine that may be lost.
 pub const TRIAL_ENV: &str = "XPANEL_CONVERSION_TRIAL";
 
-/// A real conversion of aaPanel is open. One of any other panel starts on a machine that may be lost
-/// only, until a whole one and its way back have passed on a real server. The plan, the dry run and
+/// Where a whole conversion and its way back have passed, by the system's `ID` and the number before
+/// its first point, or all of it on Ubuntu. docs/CONVERT.md names the versions of the panels.
+const PASSED: [(Panel, &str, &str); 12] = [
+    (Panel::Hestia, "ubuntu", "22.04"),
+    (Panel::Hestia, "ubuntu", "24.04"),
+    (Panel::Hestia, "ubuntu", "26.04"),
+    (Panel::Hestia, "debian", "12"),
+    (Panel::Hestia, "debian", "13"),
+    (Panel::Cyberpanel, "ubuntu", "22.04"),
+    (Panel::Cyberpanel, "ubuntu", "24.04"),
+    (Panel::Cyberpanel, "ubuntu", "26.04"),
+    (Panel::Cyberpanel, "almalinux", "8"),
+    (Panel::Cyberpanel, "almalinux", "9"),
+    (Panel::Cyberpanel, "almalinux", "10"),
+    (Panel::Cyberpanel, "rocky", "8"),
+];
+
+/// A real conversion is open where one has [`PASSED`], and for aaPanel, whose plan refuses every shape
+/// that was not tried. Any other starts on a machine that may be lost only. The plan, the dry run and
 /// every command about a run that has begun stay open.
 pub fn trial_only(
     args: &[String],
@@ -153,15 +178,21 @@ pub fn trial_only(
     {
         return Ok(());
     }
-    let panel = parts.detect(host)?.panel;
-    if panel == Panel::Aapanel {
+    let Detection { panel, os, .. } = parts.detect(host)?;
+    let passed = |&(tried, id, version): &(Panel, &str, &str)| {
+        let major = os.version_id.split('.').next();
+        tried == panel && os.id == id && (os.version_id == version || major == Some(version))
+    };
+    if panel == Panel::Aapanel || PASSED.iter().any(passed) {
         return Ok(());
     }
     Err(LifecycleError::prerequisite(
         "INPLACE_TRIAL_ONLY",
         format!(
-            "converting a server with {} in place has not passed on a real server yet, so this release only plans it: add --dry-run. Set {TRIAL_ENV}=1 on a test machine you can lose. Nothing was changed",
-            panel.label()
+            "no conversion of a server with {} on {} {} has passed yet, so this release only plans it: add --dry-run. Set {TRIAL_ENV}=1 on a test machine you can lose. Nothing was changed",
+            panel.label(),
+            os.id,
+            os.version_id
         ),
     ))
 }
@@ -682,7 +713,15 @@ fn command(a: Args, host: &dyn Host, parts: &dyn Parts) -> Result<(LifecycleOutc
                     };
                     Ok((outcome(code, kind, exit, message, d), text))
                 }
-                Applied::Run(id) => after_action(host, parts, &Journal::open(host)?, &id),
+                Applied::Run(id) => {
+                    let journal = Journal::open(host)?;
+                    let (done, mut text) = after_action(host, parts, &journal, &id)?;
+                    if done.exit_code == EXIT_OK {
+                        let args = journal.run(&id)?.options.installer_args;
+                        text.push_str(&closing_note(host, parts, &args));
+                    }
+                    Ok((done, text))
+                }
             }
         }
         "verify" => {
@@ -707,38 +746,49 @@ fn command(a: Args, host: &dyn Host, parts: &dyn Parts) -> Result<(LifecycleOutc
             };
             let failures = engine.check(pass)?;
             let d = detail(host, parts, &journal, &id)?;
-            let text = detail_text(&d);
-            Ok(if failures.is_empty() {
+            let (code, kind, exit, message) = if failures.is_empty() {
                 (
-                    outcome(
-                        "INPLACE_VERIFY_PASSED",
-                        "read",
-                        EXIT_OK,
-                        "every critical check passed",
-                        d,
-                    ),
-                    text,
+                    "INPLACE_VERIFY_PASSED",
+                    "read",
+                    EXIT_OK,
+                    "every critical check passed".to_owned(),
                 )
             } else {
                 (
-                    outcome(
-                        "INPLACE_VERIFY_FAILED",
-                        "attention",
-                        EXIT_ATTENTION,
-                        "critical checks failed",
-                        d,
-                    ),
-                    text,
+                    "INPLACE_VERIFY_FAILED",
+                    "attention",
+                    EXIT_ATTENTION,
+                    format!("critical checks failed: {}", failures.join(", ")),
                 )
-            })
+            };
+            let text = format!("{}\n{message}\n", detail_text(&d));
+            Ok((outcome(code, kind, exit, &message, d), text))
         }
         "rollback" => {
             let id = a.id.unwrap_or_default();
             let _lock = lock::acquire(host)?;
+            // The journal does not open on a full disk.
+            snapshot::give_reserve(host);
             let journal = Journal::open(host)?;
             let engine = Engine::load(host, parts, &journal, &id)?;
-            without_updates(host, || rollback::roll_back(&engine))?;
+            let back = without_updates(host, || rollback::roll_back(&engine));
+            restart::leave(host);
+            back?;
             after_action(host, parts, &journal, &id)
+        }
+        "after-restart" => {
+            let id = a.id.unwrap_or_default();
+            let mut next = Args {
+                json: a.json,
+                ..Args::default()
+            };
+            restart::services_up(host)?;
+            if restart::goes_back(host, &id)? {
+                (next.command, next.id) = ("rollback".to_owned(), Some(id));
+            } else {
+                (next.command, next.run_id) = ("apply".to_owned(), Some(id));
+            }
+            command(next, host, parts)
         }
         "cleanup" => {
             let id = a.id.unwrap_or_default();
@@ -804,6 +854,22 @@ fn command(a: Args, host: &dyn Host, parts: &dyn Parts) -> Result<(LifecycleOutc
     }
 }
 
+/// What an installation ends with: the certificate that is missing, and the first sign-in.
+fn closing_note(host: &dyn Host, parts: &dyn Parts, installer_args: &[String]) -> String {
+    // The name alone asks for no certificate.
+    let certificate = if tls::management_options(installer_args).len() < 2 {
+        "later"
+    } else if exists(host, Path::new(tls::PATH_STATUS)) {
+        "issued"
+    } else {
+        "refused"
+    };
+    match parts.closing_note(host, installer_args, certificate) {
+        Ok(said) => format!("\n{said}"),
+        Err(e) => format!("\nThe installer's closing words are missing: {e}\n"),
+    }
+}
+
 fn after_action(
     host: &dyn Host,
     parts: &dyn Parts,
@@ -814,6 +880,10 @@ fn after_action(
     let state = journal.run(id)?.state;
     let (mut code, mut kind, mut exit, message) = state_outcome(state);
     let mut message = message.to_owned();
+    let mut warnings = d["warnings"].as_array().into_iter().flatten();
+    if state == RunState::RolledBack && warnings.any(|w| w["code"] == rollback::VERSIONS) {
+        message.push_str(", except for the packages named above");
+    }
     let left = |s: &StepRow| s.state == StepState::Failed && s.undo != Undo::None;
     if state == RunState::RollbackFailed && !journal.steps(id)?.iter().any(left) {
         let differ: Vec<String> = journal

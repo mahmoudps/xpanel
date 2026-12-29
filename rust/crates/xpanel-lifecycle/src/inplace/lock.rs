@@ -4,6 +4,7 @@
 //! with the lock; what a killed command left there, the next one removes.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -12,6 +13,7 @@ use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 
 use super::model::Host;
+use super::snapshot;
 use super::system::{LOCK_FILE, OWN_TEMP, TEMP_DIR};
 use crate::error::{LifecycleError, Result};
 
@@ -26,10 +28,21 @@ impl RunLock {
             temp: host.path(Path::new(TEMP_DIR)),
             _held: held,
         };
-        lock.empty()
-            .and_then(|()| fs::create_dir_all(&lock.temp))
-            // As /tmp: the programs' own users write there too, and none removes another's file.
-            .and_then(|()| fs::set_permissions(&lock.temp, fs::Permissions::from_mode(0o1777)))
+        let made = || {
+            lock.empty()
+                .and_then(|()| fs::create_dir_all(&lock.temp))
+                // As /tmp: the programs' own users write there too, and none removes another's file.
+                .and_then(|()| fs::set_permissions(&lock.temp, fs::Permissions::from_mode(0o1777)))
+        };
+        made()
+            .or_else(|e| match e.kind() {
+                // A disk that filled in a run leaves the room the run held, and the return needs it.
+                ErrorKind::StorageFull => {
+                    snapshot::give_reserve(host);
+                    made()
+                }
+                _ => Err(e),
+            })
             .map_err(|e| LifecycleError::io(format!("make {TEMP_DIR}"), e))?;
         if host.root() == Path::new("/") {
             OWN_TEMP.store(true, Ordering::Relaxed);
@@ -39,7 +52,7 @@ impl RunLock {
 
     fn empty(&self) -> std::io::Result<()> {
         match fs::remove_dir_all(&self.temp) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
     }

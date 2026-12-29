@@ -393,6 +393,10 @@ pub struct PhpSettings {
     pub fpm: FpmSettings,
     #[serde(default)]
     pub ini: BTreeMap<String, String>,
+    /// PHP functions this site may not call beside those the server disables for every site: its old
+    /// server kept them from it. An administrator frees one for the account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_functions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -19,7 +19,7 @@ use super::journal::Journal;
 use super::machine::{Engine, Planner};
 use super::model::{Host, Mapping, MappingState, Panel, Pass, Phase, Plan, RunState, Undo};
 use super::panels::aapanel;
-use super::panels::cyberpanel::{WATCHDOG_LINK, made_boot_file, watchdog_line};
+use super::panels::cyberpanel::{WATCHDOG_LINK, made_boot_file, start_line};
 use super::panels::{mounts, passwd, valid_user};
 use super::parts::RunCtx;
 use super::snapshot::PACKAGES;
@@ -246,10 +246,12 @@ pub fn removals(
         }
     }
     if plan.detection.panel == Panel::Cyberpanel {
-        if fs::read_to_string(host.path(Path::new(RC_LOCAL)))
-            .is_ok_and(|t| t.lines().any(watchdog_line) || made_boot_file(&t))
-        {
-            list.push(Removal::path("boot-lines", RC_LOCAL.into()));
+        for file in START_FILES {
+            if fs::read_to_string(host.path(Path::new(file)))
+                .is_ok_and(|t| t.lines().any(start_line) || made_boot_file(&t))
+            {
+                list.push(Removal::path("boot-lines", file.into()));
+            }
         }
         let [link, watchdog] = WATCHDOG_LINK.map(Path::new);
         if fs::read_link(host.path(link)).is_ok_and(|to| to == watchdog) {
@@ -550,10 +552,15 @@ fn remove_tree(host: &dyn Host, path: &Path) -> Result<()> {
         )))
 }
 
-/// What the system runs at each start; a link on Enterprise Linux.
-const RC_LOCAL: &str = "/etc/rc.local";
+/// What the system runs at each start, a link on Enterprise Linux, and what root's shells do.
+const START_FILES: [&str; 4] = [
+    "/etc/rc.local",
+    "/root/.bashrc",
+    "/root/.cshrc",
+    "/root/.tcshrc",
+];
 
-/// Takes the lines of the panel's watchdogs out of [`RC_LOCAL`], or the file where the panel alone
+/// Takes the panel's lines out of one of the [`START_FILES`], or the file where the panel alone
 /// made it. Written in place: the file keeps its mode, owner and SELinux type, and a link stays one.
 fn remove_boot_lines(host: &dyn Host, path: &Path) -> Result<()> {
     let real = host.path(path);
@@ -564,7 +571,7 @@ fn remove_boot_lines(host: &dyn Host, path: &Path) -> Result<()> {
     }
     let kept: String = text
         .split_inclusive('\n')
-        .filter(|l| !watchdog_line(l))
+        .filter(|l| !start_line(l))
         .collect();
     fs::write(&real, kept).map_err(LifecycleError::io_with(format!("write {}", path.display())))
 }

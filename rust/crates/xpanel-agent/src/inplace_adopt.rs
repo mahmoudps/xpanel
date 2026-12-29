@@ -30,6 +30,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_lifecycle::account_calendars::STORE;
 use xpanel_lifecycle::inplace::model::{DatabaseMove, Host, Notice, Output, Panel, Undo};
 use xpanel_lifecycle::inplace::parts::{Adoption, AdoptionJob, AdoptionList};
 use xpanel_lifecycle::inplace::system::set_aside;
@@ -48,13 +49,16 @@ const MIN_SOURCE_UID: u32 = 500;
 fn validate(job: &AdoptionJob) -> Result<()> {
     xpanel_core::validation::validate_username(&job.user)?;
     let source = job.account.as_bytes();
-    let plain = !source.is_empty()
-        && source.len() <= 32
-        && source[0] != b'-'
-        && source
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-    if !plain {
+    let shared = job.shared_login.as_deref().map(str::as_bytes);
+    let plain = |name: &[u8]| {
+        !name.is_empty()
+            && name.len() <= 32
+            && name[0] != b'-'
+            && name
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    };
+    if !plain(source) || !shared.is_none_or(plain) {
         return Err(xpanel_err(
             ErrorCode::Validation,
             "the account's user on the old panel is not a plain user name",
@@ -136,6 +140,9 @@ pub(crate) struct Adopt {
     pub home: PathBuf,
     #[serde(default)]
     pub home_target: Option<PathBuf>,
+    /// The folder of the new home that the old one becomes; None where it becomes the home.
+    #[serde(default)]
+    pub place: Option<PathBuf>,
     pub owners: SourceOwners,
     #[serde(default)]
     pub maildirs: Vec<MaildirPlan>,
@@ -369,6 +376,9 @@ pub(crate) enum Action {
     Rename { from: PathBuf, to: PathBuf },
     /// A folder the account owns, 0700.
     MakeDir { path: PathBuf },
+    /// Nothing lies at `path` until xPanel makes it for the account. The way back sets it aside
+    /// with all that came into it.
+    Fresh { path: PathBuf },
     /// O9: below each tree, the old uid becomes the new one. The new gid goes to the entries of
     /// the old gid when that group was the account's own, else to every entry of the old uid: a
     /// login of a shared group has files of the panel's other groups too (Plesk's `psaserv`).
@@ -474,6 +484,17 @@ pub(crate) enum GroupChange {
     Created,
 }
 
+/// What becomes of the account's login on the old panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "is")]
+pub(crate) enum LoginChange {
+    /// It is the account's own and gets the new name.
+    #[default]
+    Renamed,
+    /// Other accounts have it too: it stays, and the account gets one of its own with its shell.
+    Shared { shell: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Identity {
@@ -485,6 +506,8 @@ pub(crate) struct Identity {
     pub new_gid: u32,
     pub old_group: String,
     pub group: GroupChange,
+    #[serde(default)]
+    pub login: LoginChange,
     pub new_home: PathBuf,
 }
 
@@ -520,6 +543,15 @@ impl<'a> Ctx<'a> {
     fn load(ops: &'a dyn Ops, job: &'a AdoptionJob) -> Result<Self> {
         let adopt = plan_adopt(&read_file(ops, &job.plan)?)?;
         plain_absolute(&adopt.home)?;
+        let plain = |p: &PathBuf| {
+            !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
+        };
+        if !adopt.place.as_ref().is_none_or(plain) {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "the place of the old home in the new one is not a plain folder of it",
+            ));
+        }
         if adopt.home_target.as_ref().is_some_and(|t| *t != job.home) {
             return Err(xpanel_err(
                 ErrorCode::Conflict,
@@ -570,17 +602,25 @@ impl<'a> Ctx<'a> {
         &self.job.home
     }
 
-    /// `path` with the old home replaced by the new one.
+    /// Where the old home goes: the new one, or its folder `place`.
+    fn moved_home(&self) -> PathBuf {
+        match &self.adopt.place {
+            Some(place) => self.home().join(place),
+            None => self.home().to_path_buf(),
+        }
+    }
+
+    /// `path` with the old home replaced by its new place.
     pub fn rebase(&self, path: &Path) -> PathBuf {
         match path.strip_prefix(self.old_home()) {
-            Ok(rest) if rest.as_os_str().is_empty() => self.home().to_path_buf(),
-            Ok(rest) => self.home().join(rest),
+            Ok(rest) if rest.as_os_str().is_empty() => self.moved_home(),
+            Ok(rest) => self.moved_home().join(rest),
             Err(_) => path.to_path_buf(),
         }
     }
 
     fn unbase(&self, path: &Path) -> PathBuf {
-        match path.strip_prefix(self.home()) {
+        match path.strip_prefix(self.moved_home()) {
             Ok(rest) if rest.as_os_str().is_empty() => self.old_home().to_path_buf(),
             Ok(rest) => self.old_home().join(rest),
             Err(_) => path.to_path_buf(),
@@ -589,7 +629,7 @@ impl<'a> Ctx<'a> {
 
     /// Where `path`, named as it lies after the home is renamed, lies now.
     pub fn now(&self, path: &Path) -> PathBuf {
-        if self.exists(self.home()) || !self.exists(self.old_home()) {
+        if self.exists(&self.moved_home()) || !self.exists(self.old_home()) {
             path.to_path_buf()
         } else {
             self.unbase(path)
@@ -786,6 +826,7 @@ fn undo_of(ctx: &Ctx<'_>, change: &Change) -> Undo {
         },
         Action::Database(record) => db::undo_of(record),
         Action::MakeDir { .. }
+        | Action::Fresh { .. }
         | Action::Give { .. }
         | Action::Rewrite { .. }
         | Action::Unlock { .. }
@@ -811,6 +852,7 @@ fn name_changes(actions: Vec<Action>) -> Vec<Change> {
             Action::Identity(_) => ("identity", None),
             Action::Rename { from, .. } => ("rename", Some(from.display().to_string())),
             Action::MakeDir { path } => ("make-folder", Some(path.display().to_string())),
+            Action::Fresh { path } => ("fresh", Some(path.display().to_string())),
             Action::Renumber { .. } => ("owners", None),
             Action::Give { trees, entries, .. } => (
                 "give",
@@ -852,23 +894,37 @@ fn name_changes(actions: Vec<Action>) -> Vec<Change> {
 /// on two filesystems, a name or id another user holds, a database that cannot move.
 fn decide(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
     let identity = resolve_identity(ctx)?;
-    let (old, new) = (ctx.old_home(), ctx.home());
+    let (old, new) = (ctx.old_home(), ctx.moved_home());
     if old != new {
-        rename_pair(ctx, old, new, new)?;
+        rename_pair(ctx, old, &new, &new)?;
+    }
+    let beside = new != ctx.home();
+    if beside && ctx.exists(ctx.home()) {
+        let shown = ctx.home().display();
+        return Err(xpanel_err(
+            ErrorCode::Conflict,
+            format!("{shown} already exists, so the account's home cannot be made there"),
+        ));
     }
     let mail = mail::decide(ctx, notes)?;
     let edits = edits(ctx, notes)?;
     let databases = db::decide(ctx, notes)?;
     let mut out = vec![Action::Identity(identity.clone())];
+    if beside {
+        let path = ctx.home().to_path_buf();
+        out.push(Action::Fresh { path: path.clone() });
+        out.push(Action::MakeDir { path });
+        make_way(ctx, &new, &mut out);
+    }
     if old != new {
         out.push(Action::Rename {
             from: old.to_path_buf(),
-            to: new.to_path_buf(),
+            to: new.clone(),
         });
     }
     out.extend(locked(ctx, &identity, &edits)?);
     out.push(Action::Renumber {
-        trees: std::iter::once(new.to_path_buf())
+        trees: std::iter::once(new)
             .chain(ctx.job.trees.iter().cloned())
             .collect(),
         old_uid: identity.old_uid,
@@ -877,8 +933,12 @@ fn decide(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
     });
     out.extend(site_folders(ctx, &identity)?);
     out.extend(roots_files(ctx)?);
-    out.extend(mail);
+    // The folders above a place in the home are made already.
+    let mail =
+        (mail.into_iter()).filter(|a| !matches!(a, Action::MakeDir { .. }) || !out.contains(a));
+    out.extend(mail.collect::<Vec<_>>());
     out.extend(edits);
+    out.extend(calendar_store(ctx, notes));
     out.extend(databases);
     Ok(out)
 }
@@ -893,7 +953,7 @@ fn locked(ctx: &Ctx<'_>, identity: &Identity, edits: &[Action]) -> Result<Vec<Ac
         })
         .collect();
     let mut out = Vec::new();
-    visit_tree(ctx, &[ctx.now(ctx.home())], &[], |path, entry, m| {
+    visit_tree(ctx, &[ctx.now(&ctx.moved_home())], &[], |path, entry, m| {
         let path = ctx.rebase(path);
         let reached = m.uid == identity.old_uid || edited.contains(path.as_path());
         if !reached || !(m.is_file() || m.is_dir()) {
@@ -956,7 +1016,7 @@ fn site_folders(ctx: &Ctx<'_>, identity: &Identity) -> Result<Option<Action>> {
 fn roots_files(ctx: &Ctx<'_>) -> Result<Option<Action>> {
     let mut entries = Vec::new();
     if ctx.job.panel == Panel::Aapanel {
-        visit_tree(ctx, &[ctx.now(ctx.home())], &[], |path, entry, m| {
+        visit_tree(ctx, &[ctx.now(&ctx.moved_home())], &[], |path, entry, m| {
             if m.uid == 0
                 && (m.is_file() || m.is_dir())
                 && ctx.ops.flags(entry).unwrap_or(0) & KEEP_IN_PLACE == 0
@@ -1009,6 +1069,7 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
         Action::Identity(i) => apply_identity(ctx, i),
         Action::Rename { from, to } => rename_once(ctx, from, to),
         Action::MakeDir { path } => make_dir(ctx, path),
+        Action::Fresh { .. } => Ok(()),
         Action::Renumber {
             trees,
             old_uid,
@@ -1119,7 +1180,12 @@ fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
             }
             Err(e) => Err(unchangeable(path, &e)),
         },
-        Action::Give { list, .. } => owners_back(ctx, list),
+        Action::Fresh { path } if ctx.exists(path) => aside(ctx, path),
+        Action::Fresh { .. } => Ok(()),
+        Action::Give { list, trees, .. } => {
+            owners_back(ctx, list)?;
+            newer_back(ctx, trees)
+        }
         Action::Rewrite { path, saved, .. } => restore(ctx, path, saved),
         Action::Unlock {
             path,
@@ -1223,7 +1289,8 @@ fn resolve_identity(ctx: &Ctx<'_>) -> Result<Identity> {
     let passwd = Table::read(ctx, "/etc/passwd")?;
     let group = Table::read(ctx, "/etc/group")?;
     let (job, owners) = (ctx.job, ctx.adopt.owners);
-    let login = &job.account;
+    let shared = job.shared_login.is_some();
+    let login = job.shared_login.as_ref().unwrap_or(&job.account);
     let Some(row) = passwd.row(login) else {
         return Err(xpanel_err(
             ErrorCode::NotFound,
@@ -1237,20 +1304,22 @@ fn resolve_identity(ctx: &Ctx<'_>) -> Result<Identity> {
             format!("the ids of user {login} changed since the plan was read; read it again"),
         ));
     }
-    if owners.uid < MIN_SOURCE_UID {
+    // aaPanel gives the user of its mail one, and the folder of a mail domain holds only mail.
+    let mail = shared && (ctx.adopt.place.as_ref()).is_some_and(|p| p.starts_with("mail"));
+    if owners.uid == 0 || (owners.uid < MIN_SOURCE_UID && !mail) {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
             format!("user {login} has a system uid; its files are not adopted"),
         ));
     }
     let old_group = group.holder(owners.gid).map(str::to_owned);
-    let own = old_group.as_deref() == Some(login.as_str());
+    let own = !shared && old_group.as_deref() == Some(login.as_str());
     let user = &job.user;
     let refuse = |message: String| Err(xpanel_err(ErrorCode::Conflict, message));
     if user != login && passwd.row(user).is_some() {
         return refuse(format!("a user named {user} already exists"));
     }
-    if passwd.holder(job.uid).is_some_and(|h| h != login) {
+    if passwd.holder(job.uid).is_some_and(|h| shared || h != login) {
         let uid = job.uid;
         return refuse(format!("uid {uid} is held by another user"));
     }
@@ -1277,21 +1346,33 @@ fn resolve_identity(ctx: &Ctx<'_>) -> Result<Identity> {
             (false, _) => GroupChange::Created,
         },
         old_group: old_group.unwrap_or_default(),
+        login: match shared {
+            true => LoginChange::Shared {
+                shell: row.get(6).cloned().unwrap_or_default(),
+            },
+            false => LoginChange::Renamed,
+        },
         new_home: job.home.clone(),
     })
 }
 
 fn apply_identity(ctx: &Ctx<'_>, i: &Identity) -> Result<()> {
-    // Nothing of the account may run while its login and its files change.
+    // Nothing of the account may run while its login and its files change. What runs as a login that
+    // stays need not be the account's: the engine has stopped the servers and services of the sites.
     let old_uid = i.old_uid.to_string();
-    for flag in ["-u", "-U"] {
+    let flags: &[&str] = match i.login {
+        LoginChange::Renamed => &["-u", "-U"],
+        LoginChange::Shared { .. } => &[],
+    };
+    for flag in flags {
         let out = run(ctx, &["/usr/bin/pkill", "-KILL", flag, &old_uid])?;
         if !matches!(out.status, 0 | 1) {
             return Err(failed("/usr/bin/pkill", &out));
         }
     }
     let passwd = Table::read(ctx, "/etc/passwd")?;
-    if i.old_login != i.new_login
+    if i.login == LoginChange::Renamed
+        && i.old_login != i.new_login
         && passwd.row(&i.old_login).is_some()
         && passwd.row(&i.new_login).is_none()
     {
@@ -1315,6 +1396,11 @@ fn apply_identity(ctx: &Ctx<'_>, i: &Identity) -> Result<()> {
             run_ok(ctx, &["/usr/sbin/groupadd", "-g", &gid, &i.new_login])?;
         }
         _ => {}
+    }
+    if let LoginChange::Shared { shell } = &i.login
+        && passwd.row(&i.new_login).is_none()
+    {
+        make_login(ctx, i, shell)?;
     }
     // `usermod -u` is not used: it gives only the home to the new uid; the owners change gives
     // every file.
@@ -1340,6 +1426,41 @@ fn apply_identity(ctx: &Ctx<'_>, i: &Identity) -> Result<()> {
         for table in ["passwd", "group"] {
             run(ctx, &["/usr/sbin/nscd", "-i", table])?;
         }
+    }
+    Ok(())
+}
+
+/// Makes the login of an account that had none of its own, without its home.
+fn make_login(ctx: &Ctx<'_>, i: &Identity, shell: &str) -> Result<()> {
+    let (uid, gid) = (i.new_uid.to_string(), i.new_gid.to_string());
+    let shell = match shell {
+        "" => "/sbin/nologin",
+        shell => shell,
+    };
+    let (home, name) = (path_str(&i.new_home)?, i.new_login.as_str());
+    run_ok(
+        ctx,
+        &[
+            "/usr/sbin/useradd",
+            "-u",
+            &uid,
+            "-g",
+            &gid,
+            "-d",
+            home,
+            "-s",
+            shell,
+            "-M",
+            "-N",
+            name,
+        ],
+    )?;
+    // Enterprise Linux gives each new login a file for local mail, which the way back would leave.
+    let spool = Path::new("/var/spool/mail").join(name);
+    if ctx.stat(&spool).is_ok_and(|m| m.is_file() && m.size == 0) {
+        ctx.entry(&spool)
+            .and_then(|(_dir, entry)| fs::remove_file(entry))
+            .map_err(|e| unchangeable(&spool, &e))?;
     }
     Ok(())
 }
@@ -1443,10 +1564,15 @@ pub(crate) fn rename_once(ctx: &Ctx<'_>, from: &Path, to: &Path) -> Result<()> {
 /// cutover (a folder xPanel gives each home, Dovecot's new indexes), is set aside first.
 pub(crate) fn put_back(ctx: &Ctx<'_>, from: &Path, to: &Path) -> Result<()> {
     if ctx.exists(from) && ctx.exists(to) {
-        set_aside(ctx.host(), &ctx.job.run, to)
-            .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, e.to_string()))?;
+        aside(ctx, to)?;
     }
     rename_once(ctx, from, to)
+}
+
+/// Moves what came to `path` since the cutover to the run's quarantine of such things.
+pub(crate) fn aside(ctx: &Ctx<'_>, path: &Path) -> Result<()> {
+    set_aside(ctx.host(), &ctx.job.run, path)
+        .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, e.to_string()))
 }
 
 /// Makes the missing folders above `path`, each 0700 and root's.
@@ -1636,6 +1762,25 @@ fn owners_back(ctx: &Ctx<'_>, list: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Gives what came into `trees` since they were the account's, a new letter for one, to the owner
+/// of the folder it lies in: the list of the old owners does not have it, and the old mail server
+/// could not read it. A folder comes before what it holds, so its owner is the old one by then.
+fn newer_back(ctx: &Ctx<'_>, trees: &[PathBuf]) -> Result<()> {
+    visit_tree(ctx, trees, &[], |path, entry, m| {
+        if m.uid != ctx.job.uid || trees.iter().any(|t| t == path) {
+            return Ok(());
+        }
+        let folder = path.parent().unwrap_or(path);
+        let owner = ctx.stat(folder).map_err(|e| unreadable(folder, &e))?;
+        if (m.uid, m.gid) == (owner.uid, owner.gid) {
+            return Ok(());
+        }
+        ctx.ops
+            .lchown(entry, owner.uid, owner.gid)
+            .map_err(|e| unchangeable(path, &e))
+    })
+}
+
 /// Writes the new bytes of `path`, its old bytes and mtime saved first. The new bytes are made
 /// from the saved ones, so a resumed run writes the same.
 pub(crate) fn rewrite(ctx: &Ctx<'_>, path: &Path, saved: &Path, with: &Content) -> Result<()> {
@@ -1767,7 +1912,7 @@ pub(crate) fn moved_paths(panel: Panel, text: &[u8], old: &Path, new: &Path) -> 
 
 /// What becomes of `text` when the home gets its new path.
 fn rehomed(ctx: &Ctx<'_>, text: &[u8]) -> Rehomed {
-    moved_paths(ctx.job.panel, text, ctx.old_home(), ctx.home())
+    moved_paths(ctx.job.panel, text, ctx.old_home(), &ctx.moved_home())
 }
 
 /// Points the link `path` at `to` where it pointed at `from`, keeping its owner.
@@ -2023,27 +2168,7 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
                     out.push(Action::Rename { from: path, to });
                 }
             }
-            Edit::Trash { path } => {
-                let path = below_home(ctx, path)?;
-                match ctx.stat(&ctx.now(&path)) {
-                    Ok(m) if m.is_dir() || (m.is_file() && m.nlink == 1) => {
-                        let made = !ctx.exists(&ctx.now(&ctx.home().join(".trash")));
-                        // A filesystem without attribute flags has none to keep.
-                        let kept = ctx.flags(&ctx.now(&path)).unwrap_or(0) & KEEP_IN_PLACE;
-                        out.push(Action::Trash {
-                            path,
-                            id: uuid::Uuid::new_v4().to_string(),
-                            made,
-                            kept,
-                        });
-                    }
-                    _ => notes.warn(
-                        "edit-skipped",
-                        "only a folder or a file with one link goes to the Trash; this one stays where it is",
-                        Some(path.display().to_string()),
-                    ),
-                }
-            }
+            Edit::Trash { path } => out.extend(to_trash(ctx, below_home(ctx, path)?, notes)),
             Edit::Skip { path } => notes.warn(
                 "edit-skipped",
                 "this item stays where it is and is not adopted",
@@ -2051,7 +2176,7 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
             ),
         }
     }
-    if ctx.old_home() != home {
+    if ctx.old_home() != ctx.moved_home() {
         home_path_rewrites(ctx, notes, &mut out)?;
     }
     logs(ctx, notes, &mut out)?;
@@ -2066,6 +2191,56 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
     Ok(out)
 }
 
+/// The move of `path` to the account's Trash, or None with a notice where it cannot go there.
+fn to_trash(ctx: &Ctx<'_>, path: PathBuf, notes: &mut Notes) -> Option<Action> {
+    match ctx.stat(&ctx.now(&path)) {
+        Ok(m) if m.is_dir() || (m.is_file() && m.nlink == 1) => Some(Action::Trash {
+            made: !ctx.exists(&ctx.now(&ctx.home().join(".trash"))),
+            // A filesystem without attribute flags has none to keep.
+            kept: ctx.flags(&ctx.now(&path)).unwrap_or(0) & KEEP_IN_PLACE,
+            id: uuid::Uuid::new_v4().to_string(),
+            path,
+        }),
+        _ => {
+            notes.warn(
+                "edit-skipped",
+                "only a folder or a file with one link goes to the Trash; this one stays where it is",
+                Some(path.display().to_string()),
+            );
+            None
+        }
+    }
+}
+
+/// The place of the account's calendars and address books, beside those of cPanel where it has
+/// some. What an earlier conversion left there belongs to mailboxes that are no more: the calendar
+/// server would delete it at its first start, so it goes to the Trash.
+fn calendar_store(ctx: &Ctx<'_>, notes: &mut Notes) -> Vec<Action> {
+    let store = ctx.home().join(STORE);
+    let folder = ctx.home().join(".caldav");
+    if !ctx.exists(&ctx.now(&folder)) {
+        return vec![Action::Fresh { path: folder }];
+    }
+    let mut out = Vec::new();
+    if ctx.exists(&ctx.now(&store)) {
+        let Some(moved) = to_trash(ctx, store.clone(), notes) else {
+            return out;
+        };
+        notes.warn(
+            "calendars-in-trash",
+            "these calendars and contacts came with an earlier conversion of this server; they go to the account's Trash, since its mailboxes get new ones",
+            Some(store.display().to_string()),
+        );
+        out.push(moved);
+    }
+    out.push(Action::Fresh { path: store });
+    let lock = folder.join(".Radicale.lock");
+    if !ctx.exists(&ctx.now(&lock)) {
+        out.push(Action::Fresh { path: lock });
+    }
+    out
+}
+
 /// Has the missing folders above `path` made for the account before what comes next.
 fn make_way(ctx: &Ctx<'_>, path: &Path, out: &mut Vec<Action>) {
     let made = |d: &Path| {
@@ -2075,7 +2250,8 @@ fn make_way(ctx: &Ctx<'_>, path: &Path, out: &mut Vec<Action>) {
     let missing: Vec<PathBuf> = path
         .ancestors()
         .skip(1)
-        .take_while(|d| !ctx.exists(&ctx.now(d)) && !made(d))
+        // The home itself is there by then: renamed, or made for the folder that is.
+        .take_while(|d| *d != ctx.home() && !ctx.exists(&ctx.now(d)) && !made(d))
         .map(Path::to_path_buf)
         .collect();
     out.extend(

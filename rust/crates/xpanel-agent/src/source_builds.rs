@@ -1,6 +1,7 @@
-//! Programs the EL installer builds from source, because the distribution does not carry them. A
-//! package update can leave one behind its package, so each is compared with the installed one
-//! and built again from the release's own script.
+//! Programs a server builds from source, because no package source carries them. A package update
+//! can leave one of the EL installer's behind its package, so each is compared with the installed
+//! one and built again from the release's own script. PHP 5.4 is built on every system, by a job
+//! of the PHP page, and again when a release brings other patches for it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,8 +11,11 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-use xpanel_core::{AuditOutcome, ErrorCode, Result};
+use xpanel_core::{AuditOutcome, ErrorCode, OsFamily, Result};
 use xpanel_db::NewAuditEntry;
+use xpanel_os::validate::PHP_FROM_SOURCE_BUILD;
+use xpanel_os::web::CONVERTING_FILE;
+use xpanel_os::{XpanelOsProfile, profile_for_supported_os};
 
 use crate::error::xpanel_err;
 use crate::executor::LinuxHostExecutor;
@@ -34,6 +38,12 @@ const MODULES: [(&str, Option<&str>); 4] = [
     ("webalizer", None),
     ("awstats", None),
 ];
+
+/// PHP 5.4: its name, its script, and the longest its build may take, for one slow core.
+const PHP: &str = "php";
+const PHP_SCRIPT: &str = "/opt/xpanel/current/scripts/php-source/build.sh";
+const PHP_UNIT: &str = "xpanel-php-build.service";
+pub(crate) const PHP_BUILD_SECS: u64 = 7200;
 
 static BUILDING: Mutex<Option<&'static str>> = Mutex::new(None);
 
@@ -64,6 +74,86 @@ async fn runs(state: &AgentAppState, id: &str) -> bool {
     let done = state.executor.run_command(&ask).await;
     // `webalizer -V` exits 1 by design, so its output proves that it loads.
     done.is_ok_and(|done| done.ok || done.stdout.starts_with("Webalizer V"))
+}
+
+/// The package file the build of PHP 5.4 leaves for its installation.
+pub(crate) fn php_package(profile: &XpanelOsProfile) -> String {
+    let format = match profile.family {
+        OsFamily::Debian => "deb",
+        OsFamily::Rhel => "rpm",
+    };
+    format!("{STAMPS}/{}.{format}", profile.php_source_package())
+}
+
+/// The build in a unit of its own, which ends with the agent: the job it belongs to does too.
+pub(crate) fn php_build_argv() -> Vec<String> {
+    argv([
+        "/usr/bin/systemd-run",
+        "--quiet",
+        "--wait",
+        "--pipe",
+        "--collect",
+        &format!("--unit={PHP_UNIT}"),
+        "--property=BindsTo=xpanel-agent.service",
+        "--property=Nice=19",
+        "--property=IOSchedulingClass=idle",
+        "--property=OOMScoreAdjust=1000",
+        // A header or library there is not the system's, and nothing keeps it for this package.
+        "--property=TemporaryFileSystem=/usr/local",
+        &format!("--property=RuntimeMaxSec={PHP_BUILD_SECS}"),
+        "--",
+        "/usr/bin/bash",
+        PHP_SCRIPT,
+    ])
+}
+
+pub(crate) fn php_stop_argv() -> Vec<String> {
+    argv(["/usr/bin/systemctl", "stop", PHP_UNIT])
+}
+
+/// Removes the package file of the build that was installed.
+pub(crate) fn php_installed(package: &str) {
+    let _ = fs::remove_file(package);
+    let _ = fs::remove_file(Path::new(STAMPS).join(format!("{PHP}.failed")));
+}
+
+/// The row of PHP 5.4 on a host that has it: its package names the build it is of.
+fn php_row(state: &AgentAppState) -> Result<Option<Value>> {
+    let profile = profile_for_supported_os(&state.os)?;
+    let of = format!("/usr/share/doc/{}/build", profile.php_source_package());
+    let Ok(built) = fs::read_to_string(of).map(|b| b.trim().to_owned()) else {
+        return Ok(None);
+    };
+    let works = built == PHP_FROM_SOURCE_BUILD;
+    let failed_at = stamp(&format!("{PHP}.failed")).filter(|_| !works);
+    let building = *BUILDING.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(Some(json!({
+        "id": PHP,
+        "package": profile.php_source_package(),
+        "state": state_of(works, failed_at.is_some(), building == Some(PHP)),
+        "builtAgainst": PHP_FROM_SOURCE_BUILD,
+        "installed": built,
+        "failedAt": failed_at,
+    })))
+}
+
+/// Queues the build of the installed release's PHP 5.4. The failure is noted first and removed
+/// by the job's last step, so an update that ends in any other way waits before the next try.
+async fn update_php(state: &Arc<AgentAppState>) -> Result<()> {
+    let plan = crate::host_packages::php_source_update(state)?;
+    crate::state_store::atomic_write_bytes(
+        &Path::new(STAMPS).join(format!("{PHP}.failed")),
+        now_iso_millis_utc().as_bytes(),
+        0o644,
+    )?;
+    let building = |now| *BUILDING.lock().unwrap_or_else(|p| p.into_inner()) = now;
+    building(Some(PHP));
+    let ended = Box::pin(async move { building(None) });
+    let queued = state.jobs.submit_then(plan, "system", Some(ended)).await;
+    if queued.is_err() {
+        building(None);
+    }
+    queued.map(|_| ())
 }
 
 /// One row per module this host built; a Debian-family host built none. Without `unbound`, only
@@ -117,8 +207,10 @@ async fn observe(state: &AgentAppState, unbound: bool) -> Result<Vec<Value>> {
 }
 
 async fn view(op: HostCall) -> Result<Value> {
+    let mut modules = observe(&op.state, true).await?;
+    modules.extend(php_row(&op.state)?);
     Ok(json!({
-        "modules": observe(&op.state, true).await?,
+        "modules": modules,
         "observedAt": now_iso_millis_utc(),
     }))
 }
@@ -132,12 +224,15 @@ fn is_due(row: &Value, now: OffsetDateTime) -> bool {
     }
 }
 
-/// Builds what a package update left behind.
+/// Builds what a package update or a conversion in place left behind, the latter once it ended.
 pub(crate) async fn rebuild_stale(state: &Arc<AgentAppState>, unbound: bool) -> Result<()> {
-    if !Path::new(STAMPS).is_dir() {
+    if Path::new(CONVERTING_FILE).exists() {
         return Ok(());
     }
     let mut result = Ok(());
+    if php_row(state)?.is_some_and(|row| is_due(&row, OffsetDateTime::now_utc())) {
+        result = update_php(state).await;
+    }
     for row in observe(state, unbound).await? {
         let module = MODULES.iter().find(|(id, _)| row["id"] == *id);
         if let Some((id, _)) = module.filter(|_| is_due(&row, OffsetDateTime::now_utc())) {
@@ -232,5 +327,14 @@ mod tests {
         assert!(!due("current", "") && !due("rebuilding", ""));
         assert!(!due("rebuild_failed", "2026-01-02T04:00:00.000Z"));
         assert!(due("rebuild_failed", "2026-01-02T02:59:00.000Z"));
+    }
+
+    #[test]
+    fn php_5_4_is_built_out_of_the_way_of_what_the_server_does() {
+        let line = php_build_argv().join(" ");
+        assert!(line.contains(" --property=Nice=19 ") && line.contains(" --pipe "));
+        assert!(
+            line.ends_with(" -- /usr/bin/bash /opt/xpanel/current/scripts/php-source/build.sh")
+        );
     }
 }

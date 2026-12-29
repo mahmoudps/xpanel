@@ -12,8 +12,9 @@ import { Bdi, IsolatedText } from './Bdi.tsx'
 import { Button } from './Button.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
 import { surfaceIcon, useSurfaceName } from './surface-brand.ts'
-import { NavigationDrawer, useNavigationDrawer } from './NavigationDrawer.tsx'
+import { NavigationDrawer, revealCurrentEntry, useNavigationDrawer, usePageStart } from './NavigationDrawer.tsx'
 import { PanelFooter } from './PanelFooter.tsx'
+import { ReturnLink } from './ReturnLink.tsx'
 
 const SECTION_ICONS: Readonly<Record<string, ReactNode>> = {
   LayoutDashboard: <LayoutDashboard className="size-4 shrink-0" aria-hidden="true" />,
@@ -100,6 +101,8 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
     void logout().then(() => navigate('/login'))
   }
 
+  usePageStart(pathname)
+
   useLayoutEffect(() => {
     const nav = navigation.current
     if (!nav || (mobile && !mobileOpen)) return
@@ -110,14 +113,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
       if (link instanceof HTMLElement) link.focus()
       return
     }
-    // Reveal the current destination inside a long rail without moving the document.
-    const item = nav.querySelector<HTMLElement>('[aria-current]')
-    if (!item) return
-    const bounds = nav.getBoundingClientRect()
-    const current = item.getBoundingClientRect()
-    if (current.top < bounds.top || current.bottom > bounds.bottom) {
-      nav.scrollTop += current.top - bounds.top - (bounds.height - current.height) / 2
-    }
+    revealCurrentEntry(nav)
   }, [pathname, collapsed, mobile, mobileOpen, locale])
 
   const wsLabel =
@@ -184,7 +180,7 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
             const current = section.pages.some(page => pathname === page.route)
             const icon = SECTION_ICONS[section.icon] ?? <Icon className="size-4 shrink-0" aria-hidden="true" />
             return (
-              <div key={section.id} className="space-y-1">
+              <div key={section.id} data-nav-section={collapsed ? undefined : ''} className="space-y-1">
                 {collapsed ? (
                   <button
                     type="button"
@@ -393,11 +389,14 @@ export function AppShell({ children, onUseToolsInterface }: AppShellProps) {
         <main id="main-content" className="ds-main" tabIndex={-1}>
           {signingOut && <div role="status">{t('common.loading')}</div>}
           {me?.impersonation && (
-            <div className="mb-4 rounded-card border border-warn-line bg-warn-soft px-4 py-3 text-[13px] leading-[20px] text-text" role="status">
-              <IsolatedText
-                text={t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}
-                tokens={[me.impersonation.target, me.impersonation.issuer]}
-              />
+            <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-card border border-warn-line bg-warn-soft px-4 py-3 text-[13px] leading-[20px] text-text">
+              <span role="status">
+                <IsolatedText
+                  text={t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}
+                  tokens={[me.impersonation.target, me.impersonation.issuer]}
+                />
+              </span>
+              <ReturnLink surface={surface} />
             </div>
           )}
           {me?.qualificationMode && (

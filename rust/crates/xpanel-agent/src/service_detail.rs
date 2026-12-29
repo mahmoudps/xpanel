@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
+use xpanel_os::web::{DEFAULT_TLS_CERT, DEFAULT_TLS_KEY, pair_intact};
 use xpanel_state::autossl::parse_iso_ms;
 
 use crate::dns_host::{HostRun, PDNS_CONTROL, PDNSUTIL};
@@ -251,7 +252,8 @@ pub fn panel_endpoint(config: Option<&str>, hostname: Option<&str>, now_ms: i64)
     let (cert, key) = pairs.into_iter().next().unwrap_or_default();
     let (cert, key) = (cert.unwrap_or_default(), key.unwrap_or_default());
     let generation = management_generation(&cert, "fullchain.pem");
-    if generation.is_none() || generation != management_generation(&key, "privkey.pem") {
+    let own = generation.is_some() && generation == management_generation(&key, "privkey.pem");
+    if !own && !stands_in(&cert, &key) {
         set(&mut out, "unavailable", Some("unexpected_path"));
         return out;
     }
@@ -308,6 +310,28 @@ fn read_certificate(out: &mut Value, hostname: Option<&str>, now_ms: i64) {
             out["reason"] = json!(reason);
         }
     }
+}
+
+/// Whether the panel answers with the server's self-signed pair, which it does while the files of
+/// its certificate are lost.
+fn stands_in(cert: &str, key: &str) -> bool {
+    (cert, key) == (DEFAULT_TLS_CERT, DEFAULT_TLS_KEY)
+}
+
+/// The panel's name while the files of its certificate are lost or damaged.
+pub(crate) fn panel_certificate_lost() -> Option<String> {
+    lost_certificate_of(&std::fs::read_to_string(MANAGEMENT_INGRESS_CONF).ok()?)
+}
+
+fn lost_certificate_of(config: &str) -> Option<String> {
+    let (cert, key) = MANAGEMENT_PORTS.iter().find_map(|port| {
+        let pairs = listener_tls_paths(config, *port).into_iter();
+        pairs.filter_map(|(cert, key)| cert.zip(key)).next()
+    })?;
+    let whole = pair_intact(&cert, &key) && !stands_in(&cert, &key);
+    let mut lines = config.lines().map(str::trim);
+    let name = lines.find_map(|l| l.strip_prefix("server_name ")?.strip_suffix(';'));
+    (!whole).then(|| name.unwrap_or("xPanel").to_owned())
 }
 
 /// The panel endpoint as this host serves it now.
@@ -829,6 +853,23 @@ mod tests {
             panel_endpoint(Some(&other), None, 0)["reason"],
             "unexpected_path"
         );
+        // The server's own pair stands in while the files of the panel's certificate are lost.
+        assert_eq!(lost_certificate_of(""), None);
+        let conf = conf.replacen(
+            "listen 2083 ssl;",
+            "listen 2083 ssl;\n server_name panel.example.test;\n",
+            1,
+        );
+        let folder = format!("/etc/xpanel/management-certificates/{gen_a}");
+        for served in [&folder, "/etc/xpanel/ssl/default"] {
+            let conf = conf.replace(&folder, served);
+            let lost = lost_certificate_of(&conf);
+            assert_eq!(lost.as_deref(), Some("panel.example.test"), "{served}");
+            assert_ne!(
+                panel_endpoint(Some(&conf), None, 0)["reason"],
+                "unexpected_path"
+            );
+        }
         assert!(covers(&["*.example.test".into()], "panel.example.test"));
         assert!(!covers(&["*.example.test".into()], "a.b.example.test"));
     }

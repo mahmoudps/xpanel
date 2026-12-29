@@ -44,9 +44,9 @@ describe('the report of a transfer', () => {
   it('says before the accounts that mail programs outside cannot send, and only then', () => {
     const lines = (mailClosed: string | null) => [...page('ar', [account()], mailClosed).querySelectorAll('body > p.bad')]
     expect(lines(null)).toEqual([])
-    const [line, ...others] = lines('لا تستطيع برامج البريد الإرسال؛ شغّل: xpanel-ctl tls apply --acme-email=<email>')
+    const [line, ...others] = lines('لا تستطيع برامج البريد الإرسال؛ شغّل: xpanel-ctl tls apply --accept-acme-terms')
     expect(others).toEqual([])
-    expect(line?.querySelector('bdi[dir=ltr]')?.textContent).toBe('xpanel-ctl tls apply --acme-email=<email>')
+    expect(line?.querySelector('bdi[dir=ltr]')?.textContent).toBe('xpanel-ctl tls apply --accept-acme-terms')
   })
 
   it('lists for the log what did not arrive, and nothing that only differs', () => {

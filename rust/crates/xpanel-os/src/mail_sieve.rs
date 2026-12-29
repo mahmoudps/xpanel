@@ -1050,7 +1050,6 @@ fn dedup_in_order(items: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mail::is_valid_autoreply_address;
     use serde_json::json;
 
     fn vacation(subject: &str, body: &str) -> VacationInput {
@@ -1599,7 +1598,6 @@ mod tests {
             target,
             "rac39560b884da1114483@a92dd39f4d7d21cad.autoreply.xpanel.invalid"
         );
-        assert!(is_valid_autoreply_address(&target));
         assert_eq!(target, autoreply_address("acct-a", "orders@alice-shop.com"));
         assert_ne!(target, autoreply_address("acct-b", "orders@alice-shop.com"));
     }

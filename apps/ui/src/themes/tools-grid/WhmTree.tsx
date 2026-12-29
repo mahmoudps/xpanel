@@ -66,7 +66,7 @@ export function WhmTree({ groups, homeLink }: WhmTreeProps) {
           const listId = `tg-tree-${group.id}`
           const GroupIcon = group.icon
           return (
-            <li key={group.id} className="tg-tree__section">
+            <li key={group.id} data-nav-section="" className="tg-tree__section">
               <button
                 type="button"
                 className="tg-tree__toggle"

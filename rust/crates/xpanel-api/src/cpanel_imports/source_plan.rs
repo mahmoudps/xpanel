@@ -158,6 +158,13 @@ fn cannot_come(source: &Value, row: &Value, choice: Option<&Value>, limit: u64) 
                 .to_owned(),
         );
     }
+    // These two panels keep users without any domain, as their administrator may be one.
+    let named = row["domain"].is_string() || row["domains"][0].is_string();
+    if !named && matches!(source["panel"].as_str(), Some("hestia" | "directadmin")) {
+        return Some(format!(
+            "{user} has no domain at the source, and an account here needs one: nothing of it is moved. Give it a domain there to bring its files, databases and tasks along"
+        ));
+    }
     let databases = if plain && choice.is_none() {
         own_databases(row).1
     } else {
@@ -865,6 +872,14 @@ mod tests {
         inventory["accounts"][0]["exportable"] = json!(true);
         inventory["accounts"][1]["exportable"] = json!(false);
         assert!(left(&plan(&request, &inventory)).contains("no backup of dave"));
+
+        // A user without a domain can have no account here, one with only a further domain can.
+        inventory["source"]["panel"] = json!("hestia");
+        inventory["accounts"][1]["domain"] = Value::Null;
+        assert!(left(&plan(&request, &inventory)).starts_with("dave has no domain"));
+        inventory["accounts"][1]["domains"] = json!(["dave.test"]);
+        assert_eq!(plan(&request, &inventory).view["skipped"], json!([]));
+        inventory["accounts"][1]["domain"] = json!("dave.test");
 
         inventory["source"]["panel"] = json!("linux");
         inventory["source"]["databasesRead"] = json!(true);

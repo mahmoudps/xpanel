@@ -92,6 +92,7 @@ fn default_php() -> PhpSettings {
             process_idle_timeout_sec: 10,
         },
         ini: BTreeMap::new(),
+        disabled_functions: Vec::new(),
     }
 }
 
@@ -450,6 +451,7 @@ fn canonical_paths_and_arrays_roundtrip_and_generation_rollback() {
                 mailbox_quota_mb: Limit::Bounded(256),
                 ftp_dir: String::new(),
                 webdisk_read_only: None,
+                ftp_login: None,
             },
             &opts,
         )
@@ -1939,6 +1941,7 @@ fn with_alice_in_the_trash() -> (TempStateDir, StateStore, String) {
                 mailbox_quota_mb: Limit::Bounded(256),
                 ftp_dir: String::new(),
                 webdisk_read_only: None,
+                ftp_login: None,
             },
             &opts,
         )
@@ -2027,6 +2030,79 @@ fn new_account(username: &str, plan_id: &str) -> NewAccount {
         home_base: None,
         php: default_php(),
     }
+}
+
+#[test]
+fn a_second_ftp_name_signs_in_to_one_login_of_the_server() {
+    let (_tmp, store, _alice) = with_alice_in_the_trash();
+    let opts = MutationOptions::default();
+    let bob = store.get_account("bob").unwrap().unwrap().id;
+    let make = |local: &str, name: Option<&str>| {
+        store.create_service_user(
+            &NewServiceUser {
+                id: None,
+                account_id: bob.clone(),
+                login: format!("{local}@bob.example.com"),
+                password_hash: format!("{{SHA512-CRYPT}}$6$salt${}", "a".repeat(86)),
+                services: ServiceUserServices {
+                    email: false,
+                    ftp: true,
+                    webdisk: false,
+                },
+                mailbox_quota_mb: Limit::Bounded(256),
+                ftp_dir: String::new(),
+                webdisk_read_only: None,
+                ftp_login: name.map(str::to_owned),
+            },
+            &opts,
+        )
+    };
+    let refused = |name: &str| {
+        let e = make("up", Some(name)).unwrap_err();
+        assert_eq!(e.detail["field"], "ftpLogin", "{name}: {}", e.message);
+        e.message
+    };
+    let own = make("bob", Some("bob")).unwrap();
+    // Another login's name in any capitals, and the name of another account, in the Trash too.
+    for name in ["BOB", "alice"] {
+        assert!(refused(name).contains(&format!("\"{name}\" belongs to another login here")));
+    }
+    for name in ["root", "www-data", "Mysql"] {
+        assert!(refused(name).ends_with("is reserved"), "{name}");
+    }
+    for name in [
+        "",
+        "a:b",
+        "a@bob.example.com",
+        "-a",
+        "a b",
+        "a\nb",
+        "\u{e9}",
+    ] {
+        assert!(refused(name).starts_with("invalid FTP name"), "{name:?}");
+    }
+    // The plan allows five FTP accounts, and the account's own login is none of them.
+    for n in 0..5 {
+        make(&format!("u{n}"), Some(&format!("bob_u{n}"))).unwrap();
+    }
+    assert_eq!(
+        make("u5", None).unwrap_err().code,
+        xpanel_core::ErrorCode::LimitExceeded
+    );
+    let held = |id: &str| store.get_service_user(id).unwrap().unwrap().ftp_login;
+    assert_eq!(held(&own.id).as_deref(), Some("bob"));
+    let taken = store
+        .get_service_user_by_login("u0@bob.example.com")
+        .unwrap()
+        .unwrap();
+    let patch = ServiceUserPatch {
+        remove_ftp_login: true,
+        ..ServiceUserPatch::default()
+    };
+    store.update_service_user(&taken.id, &patch, &opts).unwrap();
+    assert_eq!(held(&taken.id), None);
+    store.delete_service_user(&taken.id, &opts).unwrap();
+    make("again", Some("bob_u0")).unwrap();
 }
 
 #[test]

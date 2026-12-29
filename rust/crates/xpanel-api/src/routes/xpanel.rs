@@ -3204,7 +3204,7 @@ async fn account_audit(
                 detail,
                 outcome,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -4077,7 +4077,7 @@ async fn directory_privacy_put(
                 detail,
                 outcome,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -6990,7 +6990,7 @@ async fn web_client_sign_on(
         detail: Default::default(),
         outcome,
         principal_id: Some(caller.principal_id().to_owned()),
-        ip: None,
+        ip: caller.ip.clone(),
     };
     state
         .emit_audit(
@@ -9210,7 +9210,7 @@ async fn mail_quarantine_change(
                     xpanel_core::AuditOutcome::Failed
                 },
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -9388,7 +9388,7 @@ pub(super) async fn boxtrapper_op(
                     xpanel_core::AuditOutcome::Failed
                 },
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )

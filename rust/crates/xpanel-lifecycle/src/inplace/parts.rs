@@ -40,6 +40,10 @@ pub struct AdoptionJob {
     pub panel: Panel,
     /// The account's Linux user as the old panel made it (the engine's `Account::user`).
     pub account: String,
+    /// The login the old panel runs the sites of several accounts as (the engine's
+    /// `Account::shared_login`): it stays, and `user` is made beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_login: Option<String>,
     /// The account's user, uid, gid and home here.
     pub user: String,
     pub uid: u32,
@@ -126,10 +130,15 @@ pub trait Parts {
     /// The mapping report, read from xPanel's saved state and the servers after the cutover.
     fn mapping(&self, host: &dyn Host, plan: &Plan) -> Result<Vec<Mapping>>;
 
-    /// Fetches the packages [`Parts::install`] needs and installs those the old panel, which still
-    /// serves, does not notice.
-    fn packages_ahead(&self, host: &dyn Host, plan: &Plan, installer_args: &[String])
-    -> Result<()>;
+    /// Fetches the packages [`Parts::install`] needs once the packages of the names `gone` have left
+    /// the server, and installs those the old panel, which still serves, does not notice.
+    fn packages_ahead(
+        &self,
+        host: &dyn Host,
+        plan: &Plan,
+        installer_args: &[String],
+        gone: &[String],
+    ) -> Result<()>;
 
     /// Installs xPanel with the operator's installer options and the roles the plan names. Returns
     /// what the installer went on without.
@@ -140,6 +149,15 @@ pub trait Parts {
         plan: &Plan,
         installer_args: &[String],
     ) -> Result<Vec<Notice>>;
+
+    /// The installer's last words, for the state the panel's certificate has now: `issued`,
+    /// `refused` or `later`.
+    fn closing_note(
+        &self,
+        host: &dyn Host,
+        installer_args: &[String],
+        certificate: &str,
+    ) -> Result<String>;
 
     /// The changes adopting `account` makes, in order, changing nothing outside the run's work
     /// folder. Called once per account; the journal keeps the list.
@@ -184,20 +202,23 @@ pub trait Parts {
         installer_args: &[String],
     ) -> Result<Vec<Notice>>;
 
-    /// Puts the adopted `account` into xPanel's state through the import, with the uid and home
-    /// its adoption gave it and without restoring anything. Returns the import's mapping rows,
-    /// named by the plan's account. Once the account is in state, it changes nothing.
-    fn state(
-        &self,
-        host: &dyn Host,
-        run: &RunCtx,
-        plan: &Plan,
-        account: &Account,
-    ) -> Result<Vec<Mapping>>;
+    /// Saves the adopted `account` in xPanel's state through the import, with the uid and home
+    /// its adoption gave it and without restoring anything. The host serves it with the next
+    /// [`Parts::serve`]. Once the account is in state, it changes nothing.
+    fn state(&self, host: &dyn Host, run: &RunCtx, account: &Account) -> Result<()>;
+
+    /// Applies the accounts [`Parts::state`] saved to the host in one go and ends their imports.
+    /// Returns the imports' mapping rows, named by the plan's accounts. A refusal names the
+    /// account. Made again, it goes on with what is left.
+    fn serve(&self, host: &dyn Host, run: &RunCtx, accounts: &[&Account]) -> Result<Vec<Mapping>>;
 
     /// Takes the account [`Parts::state`] put into xPanel's state out of it again (`Undo::State`),
-    /// leaving its files, mail and databases where they are.
+    /// leaving its files, mail and databases where they are. The host stops serving it with the
+    /// next [`Parts::withdraw`].
     fn unstate(&self, host: &dyn Host, run: &RunCtx, account: &str) -> Result<()>;
+
+    /// Applies xPanel's state to the host without the accounts [`Parts::unstate`] took out of it.
+    fn withdraw(&self, host: &dyn Host, run: &RunCtx) -> Result<()>;
 }
 
 /// The parts this release is built with.

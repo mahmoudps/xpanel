@@ -4,7 +4,6 @@ use crate::repos::util::clamp_limit;
 use crate::validation::{assert_id, assert_id_or_null, assert_int_range, assert_iso_date, now_iso};
 use rusqlite::{Transaction, params, params_from_iter, types::Value};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use xpanel_core::{Id, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -76,65 +75,6 @@ pub struct MetricsSample {
 pub struct MetricsCursor {
     pub at: String,
     pub id: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MetricsHistoryPage {
-    pub items: Vec<MetricsSample>,
-    pub next_cursor: Option<MetricsCursor>,
-    pub has_more: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EntityCursor {
-    pub created_at: String,
-    pub id: Id,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexedAccountSummary {
-    pub id: Id,
-    pub username: String,
-    pub uid: i64,
-    pub owner_id: Option<Id>,
-    pub plan_id: Id,
-    pub primary_domain: String,
-    pub status: String,
-    pub contact_email: String,
-    pub ipv4: String,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexedDomainSummary {
-    pub id: Id,
-    pub account_id: Id,
-    pub name: String,
-    pub kind: String,
-    pub parent_domain_id: Option<Id>,
-    pub php_version: String,
-    pub site_type: String,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexedAccountsPage {
-    pub items: Vec<IndexedAccountSummary>,
-    pub next_cursor: Option<EntityCursor>,
-    pub has_more: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexedDomainsPage {
-    pub items: Vec<IndexedDomainSummary>,
-    pub next_cursor: Option<EntityCursor>,
-    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -435,53 +375,6 @@ pub fn thin_account_samples(db: &Db, before_iso: &str) -> Result<usize> {
         })?;
     }
     Ok(removed)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CgroupMonotonicCounters {
-    pub monotonic_ms: u64,
-    pub cpu_usage_usec: u64,
-    pub io_read_bytes: u64,
-    pub io_write_bytes: u64,
-    pub io_read_ops: Option<u64>,
-    pub io_write_ops: Option<u64>,
-    pub bandwidth_bytes: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct MonotonicDeltaResult {
-    pub rate_available: bool,
-    pub first_sample: bool,
-    pub counter_reset: bool,
-    pub elapsed_sec: f64,
-    pub cpu_percent: f64,
-    pub io_read_bps: i64,
-    pub io_write_bps: i64,
-    pub read_iops: i64,
-    pub write_iops: i64,
-    pub bandwidth_delta_bytes: i64,
-}
-
-#[derive(Debug, Default)]
-pub struct MonotonicMetricsTracker {
-    baselines: HashMap<String, CgroupMonotonicCounters>,
-}
-
-impl MonotonicMetricsTracker {
-    pub fn new() -> Self {
-        Self {
-            baselines: HashMap::new(),
-        }
-    }
-
-    pub fn reset(&mut self, key: Option<&str>) {
-        match key {
-            Some(k) => {
-                self.baselines.remove(k);
-            }
-            None => self.baselines.clear(),
-        }
-    }
 }
 
 #[cfg(test)]

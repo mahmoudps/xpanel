@@ -10,9 +10,6 @@ use serde_json::{Map, Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
 pub const GEOIP_SOURCE: &str = "DB-IP IP to Country Lite";
-pub const GEOIP_ATTRIBUTION_URL: &str = "https://db-ip.com";
-/// Root-owned and traversable (0755): AWStats reads the database as each account.
-pub const GEOIP_DIR: &str = "/var/lib/xpanel-stats/geoip";
 pub const GEOIP_DATABASE: &str = "/var/lib/xpanel-stats/geoip/dbip-country-lite.mmdb";
 /// `{ source, url, month, sha256, installedAt }`, written after the database it describes.
 pub const GEOIP_SOURCE_FILE: &str = "/var/lib/xpanel-stats/geoip/source.json";

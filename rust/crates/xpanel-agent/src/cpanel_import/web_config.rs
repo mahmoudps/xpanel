@@ -935,6 +935,13 @@ fn variable_line(name: &str, value: &str) -> Option<String> {
     (plain && kept).then(|| format!("SetEnv {name} \"{value}\""))
 }
 
+/// The line for the character set a configuration names for pages that name none. `off` is so here.
+pub(super) fn charset_line(name: &str) -> Option<String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.:+".contains(&b);
+    let named = !name.is_empty() && name.bytes().all(plain) && !name.eq_ignore_ascii_case("off");
+    named.then(|| format!("AddDefaultCharset {name}"))
+}
+
 /// Whether an `add_header` tells of nginx's own work only.
 fn header_of_nginx(d: &Directive) -> bool {
     let value = d.arg(1);
@@ -1148,6 +1155,7 @@ impl<'a> Nginx<'a> {
                 "index" if at.folder.as_deref() == Some("/") => self.site.index = d.args.clone(),
                 "index" if self.site.answers_with(&d.args) => {}
                 "allow" | "deny" | "auth_basic" | "auth_basic_user_file" => {}
+                "charset" if own_file => self.site.lines.extend(charset_line(d.arg(0))),
                 "fastcgi_pass" => {
                     self.php(at, d.args.iter().find_map(|a| php_of(a)));
                 }
@@ -1958,7 +1966,8 @@ impl Site {
         }
         for (name, value) in &self.php_values {
             let plain = |t: &str| !t.is_empty() && !t.contains(['"', '\n', '\'', '\\']);
-            if !panel_php_value(name) && plain(name) && plain(value) {
+            let system = SYSTEM_PHP.contains(&name.as_str());
+            if !system && !panel_php_value(name) && plain(name) && plain(value) {
                 out.push(format!("php_value {name} \"{value}\""));
             }
         }
@@ -1979,6 +1988,12 @@ pub(super) fn carry(
     places: &[(String, String)],
     passwords: &dyn Fn(&str) -> Option<String>,
 ) -> Result<()> {
+    for (setting, value) in &site.php_values {
+        if SYSTEM_PHP.contains(&setting.as_str()) {
+            let own = w.s.system_php.entry(name.to_owned()).or_default();
+            own.insert(setting.clone(), value.clone());
+        }
+    }
     if site.php_pool != PhpPool::default() {
         w.s.php_pools.insert(name.to_owned(), site.php_pool);
     }
@@ -2004,9 +2019,13 @@ pub(super) fn carry(
     let lines = lead_past(lines, &inner);
     let mut spread: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for inner in &inner {
-        // A sign-in passed on to PHP is no rule of the site.
-        let all = told_lines(&lines)
-            .filter(|l| !l.starts_with("Rewrite") && l != "SetEnvIf Authorization");
+        // A sign-in passed on to PHP is no rule of the site, and the character set is what the
+        // stock settings of Enterprise Linux give every site.
+        let all = told_lines(&lines).filter(|l| {
+            !l.starts_with("Rewrite")
+                && l != "SetEnvIf Authorization"
+                && !l.eq_ignore_ascii_case("AddDefaultCharset UTF-8")
+        });
         spread.entry(inner).or_default().extend(all);
     }
     if !lines.is_empty() {
@@ -2514,6 +2533,14 @@ fn secure_host(host: &Directive) -> Option<bool> {
     }
 }
 
+/// PHP settings that only the server's own files can make: no `.user.ini` holds them.
+const SYSTEM_PHP: [&str; 4] = [
+    "allow_url_fopen",
+    "disable_classes",
+    "disable_functions",
+    "file_uploads",
+];
+
 /// PHP settings a panel gives every site: this server has its own for each.
 fn panel_php_value(name: &str) -> bool {
     matches!(
@@ -2527,7 +2554,6 @@ fn panel_php_value(name: &str) -> bool {
             | "soap.wsdl_cache_dir"
             | "error_log"
             | "doc_root"
-            | "disable_functions"
             | "mail.log"
             | "mail.force_extra_parameters"
             | "mail.add_x_header"
@@ -3517,8 +3543,10 @@ pub(super) fn whole(text: &str, source: &Source<'_>, apache: bool) -> Option<Vec
 pub(super) struct Above<'a> {
     /// The sections of Apache outside its `VirtualHost` ones.
     sections: Vec<&'a Directive>,
-    /// Who may come in, by nginx's `http` block.
+    /// Who may come in and the character set, by nginx's `http` block.
     access: Vec<&'a Directive>,
+    /// The character set of every site of Apache: the stock file of Enterprise Linux names one.
+    charset: Option<&'a Directive>,
 }
 
 /// Lines of Apache that say who may come in.
@@ -3562,6 +3590,7 @@ pub(super) fn loose(all: &[Directive]) -> Vec<String> {
             | "filesmatch" | "virtualhost" | "server" | "listen" | "loadmodule" | "upstream"
             | "include" | "includeoptional" => {}
             name if Above::kind(name).is_some()
+                || name == "adddefaultcharset"
                 || name.starts_with("rewrite")
                 || quiet(name)
                 || apache_quiet(name) => {}
@@ -3608,6 +3637,7 @@ impl<'a> Above<'a> {
                 let access = d.block().iter().filter(|x| Self::kind(&x.name).is_some());
                 self.access.extend(access);
             }
+            "adddefaultcharset" => self.charset = Some(d),
             _ => {}
         }
     }
@@ -3616,7 +3646,9 @@ impl<'a> Above<'a> {
     fn kind(name: &str) -> Option<&str> {
         match name {
             "allow" | "deny" => Some("allow"),
-            "auth_basic" | "auth_basic_user_file" | "satisfy" | "ssl_verify_client" => Some(name),
+            "auth_basic" | "auth_basic_user_file" | "satisfy" | "ssl_verify_client" | "charset" => {
+                Some(name)
+            }
             _ => None,
         }
     }
@@ -3624,8 +3656,9 @@ impl<'a> Above<'a> {
     /// The `VirtualHost` or the `server` block `host` with the lines above it that count for it.
     pub(super) fn with(&self, host: &Directive) -> Directive {
         let own = host.block();
-        let mut inner = if host.name == "virtualhost" {
-            self.sections_of(own)
+        let mut inner: Vec<Directive> = if host.name == "virtualhost" {
+            let charset = self.charset.into_iter().cloned();
+            charset.chain(self.sections_of(own)).collect()
         } else {
             let said = |kind: Option<&str>| own.iter().any(|d| Self::kind(&d.name) == kind);
             let more = self.access.iter().filter(|d| !said(Self::kind(&d.name)));
@@ -3947,7 +3980,7 @@ mod tests {
              <Directory /home/u/web/a.example/public_html/public/staff>\n AuthType Basic\n AuthName \"Staff only\"\n\
              AuthUserFile /home/u/staff.pass\n Require valid-user\n </Directory>\n\
              <FilesMatch \\.php$>\n SetHandler \"proxy:unix:/run/php/php8.1-fpm-a.sock|fcgi://localhost\"\n </FilesMatch>\n\
-             php_admin_value open_basedir /home/u\n php_admin_value memory_limit 512M\n\
+             php_admin_value open_basedir /home/u\n php_admin_value memory_limit 512M\n php_admin_value disable_functions mail\n\
              ProxyPass /app http://127.0.0.1:3000/\n Header set X-One \"two words\"\n\
              RewriteEngine On\n RewriteCond %{HTTPS} off\n RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]\n\
              RewriteRule ^/go/(.*)$ /target/$1 [L]\n</VirtualHost>\n",
@@ -3980,7 +4013,12 @@ mod tests {
                 "Header set X-One \"two words\"",
                 "</IfModule>",
                 "php_value memory_limit \"512M\"",
-            ]
+            ],
+            "what no .user.ini holds is no line of the file"
+        );
+        assert!(
+            site.php_values
+                .contains(&("disable_functions".to_owned(), "mail".to_owned()))
         );
     }
 

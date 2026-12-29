@@ -10,6 +10,7 @@ import type { WorkspacePageProps } from '../surfaces/xwhm/security/types.ts'
 import { findRouteMatch } from '../surfaces/manifests.ts'
 import AuditLogPage from '../surfaces/xwhm/monitoring/AuditLogPage.tsx'
 import JobsPage from '../surfaces/xwhm/monitoring/JobsPage.tsx'
+import { AccountIsolationPage } from '../surfaces/xwhm/security/AccountIsolationPage.tsx'
 import { FirewallPage } from '../surfaces/xwhm/security/FirewallPage.tsx'
 import { SecurityAdvisorPage } from '../surfaces/xwhm/security/SecurityAdvisorPage.tsx'
 import { WafPage } from '../surfaces/xwhm/security/WafPage.tsx'
@@ -91,8 +92,8 @@ describe('a status is what the host runs, not what is saved', () => {
   it('names a firewall engine that is saved on but not installed, and why it cannot run', async () => {
     reply({ '/api/server/sec/waf': waf(true, false) })
     const html = await renderLoaded(page(WafPage, '/whm/security/waf'))
-    expect(html).toContain('Saved on, not running</bdi>')
-    expect(html).toContain(`Saved on, not running: ${gated}`)
+    expect(html).toContain('Not installed</bdi>')
+    expect(html).toContain(gated)
     expect(html).not.toContain('ModSecurity active')
     reply({ '/api/server/sec/waf': waf(true, true) })
     expect(await renderLoaded(page(WafPage, '/whm/security/waf'))).toContain('ModSecurity active')
@@ -101,6 +102,31 @@ describe('a status is what the host runs, not what is saved', () => {
   it('shows the firewall as active only while its rules are loaded', async () => {
     reply({ '/api/firewall': firewall(true, false), '/api/firewall/bans': { state: 'read', bans: [], observedAt: '' } })
     expect(await renderLoaded(page(FirewallPage, '/whm/security/firewall'))).toContain('Saved on, not running')
+  })
+
+  it('counts the account limits the host enforces instead of "Verified"', async () => {
+    const isolation = (on: boolean, application: string) => ({
+      '/api/server/security-tools/isolation/policy': {
+        revision: 'j', policy: { privateTmp: true, hiddenHomes: true, systemView: on, exceptions: [] }, observation: { application: 'applied' },
+      },
+      '/api/server/sec/compiler-access': {
+        revision: 'c', policy: { restricted: on, accountIds: [] }, accounts: [],
+        observation: { application: on ? 'applied' : 'unmanaged', commands: [], hook: { available: true, installed: on } },
+      },
+      '/api/server/sec/fork-bomb': {
+        revision: 'f', policy: { enabled: true }, observation: { application, expectedUsers: 1, limitedUsers: 0, slices: null },
+      },
+      '/api/server/sec/php-functions': {
+        revision: 'p', disabled: [], available: [], alwaysDisabled: [], observation: { application: 'no_sites', files: 0, matching: 0 },
+      },
+    })
+    const render = page(AccountIsolationPage, '/whm/security/isolation')
+    reply(isolation(false, 'drift'))
+    const some = await renderLoaded(render)
+    expect(text(some)).toContain('Limits in force: 2 of 5')
+    expect(some).not.toContain('>Verified<')
+    reply(isolation(true, 'applied'))
+    expect(text(await renderLoaded(render))).toContain('Limits in force: 5 of 5')
   })
 
   it('counts nothing in the advisor before its checks ran', () => {

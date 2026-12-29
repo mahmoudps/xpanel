@@ -22,6 +22,8 @@ pub mod mail_sieve_read;
 pub mod mail_spam;
 pub mod nfs;
 pub mod os_release;
+pub mod pages;
+pub mod panel_names;
 pub mod panel_release;
 pub mod pg_scram;
 pub mod profiles;
@@ -104,14 +106,6 @@ pub trait OsDetector {
     fn classify_release(&self, release: &OsRelease) -> Result<SupportedOs>;
 }
 
-pub trait ServiceConfigRenderer {
-    fn render_web_config(
-        &self,
-        os: &SupportedOs,
-        opts: &InstallOptions,
-    ) -> Result<Vec<RenderedFile>>;
-}
-
 pub use os_release::{
     DefaultOsDetector, classify_release, parse_os_release, read_os_release, read_os_release_with,
     supported_os_matrix,
@@ -138,19 +132,12 @@ pub use types::{
     SystemdVerb, TlsProtocol, VendorRuleFile, WafGlobalPolicy, WafRateLimit, WafSitePolicy,
     WebIncludes, WorkerProcesses, XpanelOsProfile, ZoneRecord, ZoneRecordType,
 };
-pub use validate::CoreNameValidator;
-pub use web_backend::XpanelServiceConfigRenderer;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{
-        PostgresProvisionInput, create_database, create_user, quote_ident,
-        render_postgres_provision_sql,
-    };
-    use crate::dns::{
-        DefaultZoneOptions, default_zone_records, pdns_rrsets, quote_txt, render_bind_zone,
-    };
+    use crate::db::{create_database, create_user, quote_ident};
+    use crate::dns::{DefaultZoneOptions, default_zone_records, quote_txt, render_bind_zone};
     use crate::systemd::{
         CronJobInput, CronMail, account_slice_name, render_account_slice, render_cron_units,
     };
@@ -335,7 +322,7 @@ mod tests {
             (&bookworm, true),
             (&trixie, true),
         ] {
-            assert_eq!(p.php_versions(), SUPPORTED_PHP_VERSIONS);
+            assert_eq!(p.php_versions(), &SUPPORTED_PHP_VERSIONS[1..]);
             let sources: Vec<String> = release_features(p)
                 .unwrap()
                 .into_iter()
@@ -578,6 +565,43 @@ mod tests {
     }
 
     #[test]
+    fn the_php_built_from_source_is_offered_beside_the_packaged_ones_and_never_by_an_installer() {
+        let script = include_str!("../../../../scripts/php-source/build.sh");
+        assert!(script.contains(&format!(
+            "PHP_SOURCE_VERSION=\"{}\"\n",
+            validate::PHP_FROM_SOURCE_BUILD
+        )));
+        for p in [
+            profile_of(OsFamily::Debian, SupportedOsId::Ubuntu, "24.04", 24),
+            profile_of(OsFamily::Rhel, SupportedOsId::Rocky, "9.5", 9),
+        ] {
+            let version = validate::PHP_FROM_SOURCE;
+            let all = p.installable_php_versions();
+            assert_eq!(all.last(), Some(&version));
+            assert_eq!(&all[..all.len() - 1], p.php_versions());
+            assert!(!p.php_versions().contains(&version));
+            assert!(p.php_packages(version).is_err());
+            assert!(php_install_plan(&p, &[version.to_string()]).is_err());
+            // The build puts its files where the packaged versions have theirs.
+            for path in [p.php_binary(version), p.php_fpm_binary(version)] {
+                assert!(script.contains(&format!("=\"{}\"\n", path.unwrap())));
+            }
+            assert!(script.contains(&format!("=\"{}\"\n", p.php_source_package())));
+            let ini = p.php_ini_file(version).unwrap();
+            let folder = ini.strip_suffix("/php.ini").unwrap();
+            assert!(script.contains(&format!("PHP_CONFIG=\"{folder}\"\n")));
+        }
+        let needs = |version: &str, major| {
+            profile_of(OsFamily::Rhel, SupportedOsId::Rocky, version, major)
+                .php_source_build_packages()
+        };
+        assert!(needs("9.5", 9).contains(&"libmcrypt-devel".to_string()));
+        let ten = needs("10.1", 10);
+        assert!(ten.contains(&"zlib-ng-compat-devel".to_string()));
+        assert!(!ten.contains(&"libmcrypt-devel".to_string()));
+    }
+
+    #[test]
     fn enterprise_linux_8_is_almalinux_and_rocky_with_its_own_packages() {
         let el8 = release_profile("ID=almalinux\nVERSION_ID=\"8.10\"\nPLATFORM_ID=platform:el8\n");
         assert_eq!(el8.major, 8);
@@ -674,9 +698,7 @@ mod tests {
             apache_mpm: Some(ApacheMpm::Itk),
             with_mod_security: Some(true),
         };
-        let files = XpanelServiceConfigRenderer
-            .render_web_config(&os, &opts)
-            .unwrap();
+        let files = install_files(&profile_for_supported_os(&os).unwrap(), &opts, None).unwrap();
         assert!(!files.is_empty());
         assert!(!files.iter().any(|f| f.path.ends_with("userdir.conf")));
         assert!(
@@ -694,10 +716,14 @@ mod tests {
             major: 9,
             codename: String::new(),
         };
-        let files = XpanelServiceConfigRenderer
-            .render_web_config(&el, &opts)
-            .unwrap();
+        let files = install_files(&profile_for_supported_os(&el).unwrap(), &opts, None).unwrap();
         assert!(!files.iter().any(|f| f.path.ends_with("userdir.conf")));
+        // The header would win over the character set a page names itself.
+        let main = files
+            .iter()
+            .find(|f| f.path == "/etc/httpd/conf/httpd.conf")
+            .unwrap();
+        assert!(!main.content.contains("AddDefaultCharset"));
         let userdir = apache_userdir_file(&profile_for_supported_os(&el).unwrap())
             .unwrap()
             .unwrap();
@@ -724,7 +750,6 @@ mod tests {
             spf_extra: None,
         })
         .unwrap();
-        assert!(!pdns_rrsets("acme.example", &zone).unwrap().is_empty());
         assert!(
             render_bind_zone("acme.example", &zone)
                 .unwrap()
@@ -737,15 +762,6 @@ mod tests {
             !create_user("alice_u", "localhost", "secret123", false)
                 .unwrap()
                 .is_empty()
-        );
-        assert!(
-            !render_postgres_provision_sql(&PostgresProvisionInput {
-                db: "alice_pg".to_string(),
-                role: "alice_pgu".to_string(),
-                encoding: "UTF8".to_string(),
-            })
-            .unwrap()
-            .is_empty()
         );
 
         let acct = sample_account();
@@ -891,30 +907,6 @@ mod tests {
         }
         let too_long = "X-".to_string() + &"a".repeat(77);
         assert!(render(&too_long).is_err());
-    }
-
-    #[test]
-    fn rejects_container_guard_iface_injection() {
-        use crate::systemd::render_container_guard;
-
-        assert!(render_container_guard("br0").is_ok());
-        assert!(render_container_guard("lxc-br.0_1").is_ok());
-        for bad in [
-            "br0\" accept;\n#",
-            "br0;drop",
-            "br0{evil}",
-            "br0 eth0",
-            "br0\neth0",
-            "iface_exceeding15",
-            ".",
-            "..",
-            "",
-        ] {
-            assert!(
-                render_container_guard(bad).is_err(),
-                "expected injection payload {bad:?} to be rejected"
-            );
-        }
     }
 
     #[test]

@@ -21,7 +21,6 @@ use crate::session::{AuthCheckOptions, RequestMeta};
 
 pub const WS_MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const WS_MAX_QUEUED_EVENTS: usize = 32;
-pub const WS_MAX_QUEUED_BYTES: usize = 256 * 1024;
 pub const WS_MAX_HISTORY_BYTES: usize = 1024 * 1024;
 pub const WS_MAX_HISTORY_LEN: usize = 100;
 pub const WS_MAX_NETWORK_CLIENTS: usize = 256;

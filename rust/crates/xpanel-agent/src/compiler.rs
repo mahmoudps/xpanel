@@ -18,7 +18,6 @@ use xpanel_os::profiles::profile_for_supported_os;
 use xpanel_os::systemd::{
     CRON_MAIL_FILE, CronJobInput, CronMail, cron_unit_names, render_cron_notify, render_cron_units,
 };
-use xpanel_os::time_util::now_epoch_millis;
 use xpanel_os::types::{
     AccountRenderExt, Certificate, CertificateSource, Domain, HostAction as OsHostAction,
     ServerSettings, XpanelOsProfile,
@@ -29,7 +28,7 @@ use xpanel_os::web::{
     NginxSiteOptions, PanelRedirect, PanelTlsPolicy, account_probe_paths, default_site_file,
     nginx_accounts_include_file, nginx_config_test, nginx_edge_dirs, nginx_limits_dropin,
     nginx_site_file, render_modsecurity_custom_rules, render_modsecurity_main, render_nginx_main,
-    restart_dropin, validate_panel_tls_policy,
+    resolve_domain_effective_ips, restart_dropin, validate_panel_tls_policy,
 };
 use xpanel_os::web_backend::{
     ApacheMpmOptions, ApacheVhostOptions, FPM_BACKLOG, FPM_PAGE_GRACE_SECS, FpmIniDefault,
@@ -62,6 +61,16 @@ use crate::state_store::read_json_if_exists;
 use xpanel_os::account_config::{self, Part};
 use xpanel_os::account_logs::{self, NGINX_SITE_ERROR_LOGS};
 
+/// Every login shell reads this folder. bash asks the commands themselves what may follow.
+const COMPLETION_PATH: &str = "/etc/profile.d/xpanel.sh";
+const COMPLETION: &str = "\
+# Managed by xPanel: Tab completes its commands in bash.
+if [ -n \"${BASH_VERSION-}\" ]; then
+  complete -o nospace -C /usr/local/bin/xwhmapi xwhmapi
+  complete -o nospace -C /usr/local/bin/xuapi xuapi
+  complete -o nospace -o default -C /usr/local/bin/xpanel-ctl xpanel-ctl
+fi
+";
 const SYMLINK_SYSCTL_PATH: &str = "/etc/sysctl.d/90-xpanel-symlink-protection.conf";
 const ACCOUNT_PROBE_ASSET_DIR: &str = "/etc/xpanel/account-probe";
 const ACCOUNT_PROBE_ASSET: &str = "/etc/xpanel/account-probe/probe.php";
@@ -545,6 +554,14 @@ fn pool_php_settings(
     php
 }
 
+/// The functions no site of one pool may call: PHP keeps one list for a whole pool.
+pub(crate) fn pool_disabled_functions<'a>(
+    sites: impl Iterator<Item = &'a xpanel_os::PhpSettings>,
+) -> Vec<String> {
+    let all: BTreeSet<&String> = sites.flat_map(|p| &p.disabled_functions).collect();
+    all.into_iter().cloned().collect()
+}
+
 /// The plan can be smaller than when a site's workers and `memory_limit` were saved.
 fn hold_in_plan(php: &mut xpanel_os::PhpSettings, worker_cap: Option<Limit>, memory_mb: Limit) {
     if let Some(Limit::Bounded(cap)) = worker_cap {
@@ -588,12 +605,14 @@ pub(crate) fn to_os_domain(dom: &DomainRecord) -> Domain {
             handler: p.handler,
             fpm: p.fpm.clone(),
             ini: p.ini.clone(),
+            disabled_functions: p.disabled_functions.clone(),
         })
         .unwrap_or_else(|| xpanel_os::PhpSettings {
             version: "8.3".to_string(),
             handler: xpanel_core::PhpHandler::Fpm,
             fpm: xpanel_os::FpmSettings::default(),
             ini: BTreeMap::new(),
+            disabled_functions: Vec::new(),
         });
     Domain {
         id: dom.id.clone(),
@@ -668,48 +687,33 @@ pub(crate) fn parse_api_env_origins() -> Result<(Vec<PanelRedirect>, Vec<String>
         }
     }
 
-    let extract_host = |origin: &str| -> Option<String> {
-        let rest = origin.strip_prefix("https://")?;
-        let host = rest.split('/').next()?.trim();
-        if host.is_empty() {
-            None
-        } else {
-            Some(host.to_string())
-        }
-    };
-
     let mut redirects = Vec::new();
-    let mut excluded_hosts = Vec::new();
+    let mut names = BTreeSet::new();
     let mut panel_host = None;
-
-    if let Some(whm) = env_map.get("XPANEL_WHM_PUBLIC_ORIGIN")
-        && let Some(h) = extract_host(whm)
-    {
-        excluded_hosts.push(h.split(':').next().unwrap_or(&h).to_string());
-        redirects.push(PanelRedirect {
-            path: "/whm".to_string(),
-            origin: whm.trim_end_matches('/').to_string(),
-        });
+    for (key, paths) in [
+        ("XPANEL_WHM_PUBLIC_ORIGIN", &["/whm"][..]),
+        ("XPANEL_PANEL_PUBLIC_ORIGIN", &["/xpanel", "/cpanel"]),
+        ("XPANEL_MAIL_PUBLIC_ORIGIN", &["/webmail"]),
+    ] {
+        let Some(origin) = env_map.get(key) else {
+            continue;
+        };
+        let host = origin.strip_prefix("https://").unwrap_or_default();
+        let host = host.split('/').next().unwrap_or_default().trim();
+        if host.is_empty() {
+            continue;
+        }
+        if key == "XPANEL_PANEL_PUBLIC_ORIGIN" {
+            panel_host = Some(host.to_owned());
+        }
+        let name = host.split(':').next().unwrap_or(host);
+        names.extend(xpanel_os::web::panel_names(name));
+        redirects.extend(paths.iter().map(|path| PanelRedirect {
+            path: (*path).to_owned(),
+            origin: origin.trim_end_matches('/').to_owned(),
+        }));
     }
-    if let Some(panel) = env_map.get("XPANEL_PANEL_PUBLIC_ORIGIN")
-        && let Some(h) = extract_host(panel)
-    {
-        excluded_hosts.push(h.split(':').next().unwrap_or(&h).to_string());
-        panel_host = Some(h);
-        redirects.push(PanelRedirect {
-            path: "/xpanel".to_string(),
-            origin: panel.trim_end_matches('/').to_string(),
-        });
-    }
-    if let Some(mail) = env_map.get("XPANEL_MAIL_PUBLIC_ORIGIN")
-        && let Some(h) = extract_host(mail)
-    {
-        excluded_hosts.push(h.split(':').next().unwrap_or(&h).to_string());
-        redirects.push(PanelRedirect {
-            path: "/webmail".to_string(),
-            origin: mail.trim_end_matches('/').to_string(),
-        });
-    }
+    let excluded_hosts = names.into_iter().collect();
     Ok((redirects, excluded_hosts, panel_host))
 }
 
@@ -1069,6 +1073,17 @@ fn with_hosts_line(existing: &str, hostname: &str, line: &str) -> String {
         return existing.to_owned();
     }
     format!("{}\n{line}\n", existing.trim_end())
+}
+
+/// The PHP servers of the package source of Debian and Ubuntu look this name up at every start and every test of their
+/// settings, and wait 20 seconds for it where no name server answers. The line answers at once: there is no such address.
+fn with_php_lookup_answered(hosts: &str, family: OsFamily) -> String {
+    match family {
+        OsFamily::Debian => {
+            with_hosts_line(hosts, "telemetry.sury.org", "0.0.0.0 telemetry.sury.org")
+        }
+        OsFamily::Rhel => hosts.to_owned(),
+    }
 }
 
 fn render_hosts_content(existing: Option<&str>, hostname: &str, line: &str) -> String {
@@ -1715,6 +1730,7 @@ pub(crate) fn render_nftables_file(
     let banned_list = ssh_ports(settings)
         .into_iter()
         .chain(panel_ports.iter().copied())
+        .chain(crate::ssh_autoban::MAIL_PORTS)
         .map(|p| p.to_string())
         .collect::<Vec<_>>()
         .join(", ");
@@ -2682,6 +2698,7 @@ fn compile_account_dav(
     post_actions: &mut Vec<HostAction>,
 ) -> Vec<String> {
     let tls = dav_tls_lines(tls);
+    let pages = xpanel_os::pages::nginx_page_server("/opt/xpanel/current/apps/ui/dist");
     let user = &acc.account.username;
     let uid = acc.account.uid;
     let home = &acc.account.home;
@@ -2957,7 +2974,7 @@ WantedBy=sockets.target\n"
 {tls}\
     access_log {DAV_ACCESS_LOG} xpanel_panel;\n\
     client_max_body_size 0;\n\
-    location = /.xpanel-dav-auth {{\n\
+{pages}    location = /.xpanel-dav-auth {{\n\
         internal;\n\
         proxy_pass http://127.0.0.1:12083/api/dav/authorize;\n\
         include {DAV_INGRESS_INCLUDE};\n\
@@ -3006,7 +3023,7 @@ WantedBy=sockets.target\n"
 {tls}\
     access_log {DAV_ACCESS_LOG} xpanel_panel;\n\
     client_max_body_size 64m;\n\
-    location = /.xpanel-dav-auth {{\n\
+{pages}    location = /.xpanel-dav-auth {{\n\
         internal;\n\
         proxy_pass http://127.0.0.1:12083/api/dav/authorize;\n\
         include {DAV_INGRESS_INCLUDE};\n\
@@ -3085,7 +3102,7 @@ server {{\n\
     access_log off;\n\
     set $xpanel_webdisk_instance \"\";\n\
     set $xpanel_dav_user \"\";\n\
-    return 421;\n\
+{pages}    location / {{ return 421; }}\n\
 }}\n"
             ),
             0o644,
@@ -3194,32 +3211,24 @@ fn push_before_scripts(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_mail_stack(
-    snapshot: &StateSnapshot,
-    state_root: Option<&Path>,
-    settings: Option<&ServerSettings>,
-    os_prof: &XpanelOsProfile,
-    boxtrapper_execute: bool,
-    list_gate_ready: bool,
-    can_sign: bool,
-    files: &mut Vec<RenderedConfigFile>,
-    pre_actions: &mut Vec<HostAction>,
-    post_actions: &mut Vec<HostAction>,
-    tests: &mut Vec<ConfigTestSpec>,
-    remote_smtp: &[String],
-) -> Result<()> {
-    let active_accounts: BTreeMap<&str, &AccountRecord> = snapshot
+/// Every account but those being deleted, by id.
+fn accounts_that_stay(snapshot: &StateSnapshot) -> BTreeMap<&str, &AccountRecord> {
+    snapshot
         .accounts
         .iter()
         .filter(|a| a.account.status != AccountStatus::Terminating)
         .map(|a| (a.account.id.as_str(), a))
-        .collect();
+        .collect()
+}
 
-    let mut domains_with_mail: BTreeMap<String, (&AccountRecord, Vec<&ServiceUserRecord>)> =
-        BTreeMap::new();
+/// Every domain with mailboxes, its account and the mailboxes.
+pub(crate) fn domains_with_mail(
+    snapshot: &StateSnapshot,
+) -> BTreeMap<String, (&AccountRecord, Vec<&ServiceUserRecord>)> {
+    let active_accounts = accounts_that_stay(snapshot);
+    let mut domains_with_mail = BTreeMap::new();
     for dom in &snapshot.domains {
-        let Some(acc) = active_accounts.get(dom.account_id.as_str()) else {
+        let Some(&acc) = active_accounts.get(dom.account_id.as_str()) else {
             continue;
         };
         let mut mailboxes: Vec<&ServiceUserRecord> = snapshot
@@ -3238,6 +3247,39 @@ pub(crate) fn compile_mail_stack(
             domains_with_mail.insert(dom.name.to_ascii_lowercase(), (acc, mailboxes));
         }
     }
+    domains_with_mail
+}
+
+/// Whether a site has documents of its own at the paths where mail programs look for settings,
+/// such as those of another mail service.
+fn has_mail_documents(site: &Domain) -> bool {
+    [
+        ".well-known/autoconfig",
+        "autodiscover",
+        "Autodiscover",
+        "AutoDiscover",
+    ]
+    .iter()
+    .any(|folder| Path::new(&site.doc_root).join(folder).exists())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compile_mail_stack(
+    snapshot: &StateSnapshot,
+    state_root: Option<&Path>,
+    settings: Option<&ServerSettings>,
+    os_prof: &XpanelOsProfile,
+    boxtrapper_execute: bool,
+    list_gate_ready: bool,
+    can_sign: bool,
+    files: &mut Vec<RenderedConfigFile>,
+    pre_actions: &mut Vec<HostAction>,
+    post_actions: &mut Vec<HostAction>,
+    tests: &mut Vec<ConfigTestSpec>,
+    remote_smtp: &[String],
+) -> Result<()> {
+    let active_accounts = accounts_that_stay(snapshot);
+    let domains_with_mail = domains_with_mail(snapshot);
 
     // Forwarders, domain forwarders and default addresses, checked against who owns what.
     let mut ctx = xpanel_os::mail_routing::RoutingContext::default();
@@ -3315,9 +3357,11 @@ pub(crate) fn compile_mail_stack(
     let signs = can_sign && !ctx.domain_owner.is_empty();
     if hosted.is_empty() && snapshot.mail_ip_config.is_none() && policy.is_empty() && !signs {
         let unit = os_prof.service_unit(xpanel_os::types::ServiceRole::Postfix);
-        if push_postfix_managed_blocks(os_prof, None, files)? && !unit.is_empty() {
+        if let Some(verb) = push_postfix_managed_blocks(os_prof, None, files)?
+            && !unit.is_empty()
+        {
             post_actions.push(HostAction::Systemd {
-                verb: "reload-or-restart".to_string(),
+                verb: verb.to_string(),
                 unit: unit.to_string(),
             });
         }
@@ -3345,12 +3389,23 @@ pub(crate) fn compile_mail_stack(
         group: "postfix".to_string(),
     });
 
+    for dropin in mail::postfix_order_dropins(os_prof) {
+        if let Some((dir, _)) = dropin.path.rsplit_once('/') {
+            pre_actions.push(HostAction::EnsureDir {
+                path: dir.to_string(),
+                mode: 0o755,
+                owner: "root".to_string(),
+                group: "root".to_string(),
+            });
+        }
+        push_rendered(files, dropin, "root", "root");
+    }
+
     let postmaster = mail::mailbox_postmaster(settings.map(|s| s.hostname.as_str()));
     let hostname = settings
         .map(|s| s.hostname.clone())
         .unwrap_or_else(|| "localhost.localdomain".to_string());
-    let certs = to_os_certificates(&snapshot.certificates);
-    let tls = crate::mail_certificate::chosen(&hostname, &certs, now_epoch_millis());
+    let certificates = crate::mail_certificate::served(snapshot, &hostname);
     let old_hashes = domains_with_mail
         .values()
         .flat_map(|(_, mailboxes)| mailboxes)
@@ -3358,7 +3413,12 @@ pub(crate) fn compile_mail_stack(
         .any(xpanel_os::service_password::mail_only);
     let mut dovecot_files = vec![
         mail::render_dovecot_auth_conf(os_prof, old_hashes)?,
-        mail::render_dovecot_mailbox_conf(os_prof, &postmaster, tls.as_ref())?,
+        mail::render_dovecot_mailbox_conf(
+            os_prof,
+            &postmaster,
+            certificates.own.as_ref(),
+            &certificates.names,
+        )?,
         mail::render_dovecot_special_use_conf(os_prof)?,
         mail::render_dovecot_sieve_conf(os_prof, sieve_execute)?,
         mail::render_dovecot_quota_conf(os_prof)?,
@@ -3656,7 +3716,8 @@ pub(crate) fn compile_mail_stack(
     };
     let options = mail::PostfixMailOptions {
         hostname,
-        tls,
+        tls: certificates.own,
+        names: certificates.names,
         outbound,
         limit_exceptions: remote_smtp.to_vec(),
         policy: rendered_policy
@@ -3670,14 +3731,20 @@ pub(crate) fn compile_mail_stack(
         smtp_tls: policy_tls(&rendered_policy.smtp_certificate),
         submission_tls: policy_tls(&rendered_policy.submission_certificate),
     };
-    let _ = push_postfix_managed_blocks(
+    let postfix_verb = push_postfix_managed_blocks(
         os_prof,
         Some((
             mail::local_delivery_main_block(os_prof, &options)?,
             mail::local_submission_master_block(os_prof, &options)?,
         )),
         files,
-    )?;
+    )?
+    .unwrap_or("reload-or-restart");
+
+    if !options.names.is_empty() {
+        let names = mail::render_postfix_tls_names(os_prof, &options.names)?;
+        push_rendered(files, names, "root", "root");
+    }
 
     let postfix_files = [
         ("virtual_domains", format!("{}\n", vdomains.join("\n"))),
@@ -3704,10 +3771,11 @@ pub(crate) fn compile_mail_stack(
         });
     }
 
-    for unit in [
-        os_prof.service_unit(xpanel_os::types::ServiceRole::Dovecot),
-        os_prof.service_unit(xpanel_os::types::ServiceRole::Postfix),
+    for (role, verb) in [
+        (xpanel_os::types::ServiceRole::Dovecot, "reload-or-restart"),
+        (xpanel_os::types::ServiceRole::Postfix, postfix_verb),
     ] {
+        let unit = os_prof.service_unit(role);
         if !unit.is_empty() {
             post_actions.push(HostAction::Systemd {
                 verb: "enable".to_string(),
@@ -3715,7 +3783,7 @@ pub(crate) fn compile_mail_stack(
             });
             post_actions.push(HostAction::Systemd {
                 // An enabled service runs: a stopped one (a fresh EL host) starts, a running one reloads.
-                verb: "reload-or-restart".to_string(),
+                verb: verb.to_string(),
                 unit: unit.to_string(),
             });
         }
@@ -3874,17 +3942,17 @@ fn push_mail_policy(
 }
 
 /// main.cf and master.cf belong to the distribution; only the marked block is xPanel's, and
-/// without a mail domain the block is removed. Returns whether either file changes.
+/// without a mail domain the block is removed. Returns how Postfix takes a change of either file.
 fn push_postfix_managed_blocks(
     os_prof: &XpanelOsProfile,
     blocks: Option<(String, String)>,
     files: &mut Vec<RenderedConfigFile>,
-) -> Result<bool> {
+) -> Result<Option<&'static str>> {
     let (main, master) = match blocks {
         Some((main, master)) => (Some(main), Some(master)),
         None => (None, None),
     };
-    let mut changed = false;
+    let mut verb = None;
     for (name, body) in [("main.cf", main), ("master.cf", master)] {
         let path = format!("{}/{name}", os_prof.paths.postfix_dir);
         let existing = match fs::read_to_string(&path) {
@@ -3907,10 +3975,15 @@ fn push_postfix_managed_blocks(
             (None, Some(existing)) => mail::strip_managed_block(existing),
             (None, None) => continue,
         };
-        changed |= existing.as_deref() != Some(content.as_str());
+        let old = existing.as_deref().unwrap_or("");
+        if name == "main.cf" && mail::listen_settings(old) != mail::listen_settings(&content) {
+            verb = Some("restart");
+        } else if existing.as_deref() != Some(content.as_str()) {
+            verb = verb.or(Some("reload-or-restart"));
+        }
         files.push(root_file(path, content, 0o644));
     }
-    Ok(changed)
+    Ok(verb)
 }
 
 /// The outbound source of every domain under the saved mail IP mode: the server default, the
@@ -4468,10 +4541,12 @@ fn compile_ftp_stack(
             }
             _ => format!("{home}/{rel_dir}"),
         };
-        passwd_lines.push(format!(
-            "{}:{clean_hash}:{}:{}::{home_dir}::::::::::::",
-            u.login, acc.account.uid, acc.account.gid
-        ));
+        for name in std::iter::once(&u.login).chain(&u.ftp_login) {
+            passwd_lines.push(format!(
+                "{name}:{clean_hash}:{}:{}::{home_dir}::::::::::::",
+                acc.account.uid, acc.account.gid
+            ));
+        }
     }
     let pw_content = if passwd_lines.is_empty() {
         String::new()
@@ -4596,6 +4671,7 @@ fn compile_dns_zones(
     snapshot: &StateSnapshot,
     settings: Option<&ServerSettings>,
     caldav_names: &[String],
+    autoconfig_names: &[(String, (String, Option<String>))],
     files: &mut Vec<RenderedConfigFile>,
     post_actions: &mut Vec<HostAction>,
     failures: &mut PartFailures,
@@ -4675,6 +4751,28 @@ fn compile_dns_zones(
                         });
                     }
                 }
+            }
+        }
+
+        // The names mail programs ask for their settings, unless the zone says something of them.
+        for (name, (v4, v6)) in autoconfig_names {
+            let Some(owner) = name.strip_suffix(&format!(".{zone_name}")) else {
+                continue;
+            };
+            if records.iter().any(|r| r.name.eq_ignore_ascii_case(owner)) {
+                continue;
+            }
+            let v6 = v6.iter().map(|ip| (ZoneRecordType::Aaaa, ip));
+            for (record_type, ip) in std::iter::once((ZoneRecordType::A, v4)).chain(v6) {
+                let public = nat.get(ip.as_str()).copied().unwrap_or(ip);
+                records.push(ZoneRecord {
+                    zone: zone_name.clone(),
+                    name: owner.to_owned(),
+                    record_type,
+                    ttl: 3600,
+                    content: public.to_owned(),
+                    priority: None,
+                });
             }
         }
 
@@ -4895,6 +4993,11 @@ pub fn compile_full_generation(
         files.push(conf);
     }
     files.extend(crate::ctr_policy::render_network_conf(os));
+    let live = match fs::read_to_string(crate::ctr_policy::STORAGE_CONF) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        text => Some(text.unwrap_or_default()),
+    };
+    files.extend(crate::ctr_policy::render_storage_conf(os, live.as_deref()));
 
     // 1. Symlink & kernel hardening + home base permissions
     files.push(root_file(
@@ -4909,6 +5012,7 @@ kernel.dmesg_restrict = 1\n\
 kernel.kptr_restrict = 2\n",
         0o644,
     ));
+    files.push(root_file(COMPLETION_PATH, COMPLETION, 0o644));
     let sysctl_bin = if Path::new("/usr/sbin/sysctl").exists() {
         "/usr/sbin/sysctl"
     } else {
@@ -4961,6 +5065,9 @@ kernel.kptr_restrict = 2\n",
 
     let os_certs = to_os_certificates(&snapshot.certificates);
     let (panel_redirects, management_hosts, panel_host) = parse_api_env_origins()?;
+    if let Some(names) = crate::panel_binding::site_names(snapshot) {
+        files.push(root_file(xpanel_os::panel_names::SITE_FILE, names, 0o644));
+    }
 
     let server_settings = snapshot.server.as_ref().map(|s| {
         let mut settings = to_os_server_settings(&s.settings);
@@ -5069,6 +5176,7 @@ kernel.kptr_restrict = 2\n",
             .ok()
             .map(|t| hosts_line_moved(&t, &hosts_line, &snapshot.ip_pool));
         let hosts = render_hosts_content(hosts_now.as_deref(), &settings.hostname, &hosts_line);
+        let hosts = with_php_lookup_answered(&hosts, os_prof.family);
         files.push(root_file(
             "/etc/hosts",
             crate::linux_tools::with_saved_hosts(state_root, &hosts)?,
@@ -5079,6 +5187,7 @@ kernel.kptr_restrict = 2\n",
         {
             let text = hosts_line_moved(&text, &hosts_line, &snapshot.ip_pool);
             let kept = hosts_template_content(&text, &hosts, &settings.hostname, &hosts_line);
+            let kept = with_php_lookup_answered(&kept, os_prof.family);
             files.push(root_file(
                 template,
                 crate::linux_tools::with_saved_hosts(state_root, &kept)?,
@@ -5218,6 +5327,8 @@ kernel.kptr_restrict = 2\n",
         let taken: Vec<String> = management_hosts.iter().cloned().chain(hosted).collect();
         let def_site = default_site_file(&os_prof, Some(settings), None, &taken, None)?;
         push_rendered(&mut files, def_site, "root", "root");
+        let autodiscover = xpanel_os::web::autodiscover_file(&os_prof);
+        push_rendered(&mut files, autodiscover, "root", "root");
         files.push(root_file(
             format!("{}/000-xpanel-status.conf", os_prof.paths.nginx_vhost_dir),
             format!(
@@ -5479,6 +5590,16 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
     for z in &snapshot.zones {
         name_owners.add(&z.name, z.account_id.as_deref());
     }
+    // The domains whose mail this server keeps, and the names and certificates it keeps it with.
+    let mailed = domains_with_mail(snapshot);
+    let mail_policy = match state_root {
+        Some(root) => crate::mail_policy::read_saved(root, snapshot)?,
+        None => Default::default(),
+    };
+    let mail_elsewhere = mail_policy.elsewhere();
+    let mail_host = hostname.map(String::as_str).unwrap_or_default();
+    let mail_served = crate::mail_certificate::served(snapshot, mail_host);
+    let mut autoconfig_names = Vec::new();
     let default_io_dev = if Path::new("/dev/block/8:0").exists() {
         Some("/dev/block/8:0")
     } else {
@@ -5752,6 +5873,37 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                     }
                 }
                 let edge = saved_account_edge(state_root, &acc.account);
+                let mail_autoconfig = crate::mail_certificate::autoconfig(
+                    &account_domains,
+                    |domain| {
+                        acc.account.status == AccountStatus::Active
+                            && mailed.contains_key(domain)
+                            && !mail_elsewhere.contains(domain)
+                    },
+                    &mail_served,
+                    mail_host,
+                    &os_certs
+                        .iter()
+                        .filter(|c| c.account_id.as_ref().is_none_or(|a| *a == acc.account.id))
+                        .filter(|c| crate::autossl::pair_on_disk(&c.id))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    |name| {
+                        let projects = edge.iter().flat_map(|e| &e.proxy_projects);
+                        !claimed_names.contains(name)
+                            && !name_owners.taken_from(name, &acc.account.id)
+                            && !projects.flat_map(|p| &p.domains).any(|d| d == name)
+                    },
+                );
+                for d in &account_domains {
+                    let names = mail_autoconfig.get(&d.name).into_iter();
+                    let ips = resolve_domain_effective_ips(d, &acc.account);
+                    autoconfig_names.extend(
+                        names
+                            .flat_map(|m| &m.names)
+                            .map(|(name, _)| (name.clone(), ips.clone())),
+                    );
+                }
                 // An account without domains still serves its proxy projects.
                 if !account_domains.is_empty()
                     || edge.as_ref().map_or(true, |e| !e.proxy_projects.is_empty())
@@ -5774,6 +5926,12 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                             .unwrap_or_default(),
                         edge: edge_waf.as_ref().map(|w| w.extras.clone()),
                         cal_dav_names: cal_names,
+                        mail_autoconfig,
+                        own_mail_documents: account_domains
+                            .iter()
+                            .filter(|d| has_mail_documents(d))
+                            .map(|d| d.name.clone())
+                            .collect(),
                         panel_redirects: panel_redirects.clone(),
                         proxy_rules: account_proxy_rules(state_root, &acc.account),
                         page_scope: Some(page_scope.clone()),
@@ -5914,11 +6072,17 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                     }
 
                     for (ver, domain_php) in fpm_versions {
-                        let php_cfg = &pool_php_settings(
+                        let mut php_cfg = pool_php_settings(
                             domain_php,
                             settings,
                             plan.map(|p| p.caps.php_workers),
                             res.memory_mb,
+                        );
+                        php_cfg.disabled_functions = pool_disabled_functions(
+                            account_domains
+                                .iter()
+                                .map(|d| &d.php)
+                                .filter(|p| p.version == ver),
                         );
                         let pool_opts = FpmPoolOptions {
                             isolation: isolation.clone(),
@@ -5939,14 +6103,16 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                         let user = &acc.account.username;
                         let unit = format!("xpanel-php-fpm-{user}-{ver}.service");
                         let socket_unit = unit.replace(".service", ".socket");
-                        let instance = render_fpm_pool(&acc.account, php_cfg, &os_prof, &pool_opts)
-                            .and_then(|pool| {
-                                Ok((
-                                    fpm_instance_dirs(&acc.account, &ver)?,
-                                    [pool, render_fpm_master(&acc.account, &ver, &os_prof)?],
-                                    fpm_config_test(&acc.account, &ver, &os_prof)?,
-                                ))
-                            });
+                        let instance =
+                            render_fpm_pool(&acc.account, &php_cfg, &os_prof, &pool_opts).and_then(
+                                |pool| {
+                                    Ok((
+                                        fpm_instance_dirs(&acc.account, &ver)?,
+                                        [pool, render_fpm_master(&acc.account, &ver, &os_prof)?],
+                                        fpm_config_test(&acc.account, &ver, &os_prof)?,
+                                    ))
+                                },
+                            );
                         let part = vec![
                             account_config::fpm_pool(user, &ver),
                             account_config::fpm_config(user, &ver),
@@ -6235,6 +6401,7 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
             snapshot,
             server_settings.as_ref(),
             &all_caldav_names,
+            &autoconfig_names,
             &mut files,
             &mut post_actions,
             &mut failures,
@@ -6256,6 +6423,9 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
         }
     }
 
+    needs_daemon_reload |= files
+        .iter()
+        .any(|f| f.path.ends_with("/90-xpanel-order.conf"));
     if needs_daemon_reload {
         post_actions.insert(0, HostAction::SystemdDaemonReload);
     }
@@ -6378,7 +6548,39 @@ mod mariadb_settings_tests {
 
 #[cfg(test)]
 mod site_mail_tests {
-    use super::{SITE_SENDMAIL, sendmail_property, site_mail_units};
+    use super::{SITE_SENDMAIL, push_postfix_managed_blocks, sendmail_property, site_mail_units};
+
+    #[test]
+    fn postfix_restarts_when_it_listens_elsewhere_and_reloads_for_the_rest() {
+        let dir = crate::test_dir::TestDir::new("xpanel-postfix-verb");
+        let mut os_prof = xpanel_os::profile_for_supported_os(&xpanel_os::SupportedOs {
+            family: xpanel_core::OsFamily::Rhel,
+            id: xpanel_os::SupportedOsId::Rocky,
+            version_id: "9".to_owned(),
+            major: 9,
+            codename: String::new(),
+        })
+        .unwrap();
+        os_prof.paths.postfix_dir = dir.display().to_string();
+        let package = "inet_interfaces = localhost\ninet_protocols = all\n";
+        std::fs::write(dir.join("main.cf"), package).unwrap();
+        std::fs::write(dir.join("master.cf"), "smtp inet n - n - - smtpd\n").unwrap();
+        let verb = |main: &str| {
+            let mut files = Vec::new();
+            let blocks = Some((main.to_owned(), "a = 1".to_owned()));
+            let verb = push_postfix_managed_blocks(&os_prof, blocks, &mut files).unwrap();
+            files
+                .iter()
+                .for_each(|file| std::fs::write(&file.path, &file.content).unwrap());
+            verb
+        };
+        assert_eq!(verb("myhostname = a.example"), Some("restart"));
+        assert_eq!(verb("myhostname = a.example"), None);
+        assert_eq!(verb("myhostname = b.example"), Some("reload-or-restart"));
+        let policy = "myhostname = b.example\ninet_interfaces = 192.0.2.5";
+        assert_eq!(verb(policy), Some("restart"));
+        assert_eq!(verb("myhostname = b.example"), Some("restart"));
+    }
 
     #[test]
     fn a_programs_sendmail_is_the_panels_where_the_server_has_a_mail_server() {
@@ -6438,7 +6640,7 @@ mod nat_zone_tests {
         .unwrap();
         let (mut files, mut post) = (Vec::new(), Vec::new());
         let failures = &mut PartFailures::default();
-        compile_dns_zones(&snapshot, None, &[], &mut files, &mut post, failures).unwrap();
+        compile_dns_zones(&snapshot, None, &[], &[], &mut files, &mut post, failures).unwrap();
         let zone = files
             .iter()
             .find(|f| f.path.ends_with("/nat.example.test.zone"))
@@ -6465,6 +6667,43 @@ mod nat_zone_tests {
         );
         // Only address records are mapped.
         assert!(zone.content.contains("\"10.0.0.5\""), "{}", zone.content);
+    }
+
+    #[test]
+    fn a_zone_names_the_mail_settings_where_it_says_nothing_of_them() {
+        let snapshot: StateSnapshot = serde_json::from_value(json!({
+            "revision": 1,
+            "ipPool": [{ "address": "10.0.0.5", "version": 4, "publicAddress": "203.0.113.5" }],
+            "zones": [{ "id": "z1", "name": "a.test", "serial": 2026122801, "records": [
+                { "name": "autodiscover", "type": "CNAME", "content": "mail.other.test.", "ttl": 300 }
+            ]}]
+        }))
+        .unwrap();
+        let name = |label: &str| {
+            let ips = ("10.0.0.5".to_owned(), Some("2001:db8::5".to_owned()));
+            (format!("{label}.a.test"), ips)
+        };
+        let names = [name("autoconfig"), name("autodiscover")];
+        let (mut files, mut post) = (Vec::new(), Vec::new());
+        let failures = &mut PartFailures::default();
+        compile_dns_zones(
+            &snapshot,
+            None,
+            &[],
+            &names,
+            &mut files,
+            &mut post,
+            failures,
+        )
+        .unwrap();
+        let zone = files.iter().find(|f| f.path.ends_with("/a.test.zone"));
+        let zone = &zone.expect("zone file").content;
+        let of = |label: &str| -> Vec<&str> {
+            let lines = zone.lines().filter(|l| l.starts_with(label));
+            lines.filter_map(|l| l.split_whitespace().last()).collect()
+        };
+        assert_eq!(of("autoconfig"), ["203.0.113.5", "2001:db8::5"], "{zone}");
+        assert_eq!(of("autodiscover"), ["mail.other.test."], "{zone}");
     }
 }
 
@@ -6652,12 +6891,72 @@ mod dav_tests {
 
 #[cfg(test)]
 mod ftp_tests {
-    use super::{compile_full_generation, skip_absent_ftp};
+    use super::{
+        PURE_FTPD_PASSWD_FILE, compile_ftp_stack, compile_full_generation, skip_absent_ftp,
+        to_os_server_settings,
+    };
     use crate::executor::HostAction;
     use crate::ports::StateSnapshot;
     use serde_json::json;
-    use xpanel_core::OsFamily;
+    use xpanel_core::{AccountStatus, OsFamily};
     use xpanel_os::{SupportedOs, SupportedOsId};
+
+    #[test]
+    fn the_second_name_of_an_ftp_login_has_the_same_line_and_goes_with_it() {
+        let account = crate::account_runtime::tests::account();
+        let mut snapshot: StateSnapshot = serde_json::from_value(json!({
+            "revision": 1,
+            "server": { "settings": {
+                "hostname": "srv.example.test", "engine": "apache", "apacheMpm": "itk",
+                "panelPort": 2087, "sshPort": 22, "backendPort": 8080, "backendTlsPort": 8443
+            }},
+            "serviceUsers": [{
+                "id": "s1", "accountId": account.account.id, "login": "alice@alice.example.test",
+                "services": { "email": false, "ftp": true, "webdisk": false }, "ftpDir": "",
+                "ftpLogin": "alice", "passwordHash": "{SHA512-CRYPT}$6$s$h",
+            }],
+        }))
+        .unwrap();
+        snapshot.accounts.push(account);
+        let os = xpanel_os::profile_for_supported_os(&SupportedOs {
+            family: OsFamily::Debian,
+            id: SupportedOsId::Ubuntu,
+            version_id: "24.04".to_owned(),
+            major: 24,
+            codename: "noble".to_owned(),
+        })
+        .unwrap();
+        let settings = to_os_server_settings(&snapshot.server.as_ref().unwrap().settings);
+        let passwd = |snapshot: &StateSnapshot| {
+            let mut files = Vec::new();
+            compile_ftp_stack(
+                snapshot,
+                None,
+                &settings,
+                &os,
+                true,
+                &mut files,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            let file = files.into_iter().find(|f| f.path == PURE_FTPD_PASSWD_FILE);
+            file.unwrap().content
+        };
+        let line =
+            |name: &str, hash: &str| format!("{name}:{hash}:1001:1001::/home/alice::::::::::::\n");
+        let both = |hash: &str| line("alice@alice.example.test", hash) + &line("alice", hash);
+        assert_eq!(passwd(&snapshot), both("$6$s$h"));
+        snapshot.accounts[0].account.status = AccountStatus::Suspended;
+        assert_eq!(passwd(&snapshot), both("*"));
+        snapshot.accounts[0].account.status = AccountStatus::Active;
+        snapshot.service_users[0].ftp_login = None;
+        assert_eq!(
+            passwd(&snapshot),
+            line("alice@alice.example.test", "$6$s$h")
+        );
+        snapshot.service_users.clear();
+        assert_eq!(passwd(&snapshot), "");
+    }
 
     /// A server installed without FTP saves its settings and creates accounts like any other.
     #[test]
@@ -6736,9 +7035,11 @@ mod log_and_itk_tests {
     use super::{
         cloud_init_hosts_template, home_roots, hosts_line_moved, hosts_template_content,
         itk_mpm_options, render_hosts_content, render_logrotate_file, with_hosts_line,
+        with_php_lookup_answered,
     };
     use crate::ports::IpPoolEntry;
     use xpanel_core::Engine;
+    use xpanel_core::OsFamily;
 
     #[test]
     fn itk_range_admits_apache_run_ids_and_every_account_but_never_root() {
@@ -6781,6 +7082,18 @@ mod log_and_itk_tests {
                 format!("/usr/bin/systemctl reload {unit}.service >/dev/null 2>&1 || true\n");
             assert!(file.content.contains(&reload), "{}", file.content);
         }
+    }
+
+    #[test]
+    fn a_php_start_waits_for_no_name_server() {
+        let own = "127.0.0.1 localhost\n";
+        let answered = with_php_lookup_answered(own, OsFamily::Debian);
+        assert_eq!(answered, format!("{own}0.0.0.0 telemetry.sury.org\n"));
+        assert_eq!(
+            with_php_lookup_answered(&answered, OsFamily::Debian),
+            answered
+        );
+        assert_eq!(with_php_lookup_answered(own, OsFamily::Rhel), own);
     }
 
     #[test]

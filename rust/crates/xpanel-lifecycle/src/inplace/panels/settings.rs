@@ -44,7 +44,7 @@ const FILE_BYTES: u64 = 1 << 20;
 
 /// The old panel's server settings. None of them stops a run: a value the panel does not give, or
 /// one xPanel does not take, gets the default a run can stand on, and a notice names it. `installer`
-/// holds the name and the email the operator gave the run, `zones` the name servers of each zone.
+/// holds the name the operator gave the run, `zones` the name servers of each zone.
 pub(super) fn read(
     host: &dyn Host,
     panel: Panel,
@@ -115,8 +115,7 @@ pub(super) fn read(
         .admin_email
         .and_then(|e| assert_email(&e, "adminEmail").ok())
         .unwrap_or_else(|| {
-            let email = option(installer, "--acme-email=")
-                .map_or_else(|| format!("root@{server_name}"), str::to_owned);
+            let email = format!("root@{server_name}");
             defaulted("administrator's email", wrong, &email);
             email
         });

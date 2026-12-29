@@ -316,6 +316,7 @@
   inset-block-start: var(--ds-topbar-h);
   block-size: calc(100dvh - var(--ds-topbar-h));
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .tg-shell[data-surface="xwhm"] .tg-nav {
@@ -530,6 +531,10 @@
 }
 
 .tg-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ds-space-8) var(--ds-space-16);
   margin-block-end: var(--ds-space-16);
   padding: var(--ds-space-12) var(--ds-space-16);
   border: 1px solid var(--warn-line);

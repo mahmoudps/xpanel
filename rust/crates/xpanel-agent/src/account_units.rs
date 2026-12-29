@@ -96,11 +96,20 @@ fn failure(unit: &str, username: &str, message: &str) -> UnitFailure {
     }
 }
 
+/// The refusal of a change for what failed in `username`, which it names when several accounts
+/// change together.
+pub fn of_one(changing: &BTreeSet<&str>, username: &str, mut err: XpanelError) -> XpanelError {
+    if changing.len() > 1 {
+        err.message = format!("{username}: {}", err.message);
+    }
+    err
+}
+
 /// The failures of account units one activation went past.
 pub struct AccountUnitFailures<'a> {
     usernames: BTreeSet<&'a str>,
-    /// The account whose own change is being applied.
-    changing: Option<&'a str>,
+    /// The accounts whose own change is being applied: one, or those saved together.
+    changing: BTreeSet<&'a str>,
     changed_files: &'a BTreeSet<&'a str>,
     /// New PHP pools whose sites leave a pool that runs.
     replacing: BTreeSet<&'a str>,
@@ -111,12 +120,12 @@ pub struct AccountUnitFailures<'a> {
 impl<'a> AccountUnitFailures<'a> {
     pub fn new(
         usernames: impl Iterator<Item = &'a str>,
-        changing: Option<&'a str>,
+        changing: impl IntoIterator<Item = &'a str>,
         changed_files: &'a BTreeSet<&'a str>,
     ) -> Self {
         Self {
             usernames: usernames.collect(),
-            changing,
+            changing: changing.into_iter().collect(),
             changed_files,
             replacing: BTreeSet::new(),
             failed: BTreeMap::new(),
@@ -164,8 +173,8 @@ impl<'a> AccountUnitFailures<'a> {
         Some((unit, owner, written))
     }
 
-    /// The restart of another account's PHP pool that this activation wrote: these run together.
-    /// Every other step of a pool runs in its place.
+    /// The restart of a PHP pool that this activation wrote, of another account or of several
+    /// changing ones: these run together. Every other step of a pool runs in its place.
     pub fn changed_pool<'b>(&self, action: &'b HostAction) -> Option<Pool<'b>> {
         if !matches!(action, HostAction::RestartOnChange { .. }) {
             return None;
@@ -173,7 +182,8 @@ impl<'a> AccountUnitFailures<'a> {
         let (unit, owner, true) = self.owned(action)? else {
             return None;
         };
-        (owner.family == PHP_POOL && Some(owner.username) != self.changing).then_some(Pool {
+        let alone = self.changing.len() == 1 && self.changing.contains(owner.username);
+        (owner.family == PHP_POOL && !alone).then_some(Pool {
             unit,
             version: owner.name,
             tells: true,
@@ -181,12 +191,12 @@ impl<'a> AccountUnitFailures<'a> {
         })
     }
 
-    /// Whether an action runs a unit of the account whose own change is being applied. Only that
+    /// Whether an action runs a unit of an account whose own change is being applied. Only such a
     /// one is waited for as long as it may take: a unit of another account that hangs would hold
     /// this change.
     pub fn is_of_the_change(&self, action: &HostAction) -> bool {
         self.owned(action)
-            .is_some_and(|(_, unit, _)| Some(unit.username) == self.changing)
+            .is_some_and(|(_, unit, _)| self.changing.contains(unit.username))
     }
 
     /// Whether to leave a unit that does not run, and that nothing changed, for a later
@@ -213,8 +223,8 @@ impl<'a> AccountUnitFailures<'a> {
         let Some((unit, owner, written)) = self.owned(action) else {
             return Err(err);
         };
-        if written && (self.changing == Some(owner.username) || self.replacing.contains(unit)) {
-            return Err(err);
+        if written && (self.changing.contains(owner.username) || self.replacing.contains(unit)) {
+            return Err(of_one(&self.changing, owner.username, err));
         }
         tracing::warn!(account = owner.username, unit, error = %err.message, "a unit of one account did not start; the change goes on");
         self.failing_time += took;
@@ -236,7 +246,7 @@ const FAILING_HOME_TIME: Duration = Duration::from_secs(10);
 pub struct HomeFailures<'a> {
     /// The homes with their accounts.
     homes: Vec<(&'a str, &'a str)>,
-    changing: Option<&'a str>,
+    changing: BTreeSet<&'a str>,
     actor: &'a str,
     failed: BTreeMap<String, UnitFailure>,
     time: BTreeMap<&'a str, Duration>,
@@ -245,12 +255,12 @@ pub struct HomeFailures<'a> {
 impl<'a> HomeFailures<'a> {
     pub fn new(
         homes: impl Iterator<Item = (&'a str, &'a str)>,
-        changing: Option<&'a str>,
+        changing: impl IntoIterator<Item = &'a str>,
         actor: &'a str,
     ) -> Self {
         Self {
             homes: homes.collect(),
-            changing,
+            changing: changing.into_iter().collect(),
             actor,
             failed: BTreeMap::new(),
             time: BTreeMap::new(),
@@ -309,8 +319,8 @@ impl<'a> HomeFailures<'a> {
         let Some(username) = self.owner(path) else {
             return Err(err);
         };
-        if self.changing == Some(username) && (new || self.actor == username) {
-            return Err(err);
+        if self.changing.contains(username) && (new || self.actor == username) {
+            return Err(of_one(&self.changing, username, err));
         }
         tracing::warn!(account = username, path, error = %err.message, "a step inside one account's home failed; the change goes on");
         *self.time.entry(username).or_default() += took;
@@ -631,6 +641,37 @@ mod tests {
                 .pass(&pool("bob"), refused(), Duration::ZERO)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn accounts_saved_together_are_each_refused_by_name_and_their_pools_restart_together() {
+        let changed = BTreeSet::from([
+            "/etc/systemd/system/xpanel-php-fpm-alice-8.3.service",
+            "/etc/systemd/system/xpanel-cron-bob-3ae0.timer",
+        ]);
+        let users = || ["alice", "bob", "carol"].into_iter();
+        let mut failures = AccountUnitFailures::new(users(), ["alice", "bob"], &changed);
+        let pool = HostAction::RestartOnChange {
+            unit: "xpanel-php-fpm-alice-8.3.service".to_owned(),
+            inputs: Vec::new(),
+        };
+        assert!(failures.changed_pool(&pool).is_some());
+        assert!(failures.is_of_the_change(&pool));
+        for (step, name) in [
+            (pool, "alice"),
+            (start("xpanel-cron-bob-3ae0.timer"), "bob"),
+        ] {
+            let err = failures.pass(&step, refused(), Duration::ZERO).unwrap_err();
+            assert_eq!(err.message, format!("{name}: systemctl start failed"));
+        }
+        let step = start("xpanel-cron-carol-3ae0.timer");
+        failures.pass(&step, refused(), Duration::ZERO).unwrap();
+
+        let homes = [("/home/alice", "alice"), ("/home/bob", "bob")].into_iter();
+        let err = HomeFailures::new(homes, ["alice", "bob"], "root")
+            .pass("/home/bob/web", true, refused(), Duration::ZERO)
+            .unwrap_err();
+        assert_eq!(err.message, "bob: systemctl start failed");
     }
 
     #[test]

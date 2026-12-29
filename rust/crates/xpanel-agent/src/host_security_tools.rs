@@ -151,6 +151,7 @@ pub async fn dispatch_security_tools(
             "auto-dns",
             body,
             json!({ "enabled": false, "ttl": 3600, "proxied": false }),
+            |_| Ok(()),
         ),
         "outbound-spam" => handle_outbound_spam(state, method, body),
         "autossl" => handle_autossl(state, method, body).await,
@@ -174,6 +175,7 @@ pub async fn dispatch_security_tools(
                 "global": { "home": true, "mail": true, "publicFtp": true, "publicWeb": true },
                 "users": {},
             }),
+            |_| Ok(()),
         ),
         "intrusion" => handle_intrusion_get(state).await,
         "ssh-autoban" => handle_ssh_autoban(state, method, body).await,
@@ -331,14 +333,28 @@ async fn save_and_apply(
     Err(e)
 }
 
+/// `over` laid on `under`, value by value: what a request leaves out keeps what it has.
+fn merged_policy(mut under: Value, over: &Value) -> Value {
+    let (Some(out), Some(given)) = (under.as_object_mut(), over.as_object()) else {
+        return over.clone();
+    };
+    let given = given.iter().filter(|(k, _)| *k != "expectedRevision");
+    out.extend(given.map(|(k, v)| (k.clone(), v.clone())));
+    under
+}
+
 fn handle_simple_policy(
     state: &AgentAppState,
     method: &str,
     key: &str,
     body: &Value,
     default_policy: Value,
+    check: impl Fn(&Value) -> Result<()>,
 ) -> Result<Value> {
-    let mut policy = read_tool_state(state, key)?.unwrap_or(default_policy);
+    let mut policy = match read_tool_state(state, key)? {
+        Some(saved) => merged_policy(default_policy, &saved),
+        None => default_policy,
+    };
     let mut rev = compute_rev(key, &policy);
     if matches!(method, "PUT" | "POST") {
         check_expected_revision(
@@ -346,7 +362,8 @@ fn handle_simple_policy(
             &rev,
             &format!("{key} policy changed; reload before saving"),
         )?;
-        policy = body.get("policy").cloned().unwrap_or_else(|| body.clone());
+        policy = merged_policy(policy, body.get("policy").unwrap_or(body));
+        check(&policy)?;
         write_tool_state(state, key, &policy)?;
         rev = compute_rev(key, &policy);
     }
@@ -361,7 +378,21 @@ fn handle_simple_policy(
 fn handle_outbound_spam(state: &AgentAppState, method: &str, body: &Value) -> Result<Value> {
     let default_policy =
         serde_json::to_value(xpanel_state::mail_outbound::Policy::default()).unwrap_or_default();
-    let res = handle_simple_policy(state, method, "outbound-spam", body, default_policy)?;
+    let res = handle_simple_policy(
+        state,
+        method,
+        "outbound-spam",
+        body,
+        default_policy,
+        |policy| match serde_json::from_value::<xpanel_state::mail_outbound::Policy>(policy.clone())
+        {
+            Ok(_) => Ok(()),
+            Err(_) => Err(xpanel_err(
+                ErrorCode::Validation,
+                "Sending limits: enabled is true or false, each limit is a whole number, and rules is a list of scope, target, hourly and daily",
+            )),
+        },
+    )?;
     let live = crate::outbound_usage::view(&crate::autossl::open_store(state));
     Ok(json!({
         "revision": res["revision"],
@@ -378,6 +409,7 @@ async fn handle_autossl(state: &AgentAppState, method: &str, body: &Value) -> Re
         "autossl",
         body,
         xpanel_state::autossl::autossl_default_policy(),
+        |_| Ok(()),
     )?;
     let last = crate::autossl::read_last_run(state)?;
     let (scheduler, log) = xpanel_state::autossl::autossl_status(&res["policy"], last.as_ref());
@@ -726,12 +758,7 @@ pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
         .collect();
     let (refusals, read) = if policy.enabled {
         let journal = crate::journal::Journal::new(&state.executor);
-        crate::ssh_autoban::read_refusals(
-            &journal,
-            policy.window_min,
-            crate::ssh_autoban::PASS_TIME,
-        )
-        .await
+        crate::ssh_autoban::read_refusals(&journal, &policy, crate::ssh_autoban::PASS_TIME).await
     } else {
         (Default::default(), true)
     };
@@ -1312,6 +1339,24 @@ fn waf_status(state: &AgentAppState) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_policy_keeps_each_value_the_request_leaves_out() {
+        let saved =
+            json!({ "enabled": true, "accountHourly": 300, "rules": [{ "scope": "account" }] });
+        assert_eq!(
+            merged_policy(
+                saved.clone(),
+                &json!({ "accountHourly": 1000, "expectedRevision": "r" })
+            ),
+            json!({ "enabled": true, "accountHourly": 1000, "rules": [{ "scope": "account" }] })
+        );
+        assert_eq!(merged_policy(saved.clone(), &json!({})), saved);
+        assert_eq!(
+            merged_policy(saved, &json!({ "rules": [] }))["rules"],
+            json!([])
+        );
+    }
 
     #[test]
     fn the_web_disk_policy_is_applied_only_when_every_listener_carries_it() {

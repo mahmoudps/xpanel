@@ -151,6 +151,7 @@
   "newest": "الأحدث",
   "nginx_config_unreadable": "تعذّرت قراءة إعدادات nginx",
   "nginx_real_ip_unrecognized": "قواعد عنوان IP الحقيقي في nginx عُدّلت من خارج xPanel",
+  "no_backup_yet": "لا توجد نسخة احتياطية بعد",
   "no_channel": "لا توجد قناة",
   "no_domains": "لا توجد نطاقات",
   "no_drift": "لا يوجد انحراف",

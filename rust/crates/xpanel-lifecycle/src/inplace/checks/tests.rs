@@ -101,6 +101,7 @@ fn plan_of(accounts: Vec<Account>, notices: Vec<Notice>) -> Plan {
         backups: Vec::new(),
         services: Vec::new(),
         server: ServerFacts::default(),
+        addresses: Vec::new(),
     }
 }
 
@@ -128,6 +129,7 @@ fn mailbox(
 ) -> Mailbox {
     Mailbox {
         address: address.to_owned(),
+        own_inbox: false,
         maildir: PathBuf::from(maildir),
         password: None,
         quota_bytes: quota_mb.map(|q| q << 20),
@@ -337,6 +339,12 @@ fn mapped_plan() -> Plan {
             password: None,
         },
         FtpUser {
+            name: "bob_kept".to_owned(),
+            xpanel_name: Some("kept@example.test".to_owned()),
+            home: PathBuf::from("/home/bob/kept"),
+            password: None,
+        },
+        FtpUser {
             name: "bob_x".to_owned(),
             xpanel_name: None,
             home: PathBuf::from("/home/bob"),
@@ -433,6 +441,7 @@ fn xpanel_server() -> Fixture {
             {"id": SALES_ID, "login": "sales@example.test", "services": {"email": true}, "mailboxQuotaMb": 100},
             {"login": "bob_ftp", "services": {"ftp": true}, "ftpDir": "public_html/shop/"},
             {"login": "docs@example.test", "services": {"ftp": true}, "ftpDir": "docs"},
+            {"login": "kept@example.test", "ftpLogin": "bob_kept", "services": {"ftp": true}, "ftpDir": "kept"},
             {"login": "bob_up", "services": {"ftp": true}, "ftpDir": "/up"}]})))
         .answer(&["xwhmapi", "GET", "/api/databases", "accountId=a1"], &data(json!({
             "databases": [{"name": "bob_wp"}, {"name": "bob_shop"}],
@@ -565,6 +574,7 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
         ("bob", "ftp", "bob_ftp", S),
         ("bob", "ftp", "bob_up", C),
         ("bob", "ftp", "bob_docs", C),
+        ("bob", "ftp", "bob_kept", S),
         ("bob", "ftp", "bob_x", N),
         ("bob", "cron", "*/5 * * * * php cron.php", S),
         ("bob", "cron", "0 3 * * * php nightly.php", C),
@@ -711,6 +721,7 @@ fn the_mapping_report_shows_every_item_of_every_account_as_xpanel_holds_it() {
             "mariadb" => arg_after(&call, "-e")
                 .is_some_and(|s| s.starts_with("SELECT ") || s.starts_with("SHOW GRANTS ")),
             "doveadm" => call[3] == "mailbox" && call[4] == "status",
+            "hostname" => call[1] == "-I",
             _ => false,
         };
         assert!(reads, "the mapping only reads: {call:?}");
@@ -748,13 +759,15 @@ fn probed_server(fx: &mut Fixture, xpanel: bool) {
         .answer_with(&["openssl", "x509"], |args, input| {
             let given = input.unwrap_or_default();
             assert!(given.starts_with(b"-----BEGIN"), "the certificate s_client gave is read");
-            let expired = String::from_utf8_lossy(given).contains("expired");
+            let given = String::from_utf8_lossy(given);
             if args.iter().any(|a| a == "-fingerprint") {
-                return ok(if expired {
-                    "sha256 Fingerprint=EE:01\nnotAfter=Mar  1 12:00:00 2020 GMT\n"
-                } else {
-                    "sha256 Fingerprint=AB:12\nnotAfter=Mar  1 12:00:00 2099 GMT\n"
-                });
+                let (print, year) = match &given {
+                    g if g.contains("expired") => ("EE:01", 2020),
+                    g if g.contains("another") => ("CD:34", 2099),
+                    _ => ("AB:12", 2099),
+                };
+                let name = if given.contains("neighbour") { "neighbour.test" } else { "example.test" };
+                return ok(format!("sha256 Fingerprint={print}\nnotAfter=Mar  1 12:00:00 {year} GMT\nX509v3 Subject Alternative Name: \n    DNS:{name}\n"));
             }
             ok("X509v3 Subject Alternative Name: \n    DNS:*.example.test, DNS:example.test\nnotAfter=Mar  1 12:00:00 2099 GMT\n")
         })
@@ -1059,6 +1072,46 @@ fn the_certificate_each_site_served_is_compared_by_its_fingerprint() {
     };
     assert_eq!(state(CheckState::Passed), CheckState::Passed);
     assert_eq!(state(CheckState::Failed), CheckState::Failed);
+}
+
+#[test]
+fn a_certificate_browsers_refused_before_does_not_undo_the_conversion() {
+    let served = |given: &'static str, pass: Pass| {
+        let mut fx = Fixture::new();
+        fx.file("/usr/bin/mariadb", "");
+        fx.answer_with(&["openssl", "s_client"], move |_, _| {
+            ok(format!("-----BEGIN CERTIFICATE-----\n{given}\n"))
+        });
+        probed_server(&mut fx, pass == Pass::After);
+        probe(&fx, &probed_plan(), pass).expect("probe")
+    };
+    for (was, is, critical) in [
+        ("an expired one", "another one", false),
+        (
+            "one of a private authority\nVerify return code: 18 (self-signed certificate)",
+            "another one",
+            true,
+        ),
+        ("a neighbour's", "another one", false),
+        (
+            "a good one\nVerify return code: 0 (ok)",
+            "another one",
+            true,
+        ),
+        ("a good one", "an expired one", true),
+    ] {
+        let checks = compare(
+            Pass::After,
+            &served(was, Pass::Before),
+            served(is, Pass::After),
+        );
+        let c = find(&checks, "certificate", "example.test");
+        assert_eq!(
+            (c.state, c.critical),
+            (CheckState::Failed, critical),
+            "{was} before, {is} now"
+        );
+    }
 }
 
 #[test]
@@ -1411,11 +1464,9 @@ fn after_the_cutover_xpanel_answers_for_what_it_serves_and_compare_names_each_di
             Some("2 archives before, 1 archives now")
         )
     );
-    assert_eq!(
-        find(&compared, "database", "bob_gone").state,
-        CheckState::Failed
-    );
-    assert!(find(&compared, "database", "bob_gone").critical);
+    let gone = find(&compared, "database", "bob_gone");
+    assert_eq!((gone.state, gone.critical), (CheckState::Failed, true));
+    assert_eq!(gone.detail.as_deref(), Some("no answer after the cutover"));
     assert_eq!(
         find(&compared, "portal", "xPanel on 2083").state,
         CheckState::Passed,
@@ -1578,9 +1629,13 @@ fn certificate_names_and_dates_are_read_as_openssl_prints_them() {
 fn rcube_file(fx: &Fixture, path: &str, live: usize, deleted: usize) {
     let real = fx.root_path().join(path.trim_start_matches('/'));
     std::fs::create_dir_all(real.parent().expect("folder")).expect("folders");
+    std::fs::create_dir_all(fx.root_path().join("var/lib/xpanel-inplace")).expect("private folder");
     let db = rusqlite::Connection::open(&real).expect("open");
     db.execute_batch(
-        "CREATE TABLE contacts (contact_id INTEGER PRIMARY KEY, del INTEGER NOT NULL DEFAULT 0);",
+        "CREATE TABLE contacts (contact_id INTEGER PRIMARY KEY, del INTEGER NOT NULL DEFAULT 0, name, email, firstname, surname, vcard);
+         CREATE TABLE contactgroups (contactgroup_id, del, name);
+         CREATE TABLE contactgroupmembers (contactgroup_id, contact_id);
+         CREATE TABLE identities (identity_id, del, standard, name, organization, email, \"reply-to\", bcc, signature, html_signature);",
     )
     .expect("table");
     for n in 0..live + deleted {
@@ -1758,15 +1813,29 @@ fn a_mail_domain_whose_mail_is_refused_fails_the_verification() {
     assert!(receives(&fx, "info@c.test").is_none(), "not asked");
 }
 
+const CARD: &str = "BEGIN:VCARD\r\nFN:Ann\r\nEND:VCARD\r\n";
+const TASK: &str = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:1\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+
 /// Before the cutover a mailbox's contacts are those of every store the old panel keeps them
 /// in, and the account's calendars and contacts those of its `~/.caldav` and its webmail.
 #[test]
 fn before_the_cutover_webmail_and_dav_count_every_store_the_old_panel_keeps() {
     let mut fx = Fixture::new();
     fx.file("/usr/bin/mariadb", "")
-        .file("/home/bob/.caldav/info@example.test/addressbook/a.vcf", "")
-        .file("/home/bob/.caldav/info@example.test/calendar/e.ics", "")
-        .file("/home/bob/.caldav/bob/calendar/f.ics", "")
+        .file(
+            "/home/bob/.caldav/info@example.test/addressbook/a.vcf",
+            CARD,
+        )
+        .file("/home/bob/.caldav/info@example.test/calendar/e.ics", TASK)
+        .file(
+            "/home/bob/.caldav/info@example.test/calendar/refused.ics",
+            "",
+        )
+        .file(
+            "/home/bob/.caldav/bob/calendar/f.ics",
+            &TASK.replace("UID:1", "UID:2"),
+        )
+        .file("/home/bob/.caldav/gone@example.test/calendar/g.ics", TASK)
         .file("/home/other/1.vcf", "")
         .file("/home/other/2.vcf", "");
     std::os::unix::fs::symlink(
@@ -1775,6 +1844,7 @@ fn before_the_cutover_webmail_and_dav_count_every_store_the_old_panel_keeps() {
     )
     .expect("link");
     rcube_file(&fx, "/home/bob/etc/example.test/info.rcube.db", 3, 1);
+    rcube_file(&fx, "/home/bob/etc/bob.rcube.db", 2, 0);
     fx.answer(&["hostname", "-I"], "192.0.2.10\n")
         .answer_with(&["mariadb"], |args, _| {
             let statement = arg_after(args, "-e").unwrap_or("");
@@ -1795,7 +1865,9 @@ fn before_the_cutover_webmail_and_dav_count_every_store_the_old_panel_keeps() {
                 })
                 .unwrap_or_else(failed)
         });
-    let plan = plan_of(vec![webmail_account()], Vec::new());
+    let mut bob = webmail_account();
+    bob.mailboxes[0].own_inbox = true;
+    let plan = plan_of(vec![bob], Vec::new());
     let before = probe(&fx, &plan, Pass::Before).expect("probe");
     let again = probe(&fx, &plan, Pass::BeforeAgain).expect("probe");
     let again = compare(Pass::BeforeAgain, &before, again);
@@ -1806,14 +1878,14 @@ fn before_the_cutover_webmail_and_dav_count_every_store_the_old_panel_keeps() {
     let answer = |kind, subject| find(&before, kind, subject).before.as_deref();
     assert_eq!(
         answer("webmail", "info@example.test"),
-        Some("7 contacts"),
-        "2 in Roundcube, 1 in CyberPanel's table, 3 in its file and 1 in its address book"
+        Some("9 contacts"),
+        "2 in Roundcube, 1 in CyberPanel's table, 3 in its file, 2 in that of the login and 1 in its address book"
     );
     assert_eq!(answer("webmail", "sales@example.test"), Some("2 contacts"));
     assert_eq!(
         answer("dav", "bob"),
-        Some("2 events, 9 cards"),
-        "a link in ~/.caldav is not followed"
+        Some("2 events, 11 cards"),
+        "a user without a mailbox does not count, and a link in ~/.caldav is not followed"
     );
     assert!(
         !before
@@ -1877,7 +1949,7 @@ fn cyberpanel_contacts_are_counted_only_by_the_one_column_that_names_their_mailb
         .unwrap_or_else(failed)
     });
     let plan = plan_of(vec![webmail_account()], Vec::new());
-    let contacts = Contacts::read(&fx, &plan, &["mariadb".to_owned()], Pass::Before);
+    let contacts = Contacts::read(&fx, &plan, &["mariadb".to_owned()], Pass::Before).unwrap();
     assert_eq!(
         contacts.unread,
         [(
@@ -1886,6 +1958,25 @@ fn cyberpanel_contacts_are_counted_only_by_the_one_column_that_names_their_mailb
         )],
         "named as not probed, never guessed"
     );
+}
+
+/// The store in the fixture is one that Radicale 3.9.4 wrote and then read once: two cards and an event, and in its
+/// cache two more files named like each of them.
+#[test]
+fn the_calendar_servers_own_files_count_for_no_entry() {
+    let written = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/inplace/calendar-store"
+    );
+    let fx = Fixture::new();
+    fx.file("/home/bob/index.html", "");
+    std::os::unix::fs::symlink(written, fx.path(Path::new("/home/bob/.caldav"))).unwrap();
+    let store = Path::new("/home/bob").join(account_calendars::STORE);
+    let of = "0b6f0c1e-0000-4000-8000-000000000001/addressbook/.Radicale.cache";
+    for cached in ["item/one.vcf", "history/one.vcf"] {
+        assert!(fx.path(&store.join(of).join(cached)).is_file(), "{cached}");
+    }
+    assert_eq!(dav_items(&fx, &store), Some((1, 2)));
 }
 
 /// After the cutover the account's calendars and contacts are what Radicale holds, and the
@@ -1928,6 +2019,7 @@ fn after_the_cutover_dav_counts_radicale_and_the_mapping_names_each_store() {
                 vec![store("roundcube.contacts", 0)],
             ),
         ]),
+        entries: BTreeMap::new(),
         unread: Vec::new(),
     };
     let held = Held {
@@ -1993,6 +2085,223 @@ fn an_api_that_refuses_every_change_is_not_healthy() {
         read(quarantined),
         Some(("200, quarantined".to_owned(), false))
     );
+}
+
+/// A mailbox with one contact in the old webmail: the conversion passes with it here and fails without it.
+#[test]
+fn one_contact_of_the_old_webmail_must_be_here() {
+    let run = |here: Option<usize>, host_of_mail: &'static str| {
+        let mut fx = Fixture::new();
+        fx.answer_with(&["mariadb"], move |args, _| {
+            let statement = arg_after(args, "-e").unwrap_or("");
+            if !statement.contains("FROM `roundcube`.users") {
+                return failed();
+            }
+            let row = |h: &str| hex::encode_upper(h);
+            ok(format!(
+                "{}\t1\t{}\n",
+                row("info@example.test"),
+                row(host_of_mail)
+            ))
+        });
+        if let Some(cards) = here {
+            address_book(&fx, INFO_ID, cards);
+        }
+        let mut bob = webmail_account();
+        bob.domains = vec![domain("example.test", "primary", None, None)];
+        let plan = plan_of(vec![bob.clone()], Vec::new());
+        let contacts = Contacts::read(&fx, &plan, &["mariadb".to_owned()], Pass::After).unwrap();
+        let held = Held {
+            service_users: vec![
+                json!({"id": INFO_ID, "login": "info@example.test", "services": {"email": true}}),
+            ],
+            ..Held::default()
+        };
+        let rows = map_files(&fx, &bob, &held, "hestia", &contacts, &[]);
+        let of_mailbox = |r: &&Mapping| r.subject.starts_with("info@example.test");
+        rows.iter()
+            .filter(of_mailbox)
+            .map(is_critical)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(run(Some(1), "localhost"), [false]);
+    assert_eq!(run(Some(0), "localhost"), [true]);
+    assert_eq!(run(None, "ssl://mail.example.test"), [true]);
+    // The user of another mail server has the same name and no mailbox here.
+    assert!(run(None, "mail.elsewhere.example").is_empty());
+}
+
+/// The webmail checks of a mailbox whose file is as `source` leaves it before the cutover and `later` after it, with
+/// `here` contacts in xPanel's address book, and whether the run fails.
+fn webmail_run(
+    source: impl Fn(&Fixture),
+    later: impl Fn(&Fixture),
+    here: Option<usize>,
+) -> (Vec<Check>, bool) {
+    let mut fx = Fixture::new();
+    fx.answer(&["mariadb"], "");
+    std::fs::create_dir_all(fx.root_path().join("home/bob/etc/example.test")).unwrap();
+    std::fs::create_dir_all(fx.root_path().join("var/lib/xpanel-inplace")).unwrap();
+    let mut bob = webmail_account();
+    bob.mailboxes.truncate(1);
+    let plan = plan_of(vec![bob], Vec::new());
+    let only = |checks: Vec<Check>| -> Vec<Check> {
+        checks.into_iter().filter(|c| c.kind == "webmail").collect()
+    };
+    source(&fx);
+    let before = only(probe(&fx, &plan, Pass::Before).expect("probe"));
+    later(&fx);
+    if let Some(cards) = here {
+        address_book(&fx, INFO_ID, cards);
+        fx.answer(
+            &["xwhmapi", "GET", "/api/accounts/bob"],
+            &data(json!({"account": {"id": "a1"}})),
+        )
+        .answer(
+            &["xwhmapi", "GET", "/api/service-users"],
+            &data(json!({"serviceUsers": [
+                {"id": INFO_ID, "login": "info@example.test", "services": {"email": true}}]})),
+        );
+    }
+    let now = only(probe(&fx, &plan, Pass::After).expect("probe"));
+    let checks = compare(Pass::After, &before, now);
+    let checked = (checks.iter()).any(|c| c.critical && c.state == CheckState::Failed);
+    let mapped = mapping(&fx, &plan).expect("mapping");
+    let mapped = (mapped.iter()).any(|m| m.kind == "webmail" && is_critical(m));
+    (checks, checked || mapped)
+}
+
+const INFO_FILE: &str = "/home/bob/etc/example.test/info.rcube.db";
+
+#[test]
+fn a_webmail_file_that_its_owner_damaged_or_planted_is_named_and_fails_no_run() {
+    let pipe = |fx: &Fixture| {
+        let at = fx.root_path().join(INFO_FILE.trim_start_matches('/'));
+        nix::unistd::mkfifo(&at, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+    };
+    let text = |fx: &Fixture| {
+        fx.file(INFO_FILE, "no database");
+    };
+    let endless = |fx: &Fixture| {
+        let at = fx.root_path().join(INFO_FILE.trim_start_matches('/'));
+        let db = rusqlite::Connection::open(at).unwrap();
+        db.execute_batch("CREATE VIEW contacts AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT 0 AS del FROM n;")
+            .unwrap();
+    };
+    let sources: [&dyn Fn(&Fixture); 3] = [&pipe, &text, &endless];
+    for source in sources {
+        let (checks, fails) = webmail_run(source, |_| {}, None);
+        assert!(!fails, "{checks:?}");
+        let [named] = &checks[..] else {
+            panic!("{checks:?}")
+        };
+        assert_eq!(
+            named.subject,
+            "info@example.test in etc/example.test/info.rcube.db"
+        );
+        assert_eq!(named.state, CheckState::NotProbed);
+        assert!(named.detail.as_deref().unwrap().contains("is damaged"));
+    }
+}
+
+#[test]
+fn contacts_that_were_counted_and_are_not_here_fail_the_run() {
+    let three = |fx: &Fixture| rcube_file(fx, INFO_FILE, 3, 1);
+    let spoiled = |fx: &Fixture| {
+        fx.file(INFO_FILE, "no database");
+    };
+    assert!(!webmail_run(three, |_| {}, Some(3)).1);
+    assert!(webmail_run(three, |_| {}, Some(0)).1);
+    assert!(webmail_run(three, |_| {}, None).1);
+    // The number of the time before the cutover counts, whatever became of the file since.
+    assert!(webmail_run(three, spoiled, None).1);
+    assert!(!webmail_run(three, spoiled, Some(3)).1);
+}
+
+/// The run counts what the calendar server holds, and fails when one of the entries is not here.
+#[test]
+fn calendar_entries_that_were_counted_and_are_not_here_fail_the_run() {
+    let run = |held: usize, damaged: bool| {
+        let mut fx = Fixture::new();
+        fx.answer(&["mariadb"], "");
+        let old = "/home/bob/.caldav/info@example.test/calendar";
+        for n in 1..=2 {
+            let text = TASK.replace("UID:1", &format!("UID:{n}"));
+            fx.file(&format!("{old}/{n}.ics"), &text);
+        }
+        if damaged {
+            fx.file(&format!("{old}/3.ics"), "BEGIN:VCALENDAR");
+        }
+        let plan = plan_of(vec![webmail_account()], Vec::new());
+        let before = probe(&fx, &plan, Pass::Before).unwrap();
+        for n in 0..held {
+            let root = "/home/bob/.caldav/collection-root";
+            fx.file(&format!("{root}/{INFO_ID}/calendar/{n}.ics"), TASK);
+        }
+        let now = probe(&fx, &plan, Pass::After).unwrap();
+        let checks = compare(Pass::After, &before, now);
+        let dav = find(&checks, "dav", "bob").clone();
+        let named = checks.iter().any(|c| {
+            c.state == CheckState::NotProbed
+                && c.subject == "info@example.test in .caldav/info@example.test"
+        });
+        (dav.state, dav.critical, named)
+    };
+    assert_eq!(run(2, false), (CheckState::Passed, true, false));
+    assert_eq!(
+        run(3, false).0,
+        CheckState::Passed,
+        "a device added one here"
+    );
+    assert_eq!(run(1, false), (CheckState::Failed, true, false));
+    assert_eq!(run(0, false).0, CheckState::Failed);
+    assert_eq!(run(2, true), (CheckState::Passed, true, true));
+}
+
+/// The disk of this server is full, say: that is no fault of the file, and nothing may be taken for carried.
+#[test]
+fn a_count_that_this_server_cannot_make_fails_the_run() {
+    let mut fx = Fixture::new();
+    fx.answer(&["mariadb"], "");
+    rcube_file(&fx, INFO_FILE, 3, 0);
+    let plan = plan_of(vec![webmail_account()], Vec::new());
+    let before = probe(&fx, &plan, Pass::Before).unwrap();
+    std::fs::remove_dir(fx.root_path().join("var/lib/xpanel-inplace")).unwrap();
+    for pass in [Pass::Before, Pass::After] {
+        let said = probe(&fx, &plan, pass).unwrap_err().to_string();
+        assert!(said.contains("info@example.test"), "{said}");
+    }
+    assert!(mapping(&fx, &plan).is_err());
+    // A return is at its end by then, so it says which mailbox gave no answer.
+    let again = probe(&fx, &plan, Pass::BeforeAgain).unwrap();
+    let again = compare(Pass::BeforeAgain, &before, again);
+    let contacts = find(&again, "webmail", "info@example.test");
+    assert_eq!(
+        (contacts.state, contacts.critical),
+        (CheckState::Failed, true)
+    );
+}
+
+/// A database of the old webmail that is there and gives no number is named; one that is not there is not.
+#[test]
+fn a_webmail_database_that_gives_no_number_is_named() {
+    let mut fx = Fixture::new();
+    fx.answer_with(&["mariadb"], |args, _| {
+        let statement = arg_after(args, "-e").unwrap_or("");
+        if !statement.contains("information_schema.TABLES") {
+            return failed();
+        }
+        let there = statement.contains("'roundcube'") || statement.contains("'cyberpanel'");
+        ok(format!("{}\n", u8::from(there)))
+    });
+    let plan = plan_of(vec![webmail_account()], Vec::new());
+    let read = Contacts::read(&fx, &plan, &["mariadb".to_owned()], Pass::Before).unwrap();
+    let named: Vec<&str> = read
+        .unread
+        .iter()
+        .map(|(store, _)| store.as_str())
+        .collect();
+    assert_eq!(named, ["roundcube.contacts", "cyberpanel.wm_contacts"]);
 }
 
 #[test]

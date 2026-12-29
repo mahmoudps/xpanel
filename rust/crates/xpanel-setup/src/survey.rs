@@ -218,22 +218,10 @@ pub fn judge(facts: Facts) -> Survey {
     let (hostname, hostname_source) = facts
         .hostname
         .map_or((String::new(), "none"), |(name, source)| (name, source));
-    let email = hostname
-        .split_once('.')
-        .map(|(_, domain)| {
-            if domain.contains('.') {
-                domain
-            } else {
-                hostname.as_str()
-            }
-        })
-        .map(|domain| format!("admin@{domain}"))
-        .unwrap_or_default();
     Survey {
         suggested: Choices {
             certificate: true,
             addresses: addresses.iter().take(4).map(ToString::to_string).collect(),
-            email,
             // Only the person can accept them.
             accept_terms: false,
             php: PHP_DEFAULT.to_owned(),
@@ -448,15 +436,6 @@ fn interface_addresses(wanted: fn(&IpAddr) -> bool) -> Vec<IpAddr> {
     found
 }
 
-/// The three names the panel answers on.
-pub fn three_names(name: &str) -> [String; 3] {
-    [
-        name.to_owned(),
-        format!("whm.{name}"),
-        format!("mail.{name}"),
-    ]
-}
-
 pub fn addresses_of(name: &str) -> Vec<IpAddr> {
     let mut found: Vec<IpAddr> = (name, 0)
         .to_socket_addrs()
@@ -468,15 +447,12 @@ pub fn addresses_of(name: &str) -> Vec<IpAddr> {
 }
 
 /// A name for the panel: `panel.` before the server's domain, or the server's own name, whichever
-/// already points here; else the server's own. A provider's name for the address counts only when
-/// all three names point here, which such a name rarely does.
+/// already points here; else the server's own. Without one, a name the provider gave the address.
 fn suggest_name(assigned: &[IpAddr], reached: Option<IpAddr>) -> Option<(String, &'static str)> {
     let here = |name: &str| {
-        three_names(name).iter().all(|n| {
-            addresses_of(n)
-                .iter()
-                .any(|a| assigned.contains(a) || Some(*a) == reached)
-        })
+        addresses_of(name)
+            .iter()
+            .any(|a| assigned.contains(a) || Some(*a) == reached)
     };
     let own = answer("hostname", &["-f"])
         .map(|n| n.to_ascii_lowercase())
@@ -576,7 +552,6 @@ pub mod tests {
             chosen.addresses[0], "203.0.113.10",
             "the address the page was opened at leads"
         );
-        assert_eq!(chosen.email, "admin@example.com");
         assert!(chosen.mail && chosen.mariadb && chosen.ftp && !chosen.accept_terms);
         let accepted = Choices {
             accept_terms: true,

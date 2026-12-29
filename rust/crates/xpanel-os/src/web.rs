@@ -12,6 +12,7 @@ use xpanel_core::{
 use crate::RenderedFile;
 use crate::account_logs;
 use crate::crypto::sha256_hex;
+use crate::mail::MailTls;
 use crate::time_util::{now_epoch_millis, parse_iso_millis};
 use crate::types::{
     AccountEdgePolicyExt, AccountRenderExt, Certificate, ConfigTest, DefaultSitePolicy,
@@ -41,7 +42,6 @@ pub const NGINX_DEFAULT_ACCESS_LOG: &str = "/var/log/xpanel/nginx/default.access
 pub const NGINX_ERROR_LOG: &str = "/var/log/xpanel/nginx/error.log";
 pub const XP_APACHE_LOG_DIR: &str = "/var/log/xpanel/apache";
 pub const XP_SSL_DIR: &str = "/etc/xpanel/ssl";
-pub const XP_MODSEC_DIR: &str = "/etc/xpanel/modsecurity";
 pub const XP_SUSPENDED_DIR: &str = "/usr/share/xpanel/suspended";
 /// The page of an account a live transfer is moving away, among the pages of suspended ones.
 pub const MOVING_PAGE_SCOPE: &str = "moving";
@@ -71,6 +71,27 @@ pub fn cert_paths(cert_id: &str) -> Result<(String, String)> {
         format!("{XP_SSL_DIR}/{id}/fullchain.pem"),
         format!("{XP_SSL_DIR}/{id}/privkey.pem"),
     ))
+}
+
+/// Whether nginx, Dovecot and Postfix can start with the two files of a certificate: each is there
+/// and holds whole PEM blocks of its kind. A crash can leave a file empty or cut short.
+pub fn pair_intact(cert_file: &str, key_file: &str) -> bool {
+    let holds = |file: &str, kind: &str| {
+        std::fs::read_to_string(file).is_ok_and(|text| pem_intact(&text, kind))
+    };
+    holds(cert_file, "CERTIFICATE") && holds(key_file, "PRIVATE KEY")
+}
+
+fn pem_intact(text: &str, kind: &str) -> bool {
+    let label = |block: &str| {
+        let (label, rest) = block.split_once("-----")?;
+        let (body, _) = rest.split_once(&format!("-----END {label}-----"))?;
+        let body: String = body.split_whitespace().collect();
+        let der = crate::crypto::base64_decode(&body)?;
+        (!der.is_empty()).then(|| label.ends_with(kind))
+    };
+    let blocks: Option<Vec<bool>> = text.split("-----BEGIN ").skip(1).map(label).collect();
+    blocks.is_some_and(|kinds| kinds.contains(&true))
 }
 
 pub fn nginx_module_includes(os: &XpanelOsProfile) -> Vec<String> {
@@ -1163,94 +1184,123 @@ pub fn account_probe_nginx_location(account: &Account) -> Result<Vec<String>> {
     ])
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MailAutoconfigOption {
+/// What mail programs are told about one domain whose mail this server keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailAutoconfig {
+    /// The mail server's name for programs outside, one a trusted certificate covers.
     pub hostname: String,
-    pub domains: Vec<String>,
+    /// The names that answer besides the domain's own site, `autoconfig.` and `autodiscover.` of
+    /// the domain, each with the trusted pair that covers it.
+    pub names: Vec<(String, Option<MailTls>)>,
 }
 
-pub fn render_autoconfig_xml(option: &MailAutoconfigOption) -> Result<String> {
-    let host = normalize_hostname(&option.hostname, "mail hostname")?;
-    if option.domains.is_empty() {
-        return Err(invalid("mail domains", "", "need at least one domain"));
-    }
-    let mut domains = Vec::with_capacity(option.domains.len());
-    for d in &option.domains {
-        domains.push(normalize_hostname(d, "mail domain")?);
-    }
-    let dom_xml: String = domains
-        .iter()
-        .map(|n| format!("<domain>{n}</domain>"))
-        .collect();
-    let incoming = [
-        ("993", "SSL"),
-        ("143", "STARTTLS"),
-    ]
-    .iter()
-    .map(|(port, sec)| {
+/// The settings document of Thunderbird and the programs that read the same one. It names the
+/// ports the firewall opens to them, each encrypted.
+pub fn render_autoconfig_xml(domain: &str, hostname: &str) -> Result<String> {
+    let domain = normalize_hostname(domain, "mail domain")?;
+    let host = normalize_hostname(hostname, "mail hostname")?;
+    let server = |tag: &str, kind: &str, port: u16, socket: &str| {
         format!(
-            "<incomingServer type=\"imap\"><hostname>{host}</hostname><port>{port}</port><socketType>{sec}</socketType><authentication>password-cleartext</authentication><username>%EMAILADDRESS%</username></incomingServer>"
+            "<{tag} type=\"{kind}\"><hostname>{host}</hostname><port>{port}</port><socketType>{socket}</socketType><authentication>password-cleartext</authentication><username>%EMAILADDRESS%</username></{tag}>"
         )
-    })
-    .collect::<String>();
-    let outgoing = [
-        ("465", "SSL"),
-        ("587", "STARTTLS"),
-    ]
-    .iter()
-    .map(|(port, sec)| {
-        format!(
-            "<outgoingServer type=\"smtp\"><hostname>{host}</hostname><port>{port}</port><socketType>{sec}</socketType><authentication>password-cleartext</authentication><username>%EMAILADDRESS%</username></outgoingServer>"
-        )
-    })
-    .collect::<String>();
-
+    };
     Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><clientConfig version=\"1.1\"><emailProvider id=\"{0}\">{dom_xml}<displayName>{0}</displayName><displayShortName>{0}</displayShortName>{incoming}{outgoing}</emailProvider></clientConfig>",
-        domains[0]
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><clientConfig version=\"1.1\"><emailProvider id=\"{domain}\"><domain>{domain}</domain><displayName>{domain}</displayName><displayShortName>{domain}</displayShortName>{}{}{}</emailProvider></clientConfig>",
+        server("incomingServer", "imap", 993, "SSL"),
+        server("outgoingServer", "smtp", 465, "SSL"),
+        server("outgoingServer", "smtp", 587, "STARTTLS"),
     ))
 }
 
-pub fn render_autodiscover_xml(option: &MailAutoconfigOption) -> Result<String> {
-    let host = normalize_hostname(&option.hostname, "mail hostname")?;
-    Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?><Autodiscover xmlns=\"http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006\"><Response xmlns=\"http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a\"><Account><AccountType>email</AccountType><Action>settings</Action><Protocol><Type>IMAP</Type><Server>{host}</Server><Port>993</Port><DomainRequired>off</DomainRequired><SPA>off</SPA><SSL>on</SSL><AuthRequired>on</AuthRequired></Protocol><Protocol><Type>SMTP</Type><Server>{host}</Server><Port>465</Port><DomainRequired>off</DomainRequired><SPA>off</SPA><SSL>on</SSL><AuthRequired>on</AuthRequired><UsePOPAuth>on</UsePOPAuth><SMTPLast>off</SMTPLast></Protocol></Account></Response></Autodiscover>"
-    ))
-}
+/// The host name nginx asks itself for Outlook's settings; no site can have it.
+const AUTODISCOVER_NAME: &str = "autodiscover.invalid";
 
-fn autoconfig_doc_location(head: &str, xml: &str) -> Result<Vec<String>> {
-    Ok(nginx_block(
-        head,
+/// Outlook's settings. Without a login name in them Outlook signs in with the part before the `@`,
+/// so they repeat the address of the question, which is in its body. nginx reads a body only for a
+/// request it passes on: the sites pass this one on to the server block here.
+pub fn autodiscover_file(os: &XpanelOsProfile) -> RenderedFile {
+    let protocol = |kind: &str, port: u16, more: &str| {
+        format!(
+            "<Protocol><Type>{kind}</Type><Server>$http_x_mail_host</Server><Port>{port}</Port><LoginName>$http_x_mail_login</LoginName><DomainRequired>off</DomainRequired><SPA>off</SPA><SSL>on</SSL><AuthRequired>on</AuthRequired>{more}</Protocol>"
+        )
+    };
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><Autodiscover xmlns=\"http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006\"><Response xmlns=\"http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a\"><Account><AccountType>email</AccountType><Action>settings</Action>{}{}</Account></Response></Autodiscover>",
+        protocol("IMAP", 993, ""),
+        protocol(
+            "SMTP",
+            465,
+            "<UsePOPAuth>on</UsePOPAuth><SMTPLast>off</SMTPLast>"
+        ),
+    );
+    let mut lines = vec!["# Managed by xPanel: the mail settings Outlook asks for.".to_string()];
+    lines.extend(nginx_block(
+        "map $request_body $xpanel_mail_login",
+        &["\"~*<EMailAddress>\\s*(?<xpanel_login>[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253})\\s*</EMailAddress>\" $xpanel_login;".to_string()],
+    ));
+    let mut server = vec![
+        "listen 80;".to_string(),
+        format!("server_name {AUTODISCOVER_NAME};"),
+        "access_log off;".to_string(),
+    ];
+    server.extend(nginx_block(
+        "location /",
         &[
             "default_type application/xml;".to_string(),
-            "add_header Cache-Control \"no-cache\" always;".to_string(),
-            format!("return 200 {};", nginx_quote(xml, "mail client document")?),
+            "if ($http_x_mail_login = \"\") { return 400; }".to_string(),
+            format!("return 200 '{xml}';"),
         ],
-    ))
+    ));
+    lines.extend(nginx_block("server", &server));
+    RenderedFile {
+        path: format!("{}/000-xpanel-autodiscover.conf", os.paths.nginx_vhost_dir),
+        content: format!("{}\n", lines.join("\n")),
+        mode: 0o644,
+    }
 }
 
-pub fn mail_autoconfig_locations(
-    option: Option<&MailAutoconfigOption>,
-    group: &SiteGroup,
+/// The locations that answer mail programs in a server block: Thunderbird's document at `path` and
+/// Outlook's. `asked` holds each host name that answers, its domain and the settings of that one;
+/// the block's other names, an alias whose mail is elsewhere among them, answer 404.
+fn mail_autoconfig_locations(
+    path: &str,
+    asked: &[(&str, &str, &MailAutoconfig)],
 ) -> Result<Vec<String>> {
-    let Some(opt) = option else {
-        return Ok(Vec::new());
-    };
-    let has_mine = std::iter::once(&group.main)
-        .chain(group.aliases.iter())
-        .any(|d| opt.domains.contains(&d.name));
-    if !has_mine {
+    if asked.is_empty() {
         return Ok(Vec::new());
     }
-    let mut out = autoconfig_doc_location(
-        "location = /.well-known/autoconfig/mail/config-v1.1.xml",
-        &render_autoconfig_xml(opt)?,
-    )?;
-    out.extend(autoconfig_doc_location(
+    let mut document = vec![
+        "default_type application/xml;".to_string(),
+        "add_header Cache-Control \"no-cache\" always;".to_string(),
+    ];
+    let mut outlook = vec!["set $xpanel_mail_host \"\";".to_string()];
+    for (name, domain, settings) in asked {
+        let xml = render_autoconfig_xml(domain, &settings.hostname)?;
+        let when = format!(
+            "if ($host = \"{}\")",
+            normalize_hostname(name, "host name")?
+        );
+        let answer = format!("return 200 {};", nginx_quote(&xml, "mail client document")?);
+        document.extend(nginx_block(&when, &[answer]));
+        let host = normalize_hostname(&settings.hostname, "mail hostname")?;
+        outlook.extend(nginx_block(
+            &when,
+            &[format!("set $xpanel_mail_host \"{host}\";")],
+        ));
+    }
+    document.push("return 404;".to_string());
+    outlook.extend([
+        "if ($xpanel_mail_host = \"\") { return 404; }".to_string(),
+        format!("proxy_set_header Host {AUTODISCOVER_NAME};"),
+        "proxy_set_header X-Mail-Host $xpanel_mail_host;".to_string(),
+        "proxy_set_header X-Mail-Login $xpanel_mail_login;".to_string(),
+        "proxy_pass http://127.0.0.1:80;".to_string(),
+    ]);
+    let mut out = nginx_block(&format!("location = {path}"), &document);
+    out.extend(nginx_block(
         "location ~* ^/autodiscover/autodiscover\\.xml$",
-        &render_autodiscover_xml(opt)?,
-    )?);
+        &outlook,
+    ));
     Ok(out)
 }
 
@@ -1418,6 +1468,8 @@ pub fn render_nginx_main(
     let vhost_glob_raw = format!("{vhost_dir}/*.conf");
     let vhost_glob = assert_include_glob(&vhost_glob_raw, "include path")?;
     http.push(format!("include {vhost_glob};"));
+    // After the accounts' own: of two servers with one name nginx takes the first.
+    http.push(format!("include {CONVERTING_SITES}/*.conf;"));
 
     let mut lines = vec![
         "# Managed by xPanel. Changes are overwritten on the next config generation.".to_string(),
@@ -1597,6 +1649,16 @@ pub struct AppRoute {
     pub socket: String,
 }
 
+/// The names that lead to the panel: its own one, where every port answers, and the two before it
+/// that lead a browser to xWHM and xMail without a port. Only the first must point to the server.
+pub fn panel_names(name: &str) -> [String; 3] {
+    [
+        name.to_owned(),
+        format!("whm.{name}"),
+        format!("mail.{name}"),
+    ]
+}
+
 #[derive(Debug, Clone)]
 pub struct PanelRedirect {
     pub path: String,
@@ -1692,7 +1754,10 @@ pub struct NginxSiteOptions {
     pub name_owners: xpanel_core::domain_names::NameOwners,
     pub loopback_port_sockets: BTreeMap<u16, String>,
     pub account_edge: Option<AccountEdgePolicyExt>,
-    pub mail_autoconfig: Option<MailAutoconfigOption>,
+    /// What mail programs are told, by domain; one without an entry answers nothing of the kind.
+    pub mail_autoconfig: BTreeMap<String, MailAutoconfig>,
+    /// The sites with such documents of their own, which stay what those sites answer.
+    pub own_mail_documents: BTreeSet<String>,
     pub cal_dav_names: Vec<String>,
     pub compression: Option<SiteCompression>,
     pub panel_redirects: Vec<PanelRedirect>,
@@ -2130,7 +2195,16 @@ fn site_body(
     let mode = site_mode(&account.account, &g.main, opts.now_ms);
     let mut body = site_compression_lines(opts.compression.as_ref());
     body.extend(acme_location());
-    body.extend(mail_autoconfig_locations(opts.mail_autoconfig.as_ref(), g)?);
+    if !opts.own_mail_documents.contains(&g.main.name) {
+        let asked: Vec<_> = std::iter::once(&g.main)
+            .chain(&g.aliases)
+            .filter_map(|d| Some((&*d.name, &*d.name, opts.mail_autoconfig.get(&d.name)?)))
+            .collect();
+        body.extend(mail_autoconfig_locations(
+            "/.well-known/autoconfig/mail/config-v1.1.xml",
+            &asked,
+        )?);
+    }
     let mut all_names = vec![g.main.name.clone()];
     all_names.extend(g.aliases.iter().map(|a| a.name.clone()));
     body.extend(dav_well_known_locations(&opts.cal_dav_names, &all_names));
@@ -2793,69 +2867,41 @@ pub fn render_nginx_site(
         }
     }
 
-    if let Some(auto) = &opts.mail_autoconfig {
-        let mut srv_blocks = Vec::new();
-        let served: BTreeSet<String> = groups
-            .iter()
-            .flat_map(|g| g.names.iter().chain(g.wildcards.iter()))
-            .cloned()
-            .collect();
-        let mut hosts = Vec::new();
-        for g in &groups {
-            for d in std::iter::once(&g.main).chain(g.aliases.iter()) {
-                if auto.domains.contains(&d.name) {
-                    for label in ["autoconfig", "autodiscover"] {
-                        let name = format!("{label}.{}", d.name);
-                        if !served.contains(&name) {
-                            hosts.push((name, d, &g.main));
-                        }
-                    }
+    for g in &groups {
+        let (v4, v6) = bind_of(g);
+        let bind = BindSpec {
+            v4,
+            v6,
+            default4: false,
+            default6: false,
+        };
+        for d in std::iter::once(&g.main).chain(&g.aliases) {
+            let Some(settings) = opts.mail_autoconfig.get(&d.name) else {
+                continue;
+            };
+            for (name, tls) in &settings.names {
+                let mut body = vec![
+                    format!("server_name {};", normalize_hostname(name, "host name")?),
+                    "access_log off;".to_string(),
+                ];
+                body.extend(mail_autoconfig_locations(
+                    "/mail/config-v1.1.xml",
+                    &[(name, &d.name, settings)],
+                )?);
+                body.extend(nginx_block("location /", &["return 404;".to_string()]));
+                let mut plain = listen_lines(80, &e, "", Some(&bind));
+                plain.extend(body.clone());
+                let mut out = vec![format!("# mail settings of {}", d.name)];
+                out.extend(nginx_block("server", &plain));
+                if let Some(tls) = tls {
+                    let mut secure = listen_lines(443, &e, "", Some(&bind));
+                    secure.push(format!("ssl_certificate {};", tls.cert_file));
+                    secure.push(format!("ssl_certificate_key {};", tls.key_file));
+                    secure.extend(body);
+                    out.extend(nginx_block("server", &secure));
                 }
+                parts.push(out.join("\n"));
             }
-        }
-        if !hosts.is_empty() {
-            let mut body = autoconfig_doc_location(
-                "location = /mail/config-v1.1.xml",
-                &render_autoconfig_xml(auto)?,
-            )?;
-            body.extend(autoconfig_doc_location(
-                "location = /.well-known/autoconfig/mail/config-v1.1.xml",
-                &render_autoconfig_xml(auto)?,
-            )?);
-            body.extend(autoconfig_doc_location(
-                "location ~* ^/autodiscover/autodiscover\\.xml$",
-                &render_autodiscover_xml(auto)?,
-            )?);
-            body.extend(nginx_block("location /", &["return 404;".to_string()]));
-
-            srv_blocks.push("# mail client autoconfiguration".to_string());
-            let names80: Vec<String> = hosts.iter().map(|(n, _, _)| n.clone()).collect();
-            let mut s80 = listen_lines(80, &e, "", None);
-            s80.push(format!("server_name {};", names80.join(" ")));
-            s80.push("access_log off;".to_string());
-            s80.extend(body.clone());
-            srv_blocks.extend(nginx_block("server", &s80));
-
-            let mut by_cert: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for (hname, dom, main) in &hosts {
-                if let Some(cert) = cert_for_name(hname, dom, main, &certs) {
-                    by_cert
-                        .entry(cert.id.clone())
-                        .or_default()
-                        .push(hname.clone());
-                }
-            }
-            for (cid, names443) in by_cert {
-                let (cert_f, key_f) = cert_paths(&cid)?;
-                let mut s443 = listen_lines(443, &e, "", None);
-                s443.push(format!("server_name {};", names443.join(" ")));
-                s443.push("access_log off;".to_string());
-                s443.push(format!("ssl_certificate {cert_f};"));
-                s443.push(format!("ssl_certificate_key {key_f};"));
-                s443.extend(body.clone());
-                srv_blocks.extend(nginx_block("server", &s443));
-            }
-            parts.push(srv_blocks.join("\n"));
         }
     }
 
@@ -2919,6 +2965,10 @@ pub fn validate_default_site_policy(policy: &DefaultSitePolicy) -> Result<()> {
 /// While it lies there an in-place conversion runs: a name no site answers yet may be one of the old
 /// panel's, so the default site says "later" and not "gone".
 pub const CONVERTING_FILE: &str = "/etc/nginx/xpanel-converting";
+
+/// The servers of the old panel's sites that an in-place conversion lays: they say "later" by HTTPS
+/// under each site's certificate until the site's own server is there.
+pub const CONVERTING_SITES: &str = "/etc/nginx/xpanel-converting.d";
 
 pub fn render_default_site(
     settings: Option<&ServerSettings>,
@@ -3025,6 +3075,32 @@ pub fn default_site_file(
         content: render_default_site(settings, cert, excluded_names, edge)?,
         mode: 0o644,
     })
+}
+
+#[cfg(test)]
+mod pair_tests {
+    use super::*;
+
+    #[test]
+    fn only_whole_pem_files_of_both_kinds_make_a_pair() {
+        let block = |label: &str| format!("-----BEGIN {label}-----\nMAA=\n-----END {label}-----\n");
+        let (cert, key) = (block("CERTIFICATE"), block("PRIVATE KEY"));
+        assert!(pem_intact(
+            &format!("subject: x\n{cert}{cert}"),
+            "CERTIFICATE"
+        ));
+        let ec = format!("{}{}", block("EC PARAMETERS"), block("EC PRIVATE KEY"));
+        assert!(pem_intact(&ec, "PRIVATE KEY"));
+        let cut = &cert[..cert.len() - 8];
+        for damaged in ["", "\0\0\0\0", cut, &format!("{cert}{cut}"), &key] {
+            assert!(!pem_intact(damaged, "CERTIFICATE"), "{damaged:?}");
+        }
+        assert!(!pem_intact(&key.replace("MAA=", "M\0A="), "PRIVATE KEY"));
+        assert!(!pair_intact(
+            "/nonexistent/fullchain.pem",
+            "/nonexistent/privkey.pem"
+        ));
+    }
 }
 
 #[cfg(test)]

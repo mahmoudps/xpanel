@@ -1407,7 +1407,7 @@ async fn audit(
                 detail,
                 outcome,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )

@@ -1674,6 +1674,7 @@ pub fn prepare_service_certificate(
             )
         })?;
     let mut certs = crate::compiler::to_os_certificates(&saved);
+    certs.retain(|c| crate::autossl::pair_on_disk(&c.id));
     certs.push(xpanel_os::types::Certificate {
         id: id.clone(),
         account_id: None,
@@ -1683,7 +1684,8 @@ pub fn prepare_service_certificate(
         not_after: material.leaf.not_after.clone(),
         auto_renew: false,
     });
-    let chosen = crate::mail_certificate::chosen(&hostname, &certs, now_ms());
+    let panel = crate::mail_certificate::panel_certificate();
+    let chosen = xpanel_os::mail::mail_hostname_tls(&hostname, &certs, panel.as_ref(), now_ms());
     let mut out = acknowledgement(&id, &material);
     out["mailUses"] = json!(chosen.is_some_and(|pair| pair.cert_file.contains(&id)));
     Ok(out)

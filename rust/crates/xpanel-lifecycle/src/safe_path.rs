@@ -2,7 +2,7 @@
 //! of any name at any moment. So a path is opened name by name and then used by descriptor, and a
 //! link in such a folder is followed only as far as that account's own folders.
 
-use nix::fcntl::{OFlag, openat, readlinkat};
+use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat, openat2, readlinkat};
 use nix::sys::stat::{Mode, mkdirat};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
@@ -178,6 +178,40 @@ pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Opens the regular file of `uid` at `file` below `home`, through no link and with no second name. A pipe in its
+/// place is refused at once.
+pub fn open_below(home: &Path, file: &Path, uid: u32) -> Result<(File, Metadata)> {
+    let home = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(home)?;
+    let how = OpenHow::new()
+        .flags(OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOCTTY | OFlag::O_CLOEXEC)
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS
+                | ResolveFlag::RESOLVE_NO_XDEV,
+        );
+    let file = File::from(openat2(&home, file, how).map_err(not_opened)?);
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != uid || meta.nlink() != 1 {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok((file, meta))
+}
+
+/// The error of `openat2`, which the kernels of Enterprise Linux 8 got with an update.
+fn not_opened(e: nix::errno::Errno) -> Error {
+    match e {
+        nix::errno::Errno::ENOSYS => Error::new(
+            ErrorKind::Unsupported,
+            "this kernel cannot open a customer's file safely (openat2 is missing); install the kernel update of the system, restart the server and start again",
+        ),
+        e => e.into(),
+    }
+}
+
 /// Sets the mode of `entry` itself, which is no link.
 pub fn set_mode(entry: &Path, mode: u32) -> Result<()> {
     let file = OpenOptions::new()
@@ -233,6 +267,44 @@ mod tests {
     use super::*;
     use crate::test_dir::TestDir;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_kernel_without_openat2_is_told_apart_from_a_refused_file() {
+        use nix::errno::Errno;
+        let old = not_opened(Errno::ENOSYS);
+        assert_eq!(old.kind(), ErrorKind::Unsupported);
+        assert!(old.to_string().contains("kernel update"));
+        assert_eq!(not_opened(Errno::ELOOP).raw_os_error(), Some(libc::ELOOP));
+    }
+
+    #[test]
+    fn an_accounts_own_plain_file_below_its_home_is_opened_only() {
+        let dir = crate::test_dir::TestDir::new("xpanel-open-below");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("docs")).unwrap();
+        std::fs::write(home.join("docs/list.txt"), "ready").unwrap();
+        std::fs::write(dir.join("other.txt"), "other").unwrap();
+        std::os::unix::fs::symlink(dir.join("other.txt"), home.join("docs/link.txt")).unwrap();
+        std::fs::hard_link(dir.join("other.txt"), home.join("docs/hard.txt")).unwrap();
+        let mode = Mode::from_bits_truncate(0o600);
+        nix::unistd::mkfifo(&home.join("docs/pipe"), mode).unwrap();
+        let uid = std::fs::metadata(&home).unwrap().uid();
+        let open = |file: &str, uid| open_below(&home, Path::new(file), uid);
+
+        assert_eq!(open("docs/list.txt", uid).unwrap().1.len(), 5);
+        for refused in [
+            "docs",
+            "docs/none.txt",
+            "docs/link.txt",
+            "docs/hard.txt",
+            "docs/pipe",
+            "../other.txt",
+        ] {
+            let missing = open(refused, uid).unwrap_err().kind() == std::io::ErrorKind::NotFound;
+            assert_eq!(missing, refused == "docs/none.txt", "{refused}");
+        }
+        assert!(open("docs/list.txt", uid + 1).is_err());
+    }
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().mode() & 0o7777

@@ -9,7 +9,7 @@ use xpanel_core::{Account, Limit, OsFamily, ResourceLimits, Result};
 
 use crate::RenderedFile;
 use crate::account_config;
-use crate::types::{AccountRef, HostAction, SystemdVerb};
+use crate::types::{HostAction, SystemdVerb};
 use crate::validate::{
     assert_abs_path, assert_account, assert_id, assert_line, invalid, to_systemd_io_device,
     validate_home, validate_username, validation_err,
@@ -17,10 +17,7 @@ use crate::validate::{
 
 pub const ACCOUNT_SLICE_PREFIX: &str = "xpanel-";
 pub const UNIT_DIR: &str = "/etc/systemd/system";
-pub const CONTAINER_GUARD_PATH: &str = "/etc/nftables.d/xpanel-container-guard.nft";
 pub const FORWARDING_SYSCTL_PATH: &str = "/etc/sysctl.d/99-xpanel-forwarding.conf";
-
-pub const ALLOWED_NOLOGIN_SHELLS: &[&str] = &["/usr/sbin/nologin", "/sbin/nologin"];
 
 // =================================================================================================
 // Cgroup v2 account slices (packages/render/src/system/slice.ts)
@@ -29,14 +26,6 @@ pub const ALLOWED_NOLOGIN_SHELLS: &[&str] = &["/usr/sbin/nologin", "/sbin/nologi
 pub fn account_slice_name(username: &str) -> Result<String> {
     let u = validate_username(username)?;
     Ok(format!("{ACCOUNT_SLICE_PREFIX}{u}.slice"))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SliceIoDeviceInput {
-    pub device: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub io_weight: Option<u16>,
 }
 
 pub fn slice_control_dirs(
@@ -145,15 +134,6 @@ Before=slices.target\n\n\
         content,
         mode: 0o644,
     })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SliceEnforcementResult {
-    pub unified_cgroup_v2: bool,
-    pub controllers: Vec<String>,
-    pub missing_controllers: Vec<String>,
-    pub enforced: bool,
 }
 
 // =================================================================================================
@@ -556,79 +536,14 @@ WantedBy=timers.target\n",
 }
 
 // =================================================================================================
-// WebDisk & CalDAV (packages/render/src/system/dav.ts)
-// =================================================================================================
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DavPaths {
-    pub unit_name: String,
-    pub unit_path: String,
-    pub socket_path: String,
-    pub nginx_conf_path: String,
-}
-
-// =================================================================================================
 // Account provisioning/termination, FTP, SSHD, nftables (system/{account,ftp,ssh,nftables}.ts)
 // =================================================================================================
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FtpAccountInput {
-    pub login: String,
-    pub password_hash: String,
-    pub account: AccountRef,
-    pub directory: String,
-    #[serde(default)]
-    pub suspended: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SshdHardeningOptions {
-    pub port: u16,
-    pub password_auth: bool,
-    pub permit_root_login: String,
-    #[serde(default)]
-    pub allow_users: Vec<String>,
-}
 
 pub fn sshd_apply_actions(service_name: Option<&str>) -> Vec<HostAction> {
     vec![HostAction::Systemd {
         verb: SystemdVerb::Reload,
         unit: service_name.unwrap_or("sshd").to_string(),
     }]
-}
-
-pub fn render_container_guard(bridge_iface: &str) -> Result<RenderedFile> {
-    if bridge_iface.is_empty()
-        || bridge_iface.len() > 15
-        || bridge_iface == "."
-        || bridge_iface == ".."
-        || !bridge_iface
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(invalid(
-            "bridge_iface",
-            bridge_iface,
-            "must match Linux IFNAMSIZ safe syntax ^[a-zA-Z0-9._-]{1,15}$",
-        ));
-    }
-    let content = format!(
-        "# Managed by xPanel — isolate container bridge traffic\n\
-table inet xpanel_container_guard {{\n\
-  chain forward {{\n\
-    type filter hook forward priority filter; policy accept;\n\
-    iifname \"{bridge_iface}\" oifname \"{bridge_iface}\" drop\n\
-  }}\n\
-}}\n"
-    );
-    Ok(RenderedFile {
-        path: CONTAINER_GUARD_PATH.to_string(),
-        content,
-        mode: 0o644,
-    })
 }
 
 pub fn render_forwarding_sysctl(enabled: bool) -> RenderedFile {
@@ -643,10 +558,6 @@ net.ipv6.conf.all.forwarding = {v}\n"
         mode: 0o644,
     }
 }
-
-// =================================================================================================
-// Host & extended utility renderers (extended/index.ts)
-// =================================================================================================
 
 // =================================================================================================
 // Scheduled host tasks, scripts, hooks & systemd units (packages/render/src/system/host-tools.ts)
@@ -1209,7 +1120,10 @@ fn build_task_steps(
                     HostTaskStep {
                         argv: Some(
                             [
-                                vec!["/usr/bin/mariadb-dump".to_string()],
+                                vec![
+                                    "/usr/bin/mariadb-dump".to_string(),
+                                    format!("--defaults-extra-file={}", crate::db::DATABASE_ADMIN),
+                                ],
                                 crate::db::DUMP_OPTIONS.map(str::to_string).to_vec(),
                                 vec![
                                     format!("--result-file={backup_dir}/{{stamp}}.sql"),
@@ -1533,7 +1447,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_backup_takes_its_routines_and_events_too() {
+    fn a_database_backup_signs_in_as_xpanel_and_takes_its_routines_and_events_too() {
         let mut task = sample_command_task("task00000004", HostTaskCycle::Daily, true);
         task.task_type = HostTaskType::DatabaseBackup;
         task.target = "alice_shop".to_string();
@@ -1543,8 +1457,12 @@ mod tests {
         };
         let (steps, _) = build_task_steps(&task, &input, &BTreeMap::new()).unwrap();
         let dump = steps[0].argv.as_ref().unwrap();
-        assert_eq!(dump[1..8], crate::db::DUMP_OPTIONS);
-        assert_eq!(dump[9..], ["--databases", "alice_shop"]);
+        assert_eq!(
+            dump[1],
+            "--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf"
+        );
+        assert_eq!(dump[2..9], crate::db::DUMP_OPTIONS);
+        assert_eq!(dump[10..], ["--databases", "alice_shop"]);
     }
 
     #[test]

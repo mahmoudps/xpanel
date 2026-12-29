@@ -2,9 +2,10 @@ use std::ffi::CStr;
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use xpanel_cli::{
-    CliIo, EXIT_USAGE, Terminal, resolve_command, run_cli_api, send_unix_http_request,
-    socket_path_for,
+    CliCall, CliIo, EXIT_USAGE, Terminal, complete, resolve_command, run_cli_api,
+    send_unix_http_request, socket_path_for,
 };
+use xpanel_core::completion::Typed;
 
 struct StdCliIo;
 
@@ -120,14 +121,19 @@ async fn main() -> ExitCode {
     };
 
     let socket_dir = std::env::var("XPANEL_CLI_SOCKET_DIR").ok();
-    let socket_path = socket_path_for(command, socket_dir.as_deref());
     let mut cli_io = StdCliIo;
-
-    let code = run_cli_api(command, args, &mut cli_io, |call| {
-        let path = socket_path.clone();
+    let mut transport = |call: CliCall| {
+        let path = socket_path_for(call.command, socket_dir.as_deref());
         async move { send_unix_http_request(&path, &call).await }
-    })
-    .await;
+    };
+
+    if let Some(typed) = Typed::from_env(args) {
+        let offers = complete(command, &typed, &cli_io, &mut transport).await;
+        cli_io.write_stdout(offers.as_bytes());
+        return ExitCode::SUCCESS;
+    }
+
+    let code = run_cli_api(command, args, &mut cli_io, transport).await;
 
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

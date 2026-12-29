@@ -340,6 +340,9 @@ fn changed(key: &str, value: &str, upload_mb: u64) -> bool {
         "max_input_vars" => "1000",
         "session.gc_maxlifetime" => "1440",
         "short_open_tag" => "Off",
+        "allow_url_fopen" | "file_uploads" => "On",
+        // PHP ships with an empty list.
+        "disable_functions" | "disable_classes" => "",
         // `E_ALL & ~E_DEPRECATED & ~E_STRICT`, and since PHP 8.4 without the last. A site whose
         // server hid more would print notices into its pages.
         "error_reporting" => return !["", "22527", "24575"].contains(&value),
@@ -350,26 +353,45 @@ fn changed(key: &str, value: &str, upload_mb: u64) -> bool {
     !value.is_empty() && value != shipped
 }
 
-/// Gives each site what its old server set for every site on that PHP version, where the site has
-/// no value of its own. `php` is what the server said of each version; CloudLinux's own package of
-/// a version is `alt-<version>` there.
+/// What the old server set for every site on `version`. `php` is what it said of each version;
+/// CloudLinux's own package of a version is `alt-<version>` there.
+pub(super) fn server_wide(
+    php: &Value,
+    version: &str,
+    alt: bool,
+    upload_mb: u64,
+) -> BTreeMap<String, String> {
+    let (own, of_alt) = (
+        php[version].as_object(),
+        php[format!("alt-{version}")].as_object(),
+    );
+    let said = if alt { of_alt.or(own) } else { own.or(of_alt) };
+    said.into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+        .filter(|(key, value)| changed(key, value, upload_mb))
+        .collect()
+}
+
+/// Gives each site what its old server set for every site on that PHP version ([`server_wide`]),
+/// where the site has no value of its own. A site's own list of functions it may not call adds to
+/// the server's, as in PHP-FPM.
 pub(super) fn inherit(read: &mut ReadResult, php: &Value, upload_mb: u64) {
     for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
         let alt = d
             .as_object_mut()
             .is_some_and(|d| d.remove("phpAlt").is_some());
-        let said = d["phpVersion"].as_str().and_then(|v| {
-            let (own, of_alt) = (php[v].as_object(), php[format!("alt-{v}")].as_object());
-            if alt { of_alt.or(own) } else { own.or(of_alt) }
-        });
-        let Some(said) = said.filter(|_| d["kind"] != "alias") else {
+        let Some(version) = d["phpVersion"].as_str().filter(|_| d["kind"] != "alias") else {
             continue;
         };
-        for (key, value) in said {
-            let differs = value.as_str().is_some_and(|v| changed(key, v, upload_mb));
-            if differs && d["phpIni"][key].is_null() {
-                d["phpIni"][key] = value.clone();
-            }
+        for (key, value) in server_wide(php, version, alt, upload_mb) {
+            let own = d["phpIni"][&key].as_str();
+            let value = match own {
+                None => value,
+                Some(own) if key == "disable_functions" => format!("{own},{value}"),
+                Some(_) => continue,
+            };
+            d["phpIni"][key] = json!(value);
         }
     }
 }
@@ -915,7 +937,7 @@ mod tests {
         let mut read = ReadResult {
             plan: json!({ "domains": [
                 { "name": "plain.example", "kind": "primary", "phpVersion": "8.2" },
-                { "name": "own.example", "kind": "addon", "phpVersion": "8.2", "phpIni": { "memory_limit": "64M" } },
+                { "name": "own.example", "kind": "addon", "phpVersion": "8.2", "phpIni": { "memory_limit": "64M", "disable_functions": "mail" } },
                 { "name": "alias.example", "kind": "alias", "phpVersion": "8.2" },
                 { "name": "other.example", "kind": "addon", "phpVersion": "7.4" },
                 { "name": "static.example", "kind": "addon", "phpVersion": null },
@@ -931,16 +953,20 @@ mod tests {
         let php = json!({ "8.2": {
             "memory_limit": "257M", "max_execution_time": "300", "max_input_time": "60", "max_input_vars": "1000",
             "date.timezone": "PRC", "upload_max_filesize": "50M", "post_max_size": "2G", "session.gc_maxlifetime": "1440",
-            "short_open_tag": "On", "default_charset": "", "error_reporting": "22519",
+            "short_open_tag": "On", "default_charset": "", "allow_url_fopen": "Off", "file_uploads": "On", "error_reporting": "22519",
+            "disable_functions": "exec,show_source", "disable_classes": "",
         }, "7.4": { "memory_limit": "128M", "date.timezone": "UTC", "short_open_tag": "Off", "default_charset": "UTF-8", "error_reporting": "22527" } });
         inherit(&mut read, &php, 128);
         let ini = |n: usize| read.plan["domains"][n]["phpIni"].clone();
         assert_eq!(
             ini(0),
             json!({ "memory_limit": "257M", "max_execution_time": "300", "date.timezone": "PRC", "post_max_size": "2G",
-                "short_open_tag": "On", "default_charset": "", "error_reporting": "22519" })
+                "short_open_tag": "On", "default_charset": "", "allow_url_fopen": "Off", "error_reporting": "22519",
+                "disable_functions": "exec,show_source" })
         );
         assert_eq!(ini(1)["memory_limit"], "64M");
+        // PHP-FPM adds a pool's list to that of its server.
+        assert_eq!(ini(1)["disable_functions"], "mail,exec,show_source");
         assert_eq!(ini(1)["date.timezone"], "PRC");
         assert!((2..5).all(|n| ini(n).as_object().is_none_or(|o| o.is_empty())));
         task_settings(&mut read, &php, &os);

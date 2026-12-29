@@ -1008,6 +1008,7 @@
     "ftpLoginSaved": "تم حفظ بيانات دخول FTP",
     "protocol": "البروتوكول",
     "retention": "الاحتفاظ",
+    "keptDays": "{days, plural, zero {# يوم} one {يوم واحد} two {يومان} few {# أيام} many {# يومًا} other {# يوم}}",
     "testConnection": "اختبار الاتصال",
     "revokeActive": "إلغاء التفعيل",
     "activate": "تفعيل",
@@ -1445,16 +1446,12 @@
     "checkedHere": "التحقق هنا",
     "notCopied": "لم يُنسخ",
     "transferProgress": "تقدّم النقل",
-    "stopAfterCurrentAccount": "إيقاف بعد الحساب الحالي",
     "retryStarted": "بدأت إعادة المحاولة",
     "retryAccountsNotMovedLeft": "إعادة محاولة الحسابات غير المنقولة ({left})",
-    "viewUpdatesEachAccountMoves": "يتحدّث هذا العرض مع نقل كل حساب.",
     "retryBlockedDnsMailMay": "إعادة المحاولة غير متاحة. قد تظل سجلات DNS أو حركة البريد موجّهة إلى الوجهة. افحص الرسائل والبيانات الجديدة على الخادمين قبل بدء نقل جديد.",
     "nothingHasRunYet": "لم يُشغَّل شيء بعد",
     "runReviewedSessionCopyAccounts": "شغّل جلسة تمت مراجعتها لنسخ حساباتها. يظهر لكل حساب مرحلته وما نُسخ منه.",
-    "revert": "تراجع",
-    "accountsMoved": "الحسابات المنقولة: {done} من {total}.",
-    "accountsMovedFailed": "الحسابات المنقولة: {done} من {total}؛ الفاشلة: {failed}."
+    "revert": "تراجع"
   },
   "linuxTools": {
     "timeZoneChanged": "تغيّرت المنطقة الزمنية",

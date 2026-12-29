@@ -550,6 +550,7 @@ pub(crate) mod tests {
                             process_idle_timeout_sec: 10,
                         },
                         ini: BTreeMap::new(),
+                        disabled_functions: Vec::new(),
                     },
                 },
                 &opts,

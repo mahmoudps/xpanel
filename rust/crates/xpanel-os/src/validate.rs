@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use xpanel_core::rules::{
     DB_NAME_MAX, DB_USER_MAX, DOMAIN_LABEL_MAX, DOMAIN_MAX, EMAIL_LOCAL_MAX, EMAIL_MAX,
-    NameValidator, USERNAME_MAX,
+    USERNAME_MAX,
 };
 use xpanel_core::telemetry::BYTES_PER_MB;
 use xpanel_core::validation::{MAX_UPLOAD_MB, UPLOAD_SIZE_DIRECTIVES};
@@ -28,11 +28,18 @@ pub const DAV_PUBLIC_PORTS: &[u16] = &[2078, 2080];
 /// Loopback ports of the services xPanel runs on a server.
 pub const LOCAL_SERVICE_PORTS: &[u16] = &[3306, 5432, 6379, 11211, 8081, 4190, 7080, 8088];
 pub const XPANEL_FPM_SOCKET_DIR: &str = "/run/xpanel-fpm";
-/// Every PHP version a package source the product uses builds for some system, oldest first.
-/// What one system can install is `XpanelOsProfile::php_versions`.
+/// Every PHP version a site can run on, oldest first: the one a server builds itself, then those
+/// a package source the product uses builds for some system. What one system can install is
+/// `XpanelOsProfile::installable_php_versions`.
 pub const SUPPORTED_PHP_VERSIONS: &[&str] = &[
-    "5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6",
+    "5.4", "5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5",
+    "8.6",
 ];
+/// The version no package source carries: a server that needs it builds it from the pinned
+/// sources of the release (`scripts/php-source`).
+pub const PHP_FROM_SOURCE: &str = "5.4";
+/// The package version that `scripts/php-source/build.sh` gives its build.
+pub const PHP_FROM_SOURCE_BUILD: &str = "5.4.45-1";
 /// The versions the panel runs its own PHP tools on (phpMyAdmin, phpPgAdmin): the range their
 /// packaged releases support, whatever else the host has for sites.
 pub const PANEL_TOOL_PHP_VERSIONS: &[&str] = &["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"];
@@ -41,6 +48,7 @@ pub const LSPHP_VERSIONS: &[&str] = &["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"];
 /// Upstream support of each version: the last day of active support and of security fixes
 /// (php.net, Supported Versions).
 const PHP_SUPPORT_ENDS: &[(&str, &str, &str)] = &[
+    ("5.4", "2014-09-14", "2015-09-03"),
     ("5.6", "2017-01-19", "2018-12-31"),
     ("7.0", "2018-01-04", "2019-01-10"),
     ("7.1", "2018-12-01", "2019-12-01"),
@@ -684,38 +692,6 @@ pub fn assert_include_glob<'a>(v: &'a str, what: &str) -> Result<&'a str> {
 
 // ---- Core naming rules --------------------------------------------------------------------------
 
-pub struct CoreNameValidator;
-
-impl NameValidator for CoreNameValidator {
-    fn validate_username(&self, name: &str) -> Result<String> {
-        validate_username(name)
-    }
-
-    fn validate_domain_name(&self, input: &str) -> Result<String> {
-        validate_domain_name(input)
-    }
-
-    fn validate_wildcard_name(&self, input: &str) -> Result<String> {
-        validate_wildcard_name(input)
-    }
-
-    fn validate_email_local_part(&self, input: &str) -> Result<String> {
-        validate_email_local_part(input)
-    }
-
-    fn service_login(&self, local: &str, domain: &str) -> Result<String> {
-        service_login(local, domain)
-    }
-
-    fn db_name(&self, username: &str, suffix: &str) -> Result<String> {
-        db_name(username, suffix)
-    }
-
-    fn db_user_name(&self, username: &str, suffix: &str) -> Result<String> {
-        db_user_name(username, suffix)
-    }
-}
-
 pub fn validate_username(name: &str) -> Result<String> {
     if name.is_empty() {
         return Err(validation_err("username is required"));
@@ -956,23 +932,6 @@ pub fn normalize_dns_name(v: &str, what: &str) -> Result<String> {
     }
     let host = normalize_hostname(&labels[prefix_end..].join("."), what)?;
     Ok(format!("{}.{}", labels[..prefix_end].join("."), host))
-}
-
-pub fn normalize_host(host: &str) -> Option<String> {
-    if host.is_empty() || host.len() > 300 {
-        return None;
-    }
-    let bare = if let Some(idx) = host.rfind(':') {
-        let port = &host[idx + 1..];
-        if !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) {
-            &host[..idx]
-        } else {
-            host
-        }
-    } else {
-        host
-    };
-    validate_domain_name(bare).ok()
 }
 
 pub fn validate_email_local_part(input: &str) -> Result<String> {
@@ -2284,10 +2243,11 @@ pub fn php_version_number(v: &str) -> Option<(u8, u8)> {
 }
 
 /// Whether a PHP version builds a module in, so that the module has no package of its own:
-/// `json` from PHP 8.0, `opcache` from 8.5.
+/// `json` from PHP 8.0, `opcache` from 8.5, both `json` and `xml` in the build of 5.4.
 pub fn php_module_built_in(version: &str, module: &str) -> bool {
     let number = php_version_number(version).unwrap_or_default();
     match module {
+        "json" | "xml" if version == PHP_FROM_SOURCE => true,
         "json" => number >= (8, 0),
         "opcache" => number >= (8, 5),
         _ => false,
@@ -2414,7 +2374,8 @@ pub fn php_versions_with_lifecycle(today: &str) -> Vec<serde_json::Value> {
 }
 
 /// The version a site that asks for `wanted` runs on when only `installed` exist: `wanted`
-/// itself, else the nearest one above it, else the highest one below it.
+/// itself, else the nearest one above it, else the highest one below it. The one built from
+/// source, which gets no fixes of its own, stands in for nothing newer than itself.
 pub fn nearest_php_version<'a>(
     wanted: &str,
     installed: impl IntoIterator<Item = &'a str>,
@@ -2422,6 +2383,7 @@ pub fn nearest_php_version<'a>(
     let want = php_version_number(wanted)?;
     let mut all: Vec<((u8, u8), &str)> = installed
         .into_iter()
+        .filter(|v| *v != PHP_FROM_SOURCE || Some(want) <= php_version_number(PHP_FROM_SOURCE))
         .filter_map(|v| Some((php_version_number(v)?, v)))
         .collect();
     all.sort();
@@ -2429,6 +2391,20 @@ pub fn nearest_php_version<'a>(
         .find(|(n, _)| *n >= want)
         .or(all.last())
         .map(|(_, v)| *v)
+}
+
+/// What a site that asked for `wanted` can have instead, where of the versions in `here` it gets
+/// the one without fixes from its makers.
+pub fn php_other_choice<'a>(
+    wanted: &str,
+    here: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let mut here: Vec<&str> = here.into_iter().collect();
+    if nearest_php_version(wanted, here.iter().copied()) != Some(PHP_FROM_SOURCE) {
+        return None;
+    }
+    here.retain(|v| *v != PHP_FROM_SOURCE);
+    nearest_php_version(PHP_FROM_SOURCE, here)
 }
 
 pub fn assert_php_version_loose(v: &str) -> Result<&str> {
@@ -2522,6 +2498,32 @@ pub fn assert_handler_available(
             }
         }
     }
+}
+
+fn is_function_name(name: &str) -> bool {
+    static FN_RE: OnceLock<Regex> = OnceLock::new();
+    FN_RE
+        .get_or_init(|| Regex::new(r"^[a-z_][a-z0-9_]{0,63}$").unwrap())
+        .is_match(name)
+}
+
+pub fn assert_function_names(names: &[String]) -> Result<()> {
+    match names.iter().find(|n| !is_function_name(n)) {
+        Some(n) => Err(validation_err(format!("invalid function name: {n}"))),
+        None => Ok(()),
+    }
+}
+
+/// The functions a `disable_functions` of another server names beside those no site here may ever
+/// call. PHP takes no other sign in a function's name, so any other word names none.
+pub fn site_disabled_functions(value: &str) -> Vec<String> {
+    let never = |f: &str| DANGEROUS_FUNCTIONS.contains(&f) && php_function_switch(f).is_none();
+    let names: BTreeSet<String> = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(str::to_ascii_lowercase)
+        .filter(|f| is_function_name(f) && !never(f))
+        .collect();
+    names.into_iter().collect()
 }
 
 /// Refuses a name that is none of [`DANGEROUS_FUNCTIONS`].
@@ -3655,7 +3657,7 @@ mod tests {
         assert!(php_lifecycle("9.0", "2026-12-21").is_none());
         let listed = php_versions_with_lifecycle("2026-12-21");
         assert_eq!(listed.len(), SUPPORTED_PHP_VERSIONS.len());
-        assert_eq!(listed[0]["version"], "5.6");
+        assert_eq!(listed[0]["version"], "5.4");
         assert_eq!(listed[0]["lifecycle"]["state"], "end-of-life");
     }
 
@@ -3672,6 +3674,29 @@ mod tests {
         assert_eq!(nearest_php_version("8.9", ["8.10", "8.2"]), Some("8.10"));
         assert_eq!(nearest_php_version("8.3", []), None);
         assert_eq!(nearest_php_version("latest", installed), None);
+    }
+
+    #[test]
+    fn the_version_built_from_source_serves_only_what_asks_for_it_or_for_an_older_one() {
+        let on = |wanted: &str| nearest_php_version(wanted, ["5.4", "5.6", "8.3"]);
+        assert_eq!(on("5.4"), Some("5.4"));
+        assert_eq!(on("5.3"), Some("5.4"));
+        assert_eq!(on("5.2"), Some("5.4"));
+        assert_eq!(on("5.5"), Some("5.6"));
+        assert_eq!(on("8.4"), Some("8.3"));
+        // Not even where nothing else is installed.
+        assert_eq!(nearest_php_version("5.6", ["5.4"]), None);
+        assert_eq!(nearest_php_version("8.3", ["5.4"]), None);
+        assert_eq!(nearest_php_version("5.3", ["5.6", "8.3"]), Some("5.6"));
+
+        // A server installs it for a site that asks for it or for an older one, and for no other.
+        let other =
+            |wanted: &str, here: &'static [&str]| php_other_choice(wanted, here.iter().copied());
+        assert_eq!(other("5.3", &["8.3", "5.4", "5.6"]), Some("5.6"));
+        assert_eq!(other("5.4", &["5.4", "7.4", "8.3"]), Some("7.4"));
+        assert_eq!(other("5.5", &["5.4", "5.6"]), None);
+        assert_eq!(other("5.4", &["5.6"]), None);
+        assert_eq!(other("5.4", &["5.4"]), None);
     }
 
     #[test]

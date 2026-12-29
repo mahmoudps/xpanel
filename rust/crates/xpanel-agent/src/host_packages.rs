@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage, msgid};
 use xpanel_os::profiles::{extension_package, extension_packages};
-use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
+use xpanel_os::validate::{PHP_FROM_SOURCE, PHP_FROM_SOURCE_BUILD, SUPPORTED_PHP_VERSIONS};
 use xpanel_os::{PackageRole, XpanelOsProfile, profile_for_supported_os};
 
 use crate::crypto_util::sha256_hex;
@@ -55,6 +55,10 @@ fn with_names(prefix: &[&str], names: &[String]) -> Vec<String> {
     argv
 }
 
+/// A package source that does not answer is left out, as apt does: dnf would refuse every change for
+/// one that nothing here needs. A package that only it has is named by the change itself.
+const SOURCE_AWAY: &str = "--setopt=*.skip_if_unavailable=1";
+
 pub fn install_argv(family: OsFamily, names: &[String]) -> Vec<String> {
     match family {
         OsFamily::Debian => {
@@ -69,7 +73,10 @@ pub fn install_argv(family: OsFamily, names: &[String]) -> Vec<String> {
             prefix.push("--");
             with_names(&prefix, names)
         }
-        OsFamily::Rhel => with_names(&["/usr/bin/dnf", "-y", "-q", "install", "--"], names),
+        OsFamily::Rhel => with_names(
+            &["/usr/bin/dnf", "-y", "-q", SOURCE_AWAY, "install", "--"],
+            names,
+        ),
     }
 }
 
@@ -302,6 +309,7 @@ async fn not_offered(executor: &LinuxHostExecutor, names: &[String]) -> Vec<Stri
     let query = [
         "/usr/bin/dnf",
         "-q",
+        SOURCE_AWAY,
         "repoquery",
         "--queryformat",
         "%{name} ",
@@ -943,6 +951,7 @@ fn protected(profile: &XpanelOsProfile) -> BTreeSet<String> {
     let own = own.filter(|(role, _)| **role != PackageRole::Modsecurity);
     names.extend(own.flat_map(|(_, packages)| packages.clone()));
     names.extend(profile.bootstrap_packages.iter().cloned());
+    names.insert(profile.php_source_package().to_owned());
     for v in SUPPORTED_PHP_VERSIONS {
         names.extend(profile.php_packages(v).unwrap_or_default());
         names.extend(profile.lsphp_packages(v).unwrap_or_default());
@@ -964,19 +973,21 @@ struct Row {
     requires: &'static [&'static str],
 }
 
+/// The package of one program of a PHP version, such as `fpm` or `cli`.
+fn php_program_package(family: OsFamily, version: &str, program: &str) -> String {
+    match family {
+        OsFamily::Debian => format!("php{version}-{program}"),
+        OsFamily::Rhel => format!("php{}-php-{program}", version.replace('.', "")),
+    }
+}
+
 pub(crate) fn installed_php_versions(
     installed: &BTreeMap<String, String>,
     family: OsFamily,
 ) -> Vec<String> {
     SUPPORTED_PHP_VERSIONS
         .iter()
-        .filter(|v| {
-            let fpm = match family {
-                OsFamily::Debian => format!("php{v}-fpm"),
-                OsFamily::Rhel => format!("php{}-php-fpm", v.replace('.', "")),
-            };
-            installed.contains_key(&fpm)
-        })
+        .filter(|v| installed.contains_key(&php_program_package(family, v, "fpm")))
         .map(|v| (*v).to_owned())
         .collect()
 }
@@ -1008,7 +1019,8 @@ fn catalog_rows(profile: &XpanelOsProfile, php_versions: &[String]) -> Vec<Row> 
             requires: c.requires,
         })
         .collect();
-    for v in php_versions {
+    // No package source has a module for the version this server builds itself.
+    for v in php_versions.iter().filter(|v| *v != PHP_FROM_SOURCE) {
         let compact = v.replace('.', "");
         for (key, name, description, debian, rhel) in PHP_MODULES {
             rows.push(Row {
@@ -1464,11 +1476,19 @@ pub(crate) async fn verify_packages(
 
 // --- PHP versions ------------------------------------------------------------------------------
 
+/// The packages of one PHP version. None without its FPM or CLI program: packages of other
+/// versions bring shared ones such as `php8.4-common` along, which make no version.
 fn php_own_packages(
     installed: &BTreeMap<String, String>,
     family: OsFamily,
     version: &str,
 ) -> Vec<String> {
+    if !["fpm", "cli"]
+        .iter()
+        .any(|p| installed.contains_key(&php_program_package(family, version, p)))
+    {
+        return Vec::new();
+    }
     let compact = version.replace('.', "");
     installed
         .keys()
@@ -1525,6 +1545,7 @@ async fn offered(
         OsFamily::Rhel => &[
             "/usr/bin/dnf",
             "-q",
+            SOURCE_AWAY,
             "repoquery",
             "--queryformat",
             "%{name} ",
@@ -1590,10 +1611,12 @@ pub(crate) fn extension_rows(
     mods_listing: &[String],
     packages: &[String],
 ) -> Vec<PhpExtension> {
+    // The version this server builds itself has all its modules in one package.
+    let packaged = version != PHP_FROM_SOURCE;
     let curated = |m: &str| {
         CURATED_PHP_EXTENSIONS
             .iter()
-            .find(|(module, _)| *module == m)
+            .find(|(module, _)| packaged && *module == m)
             .map(|(_, p)| *p)
     };
     let mut rows: BTreeMap<String, PhpExtension> = BTreeMap::new();
@@ -1644,6 +1667,9 @@ pub(crate) fn extension_rows(
     for (module, key) in CURATED_PHP_EXTENSIONS {
         // A module the version builds in has no package to offer and is always loaded.
         let built_in = xpanel_os::validate::php_module_built_in(version, module);
+        if !packaged && !built_in {
+            continue;
+        }
         rows.entry(module.to_owned())
             .or_insert_with(|| PhpExtension {
                 module: module.to_owned(),
@@ -1771,13 +1797,13 @@ fn pool_reload_step(version: &str) -> JobStep {
     reload_pools_step(version, [format!("xpanel-php-fpm-*-{version}.service")])
 }
 
-/// `GET /host/php-installed`: the versions this host has a PHP-FPM binary for, oldest first.
+/// `GET /host/php-installed`: the versions this host has a PHP-FPM binary for, in the order they
+/// are offered for installation.
 pub fn fpm_versions(state: &AgentAppState) -> Result<Vec<&'static str>> {
     let profile = profile(state)?;
     Ok(profile
-        .php_versions()
-        .iter()
-        .copied()
+        .installable_php_versions()
+        .into_iter()
         .filter(|v| {
             profile
                 .php_fpm_binary(v)
@@ -1822,17 +1848,20 @@ pub async fn php_manage_view(state: &AgentAppState) -> Result<Value> {
             })
         })
         .collect();
-    // Only what this system's package source builds can be installed here.
-    let installable: Vec<&str> = profile
-        .php_versions()
+    let all = profile.installable_php_versions();
+    let buildable: Vec<Value> = all
         .iter()
-        .copied()
-        .filter(|v| !fpm.iter().any(|f| f == v))
+        .map(|v| {
+            json!({
+                "version": v,
+                "lifecycle": xpanel_os::validate::php_lifecycle(v, today),
+                "fromSource": *v == PHP_FROM_SOURCE,
+            })
+        })
         .collect();
-    let buildable: Vec<Value> = profile
-        .php_versions()
-        .iter()
-        .map(|v| json!({ "version": v, "lifecycle": xpanel_os::validate::php_lifecycle(v, today) }))
+    let installable: Vec<&str> = all
+        .into_iter()
+        .filter(|v| !fpm.iter().any(|f| f == v))
         .collect();
     Ok(json!({
         "state": "read", "family": family_name(family), "observedAt": observed_at,
@@ -1841,6 +1870,83 @@ pub async fn php_manage_view(state: &AgentAppState) -> Result<Value> {
         "capabilities": { "install": true, "remove": true, "extensions": true },
         "actions": { "manage": true },
     }))
+}
+
+/// The steps that put PHP 5.4 on this server: what its build needs, the build in a unit of its
+/// own, and the one package that comes out of it. Until the last of them nothing of it is
+/// installed, and a build that is here already stays in use.
+fn php_source_steps(profile: &XpanelOsProfile) -> Vec<JobStep> {
+    let of = json!({ "version": PHP_FROM_SOURCE });
+    vec![
+        JobStep::new(
+            "install-build-tools",
+            StoredMessage::new("Install what the build of PHP {version} needs", of.clone()),
+            install_argv(profile.family, &profile.php_source_build_packages()),
+            1800,
+        )
+        .with_env(PACKAGE_ENV),
+        JobStep::new(
+            "build",
+            StoredMessage::new(
+                "Build PHP {version} on this server; its makers ended all fixes for it",
+                of.clone(),
+            ),
+            crate::source_builds::php_build_argv(),
+            crate::source_builds::PHP_BUILD_SECS + 60,
+        ),
+        JobStep::new(
+            "install-packages",
+            StoredMessage::new("Install the PHP {version} packages", of),
+            install_argv(
+                profile.family,
+                &[crate::source_builds::php_package(profile)],
+            ),
+            1800,
+        )
+        .with_env(PACKAGE_ENV),
+    ]
+}
+
+/// A build whose step ended early goes on in its unit; stopping that removes what it made.
+fn php_build_stop() -> JobStep {
+    JobStep::new(
+        "stop-build",
+        StoredMessage::new(
+            "Stop the build of PHP {version}",
+            json!({ "version": PHP_FROM_SOURCE }),
+        ),
+        crate::source_builds::php_stop_argv(),
+        120,
+    )
+    // systemctl exits 5 on a unit that has ended.
+    .with_ok_codes(&[0, 5])
+    .after("build")
+}
+
+/// The job that replaces this server's build of PHP 5.4 with the one of the installed release.
+pub(crate) fn php_source_update(state: &AgentAppState) -> Result<JobPlan> {
+    let profile = profile(state)?;
+    let built = crate::source_builds::php_package(&profile);
+    let mut steps = php_source_steps(&profile);
+    steps.push(fpm_test_step("test-config", &profile, PHP_FROM_SOURCE)?);
+    steps.push(pool_reload_step(PHP_FROM_SOURCE));
+    Ok(JobPlan {
+        kind: "php.update-version".to_owned(),
+        summary: StoredMessage::new(
+            "Build PHP {version} again with the changes of this release",
+            json!({ "version": PHP_FROM_SOURCE }),
+        ),
+        account_id: None,
+        detail: json!({ "family": family_name(profile.family), "version": PHP_FROM_SOURCE }),
+        steps,
+        on_failure: vec![php_build_stop()],
+        verify: Some(Box::new(move || {
+            Box::pin(async move {
+                crate::source_builds::php_installed(&built);
+                Ok(json!({ "build": PHP_FROM_SOURCE_BUILD }))
+            })
+        })),
+    })
 }
 
 struct PhpChange {
@@ -1889,7 +1995,12 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
             if row.as_ref().is_some_and(|r| r["fpmInstalled"] == true) {
                 return Ok(blocked("already-installed"));
             }
-            (profile.php_packages(&version)?, true)
+            let names = if version == PHP_FROM_SOURCE {
+                profile.php_source_build_packages()
+            } else {
+                profile.php_packages(&version)?
+            };
+            (names, true)
         }
         "remove-version" => {
             let Some(row) = row else {
@@ -1958,6 +2069,8 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
     }
     let installed = installed_packages(&state.executor, family).await?;
     let fpm_binary = profile.php_fpm_binary(&version)?;
+    let from_source = install && version == PHP_FROM_SOURCE;
+    let mut added = sim_rows(&sim.install, &installed);
     let mut steps = vec![if install {
         JobStep::new(
             "install-packages",
@@ -1981,6 +2094,12 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
         )
         .with_env(PACKAGE_ENV)
     }];
+    if from_source {
+        added.push(json!({
+            "name": profile.php_source_package(), "from": Value::Null, "to": PHP_FROM_SOURCE_BUILD,
+        }));
+        steps = php_source_steps(&profile);
+    }
     if install {
         steps.push(fpm_test_step("test-config", &profile, &version)?);
     }
@@ -1989,12 +2108,13 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
         "revision": revision,
         "steps": steps.iter().map(|s| json!({ "id": s.id })).collect::<Vec<_>>(),
         "packages": {
-            "install": sim_rows(&sim.install, &installed), "upgrade": sim_rows(&sim.upgrade, &installed),
+            "install": added, "upgrade": sim_rows(&sim.upgrade, &installed),
             "remove": sim.remove.iter().map(|n| json!({ "name": n, "from": installed.get(n), "to": Value::Null })).collect::<Vec<_>>(),
         },
         "reloads": Value::Null,
     });
     let binary = fpm_binary.clone();
+    let built = crate::source_builds::php_package(&profile);
     let plan = JobPlan {
         kind: format!("php.{operation}"),
         summary: StoredMessage::new(
@@ -2004,11 +2124,18 @@ async fn php_change(state: &AgentAppState, body: &Value) -> Result<PhpChange> {
         account_id: None,
         detail: json!({ "family": family_name(family), "version": version, "packages": names }),
         steps,
-        on_failure: vec![],
+        on_failure: if from_source {
+            vec![php_build_stop()]
+        } else {
+            vec![]
+        },
         verify: Some(Box::new(move || {
             Box::pin(async move {
                 let present = Path::new(&binary).exists();
                 if present == install {
+                    if from_source {
+                        crate::source_builds::php_installed(&built);
+                    }
                     Ok(json!({ "fpmBinary": binary, "present": present }))
                 } else if install {
                     Err(format!("{binary} is missing after the install"))
@@ -2370,6 +2497,28 @@ mod tests {
     }
 
     #[test]
+    fn the_version_no_package_source_has_is_built_first_and_then_installed_as_one_package() {
+        for (id, version, package) in [
+            (SupportedOsId::Ubuntu, "24.04", "php5.4-fpm.deb"),
+            (SupportedOsId::Rocky, "9.5", "php54-php-fpm.rpm"),
+        ] {
+            let os = os(id, version);
+            let steps = php_source_steps(&os);
+            let ids: Vec<&str> = steps.iter().map(|s| s.id.as_str()).collect();
+            assert_eq!(ids, ["install-build-tools", "build", "install-packages"]);
+            let last = steps[2].argv.last().unwrap();
+            assert_eq!(last, &format!("/var/lib/xpanel/source-builds/{package}"));
+            // The software center neither lists it as a package of its own nor removes it.
+            assert!(protected(&os).contains(os.php_source_package()));
+            let rows = catalog_rows(&os, &owned(&["5.4", "8.3"]));
+            assert!(rows.iter().any(|r| r.id.starts_with("php83-")));
+            assert!(!rows.iter().any(|r| r.id.starts_with("php54-")));
+        }
+        let stop = php_build_stop();
+        assert_eq!(stop.after, Some("build"));
+    }
+
+    #[test]
     fn a_module_the_php_version_builds_in_is_loaded_and_has_no_package() {
         let row = |version: &str, module: &str| {
             extension_rows(OsFamily::Debian, version, &[], &[], &[])
@@ -2383,6 +2532,20 @@ mod tests {
         assert!(!packaged.installed && !packaged.enabled);
         assert_eq!(packaged.package, Some("opcache"));
         assert_eq!(row("5.6", "opcache").package, Some("opcache"));
+        // The version built here offers no package: it has what its build put in the folder.
+        let here = extension_rows(
+            OsFamily::Debian,
+            "5.4",
+            &["10-opcache.ini".to_owned()],
+            &["opcache.ini".to_owned(), "mysql.ini".to_owned()],
+            &["php5.4-fpm".to_owned()],
+        );
+        let listed: Vec<(&str, bool)> = here
+            .iter()
+            .map(|r| (r.module.as_str(), r.enabled))
+            .collect();
+        assert_eq!(listed, [("mysql", false), ("opcache", true), ("xml", true)]);
+        assert!(here.iter().all(|r| r.installed && r.package.is_none()));
         // Remi folds zip into PHP from 8.6.
         assert_eq!(
             extension_package(OsFamily::Rhel, "8.5", "zip"),
@@ -2610,6 +2773,23 @@ mod tests {
             installed_php_versions(&map, OsFamily::Debian),
             ["8.4", "8.5"]
         );
+    }
+
+    #[test]
+    fn shared_packages_alone_make_no_php_version() {
+        let of = |names: &[&str], family, version| {
+            let installed = names.iter().map(|n| ((*n).to_owned(), "1".to_owned()));
+            php_own_packages(&installed.collect(), family, version)
+        };
+        let shared = ["php8.4-common", "php8.4-intl", "php8.5-fpm"];
+        assert!(of(&shared, OsFamily::Debian, "8.4").is_empty());
+        assert_eq!(of(&shared, OsFamily::Debian, "8.5"), ["php8.5-fpm"]);
+        // Without its FPM the version is there and broken.
+        let command_line = ["php8.4-cli", "php8.4-common"];
+        assert_eq!(of(&command_line, OsFamily::Debian, "8.4"), command_line);
+        let rhel = ["php84-php-common", "php85-php-common", "php85-php-fpm"];
+        assert!(of(&rhel, OsFamily::Rhel, "8.4").is_empty());
+        assert_eq!(of(&rhel, OsFamily::Rhel, "8.5"), rhel[1..]);
     }
 
     /// The program stands in for php-fpm: it prints its arguments and the configuration they name.

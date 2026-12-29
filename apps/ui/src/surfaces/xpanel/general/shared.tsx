@@ -116,6 +116,7 @@ export interface ServiceUserInfo {
   }
   readonly mailboxQuotaMb: LimitValue
   readonly ftpDir: string
+  readonly ftpLogin?: string
   readonly webdiskReadOnly?: boolean
 }
 

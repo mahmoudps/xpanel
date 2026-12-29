@@ -48,7 +48,7 @@ const POLL: Duration = Duration::from_secs(3);
 /// Packaging a large home and copying it can take long; each wait has its own bound.
 const STEP_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 /// One PHP version installs in minutes; past this the move goes on without it.
-const PHP_INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const PHP_INSTALL_TIMEOUT: Duration = Duration::from_secs(150 * 60);
 
 /// Sessions whose run this process drives now.
 static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -425,7 +425,7 @@ pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value>
         .filter(|m| own(&m.account_id))
         .map(|m| {
             json!({ "login": m.login, "passwordHash": m.password_hash, "services": m.services,
-                    "mailboxQuotaMb": m.mailbox_quota_mb, "ftpDir": m.ftp_dir })
+                    "mailboxQuotaMb": m.mailbox_quota_mb, "ftpDir": m.ftp_dir, "ftpLogin": m.ftp_login })
         })
         .collect();
     let zones: Vec<Value> = snap
@@ -1011,9 +1011,14 @@ fn build(
         })
         .collect();
     let mut mailbox_ids = BTreeMap::new();
+    let mut names_left = Vec::new();
     for m in &mailboxes {
-        let made = store.create_service_user(
-            &NewServiceUser {
+        let name = m["ftpLogin"].as_str();
+        // The account's own name goes with the account, unless that has another one here.
+        let kept = name.filter(|n| *n != source || source == target);
+        let (made, _) = crate::cpanel_imports::create_moved_login(
+            store,
+            NewServiceUser {
                 id: None,
                 account_id: aid.clone(),
                 login: m["login"].as_str().unwrap_or_default().to_owned(),
@@ -1024,9 +1029,13 @@ fn build(
                     .unwrap_or(xpanel_core::Limit::Unlimited),
                 ftp_dir: m["ftpDir"].as_str().unwrap_or_default().to_owned(),
                 webdisk_read_only: None,
+                ftp_login: kept.map(str::to_owned),
             },
             &opts,
         )?;
+        if let (Some(name), None) = (name, &made.ftp_login) {
+            names_left.push(json!({ "name": name, "login": made.login }));
+        }
         mailbox_ids.insert(made.login.to_ascii_lowercase(), made.id);
     }
     // Forwarders, default addresses, filters, replies, lists and spam settings of what moved. A
@@ -1123,6 +1132,7 @@ fn build(
         "zones": zones,
         "cronJobs": cron.len(),
         "cronWaiting": waiting,
+        "ftpNamesLeft": names_left,
         "php": versions,
         "passwordResetRequired": true,
     }))
@@ -1913,7 +1923,7 @@ pub(crate) async fn audit(
                     xpanel_core::AuditOutcome::Failed
                 },
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -2224,8 +2234,16 @@ async fn run_account(
         }
         let mut result = imported["result"].clone();
         let waiting = result.as_object_mut().and_then(|r| r.remove("cronWaiting"));
+        let names = result.as_object_mut().and_then(|r| r.remove("ftpNamesLeft"));
         let left = list(&restored["certificatesLeft"]);
         let _ = change(store, id, |s| {
+            for n in names.as_ref().and_then(Value::as_array).into_iter().flatten() {
+                log(s, "ftp", format!(
+                    "FTP account {} signs in as {} here",
+                    n["name"].as_str().unwrap_or_default(),
+                    n["login"].as_str().unwrap_or_default()
+                ));
+            }
             for c in &left {
                 log(s, "certificate", format!(
                     "The certificate of {} did not move ({}); AutoSSL issues one here",
@@ -2541,6 +2559,7 @@ mod tests {
             handler: xpanel_core::PhpHandler::Fpm,
             fpm: crate::server_php::built_in_pool(),
             ini: std::collections::BTreeMap::new(),
+            disabled_functions: Vec::new(),
         };
         let host = json!({ "state": "read", "installable": [], "versions": [
             { "version": "7.4", "fpmInstalled": true }, { "version": "8.3", "fpmInstalled": true } ] });
@@ -2925,6 +2944,67 @@ mod tests {
     }
 
     #[test]
+    fn an_ftp_name_moves_with_its_login_and_the_accounts_own_only_with_that_account() {
+        let moved = |target: &str, bundle: &Value| {
+            json!({ "source": "shop", "target": target, "plan": "moved", "createPlan": true,
+                    "dedicatedIpv4": false, "droppedDomains": [], "bundle": bundle })
+        };
+        let (_dir, old, _db) = scratch();
+        ready_for_accounts(&old);
+        let made = import_account(
+            &old,
+            &moved(
+                "shop",
+                &json!({
+                    "account": { "home": "/home/shop", "primaryDomain": "shop.example.test" },
+                    "plan": source_plan(),
+                    "domains": [{ "name": "shop.example.test", "docRoot": "/home/shop/public_html", "kind": "primary" }],
+                }),
+            ),
+        );
+        let aid = made.unwrap()["account"]["id"].as_str().unwrap().to_owned();
+        for name in ["shop", "shop_up"] {
+            old.create_service_user(
+                &NewServiceUser {
+                    id: None,
+                    account_id: aid.clone(),
+                    login: format!("{name}@shop.example.test"),
+                    password_hash: format!("{{SHA512-CRYPT}}$6$salt${}", "a".repeat(86)),
+                    services: serde_json::from_value(
+                        json!({ "email": false, "ftp": true, "webdisk": false }),
+                    )
+                    .unwrap(),
+                    mailbox_quota_mb: xpanel_core::Limit::Unlimited,
+                    ftp_dir: String::new(),
+                    webdisk_read_only: None,
+                    ftp_login: Some(name.to_owned()),
+                },
+                &MutationOptions::default(),
+            )
+            .unwrap();
+        }
+        let bundle = source_bundle(&old, "shop").unwrap();
+        for (target, own, left) in [
+            ("shop", Some("shop"), json!([])),
+            (
+                "shop2",
+                None,
+                json!([{ "name": "shop", "login": "shop@shop.example.test" }]),
+            ),
+        ] {
+            let (_dir, new, _db) = scratch();
+            ready_for_accounts(&new);
+            let out = import_account(&new, &moved(target, &bundle)).unwrap();
+            assert_eq!(out["result"]["ftpNamesLeft"], left);
+            for (login, name) in [("shop", own), ("shop_up", Some("shop_up"))] {
+                let login = format!("{login}@shop.example.test");
+                let held = new.get_service_user_by_login(&login).unwrap().unwrap();
+                assert_eq!(held.ftp_login.as_deref(), name, "{target} {login}");
+            }
+        }
+    }
+
+    #[test]
     fn own_limits_and_mail_rules_move_and_the_rest_is_named_before() {
         let opts = MutationOptions::default();
         let moved = |target: &str, dropped: &[&str], bundle: &Value| {
@@ -2979,6 +3059,7 @@ mod tests {
                     mailbox_quota_mb: xpanel_core::Limit::Unlimited,
                     ftp_dir: String::new(),
                     webdisk_read_only: None,
+                    ftp_login: None,
                 },
                 &opts,
             );

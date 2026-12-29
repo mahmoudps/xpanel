@@ -215,7 +215,7 @@ pub(crate) async fn audit(
                     .unwrap_or_default(),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )

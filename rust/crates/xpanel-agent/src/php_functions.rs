@@ -1,7 +1,7 @@
 //! The server-wide list of PHP functions no site may call. The generation renders it into every
 //! PHP pool and virtual host; the view reads those files back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -79,7 +79,7 @@ pub fn always_disabled() -> Vec<&'static str> {
 }
 
 /// The functions with a switch that a rendered pool or virtual host disables; `None` without the line.
-fn rendered(text: &str) -> Option<Vec<&str>> {
+fn rendered(text: &str) -> Option<BTreeSet<&str>> {
     let line = text.lines().find(|l| {
         l.trim_start().starts_with("php_admin_value") && l.contains("disable_functions")
     })?;
@@ -90,17 +90,18 @@ fn rendered(text: &str) -> Option<Vec<&str>> {
     )
 }
 
-/// Each PHP site file of the engine with the account it runs as.
+/// Each PHP site file of the engine with the account it runs as and the PHP settings of its sites.
 fn site_files(
     settings: &ServerSettingsRecord,
     accounts: &[Account],
     domains: &[DomainRecord],
-) -> BTreeMap<String, String> {
+) -> BTreeMap<String, (String, Vec<xpanel_os::PhpSettings>)> {
     let users: BTreeMap<&str, &str> = accounts
         .iter()
         .filter(|a| a.status != AccountStatus::Terminating)
         .map(|a| (a.id.as_str(), a.username.as_str()))
         .collect();
+    let mut files = BTreeMap::<String, (String, Vec<_>)>::new();
     domains
         .iter()
         .filter(|d| d.site_type == SiteType::Php)
@@ -117,13 +118,17 @@ fn site_files(
                 }
                 Engine::Apache => return None,
             };
-            Some((path, user.to_owned()))
+            Some((path, user, site.php))
         })
-        .collect()
+        .for_each(|(path, user, php)| {
+            let file = files.entry(path).or_insert((user.to_owned(), Vec::new()));
+            file.1.push(php);
+        });
+    files
 }
 
-/// Whether every PHP site file on the host disables exactly the list, less its account's own
-/// exceptions.
+/// Whether every PHP site file on the host disables exactly the list and what its sites' old server
+/// kept from them, less its account's own exceptions.
 pub fn observe(
     settings: &ServerSettingsRecord,
     accounts: &[Account],
@@ -132,7 +137,7 @@ pub fn observe(
     read: impl Fn(&str) -> Option<String>,
 ) -> Value {
     let (mut files, mut matching) = (0usize, 0usize);
-    for (path, user) in site_files(settings, accounts, domains) {
+    for (path, (user, sites)) in site_files(settings, accounts, domains) {
         let text = read(&path);
         let found = text.as_deref().map(rendered);
         // A suspended site's virtual host runs no PHP, so it has no list to compare.
@@ -146,11 +151,14 @@ pub fn observe(
                 .iter()
                 .any(|e| e.account == user && e.functions.iter().any(|x| x == f))
         };
-        let expected: Vec<&str> = DANGEROUS_FUNCTIONS
+        let own = crate::compiler::pool_disabled_functions(sites.iter());
+        let expected: BTreeSet<&str> = DANGEROUS_FUNCTIONS
             .iter()
             .copied()
             .filter(|f| {
-                php_function_switch(f).is_some_and(|s| disabled.iter().any(|d| d == s) && !freed(s))
+                php_function_switch(f).is_some_and(|s| {
+                    (disabled.iter().any(|d| d == s) || own.iter().any(|d| d == f)) && !freed(s)
+                })
             })
             .collect();
         matching += usize::from(found == Some(Some(expected)));
@@ -244,6 +252,16 @@ mod tests {
         assert_eq!(view(line, without_exec)["application"], "applied");
         assert_eq!(view(line, line)["application"], "drift");
         assert_eq!(view(line, "")["matching"], 1);
+        // The old server kept a function from a site that every site may call here.
+        let mut own = [domain("a", "alice.test")];
+        own[0].php.as_mut().unwrap().disabled_functions = vec!["popen".to_owned()];
+        let line = "php_admin_value[disable_functions] = \"exec,system,pcntl_fork,popen\"\n";
+        let seen = |line: &str| {
+            let read = |_: &str| Some(line.to_owned());
+            observe(&settings, &accounts[..1], &own, &disabled, read)["application"].clone()
+        };
+        assert_eq!(seen(line), "applied");
+        assert_eq!(seen(&line.replace(",popen", "")), "drift");
         // `proc_open` is allowed, and a file of an older release still keeps its companions off.
         let closed = "php_admin_value[disable_functions] = \"exec,system,proc_close,pcntl_fork\"\n";
         assert_eq!(view(closed, without_exec)["matching"], 1);

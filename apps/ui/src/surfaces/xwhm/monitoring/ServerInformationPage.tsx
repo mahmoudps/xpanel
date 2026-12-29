@@ -82,7 +82,9 @@ export default function ServerInformationPage(props: WorkspacePageProps) {
   }, [id, info?.memory, locale])
 
   const diskRows = useMemo(() => {
-    if (info?.disks && info.disks.length > 0) return info.disks
+    // The kernel's own mounts (proc, sysfs, cgroup) have no size, as `df` leaves them out.
+    const disks = info?.disks?.filter(disk => disk.totalBytes > 0) ?? []
+    if (disks.length > 0) return disks
     return info?.disk ? [info.disk] : []
   }, [info?.disk, info?.disks])
 

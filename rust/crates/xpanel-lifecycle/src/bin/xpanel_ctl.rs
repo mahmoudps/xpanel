@@ -4,11 +4,14 @@
 //! subcommands, exit codes (`0, 2, 3, 4, 5, 6, 7`), `--plan`, `--apply --yes`,
 //! `--check`, and `--json`.
 
+use std::io::{Write, stderr, stdout};
 use std::path::{Path, PathBuf};
 
+use nix::sys::signal::{SigHandler, Signal, signal};
 use nix::sys::stat::{Mode, umask};
 use nix::unistd::geteuid;
 use xpanel_core::ApacheMpm;
+use xpanel_core::completion::Typed;
 use xpanel_lifecycle::error::{EXIT_OK, LifecycleError, Result};
 use xpanel_lifecycle::inplace;
 use xpanel_lifecycle::kernel_quota;
@@ -35,8 +38,8 @@ Commands:
   verify-install-source      Verify authenticated release source and tree
   verify-install-ready       Verify full host runtime readiness
   releases prune             Remove old releases outside retention rules [--dry-run|--apply]
-  tls <subcommand...>        Management TLS lifecycle (plan|configure|prepare|verify|renew|reset-access)
-  release <subcommand...>    Release packaging & verification (package|verify|...)
+  tls <subcommand...>        Management TLS lifecycle (plan|apply|renew|status|verify|access)
+  release <subcommand...>    Release packaging & verification (package|verify|extract|prune)
   kernel-package <args...>   Ubuntu kernel quota package helper (verify-deb|plan|apply-plan)
   quota-setup [path]         Verify and enable user disk quota on /home
   db migrate [--check]       Verify or apply SQLite operational migrations
@@ -598,10 +601,68 @@ fn inplace_command(args: &[String]) -> Result<(LifecycleOutcome, String)> {
             "xpanel-ctl inplace requires root on Linux",
         ));
     }
+    // A connection that drops must not end a run: its terminal is gone then, not the server.
+    // SAFETY: ignoring a signal installs no handler.
+    unsafe { signal(Signal::SIGHUP, SigHandler::SigIgn) }.map_err(|e| {
+        LifecycleError::io("ignore the end of the terminal", std::io::Error::from(e))
+    })?;
     let trial = std::env::var(inplace::cli::TRIAL_ENV).ok();
     let (host, parts) = (inplace::system::SystemHost, inplace::parts::live_parts()?);
     inplace::cli::trial_only(args, trial.as_deref(), &host, parts.as_ref())?;
     inplace::cli::run(args, &host, parts.as_ref())
+}
+
+/// What Tab offers at `typed`: the commands and options the help names. bash offers file names where
+/// these have none.
+fn offers(typed: &Typed) -> Vec<String> {
+    let mut before: Vec<&str> = (typed.before.iter().map(String::as_str))
+        .take_while(|word| *word != "--")
+        .filter(|word| !word.starts_with('-'))
+        .collect();
+    let mut help = HELP;
+    if before.first() == Some(&"inplace") {
+        before.remove(0);
+        help = inplace::cli::USAGE;
+    }
+    let (commands, common) = help.split_once("\nOptions:").unwrap_or((help, "--json"));
+    // A command's line: its names, what follows them, and after two spaces what it does.
+    let lines = (commands.lines())
+        .filter_map(|line| line.strip_prefix("  "))
+        .map(|line| line.split_once("  ").unwrap_or((line, "")));
+    let lines = lines.filter(|(usage, _)| usage.starts_with(|c: char| c.is_ascii_lowercase()));
+    let names = |usage: &str| -> Vec<String> {
+        let names = usage.split(", ").filter_map(|name| name.split(' ').next());
+        names.map(str::to_owned).collect()
+    };
+    let Some(command) = before
+        .first()
+        .filter(|_| before.len() == 1 || typed.word.starts_with('-'))
+    else {
+        let all = lines.flat_map(|(usage, _)| names(usage));
+        let first = all.filter(|_| before.is_empty() && !typed.word.starts_with('-'));
+        return first.map(|name| format!("{name} ")).collect();
+    };
+    let of_command: String = (lines.filter(|(usage, _)| names(usage).iter().any(|n| n == command)))
+        .map(|(usage, what)| format!("{usage} {what}\n"))
+        .collect();
+    let words = |text: &str, option: bool| -> Vec<String> {
+        text.split(|c: char| !c.is_ascii_lowercase() && c != '-')
+            .filter(|word| word.starts_with("--") == option && word.len() > 2)
+            .map(|word| format!("{word} "))
+            .collect()
+    };
+    if typed.word.starts_with('-') {
+        return [words(&of_command, true), words(common, true)].concat();
+    }
+    // Its second word: `releases prune`, or one of `(plan|apply)`.
+    let choices = of_command.rsplit_once('(').map(|(_, rest)| rest);
+    match choices.filter(|rest| rest.contains('|')) {
+        Some(rest) => words(rest, false),
+        None => (of_command.split(' ').nth(1).into_iter())
+            .filter(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()))
+            .map(|word| format!("{word} "))
+            .collect(),
+    }
 }
 
 /// Prints an in-place command's answer and ends with its exit code.
@@ -618,18 +679,23 @@ fn inplace_main(args: &[String]) -> ! {
             (outcome, text)
         }
     };
-    if json {
-        println!("{}", serde_json::to_string(&outcome).unwrap_or_default());
+    // The answer can go to a file on a disk that is full: the exit code still says how it ended.
+    let _ = if json {
+        writeln!(stdout(), "{}", serde_json::json!(outcome))
     } else if outcome.exit_code == EXIT_OK {
-        print!("{text}");
+        write!(stdout(), "{text}")
     } else {
-        eprint!("{text}");
-    }
+        write!(stderr(), "{text}")
+    };
     std::process::exit(outcome.exit_code);
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(typed) = Typed::from_env(&args) {
+        print!("{}", typed.answer(offers(&typed)));
+        return;
+    }
     if args.first().is_some_and(|a| a == "inplace") {
         inplace_main(&args[1..]);
     }
@@ -692,6 +758,31 @@ mod tests {
         assert_eq!(ver.exit_code, 0);
         assert!(json);
         assert_eq!(ver.details["runtimeMode"], "rust-native");
+    }
+
+    #[test]
+    fn tab_offers_what_the_help_names() {
+        let tab = |line: &str| {
+            let word = line.rsplit(' ').next().unwrap();
+            let typed = Typed::read(line, line.len(), "xpanel-ctl", word);
+            let answer = typed.answer(offers(&typed));
+            answer.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        for command in ["help ", "version ", "tls ", "inplace ", "releases "] {
+            assert!(
+                tab("xpanel-ctl ").contains(&command.to_owned()),
+                "{command}"
+            );
+        }
+        assert_eq!(tab("xpanel-ctl up"), ["update ", "upgrade "]);
+        let tls = ["plan ", "apply ", "renew ", "status ", "verify ", "access "];
+        assert_eq!(tab("xpanel-ctl tls "), tls);
+        assert_eq!(tab("xpanel-ctl releases "), ["prune "]);
+        assert_eq!(tab("xpanel-ctl db migrate --ch")[0], "--check ");
+        assert!(tab("xpanel-ctl status x").is_empty());
+        assert_eq!(tab("xpanel-ctl inplace r"), ["rollback "]);
+        assert_eq!(tab("xpanel-ctl inplace apply --d"), ["--dry-run "]);
+        assert!(tab("xpanel-ctl inplace apply --run-id ").is_empty());
     }
 
     #[test]

@@ -41,6 +41,12 @@ const STOPPED: &str = "stopped";
 const STARTED: &str = "started";
 const GOES_ON: &str = "goes on";
 
+/// The options as they are typed, for Tab.
+pub(crate) fn options() -> impl Iterator<Item = String> {
+    let switches = SWITCHES.iter().map(|name| format!("--{name} "));
+    switches.chain(VALUED.iter().map(|name| format!("--{name}=")))
+}
+
 /// Takes the option `arg`, with its value from the `words` after it when it stands alone, into
 /// `given`; `false` for an option this command does not have.
 pub(crate) fn take_option<'a>(

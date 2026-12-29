@@ -19,7 +19,7 @@ export const RELEASES_URL = 'https://github.com/mahmoudps/xpanel/releases'
 export const OFFERED = [
   '--migrate-in-place', '--cleanup-after-verify', '--no-auto-rollback', '--dry-run', '--engine=', '--php=',
   '--with-mail', '--with-dns', '--dns-address=', '--with-ftp', '--with-mariadb', '--with-modsecurity',
-  '--management-hostname=', '--management-address=', '--acme-email=', '--accept-acme-terms',
+  '--management-hostname=', '--management-address=', '--accept-acme-terms',
 ]
 /** Options xpanel-install.sh supplies itself from the release it verified, and refuses from the operator. */
 export const SUPPLIED = [
@@ -30,8 +30,14 @@ export const SUPPLIED = [
 export const LEFT_OUT = {
   '--resume-prepared': 'resumes a stopped run with the same release inputs',
   '--in-place-run': 'is given by the in-place engine when it installs xPanel',
-  '--packages-ahead=': 'is given by the in-place engine before it stops the old panel',
+  '--packages-ahead': 'is given by the in-place engine before it stops the old panel',
+  '--packages-download': 'is given by the in-place engine before it stops the old panel',
+  '--sites-php=': 'is given by the in-place engine before it stops the old panel and when it installs xPanel',
+  '--packages-gone=': 'is given by the in-place engine before it stops the old panel',
+  '--sources-gone=': 'is given by the in-place engine before it stops the old panel',
+  '--paths-gone=': 'is given by the in-place engine before it stops the old panel',
   '--packages-fetched': 'is given by the in-place engine when it installs xPanel',
+  '--closing-note=': 'is given by the in-place engine at the end of a conversion',
   '--kernel-snapshot=': 'takes Ubuntu kernel modules from a dated archive snapshot',
   '--os-release=': 'reads another os-release file, for tests',
   '--el-source-build=': 'is run by the package job of an upgrade',
@@ -89,7 +95,7 @@ export function defaultChoices(model) {
     mode: 'fresh', cleanupAfterVerify: false, noAutoRollback: false, dryRun: false,
     engine: model.defaultEngine, php: model.defaultPhp,
     mail: false, dns: false, dnsAddress: '', ftp: false, mariadb: false, modsecurity: false,
-    tls: false, hostname: '', addresses: '', acmeEmail: '', acceptAcmeTerms: false,
+    tls: false, hostname: '', addresses: '', acceptAcmeTerms: false,
     version: '', archiveKey: '',
   }
 }
@@ -131,7 +137,6 @@ export function buildCommand(model, choices) {
     return !(unspecified || loopback || mapped || (seg[0] & 0xfe00) === 0xfc00 || (seg[0] & 0xffc0) === 0xfe80 ||
       (seg[0] & 0xff00) === 0xff00)
   }
-  const email = /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/
   const path = /^\/[A-Za-z0-9._/-]{1,255}$/
   const version = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/
   const address = (value) => ipv4.test(value) || ipv6(value) !== null
@@ -166,8 +171,6 @@ export function buildCommand(model, choices) {
     if (addresses.length >= 1 && addresses.length <= 4 && new Set(addresses).size === addresses.length &&
       addresses.every(publicAddress)) args.push(...addresses.map((a) => `--management-address=${a}`))
     else errors.push('addresses')
-    if (email.test(choices.acmeEmail.trim())) args.push(`--acme-email=${choices.acmeEmail.trim()}`)
-    else errors.push('acmeEmail')
     if (choices.acceptAcmeTerms) args.push('--accept-acme-terms')
     else errors.push('acceptAcmeTerms')
   }
@@ -218,7 +221,6 @@ export function choicesFromArgs(model, args) {
       case '--with-modsecurity': choices.modsecurity = true; break
       case '--management-hostname=': choices.hostname = value; break
       case '--management-address=': choices.tls = true; addresses.push(value); break
-      case '--acme-email=': choices.tls = true; choices.acmeEmail = value; break
       case '--accept-acme-terms': choices.tls = true; choices.acceptAcmeTerms = true; break
       case '--version=': choices.version = value; break
       case '--archive-key=': choices.archiveKey = value; break

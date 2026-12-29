@@ -3,6 +3,7 @@
 //! the journal, `--json` and the API.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,13 @@ impl Panel {
             Panel::Aapanel => "aaPanel",
             Panel::Generic => "no control panel",
         }
+    }
+
+    /// Whether the panel built its own servers, so that what does not disturb them is installed while
+    /// it still serves. The others run packages of the system, which hold the places of xPanel's:
+    /// for those every package is only downloaded.
+    pub fn installs_ahead(self) -> bool {
+        matches!(self, Panel::Aapanel | Panel::Directadmin)
     }
 }
 
@@ -94,6 +102,9 @@ pub struct BuiltDatabase {
     pub base: PathBuf,
     /// Its data folder, renamed to the one of the system's MariaDB.
     pub data: PathBuf,
+    /// The data lie on another disk than that place: they stay there and are mounted into it.
+    #[serde(default)]
+    pub own_disk: bool,
     /// The socket its programs and the sites' code connect to.
     pub socket: PathBuf,
     /// The settings its data and the sites depend on, which the system's MariaDB gets too.
@@ -139,6 +150,9 @@ pub struct Stack {
 pub struct FreeSpace {
     pub path: PathBuf,
     pub free_bytes: u64,
+    /// The filesystem that holds the path, by its mount point; empty in a plan of an earlier release.
+    #[serde(default)]
+    pub mount: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,8 +176,12 @@ pub struct Inventory {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
-    /// The Linux user that owns the account's files.
+    /// The Linux user that owns the account's files; with a `shared_login`, the one it gets.
     pub user: String,
+    /// The login the old panel runs the sites of several accounts as (aaPanel's `www`): it stays,
+    /// and each of these accounts gets one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_login: Option<String>,
     /// The account's name here when xPanel's rules give it another one; None when it is `user`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xpanel_user: Option<String>,
@@ -172,6 +190,10 @@ pub struct Account {
     /// filesystem than `/home` stays on its own (`home_base`, a Plesk `/var/www/vhosts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_base: Option<PathBuf>,
+    /// The folder of the new home that the old one becomes (`public_html`, where the web server
+    /// serves the whole folder of an aaPanel site); None when it becomes the home itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_place: Option<PathBuf>,
     pub package: Option<String>,
     /// The reseller that owns the account; None when root does.
     pub owner: Option<String>,
@@ -211,6 +233,13 @@ pub struct Account {
     pub disk_bytes: u64,
 }
 
+impl Account {
+    /// The Linux user the account's files belong to before the conversion.
+    pub fn source_login(&self) -> &str {
+        self.shared_login.as_deref().unwrap_or(&self.user)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Domain {
@@ -239,6 +268,9 @@ pub struct Domain {
 #[serde(rename_all = "camelCase")]
 pub struct Mailbox {
     pub address: String,
+    /// The account's own inbox, whose webmail the old panel keeps under the account's login.
+    #[serde(default)]
+    pub own_inbox: bool,
     /// The Maildir as it lies on the disk now.
     pub maildir: PathBuf,
     pub password: Option<HashScheme>,
@@ -433,6 +465,21 @@ pub struct Plan {
     /// What the old panel set for the server, which xPanel's server settings take at
     /// `start-units`.
     pub server: ServerFacts,
+    /// Addresses only the old panel adds to the server, at each start: a unit of the server's own
+    /// adds them from the cutover on.
+    #[serde(default)]
+    pub addresses: Vec<ExtraAddress>,
+}
+
+/// An address the server holds beside its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraAddress {
+    pub address: IpAddr,
+    pub prefix: u8,
+    pub interface: String,
+    /// The server never sends from it by itself (IPv6 `deprecated`).
+    pub never_source: bool,
 }
 
 /// A service the administrator wrote for an account: it runs as the account or from its home.
@@ -486,14 +533,14 @@ pub struct Retired {
     /// none of them `not-carried`.
     #[serde(default)]
     pub customer_databases: Vec<String>,
-    /// A line of root's schedule that holds one of these is the panel's (`panel_cron`).
+    /// A line of a schedule that holds one of these is the panel's (`panel_cron`).
     pub cron_marks: Vec<String>,
     /// Retired only once what they hold is carried, and kept where they are until then.
     pub deferred: Vec<Deferred>,
 }
 
 impl Retired {
-    /// Whether a line of root's schedule calls the panel. A mark that is a path matches only as a
+    /// Whether a line of a schedule calls the panel. A mark that is a path matches only as a
     /// whole path, never as the end of a longer one (`/scripts/`, not `/home/bob/scripts/`).
     pub fn panel_cron(&self, line: &str) -> bool {
         self.cron_marks.iter().any(|mark| {
@@ -587,7 +634,7 @@ pub enum Undo {
     Owners { paths: Vec<PathBuf> },
     /// Stop and disable xPanel's units and remove what its installer put in place.
     Install,
-    /// Remove the packages that came while the old panel still served, and put back its links
+    /// Remove the packages and package sources that came while the old panel still served, and put back its links
     /// (each with its target) in the place of the programs those packages bring.
     PackagesAhead { links: Vec<(PathBuf, PathBuf)> },
     /// Rename the data folder of the panel's own database server back from `to` to `from`, once

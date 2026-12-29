@@ -47,7 +47,7 @@ Options of this script:
 
 Every other option goes to the release's scripts/install.sh, for example --dry-run, --migrate-in-place --dry-run,
 --php=8.3, --with-mail, --with-dns --dns-address=IP, --with-ftp, --with-mariadb, --with-modsecurity and
---management-hostname=NAME --management-address=IP --acme-email=EMAIL --accept-acme-terms.
+--management-hostname=NAME --management-address=IP --accept-acme-terms.
 This script supplies the release inputs (--new-install, --artifact, --artifact-sha256, --release-keys-file,
 --signing-key, --key-id) itself. Build a command at https://mahmoudps.github.io/xpanel/install/.
 USAGE
@@ -123,24 +123,105 @@ check_platform() {
     || die "xPanel installs on Ubuntu 22.04, 24.04 or 26.04, Debian 12 or 13, AlmaLinux or Rocky Linux 8, 9 or 10, or CentOS Stream 9 or 10; this server is ${id:-unknown} ${version:-unknown}."
 }
 
+# What did not arrive, from apt-get's errors: how many, why the first one, and their names. A package list goes by
+# the address of its source.
+missing_downloads() {
+  awk '
+    function add(name, why) {
+      if (seen[name]++) return
+      names = names (count++ ? ", " : "") name
+      if (count == 1) reason = why
+    }
+    /^[EW]: Failed to fetch / {
+      name = $5; why = $0; sub(/^[EW]: Failed to fetch [^ ]+ +/, "", why)
+      if (name ~ /\/dists\//) { sub(/^[^:]*:\/+/, "", name); sub(/\/dists\/.*/, "", name) } else { sub(/.*\//, "", name); sub(/_.*/, "", name) }
+      add(name, why)
+    }
+    /^E: The repository / {
+      name = $4; why = $0; sub(/^[^:]*:\/+/, "", name); sub(/^E: The repository [^ ]+ [^ ]+ [^ ]+ /, "", why)
+      add(name, why)
+    }
+    /^E: Release file for / {
+      name = $5; why = $0; sub(/^[^:]*:\/+/, "", name); sub(/\/dists\/.*/, "", name); sub(/^E: Release file for [^ ]+ /, "", why); sub(/ *Updates for .*/, "", why)
+      add(name, why)
+    }
+    END { if (count) print count " missing (" reason "): " names }' "$1"
+}
+
 # Runs a package command, again while another program holds a lock it needs. A server's own daily
 # update holds them for minutes, a new server's right after its first start. apt-get waits for
 # dpkg's lock by itself and says so (apt_get); on the package lists', the downloads' and debconf's
 # lock it ends at once.
+# A package source can fail for minutes too: in one conversion 5 of 38 packages were missing when apt-get ended,
+# and all of them came later. apt-get has changed nothing then and keeps what arrived, so it is asked for
+# the rest again. A file the source does not have (404) was replaced by a newer one since the lists were read: they
+# are read once more. Nothing comes by waiting from a source without a list or a signature, nor from one that was
+# waited for already.
+PACKAGE_TRIES=6
+UNREAD_SOURCES=""
+DOWNLOAD_SILENCE=300
+# Cut off from the network, apt-get can wait for ever for a helper of its own that has given up. Where it only reads lists
+# or downloads, it is ended once neither it nor a helper has read or written a byte for DOWNLOAD_SILENCE seconds.
+end_silent_download() { # <the shell that runs apt-get> <the file of its errors>
+  local pause apt now seen="" since=$SECONDS
+  exec {pause}<> <(:)
+  while ! read -rt 5 -u "$pause"; do
+    apt="$(pgrep -P "$1" -x apt-get)" || continue
+    now="$(for process in "$apt" $(pgrep -P "$apt"); do grep char "/proc/$process/io"; done)" || true
+    if [[ "$now" != "$seen" ]]; then seen="$now" since=$SECONDS; fi
+    ((SECONDS - since >= DOWNLOAD_SILENCE)) || continue
+    echo "E: The download stood still, nothing arrived for $DOWNLOAD_SILENCE seconds." >> "$2"
+    kill "$apt"
+    read -rt 5 -u "$pause" || kill -KILL "$apt"
+    return 0
+  done
+}
 package_command() {
   local locks='/var/(lib/apt/lists|cache/apt/archives|lib/dpkg)/lock|/var/cache/debconf/.* is locked'
-  local errors status deadline=$((SECONDS + 600))
+  local errors status watch shell=$BASHPID missing="" tries=1 reread=0 deadline=$((SECONDS + 600))
   errors="$(mktemp)"
   while true; do
-    status=0
+    status=0 watch=""
+    if [[ " $* " =~ apt-get\ .*\ (update|--download-only)\  ]]; then
+      end_silent_download "$shell" "$errors" > /dev/null 2>&1 &
+      watch=$!
+    fi
     "$@" 2> "$errors" || status=$?
-    if ((status == 0)) || ! grep -qE "$locks" "$errors" || ((SECONDS >= deadline)); then break; fi
-    echo "Waiting for another package job to end: $(grep -m1 -E "$locks" "$errors")" >&2
-    sleep 5
+    # Another signal makes a watch that has only just started run this script's own EXIT trap.
+    if [[ -n "$watch" ]]; then { kill -KILL "$watch" && wait "$watch"; } 2> /dev/null || true; fi
+    ((status)) || break
+    if ((tries < PACKAGE_TRIES)) && grep '^E: The download stood still' "$errors" >&2; then
+      tries=$((tries + 1))
+      continue
+    fi
+    if grep -qE "$locks" "$errors"; then
+      ((SECONDS < deadline)) || break
+      echo "Waiting for another package job to end: $(grep -m1 -E "$locks" "$errors")" >&2
+      sleep 5
+      continue
+    fi
+    missing="$(missing_downloads "$errors")"
+    if ((!reread)) && awk '/^E: Failed to fetch .*  404 / && !/\/dists\// { found = 1 } END { exit !found }' "$errors"; then
+      echo "The package lists are older than their source, reading them again: $missing" >&2
+      reread=1
+      read_package_lists || true
+      continue
+    fi
+    if [[ -z "$missing" || "$missing" == "$UNREAD_SOURCES" ]] || ((tries >= PACKAGE_TRIES)) \
+      || ! awk '/^[EW]: Failed to fetch / && !/  404 / { found = 1 } END { exit !found }' "$errors"; then break; fi
+    echo "Some packages did not arrive, asking again in 30 seconds: $missing" >&2
+    tries=$((tries + 1))
+    sleep 30
   done
   cat -- "$errors" >&2
+  PACKAGES_MISSING="$missing"
+  # The last line is all that the report of a conversion keeps.
   if ((status)) && grep -qE "$locks" "$errors"; then
     echo "ERROR: another package job still holds its lock after 10 minutes. Run this again once it ended." >&2
+  elif ((status)) && [[ -n "$missing" ]]; then
+    echo "ERROR: packages did not arrive after $tries of $PACKAGE_TRIES tries; run this again later, what arrived is kept. $missing" >&2
+  elif ((status)) && [[ -n "$UNREAD_SOURCES" ]]; then
+    echo "ERROR: $(sed -n 's/^E: //p' "$errors" | head -n 1) These package sources gave no list: $UNREAD_SOURCES" >&2
   fi
   rm -f -- "$errors"
   return "$status"
@@ -150,10 +231,26 @@ apt_get() {
   package_command apt-get -o DPkg::Lock::Timeout=600 "$@"
 }
 
+# Reads the package lists. Without the option apt-get ends well although a source gave nothing, and the packages of that
+# source are unknown later without a reason. A source that stays away may be one that nothing here needs, as the dead one of
+# an old panel: the others count, and an install that lacks a package names it.
+read_package_lists() {
+  local PACKAGE_TRIES=6
+  if apt_get -o APT::Update::Error-Mode=any update -y; then
+    UNREAD_SOURCES=""
+  else
+    [[ -n "$PACKAGES_MISSING" ]] || return 1
+    UNREAD_SOURCES="$PACKAGES_MISSING"
+    echo "Going on without the package sources that gave no list: $UNREAD_SOURCES" >&2
+  fi
+}
+
 # dnf waits for another dnf too, but then runs the transaction it worked out before that one changed the
 # packages, and rpm refuses it. So it starts only when no other runs, as a new server's own first update.
+# What a source did not give is asked for again, as with apt-get, and one that gives no list is left out: nothing here may need it.
+DNF_LEFT_OUT=()
 dnf_command() {
-  local deadline=$((SECONDS + 600)) said=0
+  local deadline=$((SECONDS + 600)) said=0 errors status tries=1 away reason
   while pgrep -x 'dnf|dnf-3|dnf-automatic|yum' > /dev/null; do
     if ((SECONDS >= deadline)); then
       echo "ERROR: another package job still runs after 10 minutes. Run this again once it ended." >&2
@@ -163,7 +260,33 @@ dnf_command() {
     said=1
     sleep 5
   done
-  dnf "$@"
+  errors="$(mktemp)"
+  while true; do
+    status=0
+    dnf "${DNF_LEFT_OUT[@]}" "$@" 2> "$errors" || status=$?
+    ((status)) || break
+    reason="$(grep -m1 -oE 'Curl error \([0-9]+\): .*|Status code: [0-9]+ .*|All mirrors were( already)? tried.*|Cannot prepare internal mirrorlist.*' "$errors")" || break
+    away="$(sed -n "s/^Error: Failed to download metadata for repo '\([^']*\)'.*/\1/p" "$errors" | head -n 1)"
+    if ((tries < PACKAGE_TRIES && (tries < 6 || ! ${#away}))); then
+      echo "Some packages did not arrive, asking again in 30 seconds: $reason" >&2
+      tries=$((tries + 1))
+      sleep 30
+      continue
+    fi
+    [[ -n "$away" && " ${DNF_LEFT_OUT[*]} " != *"=$away.skip_if_unavailable="* ]] || break
+    echo "Going on without the package source $away, which gave no list: $reason" >&2
+    DNF_LEFT_OUT+=("--setopt=$away.skip_if_unavailable=1")
+    UNREAD_SOURCES+="${UNREAD_SOURCES:+, }$away ($reason)"
+    tries=1
+  done
+  cat -- "$errors" >&2
+  if ((status)) && [[ -n "$reason" ]]; then
+    echo "ERROR: packages did not arrive after $tries of $PACKAGE_TRIES tries; run this again later. $reason" >&2
+  elif ((status)) && [[ -n "$UNREAD_SOURCES" ]]; then
+    echo "ERROR: $(sed -n 's/^Error: //p' "$errors" | head -n 1) These package sources gave no list: $UNREAD_SOURCES" >&2
+  fi
+  rm -f -- "$errors"
+  return "$status"
 }
 
 ensure_tools() {
@@ -174,7 +297,7 @@ ensure_tools() {
   ((${#missing[@]})) || return 0
   say "Installing ${missing[*]}"
   if [[ "$OS_FAMILY" == debian ]]; then
-    apt_get update -q
+    read_package_lists
     DEBIAN_FRONTEND=noninteractive apt_get install -y -q "${missing[@]}"
   else
     dnf_command install -y -q "${missing[@]}"

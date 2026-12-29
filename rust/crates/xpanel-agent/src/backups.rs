@@ -1628,6 +1628,20 @@ impl BackupRunController {
             .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "backup run not found"))
     }
 
+    /// Whether a recorded run made an archive. One that cannot be read counts as one that did.
+    pub fn made_archives(&self) -> bool {
+        let Ok(ledger) = read_json_if_exists::<BackupRunLedger>(&self.ledger_path) else {
+            return true;
+        };
+        let runs = ledger.unwrap_or_default().runs;
+        runs.iter().any(|run| {
+            let accounts = run["accounts"].as_array().into_iter().flatten();
+            accounts
+                .chain([&run["control"]])
+                .any(|row| row["archive"].is_string())
+        })
+    }
+
     /// The archives of every account on this server.
     pub fn archives(&self) -> Result<Vec<serde_json::Value>> {
         let mut archives = Vec::new();
@@ -3362,6 +3376,7 @@ mod schedule_tests {
         let runs = controller(&dir);
         runs.settle_cut_run().unwrap();
         assert!(ledger().runs.is_empty());
+        assert!(!runs.made_archives());
 
         let alice = dir.join("archives/alice");
         std::fs::create_dir_all(&alice).unwrap();
@@ -3396,6 +3411,7 @@ mod schedule_tests {
         );
         assert_eq!(saved.runs.len(), 1);
         assert_eq!(saved.runs[0]["state"], "interrupted");
+        assert!(runs.made_archives());
         assert_eq!(
             saved.runs[0]["accounts"],
             serde_json::json!([

@@ -135,7 +135,7 @@ const FTP_LOGIN: Take = Take::Entry {
     sent: "id",
     from: "/api/service-users",
     list: "/serviceUsers",
-    by: &["/login"],
+    by: &["/login", "/ftpLogin"],
     also: &[],
 };
 const DATABASE_USER: Take = Take::Entry {

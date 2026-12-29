@@ -22,7 +22,9 @@ use xpanel_core::validation::{is_cpanel_user, is_host_key_fingerprint, is_source
 use xpanel_core::{ErrorCode, Result};
 
 use crate::cpanel_import::home_list::{Home, Listed, listing};
-use crate::cpanel_import::{IMPORT_STAGING_DIR, MAX_TOTAL_BYTES, room, sha256_of, source_php};
+use crate::cpanel_import::{
+    IMPORT_STAGING_DIR, MAX_TOTAL_BYTES, room, sha256_of, source_php, webmail,
+};
 use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::job_progress;
@@ -448,6 +450,12 @@ use export::{Method, Part};
 /// input, `/bin/bash -s -- <panel> <account> <private folder> whole`.
 pub fn panel_stream_script() -> &'static str {
     &export::PANEL_STREAM
+}
+
+/// The program that names each site of the aaPanel server it runs on, given `names`; the panel's own
+/// Python reads it from its input.
+pub(crate) fn aapanel_script() -> String {
+    export::aapanel()
 }
 
 /// A read-only probe of this pinned source and the destination's staging capacity.
@@ -1016,12 +1024,12 @@ pub(crate) async fn fetch_for(
     } else {
         String::new()
     };
+    let name = match &method {
+        Method::Panel { account, .. } | Method::PanelStream { account, .. } => account,
+        _ => user,
+    };
     // A sync brings files; what the review names was said when the account first came.
     let said = if home.is_none() {
-        let name = match &method {
-            Method::Panel { account, .. } | Method::PanelStream { account, .. } => account,
-            _ => user,
-        };
         let words = ["/bin/bash", "-s", "--", facts::panel(&method), name];
         let timeout = STEP_TIMEOUT.as_millis() as u64;
         let said = LinuxHostExecutor::with_limits(timeout, facts::MAX_ANSWER)
@@ -1038,6 +1046,25 @@ pub(crate) async fn fetch_for(
     } else {
         None
     };
+    // Its webmail is asked at every fetch: users go on writing there until the account has moved.
+    let words = [
+        "/bin/bash",
+        "-s",
+        "--",
+        "webmail",
+        facts::panel(&method),
+        name,
+        "whole",
+    ];
+    let timeout = STEP_TIMEOUT.as_millis() as u64;
+    let contacts = LinuxHostExecutor::with_limits(timeout, webmail::MAX_ANSWER)
+        .run_command_input(
+            &ssh_argv(&source, &known_hosts, &words),
+            None,
+            Some(webmail::script(None).as_bytes()),
+        )
+        .await;
+    webmail::keep(state_root, id, contacts)?;
     let remote_file = format!("{remote_dir}/cpmove-{user}.tar.gz");
     let target_dir = state_root.join("server/transfers/cpanel");
     let exported = std::sync::atomic::AtomicBool::new(false);

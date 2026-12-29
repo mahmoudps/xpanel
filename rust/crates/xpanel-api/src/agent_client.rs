@@ -519,8 +519,9 @@ fn route_timeout(path: &str) -> Option<Duration> {
         || clean.starts_with("/host/tasks")
         || clean.starts_with("/host/triggers")
         || clean.starts_with("/host/services/pear")
-        // A software-center preview resolves the package manager's plan before any change.
+        // A software-center or PHP preview resolves the package manager's plan before any change.
         || clean.starts_with("/host/software-center/")
+        || clean.starts_with("/host/php/manage/")
         // A change of an account's applications, caches or containers applies its configuration,
         // and so does a repair that renders the accounts anew.
         || (clean.starts_with("/accounts/") && clean.ends_with("/runtime"))
@@ -713,6 +714,7 @@ mod tests {
             "/host/software/containers/op",
             "/host/software/containers/policy",
             "/host/software-center/preview",
+            "/host/php/manage/apply",
             "/host/security-tools/dns-cluster/apply",
             "/accounts/alice/runtime",
             "/host/application-projects",

@@ -311,25 +311,9 @@ async fn handle_addon_action(state: &AgentAppState, body: &Value) -> Result<Valu
 
 async fn handle_addon_services(state: &AgentAppState) -> Result<Value> {
     let observed_at = now_iso_millis_utc();
-    let mut services = Vec::new();
-    for (id, unit) in ADDON_SERVICES {
-        if let Some(status) = systemd_status(state, unit).await {
-            let revision = addon_revision(unit, &status);
-            let (load, active, sub, boot) = status;
-            let is_present = load != "not-found";
-            services.push(json!({
-                "id": id,
-                "unit": unit,
-                "componentId": id,
-                "state": if is_present { "read" } else { "unavailable" },
-                "load": load,
-                "active": active,
-                "sub": sub,
-                "boot": boot,
-                "revision": if is_present { json!(revision) } else { Value::Null },
-            }));
-        } else {
-            services.push(json!({
+    let one = async |(id, unit): (&str, &str)| {
+        let Some(status) = systemd_status(state, unit).await else {
+            return json!({
                 "id": id,
                 "unit": unit,
                 "componentId": id,
@@ -339,9 +323,24 @@ async fn handle_addon_services(state: &AgentAppState) -> Result<Value> {
                 "sub": Value::Null,
                 "boot": Value::Null,
                 "revision": Value::Null,
-            }));
-        }
-    }
+            });
+        };
+        let revision = addon_revision(unit, &status);
+        let (load, active, sub, boot) = status;
+        let is_present = load != "not-found";
+        json!({
+            "id": id,
+            "unit": unit,
+            "componentId": id,
+            "state": if is_present { "read" } else { "unavailable" },
+            "load": load,
+            "active": active,
+            "sub": sub,
+            "boot": boot,
+            "revision": if is_present { json!(revision) } else { Value::Null },
+        })
+    };
+    let services = futures::future::join_all(ADDON_SERVICES.into_iter().map(one)).await;
     Ok(json!({
         "state": "read",
         "observedAt": observed_at,

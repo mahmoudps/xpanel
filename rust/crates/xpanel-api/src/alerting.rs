@@ -195,7 +195,7 @@ pub async fn forward(
                         AuditOutcome::Failed
                     },
                     principal_id: Some(caller.principal_id().to_owned()),
-                    ip: None,
+                    ip: caller.ip.clone(),
                 },
                 scope,
             )

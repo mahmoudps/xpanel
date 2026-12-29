@@ -54,11 +54,13 @@ whose restoration is not confirmed is refused until that restoration ends.
 
 Each account goes through the account termination under its own checks, with
 the `account.terminate` hooks. One `account.delete` job then removes what the
-accounts left on the host: first their units, databases, system users and
-logs, then their files. A home is renamed to `.xpanel-removed-<id>` beside
-the other homes before its files are deleted, so a new account can take the
-name while the job still runs; the next deletion removes one that a stopped
-agent left. A failed job names what stayed on the server.
+accounts left on the host: first their units with the run times systemd kept of
+their scheduled tasks, databases, system users, logs, web statistics and the
+DKIM keys of domains no other account sends mail for, then their files. A home
+is renamed to `.xpanel-removed-<id>` beside the other homes before its files are
+deleted, so a new account can take the name while the job still runs; the next
+deletion removes one that a stopped agent left. A failed job names what stayed
+on the server.
 
 Configuration generations that still hold the account are removed too, once
 one without it is live, and are no longer there to roll back to.

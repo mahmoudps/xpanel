@@ -2313,6 +2313,8 @@ pub struct HostFacts {
 pub struct PodmanFacts {
     pub version: Option<String>,
     pub newuidmap: bool,
+    /// The kernel lets an account have the user namespace its containers live in.
+    pub namespaces: bool,
     pub network: bool,
     pub subuid: String,
     pub subgid: String,
@@ -2365,6 +2367,8 @@ impl PodmanFacts {
             Some("not-installed")
         } else if !p.newuidmap {
             Some("newuidmap-missing")
+        } else if !p.namespaces {
+            Some("user-namespaces-off")
         } else if !p.network {
             Some("network-helper-missing")
         } else if !has_subordinate_ids(&p.subuid, user, uid)
@@ -3334,6 +3338,13 @@ pub async fn read_podman_facts(state: &AgentAppState) -> PodmanFacts {
     PodmanFacts {
         version: version_of(state, &[PODMAN, "--version"]).await,
         newuidmap: Path::new(NEWUIDMAP).exists(),
+        // The second switch is of Debian's kernels.
+        namespaces: [
+            "/proc/sys/user/max_user_namespaces",
+            "/proc/sys/kernel/unprivileged_userns_clone",
+        ]
+        .iter()
+        .all(|p| std::fs::read_to_string(p).map_or(true, |v| v.trim() != "0")),
         network: ROOTLESS_NETWORK.iter().any(|p| Path::new(p).exists()),
         subuid: std::fs::read_to_string("/etc/subuid").unwrap_or_default(),
         subgid: std::fs::read_to_string("/etc/subgid").unwrap_or_default(),
@@ -4399,6 +4410,7 @@ pub(crate) mod tests {
             podman: PodmanFacts {
                 version: Some("5.4.2".to_owned()),
                 newuidmap: true,
+                namespaces: true,
                 network: true,
                 subuid: "alice:100000:65536\n".to_owned(),
                 subgid: "1001:100000:65536\n".to_owned(),

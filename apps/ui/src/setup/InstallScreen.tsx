@@ -45,7 +45,7 @@ export function InstallScreen({ run, lines, choices, onAgain, onEdit }: {
     setRefusal(null)
     void onAgain(kind).catch((error: unknown) => setRefusal(refusalKey(error))).finally(() => setBusy(false))
   }
-  const whm = `https://whm.${choices.hostname}:2087/login`
+  const whm = `https://${choices.hostname}:2087/login`
 
   return (
     <div className="space-y-6">

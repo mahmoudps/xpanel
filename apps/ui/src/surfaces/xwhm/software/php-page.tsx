@@ -20,7 +20,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
-import { FREEABLE_PHP_FUNCTIONS, phpFunctionMeaning, runsCommands } from '../../../lib/php-functions.ts'
+import { FREEABLE_PHP_FUNCTIONS, phpFunctionMeaning } from '../../../lib/php-functions.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
@@ -91,13 +91,17 @@ interface PhpExceptionRow {
   readonly grantedBy: string
 }
 
+interface PhpBuildableVersion extends PhpVersionChoice {
+  readonly fromSource?: boolean
+}
+
 interface PhpManagePayload {
   readonly state: 'read' | 'unavailable'
   readonly revision: string | null
   readonly defaultVersion: string
   readonly versions: readonly PhpManageVersion[]
   readonly installable: readonly string[]
-  readonly buildable?: readonly PhpVersionChoice[]
+  readonly buildable?: readonly PhpBuildableVersion[]
   readonly domains?: readonly PhpDomainRow[]
   readonly exceptions: readonly PhpExceptionRow[]
   readonly exceptionsRevision: string
@@ -127,6 +131,19 @@ const INI_KEYS = [
   'max_input_vars',
   'display_errors',
 ] as const
+
+/** What an exception can free for the account: what its old server kept from its sites, too. */
+export function freeableFunctions(domains: readonly PhpDomainRow[], account: string): readonly string[] {
+  const own = domains.filter(d => d.account === account).flatMap(d => d.disabledFunctions)
+  return [...FREEABLE_PHP_FUNCTIONS, ...[...new Set(own)].sort()]
+}
+
+/** The text that says what the account's sites can do once these functions are freed. */
+export function grantEffect(names: readonly string[]) {
+  const freed = FREEABLE_PHP_FUNCTIONS.filter(name => names.includes(name))
+  if (freed.some(name => name !== 'symlink' && name !== 'link')) return 'xwhmSoftware.php.sitesAccountRunCommandsServer'
+  return freed.length > 0 ? 'xwhmSoftware.php.sitesAccountCreateLinks' : 'xwhmSoftware.php.sitesAccountCallAgain'
+}
 
 export function PhpPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs } = useWhmPageMeta(props)
@@ -173,6 +190,7 @@ export function PhpPage(props: WorkspacePageProps) {
       : (manage.defaultVersion || manage.versions[0]?.version || '')
   const installCandidate =
     !manage || manage.installable.includes(chosenCandidate) ? chosenCandidate : (manage.installable[0] ?? '')
+  const isFromSource = (version: string) => manage?.buildable?.some(b => b.version === version && b.fromSource) === true
 
   // INI form
   const savedIni = useMemo(() => (iniData ? { ini: iniData.ini ?? {}, revision: iniData.revision } : null), [iniData])
@@ -222,6 +240,7 @@ export function PhpPage(props: WorkspacePageProps) {
   const [excAccount, setExcAccount] = useState('')
   const [excReason, setExcReason] = useState('')
   const [excFunctions, setExcFunctions] = useState<Record<string, boolean>>({})
+  const freeable = freeableFunctions(manage?.domains ?? [], excAccount.trim())
 
   const [confirmState, setConfirmState] = useState<{
     readonly title: string
@@ -388,7 +407,7 @@ export function PhpPage(props: WorkspacePageProps) {
         <Button
           size="sm"
           variant="secondary"
-          disabled={busy || !canWrite || r.version === manage?.defaultVersion || !r.fpmInstalled}
+          disabled={busy || !canWrite || r.version === manage?.defaultVersion || !r.fpmInstalled || isFromSource(r.version)}
           onClick={async () => {
             if (!manage?.revision) return
             setBusy(true)
@@ -609,6 +628,11 @@ export function PhpPage(props: WorkspacePageProps) {
                 label: translate(locale, 'xwhmSoftware.php.versions'),
                 content: (
                   <div className="space-y-4">
+                    {isFromSource(installCandidate) && (
+                      <p role="status" className="text-[14px] text-text-2">
+                        {translate(locale, 'xwhmSoftware.php.versionBuiltHere', { v: installCandidate })}
+                      </p>
+                    )}
                     <DataTable
                       rows={manage?.versions ?? []}
                       columns={versionColumns}
@@ -861,7 +885,7 @@ export function PhpPage(props: WorkspacePageProps) {
                           </Field>
                         </div>
                         <div className="grid grid-cols-1 items-start gap-x-8 gap-y-4 md:grid-cols-2">
-                          {FREEABLE_PHP_FUNCTIONS.map(fn => (
+                          {freeable.map(fn => (
                             <Switch
                               key={fn}
                               checked={excFunctions[fn] === true}
@@ -880,17 +904,17 @@ export function PhpPage(props: WorkspacePageProps) {
                             busy ||
                             !manage ||
                             !excAccount.trim() ||
-                            !FREEABLE_PHP_FUNCTIONS.some(fn => excFunctions[fn])
+                            !freeable.some(fn => excFunctions[fn])
                           }
                           onClick={() => {
-                            const fns = FREEABLE_PHP_FUNCTIONS.filter(fn => excFunctions[fn])
+                            const fns = freeable.filter(fn => excFunctions[fn])
                             setConfirmState({
                               title: translate(locale, 'xwhmSoftware.php.allowFnsAccount', {
                                 fns: fns.join(', '),
                                 account: excAccount.trim(),
                               }),
                               reversible: true,
-                              description: translate(locale, runsCommands(fns) ? 'xwhmSoftware.php.sitesAccountRunCommandsServer' : 'xwhmSoftware.php.sitesAccountCreateLinks'),
+                              description: translate(locale, grantEffect(fns)),
                               targetLabel: excAccount.trim(),
                               destructive: true,
                               onConfirm: async () => {

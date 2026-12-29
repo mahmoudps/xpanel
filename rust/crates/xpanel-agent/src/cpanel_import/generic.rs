@@ -104,7 +104,8 @@ pub(crate) struct Server {
     /// `ok`, `none` where no database server runs, or `failed`.
     databases: String,
     postgresql: Vec<String>,
-    ftp: Vec<(String, String)>,
+    /// Each FTP login with its folder and, where the FTP server keeps it, its stored password.
+    ftp: Vec<[String; 3]>,
     mail: BTreeSet<String>,
     /// Services that may hold sites and are not read, and web servers whose settings are not whole.
     others: Vec<String>,
@@ -176,7 +177,11 @@ pub(crate) struct Account {
     cron: String,
     /// How many tasks of the same crontab name no folder of this account.
     cron_left: usize,
+    /// Who else reaches the account's files and gets no login here.
     ftp: Vec<String>,
+    /// The FTP server's own logins below the account's folder: name, folder and stored password.
+    #[serde(default)]
+    ftp_logins: Vec<[String; 3]>,
     mail: Vec<String>,
     /// The folder above this one, which stays behind.
     above: Option<String>,
@@ -298,7 +303,7 @@ impl Server {
                     host: own(3),
                     proof: own(4),
                 }),
-                ("ftp", [login, folder]) => s.ftp.push(((*login).to_owned(), (*folder).to_owned())),
+                ("ftp", [_, _] | [_, _, _]) => s.ftp.push([own(0), own(1), own(2)]),
                 ("mail", [name]) => {
                     s.mail.insert(name.to_ascii_lowercase());
                 }
@@ -697,11 +702,15 @@ impl Server {
                 .iter()
                 .filter(|u| u.uid >= 1000 && !names.contains(&u.name))
                 .map(|u| (&u.name, &u.real));
-            let ftp = self.ftp.iter().map(|(login, folder)| (login, folder));
-            for (login, folder) in system.chain(ftp) {
+            let (kept, other): (Vec<_>, Vec<_>) = self.ftp.iter().partition(|f| !f[2].is_empty());
+            let within = |folder: &str| home_rel(folder, &account.real).is_some();
+            let of_account = kept.iter().filter(|f| within(&f[1]));
+            account.ftp_logins = of_account.map(|f| (*f).clone()).collect();
+            let other = other.iter().filter(|o| !kept.iter().any(|k| k[0] == o[0]));
+            for (login, folder) in system.chain(other.map(|f| (&f[0], &f[1]))) {
                 if login == "*" {
                     account.ftp.push("vsftpd".to_owned());
-                } else if under(folder, &account.real).is_some() {
+                } else if within(folder) {
                     account.ftp.push(format!("{login} ({folder})"));
                 }
             }
@@ -1550,7 +1559,8 @@ fn finish(
     s.shared_databases.extend(d.shared_databases.clone());
     let (databases, db_map) = build_databases(s);
     let (db_users, remote) = build_db_users(s, &db_map);
-    password_notices(s, &db_users, &[], &[]);
+    let ftp_accounts = ftp_accounts(s, d, &domains, place);
+    password_notices(s, &db_users, &[], &ftp_accounts);
     let new_home = join(&s.new_home(), place);
     let cron = rehome(&d.cron, &s.old_homes, &new_home);
     s.cron = Some(cron.unwrap_or_else(|| d.cron.clone()));
@@ -1577,7 +1587,7 @@ fn finish(
         remote,
         zones: Vec::new(),
         mailboxes: Vec::new(),
-        ftp_accounts: Vec::new(),
+        ftp_accounts,
         mail: Vec::new(),
         services: Services {
             web: Held::Read,
@@ -1599,6 +1609,32 @@ fn finish(
     let listed = |name: &str| d.mail.iter().any(|x| x == name);
     mail_route::leave_to_dns(&mut read.plan, listed);
     Ok(read)
+}
+
+/// The FTP server's own logins, each on the account's main domain unless it names one of its own.
+fn ftp_accounts(
+    s: &mut super::ReadState,
+    d: &Account,
+    domains: &[super::PlanDomain],
+    place: &str,
+) -> Vec<Value> {
+    let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
+    let mut out = Vec::new();
+    for [source, folder, password] in &d.ftp_logins {
+        let lower = source.to_ascii_lowercase();
+        let login = match lower.split_once('@') {
+            Some((_, domain)) if own.contains(domain) => lower,
+            Some((name, _)) => format!("{name}@{}", d.domain),
+            None => format!("{lower}@{}", d.domain),
+        };
+        let login = super::FtpLogin {
+            login: &login,
+            source,
+        };
+        let rel = home_rel(folder, &d.real).map(|rel| join(place, &rel));
+        super::add_ftp(s, &own, &mut [], &mut out, login, rel, crypt_hash(password));
+    }
+    out
 }
 
 /// What the account has at the source and an import does not make here.
@@ -2035,11 +2071,11 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
         };
         add(
             "etc/apache2/apache2.conf",
-            "<Directory /home/ann-b>\nRequire ip 192.0.2.7\n</Directory>\n",
+            "<Directory /home/ann-b>\nRequire ip 192.0.2.7\n</Directory>\nAddDefaultCharset UTF-8\n",
         );
         add(
             "etc/nginx/conf.d/all.conf",
-            "auth_basic \"All\";\nauth_basic_user_file /etc/nginx/all.pass;\n",
+            "auth_basic \"All\";\nauth_basic_user_file /etc/nginx/all.pass;\ncharset windows-1256;\n",
         );
         let server = Server::parse(&facts(&dir, "list", &ANSWERS)).unwrap();
         let ann = server.account("ann-b").unwrap();
@@ -2048,7 +2084,14 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
             .iter()
             .any(|l| l == "RewriteRule ^ - [F]");
         assert!(refused, "{:?}", ann.sites[0].rewrites);
+        assert!(
+            ann.sites[0]
+                .lines
+                .contains(&"AddDefaultCharset UTF-8".to_owned())
+        );
         let shop = server.account("shop.example").unwrap();
+        let of_nginx = "AddDefaultCharset windows-1256".to_owned();
+        assert!(shop.sites[0].lines.contains(&of_nginx));
         let guarded: Vec<_> = shop.sites[0]
             .guarded
             .iter()
@@ -2146,6 +2189,61 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
         assert_eq!(ann.ftp, ["up (/home/ann-b/up)"]);
         assert_eq!(ann.sites[0].root, "public_html");
         assert_eq!(ann.sites[0].names, ["blog.example", "blog.example.net"]);
+    }
+
+    #[test]
+    fn a_login_the_ftp_server_keeps_comes_with_its_name_and_its_password() {
+        let dir = plain_server();
+        let hash = format!("$6$salt${}", "h".repeat(86));
+        let file = |path: &str, text: String| {
+            let at = dir.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        file(
+            "etc/proftpd/proftpd.conf",
+            "<Global>\n  AuthUserFile /etc/proftpd/ftpd.passwd\n</Global>\n".to_owned(),
+        );
+        file(
+            "etc/proftpd/ftpd.passwd",
+            format!(
+                "ann_up:{hash}:1001:1001::/home/ann-b/up:/bin/false\nelse:{hash}:33:33::/srv/else:/bin/false\n"
+            ),
+        );
+        file(
+            "etc/pure-ftpd/pureftpd.passwd",
+            format!("all@blog.example:{hash}:1001:1001::/home/ann-b/./::::::::::::\n"),
+        );
+        assert!(!facts(&dir, "list", &ANSWERS).contains(&hash));
+        let server = Server::parse(&facts(&dir, "whole", &ANSWERS)).unwrap();
+        let ann = server.account("ann-b").unwrap();
+        // The system's own login has no password the FTP server keeps: it is still only named.
+        assert_eq!(ann.ftp, ["up (/home/ann-b/up)"]);
+        let doc = serde_json::to_string(&ann).unwrap();
+        let (read, _) = staged(&gz(&tar_of(&[
+            Item::File("./generic.json", doc.as_bytes()),
+            Item::Dir("home"),
+        ])));
+        let of = |f: &Value| ["login", "ftpLogin", "ftpDir", "authString"].map(|k| f[k].clone());
+        let logins = read.plan["ftpAccounts"].as_array().unwrap();
+        let kept = json!(format!("{{SHA512-CRYPT}}{hash}"));
+        assert_eq!(
+            logins.iter().map(of).collect::<Vec<_>>(),
+            [
+                [
+                    json!("all@blog.example"),
+                    Value::Null,
+                    json!(""),
+                    kept.clone()
+                ],
+                [
+                    json!("ann_up@blog.example"),
+                    json!("ann_up"),
+                    json!("up"),
+                    kept
+                ],
+            ]
+        );
     }
 
     #[test]

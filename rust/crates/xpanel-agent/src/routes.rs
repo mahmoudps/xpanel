@@ -54,9 +54,7 @@ use crate::host_ops::{
     host_security_ssh, panel_backup_path,
 };
 use crate::lifecycle_client::LifecycleClient;
-use crate::mail_ops::{
-    dispatch_mailbox_op, render_autoconfig_xml, render_mobileconfig_xml, resolve_mailbox_context,
-};
+use crate::mail_ops::{dispatch_mailbox_op, render_mobileconfig_xml, resolve_mailbox_context};
 use crate::panel_snapshots::{create_panel_backup, restore_panel_snapshot};
 use crate::peer_auth::{
     AgentCallerIdentity, CallerRole, VerifiedRequestPeer, assert_account_caller,
@@ -1584,6 +1582,9 @@ struct ReconcileBody {
     reseller_id: Option<String>,
     #[serde(default)]
     scope: Option<LiveEventScope>,
+    /// Accounts saved together, whose one apply this is.
+    #[serde(default)]
+    account_ids: Vec<String>,
 }
 
 async fn reconcile_handler(
@@ -1641,7 +1642,11 @@ async fn state_apply_handler(
         assert_root_caller(&caller, state.db.as_ref(), uri.path())
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
-        if parsed.scope.is_some() || parsed.account_id.is_some() || parsed.reseller_id.is_some() {
+        if parsed.scope.is_some()
+            || parsed.account_id.is_some()
+            || parsed.reseller_id.is_some()
+            || !parsed.account_ids.is_empty()
+        {
             return Err(RouteError::from_err(
                 xpanel_err(ErrorCode::Validation, "restore cannot override apply scope"),
                 &uri,
@@ -1661,7 +1666,13 @@ async fn state_apply_handler(
             let _permit = permit;
             let outcome = state
                 .reconciler
-                .apply_with_restore(false, &caller.actor, scope, parsed.restore.as_ref())
+                .apply_with_restore(
+                    false,
+                    &caller.actor,
+                    scope,
+                    parsed.restore.as_ref(),
+                    &parsed.account_ids,
+                )
                 .await
                 .map_err(|e| RouteError::from_err(e, &uri))?;
             finish_apply(
@@ -2837,14 +2848,7 @@ async fn host_account_usage_handler(
         )
         .await?;
         return with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-            let usage = read_account_usage(
-                &state.executor,
-                &acc.account.username,
-                acc.account.uid,
-                &acc.account.home,
-                &state.bandwidth,
-            )
-            .await;
+            let usage = read_account_usage(&state.executor, &acc, &state.bandwidth).await;
             Ok(json_response(StatusCode::OK, &usage))
         })
         .await;
@@ -2858,14 +2862,7 @@ async fn host_account_usage_handler(
             .map_err(|e| RouteError::from_err(e, &uri))?;
         let mut rows = Vec::with_capacity(accounts.len());
         for acc in accounts {
-            let u = read_account_usage(
-                &state.executor,
-                &acc.account.username,
-                acc.account.uid,
-                &acc.account.home,
-                &state.bandwidth,
-            )
-            .await;
+            let u = read_account_usage(&state.executor, &acc, &state.bandwidth).await;
             rows.push(serde_json::json!({
                 "accountId": acc.account.id,
                 "username": acc.account.username,
@@ -3788,14 +3785,7 @@ async fn account_usage_handler(
     )
     .await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let usage = read_account_usage(
-            &state.executor,
-            &acc.account.username,
-            acc.account.uid,
-            &acc.account.home,
-            &state.bandwidth,
-        )
-        .await;
+        let usage = read_account_usage(&state.executor, &acc, &state.bandwidth).await;
         Ok(json_no_store(StatusCode::OK, &usage))
     })
     .await
@@ -5841,7 +5831,13 @@ async fn host_php_handler(
     let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     let parsed = parse_json_value(&body, &uri)?;
     let query = uri.query().map(str::to_owned);
-    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+    // A change asks the package sources first, which may take longer than a page read.
+    let wait = if method == Method::GET {
+        state.route_timeout_ms
+    } else {
+        state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS)
+    };
+    with_route_timeout(wait, uri.path().to_string(), async move {
         let out = crate::host_php_software::dispatch_php(
             &state,
             &caller.actor,
@@ -7807,6 +7803,7 @@ async fn host_backup_destination_test_handler(
         state.store.root_dir(),
         &id,
         &parsed,
+        state.backups.made_archives(),
     )
     .await
     .map_err(|e| RouteError::from_err(e, &uri))?;
@@ -8745,6 +8742,22 @@ async fn cancel_job(
     ))
 }
 
+/// The command that prints the dump of a database, signed in as every other dump here is.
+fn printed_dump_argv(engine: &str, name: &str) -> xpanel_core::Result<Vec<String>> {
+    if !["postgres", "postgresql"].contains(&engine.to_ascii_lowercase().as_str()) {
+        let base = crate::mariadb_ops::dump_args()?;
+        return Ok(crate::backup_restore::mariadb_dump_argv(base, name, None));
+    }
+    let dump_bin = "/usr/bin/pg_dump";
+    if !std::path::Path::new(dump_bin).exists() {
+        return Err(xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("Database dump binary {dump_bin} not installed"),
+        ));
+    }
+    Ok(crate::backup_restore::postgres_dump_argv(name))
+}
+
 async fn database_dump_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -8784,48 +8797,32 @@ async fn database_dump_handler(
             &uri,
         ));
     }
-    let (dump_bin, options): (_, &[&str]) = if db_rec.engine.eq_ignore_ascii_case("postgres")
-        || db_rec.engine.eq_ignore_ascii_case("postgresql")
-    {
-        ("/usr/bin/pg_dump", &[])
-    } else {
-        ("/usr/bin/mariadb-dump", &xpanel_os::db::DUMP_OPTIONS)
+    let argv = printed_dump_argv(&db_rec.engine, &db_rec.name)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    // One byte more than is given out: a dump cut at the limit is told from a whole one.
+    let executor = LinuxHostExecutor {
+        max_output_bytes: MAX_AGENT_BODY_BYTES + 1,
+        ..(*state.executor).clone()
     };
-    if !std::path::Path::new(dump_bin).exists() {
-        return Err(RouteError::from_err(
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("Database dump binary {dump_bin} not installed"),
-            ),
-            &uri,
-        ));
-    }
-    let res = state
-        .executor
-        .run_command(
-            &[&[dump_bin], options, &[&db_rec.name]]
-                .concat()
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>(),
-        )
+    let res = executor
+        .run_command(&argv)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
-    if !res.ok {
-        return Err(RouteError::from_err(
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("Database dump failed: {}", res.stderr.trim()),
-            ),
-            &uri,
-        ));
-    }
     let bytes = res.stdout.into_bytes();
     if bytes.len() > MAX_AGENT_BODY_BYTES {
         return Err(RouteError::from_err(
             xpanel_err(
                 ErrorCode::LimitExceeded,
                 "Database dump exceeds inline download limit",
+            ),
+            &uri,
+        ));
+    }
+    if !res.ok {
+        return Err(RouteError::from_err(
+            xpanel_err(
+                ErrorCode::PreconditionFailed,
+                format!("Database dump failed: {}", res.stderr.trim()),
             ),
             &uri,
         ));
@@ -9281,19 +9278,19 @@ async fn account_ftp_sessions_handler(
     Ok(json_no_store(StatusCode::OK, &view))
 }
 
-/// The account's FTP logins: its user, its FTP service users and its domains' anonymous logins.
+/// The account's FTP logins: the names of its FTP service users and its domains' anonymous logins.
 fn ftp_logins(
     state: &AgentAppState,
     acc: &AccountRecord,
     uri: &Uri,
 ) -> RouteResult<std::collections::BTreeSet<String>> {
-    let users: Vec<String> = state
+    let names: Vec<String> = state
         .store
         .list_service_users(&acc.account.id)
         .map_err(|e| RouteError::from_err(e, uri))?
         .into_iter()
         .filter(|u| u.services.ftp)
-        .map(|u| u.login)
+        .flat_map(|u| std::iter::once(u.login).chain(u.ftp_login))
         .collect();
     let domains: Vec<String> = state
         .store
@@ -9302,11 +9299,7 @@ fn ftp_logins(
         .into_iter()
         .map(|d| d.name)
         .collect();
-    Ok(crate::ftp_sessions::account_logins(
-        &acc.account.username,
-        &users,
-        &domains,
-    ))
+    Ok(crate::ftp_sessions::account_logins(&names, &domains))
 }
 
 async fn account_ftp_disconnect_handler(
@@ -9745,9 +9738,10 @@ async fn account_email_connect_devices_handler(
     headers: HeaderMap,
     uri: Uri,
     Path((username, kind)): Path<(String, String)>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
-    let acc = require_account_or_mailbox_scope(
+    require_account_or_mailbox_scope(
         &state,
         peer.as_deref(),
         &headers,
@@ -9756,26 +9750,28 @@ async fn account_email_connect_devices_handler(
         "email.connect",
     )
     .await?;
-    let dom = state
-        .store
-        .list_domains(Some(&acc.account.id))
-        .ok()
-        .and_then(|d| d.into_iter().next())
-        .map(|d| d.name)
-        .unwrap_or_else(|| "localhost".to_string());
-    if kind.contains("autoconfig") {
-        return Ok(raw_response(
-            StatusCode::OK,
+    let mailbox = query.get("mailbox").map(String::as_str);
+    let fail = |e| RouteError::from_err(e, &uri);
+    let ctx = resolve_mailbox_context(
+        &state.store,
+        &serde_json::json!({}),
+        Some(&username),
+        mailbox,
+    )
+    .map_err(fail)?;
+    let host = crate::mail_ops::client_host_of(&state.store, &ctx).map_err(fail)?;
+    let (kind, file) = if kind.contains("autoconfig") {
+        (
             "application/xml; charset=utf-8",
-            render_autoconfig_xml(&dom).into_bytes(),
-        ));
-    }
-    let email = format!("{}@{dom}", acc.account.username);
-    Ok(raw_response(
-        StatusCode::OK,
-        "application/x-apple-aspen-config",
-        render_mobileconfig_xml(&dom, &email).into_bytes(),
-    ))
+            xpanel_os::web::render_autoconfig_xml(&ctx.domain, &host).map_err(fail)?,
+        )
+    } else {
+        (
+            "application/x-apple-aspen-config",
+            render_mobileconfig_xml(&ctx.domain, &ctx.email, &host),
+        )
+    };
+    Ok(raw_response(StatusCode::OK, kind, file.into_bytes()))
 }
 
 async fn account_dav_mobileconfig_handler(
@@ -9784,6 +9780,7 @@ async fn account_dav_mobileconfig_handler(
     headers: HeaderMap,
     uri: Uri,
     Path(username): Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> RouteResult<Response> {
     let _permit = acquire_inflight(&state, &uri).await?;
     let acc = require_account_or_mailbox_scope(
@@ -9795,18 +9792,13 @@ async fn account_dav_mobileconfig_handler(
         "dav.config",
     )
     .await?;
-    let dom = state
-        .store
-        .list_domains(Some(&acc.account.id))
-        .ok()
-        .and_then(|d| d.into_iter().next())
-        .map(|d| d.name)
-        .unwrap_or_else(|| "localhost".to_string());
-    let email = format!("{}@{dom}", acc.account.username);
+    let principal = query.get("principal").map_or("main", String::as_str);
+    let profile = crate::mail_ops::account_dav_mobileconfig(&state.store, &acc, principal)
+        .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(raw_response(
         StatusCode::OK,
         "application/x-apple-aspen-config",
-        render_mobileconfig_xml(&dom, &email).into_bytes(),
+        profile.into_bytes(),
     ))
 }
 
@@ -9826,11 +9818,17 @@ async fn account_webmail_file_handler(
         Some(&mailbox),
     )
     .map_err(|e| RouteError::from_err(e, &uri))?;
+    let client_host = || {
+        crate::mail_ops::client_host_of(&state.store, &ctx)
+            .map_err(|e| RouteError::from_err(e, &uri))
+    };
     if rest.starts_with("connect-devices/autoconfig.xml") {
         return Ok(raw_response(
             StatusCode::OK,
             "application/xml; charset=utf-8",
-            render_autoconfig_xml(&ctx.domain).into_bytes(),
+            xpanel_os::web::render_autoconfig_xml(&ctx.domain, &client_host()?)
+                .map_err(|e| RouteError::from_err(e, &uri))?
+                .into_bytes(),
         ));
     }
     if rest == "dav-config/apple.mobileconfig" {
@@ -9846,7 +9844,7 @@ async fn account_webmail_file_handler(
         return Ok(raw_response(
             StatusCode::OK,
             "application/x-apple-aspen-config",
-            render_mobileconfig_xml(&ctx.domain, &ctx.email).into_bytes(),
+            render_mobileconfig_xml(&ctx.domain, &ctx.email, &client_host()?).into_bytes(),
         ));
     }
     if let Some(cal) = rest.strip_prefix("calendars/") {
@@ -10959,7 +10957,7 @@ async fn mail_unsubscribe_handler(
     let h = resp.headers_mut();
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; form-action 'self'"),
+        HeaderValue::from_static(xpanel_os::pages::PAGE_CSP),
     );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -12733,7 +12731,7 @@ pub(crate) mod tests {
         for (n, name) in names.iter().enumerate() {
             let id = format!("77777777-7777-4777-8777-{n:012}");
             write(
-                &format!("accounts/alice/domains/{id}.json"),
+                &xpanel_state::paths::account_domain("alice", name),
                 serde_json::json!({
                     "id": id, "accountId": "11111111-1111-4111-8111-111111111111", "name": name,
                     "kind": if n == 0 { "primary" } else { "addon" }, "parentId": null,

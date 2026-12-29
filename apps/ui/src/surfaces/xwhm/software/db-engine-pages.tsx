@@ -144,9 +144,7 @@ export function DatabaseUpgradePage(props: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={
-          <LiveReadState state={data?.state === 'read' ? 'verified' : 'host-gated'} />
-        }
+        statusPill={data && <LiveReadState state={data.state === 'read' ? 'verified' : 'host-gated'} />}
         primaryAction={{
           label: translate(locale, 'xwhmSoftware.dbEngine.refreshPlan'),
           icon: <RefreshCw className="size-4" />,

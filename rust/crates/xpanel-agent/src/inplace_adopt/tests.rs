@@ -144,6 +144,26 @@ impl Host for Fake {
                     String::new(),
                 ]);
             }),
+            [
+                "/usr/sbin/useradd",
+                "-u",
+                uid,
+                "-g",
+                gid,
+                "-d",
+                home,
+                "-s",
+                shell,
+                "-M",
+                "-N",
+                name,
+            ] => {
+                self.table("etc/passwd", |rows| {
+                    let row = [name, "x", uid, gid, "", home, shell];
+                    rows.push(row.map(str::to_owned).to_vec());
+                });
+                self.write(&format!("var/spool/mail/{name}"), "");
+            }
             ["/usr/bin/pkill", ..] => {
                 return Ok(Output {
                     status: 1,
@@ -540,6 +560,165 @@ fn a_login_of_a_shared_group_gets_a_group_of_its_own_on_every_file_it_owns() {
     assert_eq!(fake.owner("home/bob2/shared.txt"), (1002, 1001));
 }
 
+/// aaPanel: every site belongs to one login and the web server serves the whole folder, which
+/// becomes one folder of a home of the account's own.
+#[test]
+fn a_site_of_a_shared_login_gets_a_login_and_a_home_around_its_folder() {
+    let fake = Fake::new();
+    let passwd = "root:x:0:0:root:/root:/bin/bash\nwww:x:1001:1001::/home/www:/sbin/nologin\n";
+    fake.write("etc/passwd", passwd);
+    fake.write("etc/group", "root:x:0:\nwww:x:1001:\n");
+    fs::create_dir(fake.at("home")).unwrap();
+    let site = "www/wwwroot/bob.example";
+    fake.write(
+        &format!("{site}/index.php"),
+        "<?php // /www/wwwroot/bob.example/up",
+    );
+    fake.write(&format!("{site}/up/a.txt"), "a");
+    fake.write(
+        "www/wwwroot/ann.example/index.php",
+        "another site of the login",
+    );
+    let sidecar = format!("{}/plan/files/1", work());
+    fake.write(&sidecar, "ann:hash\n");
+    let before = tree(&fake.at("www"));
+    let adopt = json!({
+        "home": format!("/{site}"),
+        "owners": { "uid": 1001, "gid": 1001 },
+        "homeTarget": "/home/bobexample",
+        "place": "public_html",
+        "textRewrites": [format!("/{site}/index.php")],
+        "edits": [{
+            "path": "/home/bobexample/.htpasswds/passwd", "action": "rewrite",
+            "sidecar": sidecar, "mode": 0o640, "reason": "created",
+        }],
+    });
+    let mut job = job(&fake, "aapanel", "bobexample", "/home/bobexample", adopt);
+    job.shared_login = Some("www".into());
+    let changes = run_all(&fake, &job);
+
+    let own = "bobexample:x:20001:20001::/home/bobexample:/sbin/nologin\n";
+    assert_eq!(fake.read("etc/passwd"), format!("{passwd}{own}"));
+    assert_eq!(
+        fake.read("etc/group"),
+        "root:x:0:\nwww:x:1001:\nbobexample:x:20001:\n"
+    );
+    assert!(!fake.at("var/spool/mail/bobexample").exists());
+    let stopped = |c: &(Vec<String>, String)| c.0[0].ends_with("pkill");
+    assert!(
+        !fake.calls.borrow().iter().any(stopped),
+        "the programs of the login are those of every site"
+    );
+    let home = "home/bobexample";
+    assert_eq!(
+        fake.read(&format!("{home}/public_html/index.php")),
+        "<?php // /home/bobexample/public_html/up"
+    );
+    assert_eq!(
+        fake.read(&format!("{home}/.htpasswds/passwd")),
+        "ann:hash\n"
+    );
+    for path in ["", "/public_html", "/public_html/up/a.txt", "/.htpasswds"] {
+        let owner = fake.owner(&format!("{home}{path}"));
+        assert_eq!(owner, (20001, 20001), "{path}");
+    }
+    assert!(!fake.at(site).exists());
+    assert_eq!(fake.owner("www/wwwroot/ann.example/index.php"), SOURCE);
+
+    undo_all(&fake, &job, &changes);
+    assert_eq!(tree(&fake.at("www")), before);
+    assert!(!fake.at(home).exists(), "{:?}", tree(&fake.at("home")));
+
+    // A folder that has the home's name already is somebody's.
+    fake.write("etc/passwd", passwd);
+    fake.write("etc/group", "root:x:0:\nwww:x:1001:\n");
+    fake.write(&format!("{home}/notes.txt"), "the operator's");
+    fs::remove_file(fake.at(&format!("{}/changes.json", work()))).unwrap();
+    let refused = list(&fake, &job).unwrap_err();
+    assert!(
+        refused.message.contains("already exists"),
+        "{}",
+        refused.message
+    );
+}
+
+/// aaPanel: a mail domain without a site has no folder but that of its mail, which no visitor may
+/// ever get to.
+#[test]
+fn the_folder_of_a_mail_domain_becomes_that_of_the_mail_in_a_new_home() {
+    let fake = Fake::new();
+    let passwd = "root:x:0:0:root:/root:/bin/bash\nvmail:x:150:8::/www/vmail:/sbin/nologin\n";
+    fake.write("etc/passwd", passwd);
+    fake.write("etc/group", "root:x:0:\nmail:x:8:\n");
+    fs::create_dir(fake.at("home")).unwrap();
+    let store = "www/vmail/post.example";
+    fake.write(&format!("{store}/info/cur/1"), "Subject: hi\n");
+    fake.write(&format!("{store}/info/dovecot-uidlist"), "3 V1 N2\n");
+    fake.write("www/vmail/shop.example/info/cur/1", "of another domain");
+    for path in [
+        "",
+        "/info",
+        "/info/cur",
+        "/info/cur/1",
+        "/info/dovecot-uidlist",
+    ] {
+        fake.lchown(&fake.at(&format!("{store}{path}")), 150, 8)
+            .unwrap();
+    }
+    let before = tree(&fake.at("www"));
+    let mut adopt = json!({
+        "home": format!("/{store}"),
+        "owners": { "uid": 150, "gid": 8 },
+        "homeTarget": "/home/postexample",
+        "place": "mail/post.example",
+        "maildirs": [{ "address": "info@post.example", "path": format!("/{store}/info") }],
+    });
+    let mut own = job(
+        &fake,
+        "aapanel",
+        "postexample",
+        "/home/postexample",
+        adopt.clone(),
+    );
+    own.shared_login = Some("vmail".into());
+    let changes = run_all(&fake, &own);
+    let home = "home/postexample";
+    assert_eq!(
+        fake.read(&format!("{home}/mail/post.example/info/cur/1")),
+        "Subject: hi\n"
+    );
+    for path in [
+        "",
+        "/mail",
+        "/mail/post.example",
+        "/mail/post.example/info/cur/1",
+    ] {
+        let owner = fake.owner(&format!("{home}{path}"));
+        assert_eq!(owner, (20001, 20001), "{path}");
+    }
+    assert!(!fake.at(&format!("{home}/public_html")).exists());
+    assert!(!fake.at(store).exists());
+
+    undo_all(&fake, &own, &changes);
+    assert_eq!(tree(&fake.at("www")), before);
+    assert!(!fake.at(home).exists(), "{:?}", tree(&fake.at("home")));
+
+    // The files of any other user of the system are nobody's to take.
+    for outside in ["../mail", "/mail", "mail/../../x", "", "public_html"] {
+        adopt["place"] = json!(outside);
+        fs::remove_file(fake.at(&format!("{}/changes.json", work()))).ok();
+        let mut own = job(
+            &fake,
+            "aapanel",
+            "postexample",
+            "/home/postexample",
+            adopt.clone(),
+        );
+        own.shared_login = Some("vmail".into());
+        assert!(list(&fake, &own).is_err(), "{outside}");
+    }
+}
+
 #[test]
 fn the_adoption_s_own_undo_puts_every_edit_back() {
     let fake = Fake::new();
@@ -646,6 +825,18 @@ fn a_maildir_moves_home_with_its_arabic_folder_in_modified_utf7_and_its_uids_kep
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
+    fake.write(&format!("{maildir}/sieve/ten.sieve"), "keep;");
+    let filter = "home/bob/mail/a.test/info/.dovecot.sieve";
+    std::os::unix::fs::symlink(
+        "sieve/ten.sieve",
+        fake.at(&format!("{maildir}/.dovecot.sieve")),
+    )
+    .unwrap();
+    // The mail is that of a user all mailboxes share.
+    for path in ["", "/new", "/.Sent", "/.Sent/cur"] {
+        fake.lchown(&fake.at(&format!("{maildir}{path}")), 30, 31)
+            .unwrap();
+    }
     let before = tree(&fake.at(maildir));
     let job = job(
         &fake,
@@ -715,13 +906,34 @@ fn a_maildir_moves_home_with_its_arabic_folder_in_modified_utf7_and_its_uids_kep
     assert!(changes.iter().any(|c| matches!(&c.undo, Undo::Rename { from, to }
         if from == Path::new(&format!("/{maildir}")) && to == Path::new("/home/bob/mail/a.test/info"))));
 
+    // The filter runs on until xPanel writes its own in its place, and that one goes again.
+    assert_eq!(fake.read(filter), "keep;");
+    fs::remove_file(fake.at(filter)).unwrap();
+
     // Put back: the Maildir lies where it was, with its UTF-8 folder, indexes and modes. The
     // indexes Dovecot made since are set aside, those it had none of too.
     fake.write("home/bob/mail/a.test/info/dovecot.index.log", "new log");
     fake.write("home/bob/mail/a.test/info/dovecot.list.index.log", "new");
     fake.write("home/bob/mail/a.test/info/xapian-indexes/db", "new");
     fake.write("home/bob/mail/a.test/info/.Sent/dovecot.index.cache", "new");
+    // So does the mail that came since, and the old mail server can read it.
+    let came = ["new/9", ".New/cur/1", ".Sent/cur/5"];
+    for rel in ["new/9", ".New/cur/1", ".New/cur", ".New", ".Sent/cur/5"] {
+        let path = format!("home/bob/mail/a.test/info/{rel}");
+        if came.contains(&rel) {
+            fake.write(&path, "came since");
+        }
+        fake.lchown(&fake.at(&path), 20001, 20001).unwrap();
+    }
     undo_all(&fake, &job, &changes);
+    for rel in ["new/9", ".New", ".New/cur", ".New/cur/1", ".Sent/cur/5"] {
+        assert_eq!(fake.owner(&format!("{maildir}/{rel}")), (30, 31), "{rel}");
+    }
+    fs::remove_dir_all(fake.at(&format!("{maildir}/.New"))).unwrap();
+    for rel in ["new/9", ".Sent/cur/5"] {
+        assert_eq!(fake.read(&format!("{maildir}/{rel}")), "came since");
+        fs::remove_file(fake.at(&format!("{maildir}/{rel}"))).unwrap();
+    }
     assert_eq!(
         fake.read(&format!(
             "{QUARANTINE}/{RUN}.replaced/home/bob/mail/a.test/info/dovecot.index.log"
@@ -1370,6 +1582,67 @@ fn an_immutable_folder_goes_to_the_trash_and_comes_back_immutable() {
     );
     assert_eq!(fake.flags_of("home/bob/conf"), 0x10 | 0x80000);
     assert!(!fake.at("home/bob/.trash").exists());
+}
+
+/// The calendars and contacts of the home are xPanel's own: the way back sets them aside with what
+/// came into them, beside cPanel's, which stay, and an earlier conversion's are kept.
+#[test]
+fn the_calendars_made_since_are_set_aside_and_older_ones_are_kept() {
+    const CARD: &str = "addressbook/one.vcf";
+    let (theirs, earlier) = (
+        ".caldav/info@bob.example/calendar/a.ics",
+        "old/calendar/b.ics",
+    );
+    let store = format!(".caldav/collection-root/{earlier}");
+    for (there, aside) in [
+        (vec![], vec![".caldav"]),
+        (
+            vec![theirs],
+            vec![".caldav/.Radicale.lock", ".caldav/collection-root"],
+        ),
+        (
+            vec![theirs, &store],
+            vec![".caldav/.Radicale.lock", ".caldav/collection-root"],
+        ),
+    ] {
+        let fake = Fake::new();
+        home_world(&fake);
+        for file in &there {
+            fake.write(&format!("home/bob/{file}"), "BEGIN:VCALENDAR\n");
+        }
+        let before = tree(&fake.at("home/bob"));
+        let job = job(&fake, "cpanel", "bob2", "/home/bob2", home_adopt());
+
+        let changes = run_all(&fake, &job);
+
+        let new = "home/bob2/.caldav/collection-root";
+        assert!(!fake.at(new).exists());
+        let kept = tree(&fake.at("home/bob2/.trash"));
+        assert_eq!(
+            kept.keys().any(|path| path.ends_with(earlier)),
+            there.len() == 2,
+            "{kept:?}"
+        );
+        let notices = list(&fake, &job).unwrap()["notices"].to_string();
+        assert_eq!(notices.contains("calendars-in-trash"), there.len() == 2);
+
+        fake.write(&format!("{new}/id/{CARD}"), "BEGIN:VCARD\n");
+        fake.write("home/bob2/.caldav/.Radicale.lock", "");
+        undo_all(&fake, &job, &changes);
+
+        assert_eq!(tree(&fake.at("home/bob")), before);
+        assert_eq!(
+            xpanel_lifecycle::inplace::system::set_aside_paths(&fake, RUN),
+            aside
+                .iter()
+                .map(|path| format!("/home/bob2/{path}"))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            fake.at(&format!("{QUARANTINE}/{RUN}.replaced/{new}/id/{CARD}"))
+                .exists()
+        );
+    }
 }
 
 #[test]

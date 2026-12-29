@@ -265,9 +265,12 @@ done | sort -u
 
 # Who else signs in to the folders, and whose mail the server takes.
 {
-    grep -rhsiE '^[[:space:]]*AuthUserFile[[:space:]]' "$under/etc/proftpd" "$under/etc/proftpd.conf" | while read -r _ file _; do
-        awk -F: 'NF > 6 { print "ftp\t" $1 "\t" $6 }' "$under$file" 2>/dev/null
-    done
+    {
+        grep -rhsiE '^[[:space:]]*AuthUserFile[[:space:]]' "$under/etc/proftpd" "$under/etc/proftpd.conf" | while read -r _ file _; do
+            cat -- "$under$file" 2>/dev/null
+        done
+        cat -- "$under/etc/pure-ftpd/pureftpd.passwd" "$under/etc/pureftpd.passwd" 2>/dev/null
+    } | awk -F: -v part="$part" 'NF > 6 { sub("/[.]/*$", "", $6); print "ftp\t" $1 "\t" $6 (part == "whole" ? "\t" $2 : "") }'
     ! command -v pure-pw >/dev/null || pure-pw list 2>/dev/null | awk '{ sub("/[.]/$", "", $2); print "ftp\t" $1 "\t" $2 }'
     ! grep -rqsE '^guest_enable=YES' "$under/etc/vsftpd" "$under/etc/vsftpd.conf" || row ftp '*' ''
 } | sort -u

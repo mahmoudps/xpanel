@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, OsFamily, Result, StoredMessage};
+use xpanel_os::web::CONVERTING_FILE;
 use xpanel_os::{
     PHP_REPOSITORY_BUILD, ReleaseFeature, XpanelOsProfile, profile_for_supported_os,
     release_features,
@@ -359,8 +360,12 @@ fn never_ended(newest: Option<&DurableJobRecord>) -> bool {
 
 /// Queues the install job of the running release when it declares packages the host lacks and
 /// no job of this release ran to its end yet. A failed job is left for the operator's retry. An
-/// agent that is not root cannot install packages, so it queues nothing.
+/// agent that is not root cannot install packages, so it queues nothing, and a conversion in place
+/// has the server's packages and processor for itself.
 pub async fn tick(state: &AgentAppState) -> Result<String> {
+    if Path::new(CONVERTING_FILE).exists() {
+        return Ok("waiting for the end of the conversion".to_owned());
+    }
     if !nix::unistd::geteuid().is_root() {
         return Ok("agent is not root".to_owned());
     }

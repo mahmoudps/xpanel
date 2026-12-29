@@ -278,9 +278,9 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         { expectedRevision: data.revision },
       )
       pushToast({
-        title: `${row.name}: ${res.outcome ?? action}`,
+        title: `${row.name}: ${stateLabel(locale, res.outcome ?? action)}`,
         description: res.error,
-        tone: res.verificationRequired || res.outcome === 'failed' ? 'warn' : 'ok',
+        tone: res.verificationRequired || res.outcome === 'failed' ? 'warn' : res.outcome === 'no-backup-yet' ? 'info' : 'ok',
       })
       await loadAll()
     } catch (err) {
@@ -414,7 +414,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     {
       id: 'retention',
       header: translate(locale, 'xwhmServer.backupDestinations.retention'),
-      cell: row => <span className="tabular-nums">{formatCount(row.retentionDays, locale)} d</span>,
+      cell: row => <span className="tabular-nums">{translate(locale, 'xwhmServer.backupDestinations.keptDays', { days: row.retentionDays })}</span>,
       sortValue: row => row.retentionDays,
       numeric: true,
       mobileRole: 'metric',

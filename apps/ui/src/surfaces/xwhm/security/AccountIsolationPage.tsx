@@ -515,9 +515,25 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
     [t],
   )
 
+  // The page's badge counts the limits the host enforces: a saved switch alone protects nothing.
+  const enforced = policies.data && [
+    ...(['privateTmp', 'hiddenHomes', 'systemView'] as const).map(
+      (limit) => jailResp?.observation.application === 'applied' && jailResp.policy[limit],
+    ),
+    compilerResp?.observation.application === 'applied' && compilerResp.policy.restricted,
+    forkBombResp?.observation.application === 'applied' && forkBombResp.policy.enabled,
+  ]
+  const enforcedCount = enforced?.filter(Boolean).length ?? 0
+
   return (
     <SecurityPageShell
       {...props}
+      statusPill={enforced ? (
+        <StatusBadge
+          tone={enforcedCount === enforced.length ? 'ok' : 'warn'}
+          label={t('xwhmSecurity.accountIsolation.limitsInForce', { count: formatNum(enforcedCount), total: formatNum(enforced.length) })}
+        />
+      ) : undefined}
       loading={loading}
       error={error}
       onRetry={() => void loadData()}

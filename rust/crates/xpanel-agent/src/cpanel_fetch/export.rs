@@ -277,10 +277,17 @@ directadmin)
         for f in httpd.conf nginx.conf openlitespeed.conf; do
             [ ! -f "$data/$f" ] || cp -- "$data/$f" "$known/"
         done
+        for f in "$data"/php/php-fpm[0-9]*.conf; do
+            [ ! -f "$f" ] || cp -- "$f" "$known/"
+        done
         awk -F: -v u="$account" '$1 == u' /etc/passwd > "$known/passwd"
         sed -n '/^php[0-9]_\(release\|mode\)=/p' /usr/local/directadmin/custombuild/options.conf \
             > "$known/options.conf" || :
         setting dkim_selector > "$known/dkim_selector"
+        admins=$(setting admindir)
+        admins=${admins:-./data/admin}
+        case $admins in /*) ;; *) admins=/usr/local/directadmin/${admins#./} ;; esac
+        [ ! -f "$admins/admin.list" ] || cp -- "$admins/admin.list" "$known/"
         tar -C "$made/known" -cf "$made/known.tar" backup/server
         case $archive in
         *.zst) pack='zstd -qc' ;;
@@ -347,7 +354,7 @@ pub(super) fn stream_command<'c>(
 /// and its stored password, as cPanel's `mysql.sql` and `mysql.sql-auth.json` hold them; and each
 /// site's server files, whose PHP-FPM socket names the version behind a pool template, with the
 /// pool itself as `php-<version>.conf`; `hestia/error-pages` has the hash of every site's error
-/// pages and of the ones a new site gets.
+/// pages and of the ones a new site gets; `hestia/ftp-system` names the server's FTP service.
 /// Plesk's has `grants.sql` and `grants-auth.json` with the same.
 /// CyberPanel's has `stream.json` (the site's suspension, its user's crontab, its FTP accounts,
 /// mail forwardings and pipes, the mailboxes of its child domains, its DNS records with their
@@ -443,6 +450,9 @@ hestia)
         awk -F: -v u="$account" '$1 == u' "/etc/$f" > "$s/pam/$f"
     done
     [ -s "$s/pam/passwd" ] || fail "the system has no user $account"
+    # The server's FTP service, which lets the account itself in; empty where there is none.
+    cat -- "$conf/hestia.conf" "$conf/vesta.conf" 2>/dev/null \
+        | sed -n "s/^FTP_SYSTEM='\([^']*\)'.*/\1/p" > "$s/hestia/ftp-system" || :
     [ ! -f "$data/cron.conf" ] || cp -- "$data/cron.conf" "$s/cron/"
     # The public address of each of the server's own, where a router stands between.
     for f in "${conf%/conf}/data/ips/"*; do
@@ -587,6 +597,11 @@ plesk)
         while IFS= read -r -d '' f; do
             [ -n "${taken["$f"]:-}" ] || [ -e "$vhosts/chroot/${f##*/}" ] || printf '/%s\n' "${f//[[:cntrl:]]/?}"
         done > "$s/left"
+    # The character set Apache gives the pages of every site: the last line outside a section counts.
+    cat /etc/httpd/conf/httpd.conf /etc/httpd/conf.d/*.conf \
+        /etc/apache2/apache2.conf /etc/apache2/conf-enabled/*.conf 2>/dev/null |
+        awk '/^[ \t]*<\// { n--; next } /^[ \t]*</ { n++; next }
+            !n && tolower($1) == "adddefaultcharset" { set = $2 } END { print set }' > "$s/charset" || :
     domains=$(sql "SELECT name FROM domains WHERE id = $id OR webspace_id = $id")
     while IFS= read -r d; do
         plain "$d"
@@ -644,7 +659,7 @@ PY
     done < "$dir/childmail"
     ;;
 aapanel)
-    /www/server/panel/pyenv/bin/python3 - "$account" "$s" "$dir" <<'PY'
+    /www/server/panel/pyenv/bin/python3 - "$account" "$s" "$dir" "$records" <<'PY'
 @AAPANEL@
 PY
     dump=/www/server/mysql/bin/mysqldump
@@ -1293,6 +1308,19 @@ c.commit()
             format!("post.example\t{}\n", its_mail.display()).replace("\t/", "\t")
         );
 
+        // In place there is no copy to leave the mail out of: its folder is that of the mail.
+        let (out, work) = (at("out"), at("work"));
+        for made in [&out, &work] {
+            std::fs::remove_dir_all(made).unwrap();
+            std::fs::create_dir(made).unwrap();
+        }
+        python(&script, &["post.example", &out, &work, "1"]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("work/folder")).unwrap(),
+            its_mail.to_str().unwrap()[1..]
+        );
+        assert!(!dir.join("work/empty").exists());
+
         // Its folder lies in the shop's, whose tasks do not name the one that runs here.
         std::fs::create_dir_all(dir.join("data/shop/bot")).unwrap();
         std::fs::create_dir_all(dir.join("data/bot2")).unwrap();
@@ -1688,12 +1716,14 @@ module('websiteFunctions.models', Websites=table(shop, second))
         use std::os::unix::fs::PermissionsExt;
         let base = crate::test_dir::TestDir::new("xpanel-export-directadmin-records");
         let path = |rel: &str| base.join(rel).display().to_string();
-        for folder in ["users/kim", "out", "backup"] {
+        for folder in ["users/kim/php", "out", "backup"] {
             std::fs::create_dir_all(base.join(folder)).expect("folder");
         }
         for (rel, text) in [
             ("backup/user.conf", "username=kim\n"),
             ("users/kim/httpd.conf", "DocumentRoot /srv/kim\n"),
+            ("users/kim/php/php-fpm83.conf", "pm.max_children = 25\n"),
+            ("admin.list", "admin\nboss\n"),
             (
                 "options.conf",
                 "php1_release=8.3\nphp1_mode=php-fpm\nmysql_pass=hidden\n",
@@ -1701,9 +1731,10 @@ module('websiteFunctions.models', Websites=table(shop, second))
             (
                 "directadmin",
                 &format!(
-                    "#!/bin/sh\nif [ \"$1\" = c ]; then printf 'usersdir={}\\ndkim_selector=mine\\n'; exit; fi\n\
+                    "#!/bin/sh\nif [ \"$1\" = c ]; then printf 'usersdir={}\\nadmindir={}\\ndkim_selector=mine\\n'; exit; fi\n\
                      tar -C '{}' -cf \"${{2#--destination=}}/user.admin.kim.tar\" backup\n",
                     path("users"),
+                    path("").trim_end_matches('/'),
                     path("")
                 ),
             ),
@@ -1741,7 +1772,12 @@ module('websiteFunctions.models', Websites=table(shop, second))
             held("backup/server/options.conf"),
             "php1_release=8.3\nphp1_mode=php-fpm\n"
         );
+        assert_eq!(
+            held("backup/server/php-fpm83.conf"),
+            "pm.max_children = 25\n"
+        );
         assert_eq!(held("backup/server/dkim_selector"), "mine\n");
+        assert_eq!(held("backup/server/admin.list"), "admin\nboss\n");
     }
 
     #[test]
@@ -1899,6 +1935,10 @@ module('websiteFunctions.models', Websites=table(shop, second))
         }
         std::os::unix::fs::symlink("b.example", dir.join("mail/c.example")).expect("link");
         file("sites/system/b.example/conf/vhost_nginx.conf", "gzip on;\n");
+        file(
+            "httpd/conf/httpd.conf",
+            "<Directory />\nAddDefaultCharset x\n</Directory>\nAddDefaultCharset UTF-8\n",
+        );
         std::os::unix::fs::symlink(
             "/etc/passwd",
             dir.join("sites/system/b.example/conf/vhost.conf"),
@@ -1926,6 +1966,7 @@ module('websiteFunctions.models', Websites=table(shop, second))
 "#;
         let step = step
             .replace("/etc/psa/psa.conf", &format!("{base}/psa.conf"))
+            .replace("/etc/httpd/", &format!("{base}/httpd/"))
             .replace("/usr/sbin/plesk", "plesk");
         let run = |account: &str, login: &str, records: &str| {
             let out = dir.join(format!("{account}-{login}-{records}"));
@@ -1968,6 +2009,7 @@ module('websiteFunctions.models', Websites=table(shop, second))
         );
         assert_eq!(read("settings/left"), format!("/{base}/mail/c.example\n"));
         assert_eq!(read("settings/quotas"), "up\t1048576\n");
+        assert_eq!(read("settings/charset"), "UTF-8\n");
         // A user made beside the panel is in no record of Plesk; MariaDB names it.
         assert_eq!(
             read("settings/grants.sql"),

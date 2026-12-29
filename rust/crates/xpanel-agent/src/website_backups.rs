@@ -2161,6 +2161,7 @@ mod tests {
             mail_quota_mb: None,
             ftp_dir: None,
             webdisk_read_only: None,
+            ftp_login: None,
             password_hash: None,
         };
         let users = [

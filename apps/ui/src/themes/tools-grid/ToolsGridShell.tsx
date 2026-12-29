@@ -1,12 +1,13 @@
 import { ChevronDown, Languages, LayoutGrid, LogOut, Menu, Moon, Search, Sun, UserRound, X } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { ActionMenu } from '../../components/ActionMenu.tsx'
 import { Bdi } from '../../components/Bdi.tsx'
 import { CommandPalette } from '../../components/CommandPalette.tsx'
 import { surfaceIcon, useSurfaceName } from '../../components/surface-brand.ts'
-import { NavigationDrawer, useNarrowLayout, useNavigationDrawer } from '../../components/NavigationDrawer.tsx'
+import { NavigationDrawer, revealCurrentEntry, useNarrowLayout, useNavigationDrawer, usePageStart } from '../../components/NavigationDrawer.tsx'
 import { PanelFooter } from '../../components/PanelFooter.tsx'
+import { ReturnLink } from '../../components/ReturnLink.tsx'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { passwordSettingsRoute } from '../../lib/password-settings.ts'
 import { useI18n } from '../../lib/i18n.tsx'
@@ -67,6 +68,14 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
   const onToolsHome = TOOLS_HOME_ROUTES[surface].includes(pathname)
     && new URLSearchParams(search).get('view') !== OVERVIEW_VIEW
   const passwordRoute = passwordSettingsRoute(surface, me)
+  // The tools home and the overview share one address and differ in the query.
+  const page = `${pathname}:${onToolsHome}`
+  const navigation = useRef<HTMLElement>(null)
+  usePageStart(page)
+  useLayoutEffect(() => {
+    const scroller = navigation.current?.parentElement
+    if (scroller) revealCurrentEntry(scroller)
+  }, [page, hash, navOpen, locale])
   const surfaceName = useSurfaceName()
   const productTitle = context.branding.productName || surfaceName
   const Icon = surfaceIcon[surface]
@@ -200,7 +209,7 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
               <X aria-hidden="true" />
             </button>
           </div>
-          <nav aria-label={t('shell.primaryNav')} onClick={event => {
+          <nav ref={navigation} aria-label={t('shell.primaryNav')} onClick={event => {
             if (event.target instanceof Element && event.target.closest('a')) setNavOpen(false)
           }}>
             {surface === 'xwhm' ? (
@@ -235,8 +244,9 @@ export default function ToolsGridShell({ children, onSelectUiTheme }: ToolsGridS
         <div className="tg-column">
           <main id="main-content" className="tg-main" tabIndex={-1}>
             {me?.impersonation ? (
-              <div className="tg-banner" role="status">
-                {t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}
+              <div className="tg-banner">
+                <span role="status">{t('shell.impersonatingBanner', { target: me.impersonation.target, issuer: me.impersonation.issuer })}</span>
+                <ReturnLink surface={surface} />
               </div>
             ) : null}
             {me?.qualificationMode ? <div className="tg-banner" role="status">{t('shell.qualificationBanner')}</div> : null}

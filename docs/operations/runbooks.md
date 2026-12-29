@@ -35,7 +35,7 @@ Authenticated artifact inputs are supplied together as `--artifact FILE --sha256
 
 ## Three-profile ingress and existing-installation migration
 
-The API executable starts three immutable profiles in one unprivileged process. It does not terminate public TLS itself or create a production-ready nginx configuration. See the [generic ingress guide](../../deploy/nginx/README.md) and [example configuration](../../deploy/nginx/entrypoints.conf.example); placeholders must be replaced and reviewed before use.
+The API executable starts three immutable profiles in one unprivileged process. It does not terminate public TLS itself: `xpanel-ctl tls` writes the nginx site in front of it. See the [ingress guide](../../deploy/nginx/README.md).
 
 | Profile | Public HTTPS port | Private HTTP listener | Admitted interactive role |
 |---|---|---|---|
@@ -51,13 +51,13 @@ XPANEL_PANEL_PORT=12083
 XPANEL_WHM_PORT=12087
 XPANEL_MAIL_PORT=12096
 XPANEL_PANEL_PUBLIC_ORIGIN=https://panel.example.test:2083
-XPANEL_WHM_PUBLIC_ORIGIN=https://whm.panel.example.test:2087
-XPANEL_MAIL_PUBLIC_ORIGIN=https://mail.panel.example.test:2096
+XPANEL_WHM_PUBLIC_ORIGIN=https://panel.example.test:2087
+XPANEL_MAIL_PUBLIC_ORIGIN=https://panel.example.test:2096
 XPANEL_SERVER_SECRET_FILE=/etc/xpanel/server.secret
 XPANEL_INGRESS_SECRET_FILE=/etc/xpanel/ingress.secret
 ```
 
-Origins must be canonical exact HTTPS origins on the profile's required public port, without credentials, path, query, fragment or trailing slash, and the three origins must use three distinct hostnames. Prefer three names under one registrable domain: a handoff is a cross-host POST, and browsers withhold `SameSite=Strict` cookies on the following redirect when the two hosts are different sites. The production backend ports are fixed and must be distinct from SSH, tenant web backends and other services. The installer preserves an existing `api.env`; it does not populate missing origins or silently convert a legacy shared listener. Startup fails closed on incomplete configuration. TLS certificates must cover every selected hostname; a wildcard covers only one label level.
+Origins must be canonical exact HTTPS origins on the profile's required public port, without credentials, path, query, fragment or trailing slash, and no two may be equal. The panels share one management name; a panel can have a name of its own under the same registrable domain, because browsers withhold `SameSite=Strict` cookies on the redirect after a handoff between two sites. The production backend ports are fixed and must be distinct from SSH, tenant web backends and other services. `xpanel-ctl tls apply` and each installed release write the three origins and keep the other lines of `api.env`. Startup fails closed on incomplete configuration. TLS certificates must cover every selected hostname; a wildcard covers only one label level.
 
 Before activation on an existing installation:
 
@@ -128,7 +128,7 @@ Targets: A06, A09-A11, A29-A30.
 - Missing/old credentials do not authenticate. Forced password change holds for HTML, REST, and WS. Production/default optional policy enforces an enrolled factor on those same surfaces. Development bypasses factor challenges without deleting factors or consuming recovery codes; a development-issued session does not gain factor proof when production policy resumes. An unenrolled account signs in with its password.
 - Password change/reset revokes sessions/tokens as required by the credential policy; recovery codes and consumed TOTP windows cannot be replayed.
 - Cookies, CSRF, expiry/logout/revocation, localized inline login failure, and unauthorized HTML redirects are observed in a real browser.
-- Panel access / ingress lockout: for a moved port or host name, run `xpanel-ctl tls reset-access` as root: it returns the default ports and host names through the management TLS transaction, restarts the panel and rolls back on failure.
+- Panel access / ingress lockout: for a moved port or host name, run `xpanel-ctl tls access reset` as root: it returns the default ports and host names through the management TLS transaction, restarts the panel and rolls back on failure.
 - Emergency credential or factor recovery is a sensitive audited local operation. Require explicit authorization and review revocation and audit effects. Re-enable TOTP from the security page when the operator chooses.
 
 ## Runbook 03: Secret rotation

@@ -59,6 +59,8 @@ struct Hestia {
     pages: BTreeMap<String, BTreeSet<String>>,
     /// The zones HestiaCP keeps off.
     zones_off: BTreeSet<String>,
+    /// Whether the server runs no FTP service. A backup does not say, and HestiaCP installs one.
+    without_ftp: bool,
 }
 
 /// The error pages of a site and the statuses each one answers that Error Pages here can set
@@ -463,6 +465,7 @@ fn read_docs(docs: &BTreeMap<String, String>) -> Hestia {
     for (path, text) in docs {
         match path.split('/').collect::<Vec<_>>().as_slice() {
             ["addresses"] => h.addresses = text.lines().map(str::to_owned).collect(),
+            ["hestia", "ftp-system"] => h.without_ftp = text.trim().is_empty(),
             ["web", d, _, "web.conf"] => {
                 h.web.insert(d.to_ascii_lowercase(), quoted_pairs(text));
             }
@@ -786,6 +789,10 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             ("DATABASES", Some("databases")),
             ("CRON_JOBS", None),
             ("BACKUPS", None),
+            // They hold the user's own sessions there, and none of the PHP of its sites.
+            ("CPU_QUOTA", None),
+            ("MEMORY_LIMIT", None),
+            ("SWAP_LIMIT", None),
         ],
     );
     // The system user's hash, which HestiaCP's own sign-in checks: yescrypt on a current Debian or
@@ -947,17 +954,18 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
 
     let mut ftp_accounts = Vec::new();
     for (d, conf) in &h.web {
-        let users = list(conf.get("FTP_USER"), ':');
+        let users = conf.get("FTP_USER").map_or("", String::as_str).split(':');
         let hashes: Vec<&str> = conf
             .get("FTP_MD5")
             .map_or(Vec::new(), |m| m.split(':').collect());
         let paths: Vec<&str> = conf
             .get("FTP_PATH")
             .map_or(Vec::new(), |p| p.split(':').collect());
-        for (i, user) in users.iter().enumerate() {
-            let name = user
+        for (i, user) in users.map(str::trim).filter(|u| !u.is_empty()).enumerate() {
+            let lower = user.to_ascii_lowercase();
+            let name = lower
                 .strip_prefix(&format!("{}_", source.to_ascii_lowercase()))
-                .unwrap_or(user);
+                .unwrap_or(&lower);
             let login = format!("{name}@{d}");
             let sub = paths.get(i).copied().unwrap_or_default().trim_matches('/');
             let rel = home_rel(&format!("{old_home}/web/{d}/{sub}"), &old_home);
@@ -975,6 +983,12 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                 hash,
             );
         }
+    }
+    // The FTP service of HestiaCP lets in every system user, the account's own among them.
+    if !h.without_ftp {
+        let password = h.user.get("MD5").map_or("", String::as_str);
+        let (to, home) = (&mut ftp_accounts, Some(String::new()));
+        super::add_own_ftp(s, &own, &mut mailboxes, to, &primary, home, password);
     }
     password_notices(s, &db_users, &mailboxes, &ftp_accounts);
 
@@ -1155,9 +1169,8 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let mut read = w.finish(planned, now_iso)?;
     mail_route::off_the_list(&mut read.plan, &own, |d| h.mail.contains_key(d));
     for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
-        if let Some(ini) = d["name"].as_str().and_then(|name| h.php_ini.get(name)) {
-            d["phpIni"] = json!(ini);
-        }
+        let ini = d["name"].as_str().and_then(|name| h.php_ini.get(name));
+        super::own_php_ini(d, ini.into_iter().flatten());
     }
     Ok(read)
 }
@@ -1348,6 +1361,7 @@ mod tests {
                 .contains("set a new one for each: old@bob.example")
         );
         assert_eq!(plan["ftpAccounts"][0]["login"], "deploy@bob.example");
+        assert_eq!(plan["ftpAccounts"][0]["ftpLogin"], "bob_deploy");
         assert_eq!(
             plan["ftpAccounts"][0]["ftpDir"],
             "web/bob.example/public_html"
@@ -1411,16 +1425,43 @@ mod tests {
         for code in [
             "symlink-escape",
             "credentials-file-skipped",
-            "ftp-account-renamed",
+            "ftp-account-skipped",
             "password-not-kept",
             "cron-paused",
             "primary-domain-chosen",
         ] {
             assert!(c.contains(&code.to_owned()), "{code} in {c:?}");
+            assert!(!c.contains(&"ftp-account-renamed".to_owned()), "{c:?}");
             // Named from the panel's record, whether or not a dump came with it.
             let warnings = plan["warnings"].to_string();
             assert!(warnings.contains("not moved: bob_stats;"), "{warnings}");
         }
+    }
+
+    #[test]
+    fn the_account_keeps_its_own_ftp_name_where_the_old_server_had_ftp() {
+        let hash = format!("$6$salt${}", "h".repeat(86));
+        let user = format!("NAME='Bob'\nCONTACT='bob@bob.example'\nMD5='{hash}'\n");
+        let logins = |service: Option<&[u8]>| {
+            let mut items = vec![
+                Item::Dir("./"),
+                Item::File("./pam/passwd", b"bob:x:1001:1001::/home/bob:/bin/bash\n"),
+                Item::File("./hestia/user.conf", user.as_bytes()),
+                Item::File(
+                    "./web/bob.example/hestia/web.conf",
+                    b"DOMAIN='bob.example' BACKEND='default'\n",
+                ),
+            ];
+            items.extend(service.map(|name| Item::File("./hestia/ftp-system", name)));
+            plan_of(&tar_of(&items)).unwrap().plan["ftpAccounts"].clone()
+        };
+        let own = serde_json::json!([{
+            "login": "bob@bob.example", "sourceLogin": "bob", "ftpLogin": "bob", "ftpDir": "",
+            "passwordResetRequired": false, "authString": format!("{{SHA512-CRYPT}}{hash}"),
+        }]);
+        assert_eq!(logins(None), own);
+        assert_eq!(logins(Some(b"vsftpd\n")), own);
+        assert_eq!(logins(Some(b"\n")), serde_json::json!([]));
     }
 
     #[test]
@@ -1946,8 +1987,18 @@ mod tests {
         assert_eq!(plan["ftpAccounts"][0]["login"], "up@shop.example");
         assert_eq!(
             plan["ftpAccounts"][0]["sourceLogin"],
-            "hedge-long_login-0123456789-zz_up"
+            "hEdge-Long_Login-0123456789-Zz_up"
         );
+        assert_eq!(
+            plan["ftpAccounts"][0]["ftpLogin"],
+            plan["ftpAccounts"][0]["sourceLogin"]
+        );
+        // The account has another name here, but none can take the old one, so it still signs in.
+        assert_eq!(
+            plan["ftpAccounts"][1]["login"],
+            "hedge-long_login-0123456789-zz@edge.example"
+        );
+        assert_eq!(plan["ftpAccounts"][1]["ftpLogin"], plan["sourceUsername"]);
         assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], true);
         let notes: Vec<(&str, &str)> = plan["warnings"]
             .as_array()

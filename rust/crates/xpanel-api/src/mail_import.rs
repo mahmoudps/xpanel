@@ -296,6 +296,7 @@ pub(crate) fn run(
                     mailbox_quota_mb: Limit::Bounded(quota),
                     ftp_dir: "public_html".to_owned(),
                     webdisk_read_only: None,
+                    ftp_login: None,
                 },
                 opts,
             );

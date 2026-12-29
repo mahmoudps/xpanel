@@ -100,6 +100,9 @@ pub struct CallerContext {
     pub mailbox: Option<String>,
     pub impersonator: Option<ImpersonatorInfo>,
     pub cli_peer: bool,
+    /// The address the request came from, for the audit log; loopback for the server's own shell.
+    #[serde(default)]
+    pub ip: Option<String>,
 }
 
 impl CallerContext {
@@ -169,7 +172,6 @@ pub struct MailboxContext {
 
 /// Canonical aliases shared across `AppState` & route modules.
 pub type AppResult<T> = std::result::Result<T, ApiError>;
-pub type AuthContext = CallerContext;
 
 /// Canonical RFC 9457 `application/problem+json` error returned by route handlers.
 #[derive(Debug, Clone)]
@@ -848,6 +850,7 @@ mod in_person_tests {
             mailbox: None,
             impersonator: None,
             cli_peer: cli,
+            ip: None,
         }
     }
 

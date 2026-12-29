@@ -237,7 +237,7 @@ pub(crate) async fn export(
                 detail: BTreeMap::new(),
                 outcome: AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )

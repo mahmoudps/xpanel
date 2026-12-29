@@ -1019,8 +1019,12 @@ pub(crate) fn append_extended_host_generation(
     }
     // Each level by name: a folder made on the way would take the service's umask, which the
     // review of a hook program refuses.
-    let container_settings = crate::ctr_policy::render_network_conf(os)
-        .map(|_| ["/etc/containers", crate::ctr_policy::CONTAINERS_CONF_DIR]);
+    let network = crate::ctr_policy::render_network_conf(os).is_some();
+    let storage = crate::ctr_policy::render_storage_conf(os, None).is_some();
+    let container_settings = [
+        (network || storage).then_some("/etc/containers"),
+        network.then_some(crate::ctr_policy::CONTAINERS_CONF_DIR),
+    ];
     for path in [
         "/usr/local/libexec",
         "/usr/local/libexec/xpanel",
@@ -1371,7 +1375,7 @@ pub(crate) fn switch_unit(unit: String, on: bool) -> [HostAction; 2] {
 }
 
 /// Domains that send mail: every hosted domain and the domain of every mailbox.
-fn mail_domains(snapshot: &StateSnapshot) -> Vec<String> {
+pub(crate) fn mail_domains(snapshot: &StateSnapshot) -> Vec<String> {
     snapshot
         .domains
         .iter()
@@ -1578,18 +1582,24 @@ impl HostReconciler {
         actor: &str,
         scope: LiveEventScope,
     ) -> Result<ReconcileOutcome> {
-        self.apply_with_restore(force, actor, scope, None).await
+        self.apply_with_restore(force, actor, scope, None, &[])
+            .await
     }
 
+    /// `group` holds the ids of accounts saved together, whose one apply this is: what the host
+    /// does not take of any of them refuses it, as it refuses the change of the scope's account.
     pub(crate) async fn apply_with_restore(
         &self,
         force: bool,
         actor: &str,
         scope: LiveEventScope,
         restore: Option<&crate::ports::AccountRestore>,
+        group: &[String],
     ) -> Result<ReconcileOutcome> {
         let held = self.hold_applies().await;
-        let done = self.apply_held(&held, force, actor, scope, restore).await;
+        let done = self
+            .apply_held(&held, force, actor, scope, restore, group)
+            .await;
         self.waiting
             .set_refused(done.as_ref().err().map(|e| e.message.clone()));
         done
@@ -1604,7 +1614,9 @@ impl HostReconciler {
         actor: &str,
         scope: LiveEventScope,
     ) -> Result<ReconcileOutcome> {
-        let done = self.apply_held(held, false, actor, scope, None).await?;
+        let done = self
+            .apply_held(held, false, actor, scope, None, &[])
+            .await?;
         self.waiting.set_refused(None);
         Ok(done)
     }
@@ -1616,6 +1628,7 @@ impl HostReconciler {
         actor: &str,
         scope: LiveEventScope,
         restore: Option<&crate::ports::AccountRestore>,
+        group: &[String],
     ) -> Result<ReconcileOutcome> {
         let started = Instant::now();
 
@@ -1627,11 +1640,22 @@ impl HostReconciler {
         snapshot.certificates.retain(|c| {
             let there = crate::autossl::pair_on_disk(&c.id);
             if !there {
-                tracing::warn!(certificate = %c.id, "the files of a certificate are not on this server");
+                tracing::warn!(certificate = %c.id, "the files of a certificate are lost or damaged");
             }
             there
         });
         crate::autossl::ensure_default_certificate(&self.executor).await?;
+        // The panel's site is another file that nginx reads with those of the sites.
+        match tokio::task::spawn_blocking(xpanel_lifecycle::tls::mend_panel_certificate).await {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => {
+                tracing::warn!("the files of the panel's certificate were lost or damaged");
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "the files of the panel's certificate are not restored");
+            }
+            Err(e) => tracing::warn!(error = %e, "the panel's certificate was not checked"),
+        }
         // signing keys exist before the compile publishes their DNS records
         crate::opendkim::ensure_signing(&self.executor, &mail_domains(&snapshot)).await?;
         // without the drop-in directory the generation leaves the transfer settings out, and the
@@ -1663,15 +1687,16 @@ impl HostReconciler {
             crate::mail_policy::service_installed,
         )?;
         crate::compiler::skip_absent_mail(&mut compiled, crate::mail_policy::service_installed);
-        let changing = scope.account_id.as_deref().and_then(|id| {
-            let accounts = &snapshot.accounts;
-            let owner = accounts.iter().find(|a| a.account.id == id)?;
-            Some(owner.account.username.as_str())
-        });
+        let changing: BTreeSet<&str> = (snapshot.accounts.iter())
+            .map(|a| &a.account)
+            .filter(|a| scope.account_id.as_ref() == Some(&a.id) || group.contains(&a.id))
+            .map(|a| a.username.as_str())
+            .collect();
         let recorded = crate::account_units::recorded(self.store.root_dir());
         let part_failures = std::mem::take(&mut compiled.part_failures);
-        if let Some(why) = part_failures.refusal(changing, &recorded) {
-            return Err(refused_change(why, true));
+        if let Some((username, why)) = part_failures.refusal(&changing, &recorded) {
+            let why = crate::account_units::of_one(&changing, username, refused_change(why, true));
+            return Err(why);
         }
         for entry in part_failures.kept(&compiled.files, previous_manifest.as_ref()) {
             if let Some(content) = self.executor.read_managed(&entry.path).await? {
@@ -1712,7 +1737,12 @@ impl HostReconciler {
         {
             let drift = detect_host_drift(&self.executor, Some(prev_m)).await?;
             let failed_before = recorded.iter().filter(|f| f.settings);
-            let retry = !failed_before.eq(&part_failures)
+            // Another apply may have reached the host between the save of the group and this one:
+            // what it went past is still to be answered for.
+            let unanswered = (!group.is_empty())
+                && (recorded.iter()).any(|f| changing.contains(f.username.as_str()));
+            let retry = unanswered
+                || !failed_before.eq(&part_failures)
                 || crate::account_units::home_step_failed(self.store.root_dir())
                 || self.waiting.get().databases.is_some();
             if !drift.has_drift && !drift.manifest_missing && !retry {
@@ -1908,13 +1938,14 @@ impl HostReconciler {
             .accounts
             .iter()
             .map(|a| a.account.username.as_str());
-        let mut unit_failures = AccountUnitFailures::new(usernames, changing, &changed)
-            .replacing(replacing_pools(previous_manifest.as_ref(), &diff));
+        let mut unit_failures =
+            AccountUnitFailures::new(usernames, changing.iter().copied(), &changed)
+                .replacing(replacing_pools(previous_manifest.as_ref(), &diff));
         let homes = snapshot
             .accounts
             .iter()
             .map(|a| (a.account.home.as_str(), a.account.username.as_str()));
-        let mut home_failures = HomeFailures::new(homes, changing, actor);
+        let mut home_failures = HomeFailures::new(homes, changing.iter().copied(), actor);
         let home_step = self.executor.for_home_step();
         let mut post_started = false;
         let mut pools_left: Option<Vec<String>> = None;
@@ -2627,17 +2658,16 @@ impl HostReconciler {
                 continue;
             }
             self.waiting.forget_pool(unit)?;
-            // A unit that failed stays listed as failed after its file is gone, so its state is cleared.
-            for verb in ["stop", "disable", "reset-failed"] {
-                let _ = self
-                    .executor
-                    .run_command(&[
-                        "/usr/bin/systemctl".to_string(),
-                        verb.to_string(),
-                        "--".to_string(),
-                        (*unit).clone(),
-                    ])
-                    .await;
+            // A unit that failed stays listed as failed after its file is gone, so its state is
+            // cleared. The manager reloads once, after the files of all of them are gone.
+            for verb in [
+                &["stop"][..],
+                &["disable", "--no-reload"],
+                &["reset-failed"],
+            ] {
+                let argv = [&["/usr/bin/systemctl"][..], verb, &["--", unit.as_str()]].concat();
+                let argv: Vec<String> = argv.into_iter().map(str::to_owned).collect();
+                let _ = self.executor.run_command(&argv).await;
             }
             if let Some(dir) = xpanel_os::web_backend::fpm_socket_dir_of(unit)
                 && let Err(err) = self.executor.remove_path(&dir).await
@@ -4055,6 +4085,7 @@ mod tests {
                             "upload_max_filesize".to_string(),
                             "32M".to_string(),
                         )]),
+                        disabled_functions: Vec::new(),
                     }),
                     wildcard: false,
                     wildcard_doc_root: None,
@@ -4087,6 +4118,7 @@ mod tests {
                             "post_max_size".to_string(),
                             "512M".to_string(),
                         )]),
+                        disabled_functions: Vec::new(),
                     }),
                     wildcard: false,
                     wildcard_doc_root: None,
@@ -4128,6 +4160,7 @@ mod tests {
                 mail_quota_mb: Some(Limit::Bounded(512)),
                 ftp_dir: Some("public_html".to_string()),
                 webdisk_read_only: None,
+                ftp_login: None,
                 password_hash: Some(
                     "{ARGON2ID}$argon2id$v=19$m=19456,t=2,p=1$salt$hash".to_string(),
                 ),
@@ -4713,6 +4746,7 @@ mod tests {
             "/etc/hostname",
             "/etc/hosts",
             "/etc/logrotate.d/xpanel",
+            "/etc/profile.d/xpanel.sh",
             "/etc/nftables.conf",
             "/etc/ssh/sshd_config.d/00-xpanel.conf",
             "/etc/nginx/nginx.conf",
@@ -4958,6 +4992,11 @@ mod tests {
             HostAction::RestartOnChange { unit, inputs }
             if unit == "apache2.service" && inputs.len() == 1 && inputs[0] == apache_status
         )));
+        // The sites a conversion has not brought yet come after the accounts' own.
+        let main = content("/etc/nginx/nginx.conf");
+        let accounts = main.find("\n    include /etc/nginx/conf.d/*.conf;\n");
+        let later = main.find("\n    include /etc/nginx/xpanel-converting.d/*.conf;\n");
+        assert!(accounts.is_some() && accounts < later, "{main}");
         let edge_status = content("/etc/nginx/conf.d/000-xpanel-status.conf");
         assert!(edge_status.contains("listen unix:/run/nginx-xpanel-status/status.sock;"));
         assert!(edge_status.contains("stub_status;"));
@@ -5413,6 +5452,7 @@ mod tests {
                 mail_quota_mb: Some(Limit::Bounded(512)),
                 ftp_dir: None,
                 webdisk_read_only: None,
+                ftp_login: None,
                 password_hash: Some(
                     "{ARGON2ID}$argon2id$v=19$m=19456,t=2,p=1$salt$hash".to_string(),
                 ),
@@ -5586,6 +5626,7 @@ mod tests {
                 mail_quota_mb: Some(Limit::Bounded(512)),
                 ftp_dir: None,
                 webdisk_read_only: None,
+                ftp_login: None,
                 password_hash: Some(
                     "{ARGON2ID}$argon2id$v=19$m=19456,t=2,p=1$salt$hash".to_string(),
                 ),
@@ -5729,6 +5770,20 @@ mod tests {
                     .unwrap()
         );
 
+        // systemd reads the order of the two services before either of them starts.
+        for unit in ["postfix", "postfix@"] {
+            let dir = format!("/etc/systemd/system/{unit}.service.d");
+            assert!(
+                file(&format!("{dir}/90-xpanel-order.conf"))
+                    .content
+                    .contains("After=dovecot")
+            );
+            assert!(compiled.pre_actions.iter().any(
+                |a| matches!(a, HostAction::EnsureDir { path, mode: 0o755, .. } if *path == dir)
+            ));
+        }
+        assert_eq!(compiled.post_actions[0], HostAction::SystemdDaemonReload);
+
         // Each domain sends from its own address; the override sets the HELO name.
         let senders = &file("/etc/postfix/xpanel_sender_transports").content;
         assert!(senders.contains("@alice.example.test  xpanel-smtp-192-0-2-30:\n"));
@@ -5867,7 +5922,7 @@ mod tests {
             "{c}"
         );
         assert!(
-            c.contains("ip saddr @xpanel_banned tcp dport { 2222, 2083, 2087, 2096, 8443 } drop")
+            c.contains("ip saddr @xpanel_banned tcp dport { 2222, 2083, 2087, 2096, 8443, 110, 143, 465, 587, 993, 995, 4190 } drop")
         );
         assert!(c.contains(
             "oif \"lo\" tcp sport { 8080, 8443, 12083, 12087, 12096 } meta skuid { 1000-60000, 100000-4294967294 } drop"
@@ -5886,7 +5941,7 @@ mod tests {
         .unwrap();
         assert!(
             nft.content
-                .contains("ip6 saddr @xpanel_banned6 tcp dport { 2222, 2083, 2096, 8443 } drop")
+                .contains("ip6 saddr @xpanel_banned6 tcp dport { 2222, 2083, 2096, 8443, 110, 143, 465, 587, 993, 995, 4190 } drop")
         );
     }
 
@@ -6081,7 +6136,7 @@ mod tests {
             .find("ip saddr 198.51.100.0/24 drop comment \"abuse\"")
             .expect("operator drop");
         let ban_at = c
-            .find("ip saddr @xpanel_banned tcp dport { 2222, 2083, 2087, 2096 } drop")
+            .find("ip saddr @xpanel_banned tcp dport { 2222, 2083, 2087, 2096, 110, 143, 465, 587, 993, 995, 4190 } drop")
             .unwrap();
         assert!(
             ban_at < guard_at && guard_at < block_at,
@@ -6427,6 +6482,7 @@ mod tests {
             mail_quota_mb: Some(Limit::Bounded(512)),
             ftp_dir: None,
             webdisk_read_only: None,
+            ftp_login: None,
             password_hash: Some("{ARGON2ID}$argon2id$v=19$m=19456,t=2,p=1$salt$hash".to_string()),
         }];
         snap.databases = vec![DatabaseRecord {

@@ -11,9 +11,11 @@ use crate::test_dir::TestDir;
 pub(crate) fn account(user: &str) -> Account {
     Account {
         user: user.to_owned(),
+        shared_login: None,
         xpanel_user: None,
         home: Path::new("/home").join(user),
         home_base: None,
+        home_place: None,
         package: None,
         owner: None,
         suspended: false,
@@ -89,6 +91,12 @@ impl Fixture {
         self
     }
 
+    /// Answers calls that begin with `prefix` with `out`, before every answer given so far.
+    pub(crate) fn first(&mut self, prefix: &[&str], out: Output) {
+        self.answer_with(prefix, move |_, _| out.clone());
+        self.answers.rotate_right(1);
+    }
+
     pub(crate) fn calls(&self) -> Vec<Vec<String>> {
         self.calls.borrow().clone()
     }
@@ -131,8 +139,17 @@ pub(crate) fn assert_reads(calls: &[Vec<String>]) {
             ["ss", "-ltnp"] | ["php", "-v"] | ["hostname", "-I"] => true,
             ["systemctl", "is-active" | "is-enabled", ..] => true,
             ["nginx", "-T"] | ["httpd" | "apache2ctl", "-t", "-D", "DUMP_INCLUDES"] => true,
+            ["ip", "-j", "address", "show"] | ["systemctl", "list-units", ..] => true,
+            ["dnf", "-q", "--disableexcludes=all", "repoquery", ..] => true,
+            ["directadmin", "version"] => true,
+            ["env", _, "apt-cache", "-o", _, "policy", _] => true,
+            ["curl", "-fsSIL", "-o", "/dev/null", ..] => true,
+            ["openssl", "s_client" | "x509", ..] => true,
+            ["df", "-P", "-i", ..] | ["lsattr", "-d" | "-R", "--", ..] => true,
             ["df", "-P", "-B1", ..] | ["du", "-s", "-b", "-c", "--", ..] => true,
             ["dpkg-query", "-W", _] | ["rpm", "-qa", "--qf", _] => true,
+            ["rpm", "-qf", "--qf", _, _] => true,
+            ["rpm", "-e", "--test", ..] => true,
             ["xpanel-agent", "inplace-read", ..] => true,
             ["mariadb" | "mysql" | "plesk", ..] => sql_reads(&args),
             _ => false,

@@ -118,6 +118,9 @@ pub struct DomainPhpConfig {
     pub fpm: xpanel_os::FpmSettings,
     #[serde(default)]
     pub ini: BTreeMap<String, String>,
+    /// PHP functions this site may not call beside those the server disables for every site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_functions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +207,9 @@ pub struct ServiceUserRecord {
     pub ftp_dir: Option<String>,
     #[serde(default)]
     pub webdisk_read_only: Option<bool>,
+    /// The second name the login has for FTP.
+    #[serde(default)]
+    pub ftp_login: Option<String>,
     #[serde(default)]
     pub password_hash: Option<String>,
 }

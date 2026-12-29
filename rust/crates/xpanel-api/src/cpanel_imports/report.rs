@@ -211,6 +211,7 @@ pub(crate) fn report(store: &StateStore, params: &Value) -> xpanel_core::Result<
                 "checks": checks(r),
                 "notices": notices(r),
                 "services": r["plan"]["services"],
+                "mailboxes": r["plan"]["mailboxes"].as_array().map_or(0, Vec::len),
             })
         })
         .collect();
@@ -221,6 +222,13 @@ pub(crate) fn report(store: &StateStore, params: &Value) -> xpanel_core::Result<
         ));
     }
     Ok(json!({ "imports": rows }))
+}
+
+/// Whether an account of `report` has a mailbox: only then does it matter that mail programs
+/// outside cannot send.
+pub(crate) fn has_mailboxes(report: &Value) -> bool {
+    let mut imports = report["imports"].as_array().into_iter().flatten();
+    imports.any(|i| i["mailboxes"].as_u64() > Some(0))
 }
 
 #[cfg(test)]
@@ -278,5 +286,16 @@ mod tests {
                 json!({ "code": "", "message": "a note: without a code", "path": "old" }),
             ]
         );
+    }
+
+    #[test]
+    fn a_report_speaks_of_mail_programs_only_when_an_account_in_it_has_a_mailbox() {
+        let of = |counts: &[u64]| {
+            let imports: Vec<Value> = (counts.iter()).map(|n| json!({ "mailboxes": n })).collect();
+            has_mailboxes(&json!({ "imports": imports }))
+        };
+        assert!(!of(&[]));
+        assert!(!of(&[0, 0]));
+        assert!(of(&[0, 2]));
     }
 }

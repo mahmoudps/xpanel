@@ -1,4 +1,5 @@
 import { RefreshCw } from 'lucide-react'
+import { useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
 import { DataTable, type DataTableColumn } from '../../../components/DataTable.tsx'
@@ -7,13 +8,18 @@ import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip } from '../../../components/StatStrip.tsx'
+import { StatusBadge } from '../../../components/StatusBadge.tsx'
+import { Switch } from '../../../components/Switch.tsx'
 import { apiGet } from '../../../lib/api-client.ts'
-import { formatBytes, formatDateTime, formatDuration, formatNumber } from '../../../lib/formatters.ts'
+import { formatBytes, formatDeadline, formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useWhmPageMeta } from './hooks.ts'
 import type { WorkspacePageProps } from './types.ts'
 import './messages.ts'
+
+const READ_EVERY_MS = 2_000
+const ENDED_STAYS_MS = 3_000
 
 interface ApacheRequest {
   slot: number
@@ -23,6 +29,16 @@ interface ApacheRequest {
   client: string | null
   virtualHost: string | null
   request: string | null
+}
+
+/** A request that ended within the last seconds, from the access log of every site. */
+interface EndedRequest {
+  /** Its place in the log. */
+  id: number
+  elapsedMs: number
+  client: string
+  virtualHost: string
+  request: string
 }
 
 interface ApacheStatus {
@@ -36,6 +52,8 @@ interface ApacheStatus {
   requestsPerSecond: number | null
   bytesPerSecond: number | null
   requests: ApacheRequest[]
+  /** The latest first; null when the log could not be read. */
+  ended: EndedRequest[] | null
   activeRequests: number
   truncated: boolean
 }
@@ -93,10 +111,42 @@ function Workers({ apache }: { apache: ApacheStatus }) {
   )
 }
 
-function CurrentRequests({ apache }: { apache: ApacheStatus }) {
+interface RequestRow extends Omit<ApacheRequest, 'slot' | 'pid' | 'mode'> {
+  id: string
+  pid: number | null
+  mode: ApacheRequest['mode'] | null
+  /** The time of the reading that first told of its end. */
+  endedAt: number | null
+}
+
+export interface RequestList {
+  apache: Pick<ApacheStatus, 'requests' | 'ended'>
+  rows: readonly RequestRow[]
+}
+
+/**
+ * The active requests of a new reading, then the finished ones, the latest first. Most requests end
+ * within milliseconds, so each finished one stays for ENDED_STAYS_MS after the page learned of it.
+ */
+export function nextList(shown: RequestList | null, apache: RequestList['apache'], readAt: number): RequestList {
+  const known = new Set(shown?.apache.ended?.map(request => request.id))
+  return {
+    apache,
+    rows: [
+      ...apache.requests.map(request => ({ ...request, id: `worker ${request.slot}`, endedAt: null })),
+      ...(apache.ended ?? []).filter(request => !known.has(request.id))
+        .map(request => ({ ...request, id: `log ${request.id}`, pid: null, mode: null, endedAt: readAt })),
+      ...(shown?.rows ?? []).filter(row => row.endedAt !== null && readAt - row.endedAt < ENDED_STAYS_MS),
+    ],
+  }
+}
+
+function CurrentRequests({ apache, observedAt }: { apache: ApacheStatus; observedAt: string }) {
   const { t, locale } = useI18n()
-  const mode = (row: ApacheRequest) => t(`xwhmMonitoring.webStatus.modes.${modes[row.mode][0]}`)
-  const columns: DataTableColumn<ApacheRequest>[] = [
+  const [list, setList] = useState(() => nextList(null, apache, Date.parse(observedAt)))
+  if (list.apache !== apache) setList(nextList(list, apache, Date.parse(observedAt)))
+  const mode = (row: RequestRow) => t(`xwhmMonitoring.webStatus.${row.mode ? `modes.${modes[row.mode][0]}` : 'ended'}`)
+  const columns: DataTableColumn<RequestRow>[] = [
     {
       id: 'request', header: t('xwhmMonitoring.webStatus.site'), mobileRole: 'primary', sortValue: row => row.virtualHost ?? '',
       cell: row => (
@@ -111,7 +161,7 @@ function CurrentRequests({ apache }: { apache: ApacheStatus }) {
       cell: row => (
         <div className="wrap-anywhere">
           <Bdi>{row.client ?? '—'}</Bdi>
-          <div className="text-muted"><Bdi>PID {row.pid}</Bdi></div>
+          {row.pid !== null && <div className="text-muted"><Bdi>PID {row.pid}</Bdi></div>}
         </div>
       ),
     },
@@ -119,7 +169,7 @@ function CurrentRequests({ apache }: { apache: ApacheStatus }) {
       id: 'elapsed', header: t('xwhmMonitoring.webStatus.elapsed'), mobileRole: 'metric', numeric: true, sortValue: row => row.elapsedMs ?? -1,
       cell: row => (
         <div>
-          {mode(row)}
+          <StatusBadge tone={row.mode ? 'info' : 'neutral'} label={mode(row)} />
           <div className="text-muted tabular-nums">
             {row.elapsedMs === null ? '—' : t('xwhmMonitoring.webStatus.milliseconds', { value: formatNumber(row.elapsedMs, locale) })}
           </div>
@@ -130,14 +180,15 @@ function CurrentRequests({ apache }: { apache: ApacheStatus }) {
   return (
     <section className="space-y-4">
       <div>
-        <h2 className="text-[20px] font-semibold">{t('xwhmMonitoring.webStatus.current')} <Bdi>({formatNumber(apache.activeRequests, locale)})</Bdi></h2>
-        <p className="text-[13px] text-muted">{t('xwhmMonitoring.webStatus.redaction')}</p>
+        <h2 className="text-[20px] font-semibold">{t('xwhmMonitoring.webStatus.current')} <Bdi>({formatNumber(apache.activeRequests, locale)})</Bdi>
+          {' · '}{t('xwhmMonitoring.webStatus.ended')} <Bdi>({formatNumber(list.rows.filter(row => !row.mode).length, locale)})</Bdi></h2>
+        <p className="text-[13px] text-muted">{t('xwhmMonitoring.webStatus.stays')} {t('xwhmMonitoring.webStatus.links')}</p>
         {apache.truncated && <p role="status">{t('xwhmMonitoring.webStatus.truncated', { count: formatNumber(apache.requests.length, locale) })}</p>}
       </div>
       <DataTable
-        rows={apache.requests}
+        rows={list.rows}
         columns={columns}
-        getRowId={row => String(row.slot)}
+        getRowId={row => row.id}
         getRowLabel={row => [row.virtualHost, row.request, row.client, row.pid, mode(row)].join(' ')}
         scrollRegionLabel={t('xwhmMonitoring.webStatus.current')}
         searchPlaceholder={t('xwhmMonitoring.webStatus.search')}
@@ -165,7 +216,7 @@ export function WebStatusSnapshot({ snapshot }: { snapshot: WebStatus }) {
               helper: <Bdi>{formatBytes(apache.bytes, locale)}</Bdi> },
           ]} />
           <Workers apache={apache} />
-          <CurrentRequests apache={apache} />
+          <CurrentRequests apache={apache} observedAt={snapshot.observedAt} />
         </>
       ) : (
         <ErrorState hostGated title={t('xwhmMonitoring.webStatus.workers')}
@@ -193,9 +244,10 @@ export function WebStatusSnapshot({ snapshot }: { snapshot: WebStatus }) {
 export default function WebStatusPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
   const { locale, t } = useI18n()
+  const [autoRefresh, setAutoRefresh] = useState(true)
   const { data, loading, error, stale, reload } = useLiveResource(
     signal => apiGet<WebStatus>('/api/server/services/web-status', { signal }),
-    { topics: ['state', 'host:metrics', 'host:services'] },
+    { topics: ['state', 'host:services'], everyMs: autoRefresh ? READ_EVERY_MS : null },
   )
   const snapshot = stale || error ? null : data
   const state = snapshot?.state === 'read' ? 'verified' : snapshot?.state === 'partial' ? 'host-gated' : 'unavailable'
@@ -207,9 +259,18 @@ export default function WebStatusPage(props: WorkspacePageProps) {
             <LiveReadState state={state} />
             {snapshot && (
               <span className="text-[13px] leading-(--ds-lh-13) text-text-2" data-ds-ts="true">
-                {t('xwhmMonitoring.webStatus.sampled')} <Bdi>{formatDateTime(snapshot.observedAt, locale)}</Bdi>
+                {t('xwhmMonitoring.webStatus.sampled')} <Bdi>{formatDeadline(snapshot.observedAt, locale)}</Bdi>
               </span>
             )}
+            <Switch
+              className="sm:ms-3"
+              checked={autoRefresh}
+              onCheckedChange={(on) => {
+                setAutoRefresh(on)
+                if (on) void reload()
+              }}
+              label={t('xwhmMonitoring.webStatus.autoRefresh')}
+            />
           </span>
         )}
         primaryAction={{ label: t('common.refresh'), icon: <RefreshCw className="size-4" />, onClick: reload, disabled: loading }}

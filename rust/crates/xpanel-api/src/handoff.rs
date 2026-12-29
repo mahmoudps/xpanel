@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use xpanel_core::i18n::{Locale, msgid, translator};
+use xpanel_core::i18n::msgid;
 use xpanel_core::{AccountStatus, AuditOutcome, EntryPoint, ErrorCode};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
@@ -26,6 +26,7 @@ use xpanel_db::repos::{
     },
 };
 
+use xpanel_os::pages::{self, Symbol};
 use xpanel_state::{PanelTemporaryLogin, PanelTemporaryLogins};
 
 use crate::AppState;
@@ -39,7 +40,6 @@ use crate::session::{
 
 pub const HANDOFF_FORM_MAX_BYTES: usize = 4096;
 const TEMP_MARK: &str = "temporary:";
-const DOCUMENT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
 pub fn is_temporary_login(login: Option<&str>) -> bool {
     login.map(|s| s.starts_with(TEMP_MARK)).unwrap_or(false)
@@ -927,21 +927,19 @@ const LINK_UNKNOWN: LinkRefused = (
 
 /// The page of a link in the reader's language, with the button that opens the session when it can.
 fn link_page(headers: &HeaderMap, (status, text): LinkRefused) -> Response {
-    let locale = reader_locale(headers);
-    let words = translator(locale);
-    let button = if status == StatusCode::OK {
-        format!(
-            "<form method=\"post\"><button type=\"submit\">{}</button></form>",
-            words.t(msgid("Open the session"))
-        )
+    let ready = status == StatusCode::OK;
+    let (symbol, title) = if ready {
+        (Symbol::Ready, msgid("Your sign-in link is ready"))
     } else {
-        String::new()
+        (Symbol::Locked, msgid("This sign-in link does not open"))
     };
-    let html = format!(
-        "<!doctype html><html lang=\"{}\" dir=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>xWHM</title></head><body style=\"font-family:sans-serif;max-inline-size:32rem;margin:32px auto;padding-inline:16px\"><p>{}</p>{button}</body></html>",
-        locale.as_str(),
-        if locale == Locale::Ar { "rtl" } else { "ltr" },
-        words.t(text),
+    let html = pages::link_page(
+        symbol,
+        (!ready).then_some(status.as_u16()),
+        reader_locale(headers),
+        title,
+        Some(text),
+        ready.then_some(msgid("Open the session")),
     );
     (
         status,
@@ -949,7 +947,7 @@ fn link_page(headers: &HeaderMap, (status, text): LinkRefused) -> Response {
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
             (header::REFERRER_POLICY, "same-origin"),
-            (header::CONTENT_SECURITY_POLICY, DOCUMENT_CSP),
+            (header::CONTENT_SECURITY_POLICY, pages::PAGE_CSP),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         html,

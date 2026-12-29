@@ -36,9 +36,9 @@ use xpanel_db::repos::sessions::{NewSession, SessionImpersonator, create_session
 use xpanel_db::repos::team::save_team_password_link;
 use xpanel_state::paths::{self, Scope, ServerRecord};
 use xpanel_state::{
-    FpmSettings, IpOwnerKind, IpRole, MutationOptions, NewAccount, NewFeatureList, NewPlan,
-    NewReseller, NewServiceUser, PhpSettings, ResellerOversell, ServerIpEntry, ServiceUserServices,
-    StateStore, StateStoreConfig,
+    DomainPatch, FpmSettings, IpOwnerKind, IpRole, MutationOptions, NewAccount, NewFeatureList,
+    NewPlan, NewReseller, NewServiceUser, PhpSettings, ResellerOversell, ServerIpEntry,
+    ServiceUserServices, StateStore, StateStoreConfig,
 };
 
 const SERVER_SECRET: &str = "phase4b-contract-server-secret-32-bytes!";
@@ -142,6 +142,7 @@ fn default_php() -> PhpSettings {
             process_idle_timeout_sec: 10,
         },
         ini: BTreeMap::new(),
+        disabled_functions: Vec::new(),
     }
 }
 
@@ -573,6 +574,22 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
                     return;
                 }
+                // A host that is asked for the webmail data and stops before it answers.
+                if head.starts_with("POST /mail/op/webmail.carry ")
+                    && drop_log.with_file_name("webmail-stops").exists()
+                {
+                    fs::write(drop_log.with_file_name("webmail-asked"), "").unwrap();
+                    std::future::pending::<()>().await;
+                }
+                // The accounts whose units do not start, as the agent names them.
+                if head.starts_with("POST /state/apply ")
+                    && let Ok(failed) =
+                        fs::read_to_string(drop_log.with_file_name("unserved-account"))
+                {
+                    let body = format!(r#"{{"status":"applied","accountUnitFailures":{failed}}}"#);
+                    let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    return;
+                }
                 if head.starts_with("POST /state/apply ")
                     && drop_log.with_file_name("apply-fails").exists()
                 {
@@ -702,6 +719,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("POST /mail/op/account.email.connect_devices")
                     || head.contains(" /accounts/alice/ssh/keys ")
                     || head.starts_with("POST /mail/op/webmail.contacts.")
+                    || head.starts_with("POST /mail/op/webmail.carry")
                     || head.starts_with("POST /mail/op/webmail.folders.")
                     || head.starts_with("POST /mail/op/webmail.drafts.")
                     || head.starts_with("POST /mail/op/webmail.send ")
@@ -912,6 +930,16 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         r#"{"revision":"r","reconcile":null,"id":"abc123def456"}"#
                     } else if head.starts_with("GET /host/databases/postgresql ") {
                         r#"{"installed":true,"running":true,"version":"16.4","accounts":2,"clientFile":"/root/.pgpass"}"#
+                    } else if head.starts_with("POST /mail/op/webmail.carry.list ") {
+                        r#"{"mailboxes":[{"mailbox":"info@bobshop.example.test","contacts":3},{"mailbox":"sales@bobshop.example.test"}]}"#
+                    } else if head.starts_with("POST /mail/op/webmail.carry ") {
+                        if head.contains("sales@") {
+                            r#"{"contacts":5,"held":9,"unread":1,"entries":2,"entriesHeld":3,"entriesUnread":1}"#
+                        } else if head.contains("\"after\":0") {
+                            r#"{"contacts":1,"before":1,"identities":1,"identitiesOther":1,"next":2}"#
+                        } else {
+                            r#"{"contacts":1,"before":0,"entries":3,"entriesBefore":1,"entriesHeld":4,"entriesPlain":1}"#
+                        }
                     } else if head.starts_with("POST /mail/op/webmail.mailbox_settings.read ") {
                         r#"{"context":{"mailbox":"info@alice.example.test"},"settings":{"addresses":[],"loginAlerts":false,"alertKnownRanges":false,"plusFolders":"off"},"senderAvailable":true}"#
                     } else if head.starts_with("POST /mail/op/webmail.mailbox_settings.update ") {
@@ -968,7 +996,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /host/announcements/email ") {
                         r#"{"sent":[{"username":"alice","address":"alice@example.test"}],"failed":[{"username":"bob","error":"ENGINE_UNAVAILABLE"}]}"#
                     } else if head.starts_with("POST /host/panel-access/apply ") {
-                        r#"{"outcome":"applying","deadline":"2026-12-16T10:02:00Z","origins":{"xpanel":"https://panel.example.test:8443","xwhm":"https://whm.panel.example.test:8443","xmail":"https://mail.panel.example.test:8443"}}"#
+                        r#"{"outcome":"applying","deadline":"2026-12-16T10:02:00Z","origins":{"xpanel":"https://panel.example.test:8443","xwhm":"https://panel.example.test:8444","xmail":"https://panel.example.test:8445"}}"#
                     } else if head.starts_with("GET /host/panel-access ") {
                         r#"{"available":true,"binding":{"ports":{"xpanel":2083,"xwhm":2087,"xmail":2096},"hosts":{"xpanel":null,"xwhm":null,"xmail":null}},"open":[],"trial":null,"applying":false}"#
                     } else if head.starts_with("POST /host/web-stack/apply ") {
@@ -1058,7 +1086,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                             &id,
                             &req,
                             &server,
-                            &|_| Vec::new(),
+                            &|asked| vec![Value::Null; asked.len()],
                         );
                         let outcome = match read {
                             Ok(read) => {
@@ -3457,10 +3485,13 @@ async fn an_account_is_deleted_from_the_trash_through_its_termination_as_one_job
     assert!(cleanups[0].starts_with("POST /host/accounts/cleanup "));
     for (id, name) in ids.iter().zip(["gonea", "goneb"]) {
         assert!(store.get_account_by_id(id).unwrap().is_none());
-        assert!(
-            cleanups[0].contains(&format!("\"home\":\"/home/{name}\"")),
-            "{cleanups:?}"
-        );
+        for told in [
+            format!("\"home\":\"/home/{name}\""),
+            format!("\"id\":\"{id}\""),
+            format!("\"domains\":[\"{name}.example.test\"]"),
+        ] {
+            assert!(cleanups[0].contains(&told), "{told} in {cleanups:?}");
+        }
         let login = xpanel_db::repos::principals::find_principal_by_username(
             fix.base_state.db.as_ref().unwrap(),
             name,
@@ -3836,6 +3867,7 @@ async fn suspended_account_mutation_denial_enforced() {
                 mailbox_quota_mb: Limit::Bounded(256),
                 ftp_dir: "public_html".into(),
                 webdisk_read_only: None,
+                ftp_login: None,
             },
             &MutationOptions::default(),
         )
@@ -4055,6 +4087,7 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
                 mailbox_quota_mb: Limit::Bounded(256),
                 ftp_dir: "public_html".into(),
                 webdisk_read_only: None,
+                ftp_login: None,
             },
             &opts,
         )
@@ -5267,6 +5300,7 @@ async fn mailbox_rest_and_live_ws_isolation_enforced() {
                     mailbox_quota_mb: Limit::Bounded(256),
                     ftp_dir: "public_html".into(),
                     webdisk_read_only: None,
+                    ftp_login: None,
                 },
                 &opts,
             )
@@ -7810,6 +7844,7 @@ async fn email_role_team_user_can_manage_email_service_users_only() {
         mailbox_quota_mb: Limit::Bounded(256),
         ftp_dir: "public_html".into(),
         webdisk_read_only: None,
+        ftp_login: Some("both_ftp".into()),
     };
     let opts = MutationOptions::by_administrator();
     let both = test_store(&fix)
@@ -7827,6 +7862,22 @@ async fn email_role_team_user_can_manage_email_service_users_only() {
         (
             vec![TeamRole::Email, TeamRole::Web],
             &password,
+            StatusCode::OK,
+        ),
+        // The name a moved login had for FTP is taken away by who works on files, and never set.
+        (
+            vec![TeamRole::Email],
+            &json!({ "ftpLogin": null }),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            vec![TeamRole::Web],
+            &json!({ "ftpLogin": "other" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            vec![TeamRole::Web],
+            &json!({ "ftpLogin": null }),
             StatusCode::OK,
         ),
     ] {
@@ -7847,6 +7898,8 @@ async fn email_role_team_user_can_manage_email_service_users_only() {
         .await;
         assert_eq!(st, expected, "{roles:?} {change} {body}");
     }
+    let named = test_store(&fix).get_service_user(&both.id).unwrap();
+    assert_eq!(named.unwrap().ftp_login, None);
     let mut team = test_store(&fix).get_account_team(&alice_acct.id).unwrap();
     team.members[0].roles = vec![TeamRole::Email];
     test_store(&fix)
@@ -9605,13 +9658,63 @@ async fn an_adopted_account_goes_into_state_only_from_this_servers_command_line_
     let (st, _) = cli_request(&router, 1000, Method::PUT, &path, Some(body.clone())).await;
     assert!(st.is_client_error(), "{st}");
     assert!(store.get_account("carol").unwrap().is_none());
+    // One not saved yet is neither applied nor ended.
+    let all = format!("/api/server/inplace/runs/{INPLACE_RUN}/accounts");
+    let carol = || Some(json!({ "users": ["carol"] }));
+    for (path, body) in [(&all, carol()), (&path, None)] {
+        let (st, _) = cli_request(&router, 0, Method::POST, path, body).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{path}");
+    }
 
-    // Root on the command line puts it into state with the adoption's uid, restoring nothing.
+    // Root on the command line saves it in state with the adoption's uid, its certificates too,
+    // and nothing reaches the host yet.
     let before = agent_log(&fix);
+    let applies = || agent_log(&fix).matches("POST /state/apply ").count();
+    let applied = applies();
     let (st, out) = cli_request(&router, 0, Method::PUT, &path, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    assert_eq!(out["cpanelImport"]["state"], "importing", "{out}");
+    assert_eq!(out["cpanelImport"]["running"], false, "{out}");
+    // Saved again, as after a restart: no certificate twice.
+    let aid = store.get_account("carol").unwrap().unwrap().id;
+    let held = || store.list_certificates(Some(&aid)).unwrap().len();
+    assert_eq!(held(), 1);
+    let (st, out) = cli_request(&router, 0, Method::PUT, &path, Some(body.clone())).await;
+    assert_eq!((st, held()), (StatusCode::OK, 1), "{out}");
+    assert_eq!(applies(), applied);
+
+    // What the host does not take of the account is a refusal that names it; what fails in another
+    // account, and the marks on a home, are not.
+    let dead = fix._sandbox.root.join("unserved-account");
+    let failures = json!([
+        { "username": "carol", "unit": "xpanel-php-fpm-carol-8.3.service", "message": "no memory" },
+        { "username": "carol", "unit": "/srv/home/carol", "message": "no label" },
+        { "username": "alice", "unit": "xpanel-cron-alice-1.timer", "message": "refused" },
+    ]);
+    fs::write(&dead, failures.to_string()).unwrap();
+    let (st, refused) = cli_request(&router, 0, Method::POST, &all, carol()).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(
+        refused["message"],
+        "carol: xpanel-php-fpm-carol-8.3.service: no memory"
+    );
+    fs::remove_file(dead).unwrap();
+    let (st, done) = cli_request(&router, 0, Method::POST, &all, carol()).await;
+    assert_eq!(
+        (st, &done["applied"]),
+        (StatusCode::OK, &json!(1)),
+        "{done}"
+    );
+    assert_eq!(applies(), applied + 1);
+    let group = format!(r#"POST /state/apply HTTP/1.1 {{"accountIds":["{aid}"]}}"#);
+    assert!(agent_log(&fix).contains(&group), "{}", agent_log(&fix));
+
+    // Its end restores nothing and applies nothing by itself.
+    let (st, out) = cli_request(&router, 0, Method::POST, &path, None).await;
     assert_eq!(st, StatusCode::OK, "{out}");
     let rec = &out["cpanelImport"];
     assert_eq!(rec["state"], "imported", "{out}");
+    assert_eq!(applies(), applied + 1);
     assert!(
         rec["result"]["mapping"]
             .as_array()
@@ -9722,6 +9825,12 @@ async fn an_adopted_account_goes_into_state_only_from_this_servers_command_line_
     assert_eq!(st, StatusCode::OK, "{again}");
     assert_eq!(again["cpanelImport"]["id"], rec["id"]);
     assert_eq!(store.list_databases(Some(&carol.id)).unwrap().len(), 1);
+    let (st, again) = cli_request(&router, 0, Method::POST, &path, None).await;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    assert_eq!(
+        again["cpanelImport"]["result"]["mapping"],
+        rec["result"]["mapping"]
+    );
 
     // The undo takes it out of state; its data is not the API's to touch.
     let (st, gone) = cli_request(&router, 0, Method::DELETE, &path, None).await;
@@ -9731,6 +9840,105 @@ async fn an_adopted_account_goes_into_state_only_from_this_servers_command_line_
     let (st, gone) = cli_request(&router, 0, Method::DELETE, &path, None).await;
     assert_eq!(st, StatusCode::OK, "{gone}");
     assert_eq!(gone["forgotten"], false);
+    // The host hears of it once, with the apply that follows for all of them.
+    assert_eq!(applies(), applied + 1);
+    let (st, _) = cli_request(&router, 0, Method::POST, &all, Some(json!({ "users": [] }))).await;
+    assert_eq!((st, applies()), (StatusCode::OK, applied + 2));
+}
+
+#[tokio::test]
+async fn an_account_its_panel_suspended_is_suspended_in_state_when_its_import_ends() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let store = test_store(&fix);
+    let all = format!("/api/server/inplace/runs/{INPLACE_RUN}/accounts");
+    let path = format!("{all}/carol");
+    let body = json!({
+        "uid": 47_322, "home": "/srv/home/carol",
+        "read": { "unmapped": [], "plan": {
+            "sourceUsername": "carol",
+            "account": {
+                "username": "carol", "primaryDomain": "carol.example.test",
+                "contactEmail": "carol@carol.example.test", "sourcePlan": "default",
+                "shell": "none", "suspended": true,
+            },
+            "domains": [{ "name": "carol.example.test", "docRoot": "public_html" }],
+            "databases": [], "dbUsers": [], "mailboxes": [], "dnsZones": [],
+        } },
+    });
+    let suspended = || {
+        let carol = store.get_account("carol").unwrap().unwrap();
+        carol.status == xpanel_core::AccountStatus::Suspended
+    };
+    let users = Some(json!({ "users": ["carol"] }));
+    let applies = || agent_log(&fix).matches("POST /state/apply ").count();
+    let before = applies();
+    for (method, path, body, after) in [
+        (Method::PUT, &path, Some(body), false),
+        (Method::POST, &all, users, false),
+        (Method::POST, &path, None, true),
+    ] {
+        let (st, out) = cli_request(&router, 0, method, path, body).await;
+        assert_eq!(st, StatusCode::OK, "{out}");
+        assert_eq!(suspended(), after, "{path}");
+    }
+    assert_eq!(applies(), before + 1);
+}
+
+#[tokio::test]
+async fn an_import_stopped_while_the_webmail_data_come_asks_for_all_again_and_names_it() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let all = format!("/api/server/inplace/runs/{INPLACE_RUN}/accounts");
+    let path = format!("{all}/carol");
+    let body = json!({
+        "uid": 47_323, "home": "/srv/home/carol",
+        "read": { "unmapped": [], "plan": {
+            "sourceUsername": "carol",
+            "account": {
+                "username": "carol", "primaryDomain": "carol.example.test",
+                "contactEmail": "carol@carol.example.test", "sourcePlan": "default",
+                "shell": "none", "suspended": false,
+            },
+            "domains": [{ "name": "carol.example.test", "docRoot": "public_html" }],
+            "databases": [], "dbUsers": [], "mailboxes": [], "dnsZones": [],
+            "webmailFrom": { "kind": "server", "panel": "directadmin", "account": "carol",
+                "login": "carol", "inbox": null, "domains": ["carol.example.test"] },
+        } },
+    });
+    let users = Some(json!({ "users": ["carol"] }));
+    for (method, path, body) in [
+        (Method::PUT, &path, Some(body)),
+        (Method::POST, &all, users),
+    ] {
+        let (st, out) = cli_request(&router, 0, method, path, body).await;
+        assert_eq!(st, StatusCode::OK, "{out}");
+    }
+    let stops = fix._sandbox.root.join("webmail-stops");
+    let asked = fix._sandbox.root.join("webmail-asked");
+    fs::write(&stops, "").unwrap();
+    let cut = async {
+        while !asked.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        (st, out) = cli_request(&router, 0, Method::POST, &path, None) => panic!("{st} {out}"),
+        () = cut => {}
+    }
+    fs::remove_file(stops).unwrap();
+    let (st, out) = cli_request(&router, 0, Method::POST, &path, None).await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let rows = out["cpanelImport"]["result"]["mapping"].as_array().unwrap();
+    let log = agent_log(&fix);
+    let lists = log.matches("POST /mail/op/webmail.carry.list ").count();
+    assert_eq!(lists, 2, "{log}");
+    for (mailbox, state) in [("info", "converted"), ("sales", "not-carried")] {
+        let subject = format!("{mailbox}@bobshop.example.test contacts");
+        let named = |r: &&Value| r["kind"] == "webmail" && r["subject"] == subject.as_str();
+        let states: Vec<_> = rows.iter().filter(named).map(|r| &r["state"]).collect();
+        assert_eq!(states, [state], "{out}");
+    }
 }
 
 #[tokio::test]
@@ -10169,6 +10377,7 @@ fn seed_mailbox(fix: &TestFixture, account: &str, login: &str) {
                 mailbox_quota_mb: Limit::Bounded(256),
                 ftp_dir: "public_html".into(),
                 webdisk_read_only: None,
+                ftp_login: None,
             },
             &MutationOptions::default(),
         )
@@ -11769,6 +11978,25 @@ async fn server_php_settings_are_saved_bound_and_applied() {
     );
     let (st, _) = call(Method::POST, "/api/server/php/exceptions", Some(json!({ "account": "alice", "functions": ["eval"], "reason": "x", "expectedRevision": granted["exceptionsRevision"] }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // What the old server kept from a site of the account is freed the same way.
+    let store = test_store(&fix);
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let site = store.list_domains(Some(&alice.id)).unwrap().remove(0);
+    let mut php = site.php.clone();
+    php.disabled_functions = vec!["exec".to_owned(), "show_source".to_owned()];
+    let patch = DomainPatch {
+        php: Some(php),
+        ..DomainPatch::default()
+    };
+    store
+        .update_domain(&site.id, &patch, &MutationOptions::default())
+        .unwrap();
+    let (_, manage) = call(Method::GET, "/api/server/php/manage", None).await;
+    let rows = manage["domains"].as_array().unwrap();
+    let row = rows.iter().find(|d| d["name"] == site.name.as_str());
+    assert_eq!(row.unwrap()["disabledFunctions"], json!(["show_source"]));
+    let (st, granted) = call(Method::POST, "/api/server/php/exceptions", Some(json!({ "account": "alice", "functions": ["show_source"], "expectedRevision": manage["exceptionsRevision"] }))).await;
+    assert_eq!(st, StatusCode::OK, "{granted}");
     let (st, granted) = call(Method::POST, "/api/server/php/exceptions", Some(json!({ "account": "alice", "functions": ["putenv", "link", "symlink"], "expectedRevision": granted["exceptionsRevision"] }))).await;
     assert_eq!(st, StatusCode::OK, "{granted}");
     assert_eq!(granted["allowed"], json!(["link", "putenv", "symlink"]));
@@ -11783,7 +12011,7 @@ async fn server_php_settings_are_saved_bound_and_applied() {
 
     let log = agent_log(&fix);
     assert!(log.contains("GET /host/php/manage"), "{log}");
-    assert_eq!(log.matches("POST /state/apply").count(), 7, "{log}");
+    assert_eq!(log.matches("POST /state/apply").count(), 8, "{log}");
 }
 
 #[tokio::test]
@@ -17943,6 +18171,77 @@ async fn request_from(
     )
 }
 
+/// The log names the address a change came from, not only the address of a sign-in.
+#[tokio::test]
+async fn a_change_is_logged_with_the_address_it_came_from() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let features = test_store(&fix).list_plans(None).unwrap()[0]
+        .feature_list_id
+        .clone();
+    let (st, plan) = request_from(
+        &router,
+        Method::POST,
+        "/api/plans",
+        &cookie.unwrap(),
+        &csrf.unwrap(),
+        "198.51.100.7",
+        json!({ "name": "Addressed", "featureListId": features }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{plan}");
+    let db = fix.base_state.db.as_ref().unwrap();
+    let log = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    let entry = log.iter().find(|e| e.action == "plans.create").unwrap();
+    assert_eq!(entry.ip.as_deref(), Some("198.51.100.7"));
+}
+
+/// A session opened from another panel names the page it came from; a support link has none.
+#[tokio::test]
+async fn an_opened_session_knows_its_way_back() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let db = fix.base_state.db.as_ref().unwrap();
+    let me = async |ep: EntryPoint, username: &str, issuer: Option<&str>| {
+        let raw_token = random_token_b64url(32);
+        create_session(
+            db,
+            &NewSession {
+                principal_id: find_principal_by_username(db, username)
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                token_hash: session_token_hash(&raw_token, Some(ep)),
+                expires_at: "2099-01-01T00:00:00.000Z".into(),
+                ip: None,
+                user_agent: None,
+                mfa_verified: true,
+                impersonator: issuer.map(|login| SessionImpersonator {
+                    principal_id: fix.root_id.clone(),
+                    login: login.to_owned(),
+                    team_member_id: None,
+                }),
+            },
+        )
+        .unwrap();
+        let cookie = format_session_cookie(&raw_token, Some(ep), true, 3600);
+        let router = build_router(fix.base_state.with_entry_point(ep));
+        let cookie = cookie.split(';').next().unwrap();
+        let (st, me) =
+            authed_request(&router, ep, Method::GET, "/api/auth/me", cookie, None, None).await;
+        assert_eq!(st, StatusCode::OK, "{me}");
+        me
+    };
+    let opened = me(EntryPoint::Xpanel, "alice", Some("root")).await;
+    assert_eq!(
+        opened["impersonation"]["returnUrl"],
+        json!(format!("{ORIGIN_XWHM}/whm/accounts"))
+    );
+    assert_eq!(opened["webmailUrl"], json!(ORIGIN_XMAIL));
+    let own = me(EntryPoint::Xpanel, "alice", None).await;
+    assert_eq!(own["impersonation"], Value::Null);
+}
+
 #[tokio::test]
 async fn whm_network_settings_save_apply_and_refuse_resellers() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
@@ -22073,11 +22372,14 @@ async fn cpanel_import_uploads_reviews_and_builds_the_account_as_root_only() {
     assert_eq!(done["result"]["forwarders"], 1);
     assert_eq!(done["result"]["defaultAddresses"], 1);
     assert!(done["result"].get("_mainInbox").is_none());
-    assert!(
-        !boxes
-            .iter()
-            .any(|u| u.login.starts_with("out@") || (u.login.starts_with("bob") && u.services.ftp))
-    );
+    assert!(!boxes.iter().any(|u| u.login.starts_with("out@")));
+    // The account has another name here, so its own FTP login comes with an address alone.
+    let own: Vec<_> = boxes
+        .iter()
+        .filter(|u| u.login.starts_with("bob") && u.services.ftp)
+        .map(|u| (u.login.as_str(), u.ftp_login.as_deref()))
+        .collect();
+    assert_eq!(own, [("bob-ftp@bobshop.example.test", None)]);
     let zone = store.get_zone("bobshop.example.test").unwrap().unwrap();
     assert!(
         zone.records
@@ -22161,7 +22463,7 @@ fn carried_plan(plan: &mut Value) {
         .iter_mut()
         .find(|d| d["name"] == "bobshop.example.test")
         .unwrap();
-    primary["phpIni"] = json!({ "memory_limit": "256M", "disable_functions": "exec" });
+    primary["phpIni"] = json!({ "memory_limit": "256M", "disable_functions": "exec, show_source,dl", "disable_classes": "Phar" });
     plan["domains"]
         .as_array_mut()
         .unwrap()
@@ -22187,11 +22489,12 @@ fn carried_plan(plan: &mut Value) {
     plan["mailingLists"] = json!([
         { "address": "team@bobshop.example.test", "members": ["info@bobshop.example.test", "guest@example.org"] },
     ]);
-    plan["webmail"] = json!([
-        { "mailbox": "info@bobshop.example.test", "contactCount": 1,
-          "contacts": "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ann\r\nEMAIL:ann@example.org\r\nEND:VCARD\r\n",
-          "identities": [{ "email": "info@bobshop.example.test", "displayName": "Info" }],
-          "settings": { "timezone": "UTC" } },
+    plan["webmail"] = json!([{ "mailbox": "info@bobshop.example.test", "contacts": 3, "groups": 0, "identities": 2 }]);
+    plan["webmailFrom"] = json!({ "kind": "kept", "login": "bob", "inbox": null });
+    plan["webmailCalendars"] = json!([
+        { "user": "gone@bobshop.example.test", "entries": 4 },
+        { "left": "attachments", "entries": 2 },
+        { "left": "shares" },
     ]);
     plan["gitRepositories"] = json!([{ "path": "repositories/app" }, { "path": "../etc" }]);
 }
@@ -22432,12 +22735,18 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
         primary.php.ini.get("memory_limit").map(String::as_str),
         Some("256M")
     );
+    // What the old server kept from the site stays off, beside this server's own list.
     assert!(!primary.php.ini.contains_key("disable_functions"));
+    assert_eq!(primary.php.disabled_functions, ["exec", "show_source"]);
     // The alias runs the same site, whichever of the two names comes first.
     let alias = store.get_domain("a-alias.example.test").unwrap();
     assert_eq!(alias.unwrap().php, primary.php);
     assert_eq!(
         row("php-setting", "bobshop.example.test disable_functions")["state"],
+        "same"
+    );
+    assert_eq!(
+        row("php-setting", "bobshop.example.test disable_classes")["state"],
         "not-carried"
     );
     // Mail: the spam policy, cron's address, the translated filter, the list.
@@ -22495,25 +22804,93 @@ async fn a_cpanel_import_carries_owner_shell_limits_hosts_records_and_mail_setti
         saved_json(&fix, &format!("server/cron/mailto/{}.json", acc.id))["mailto"],
         "ops@bobshop.example.test"
     );
-    // Webmail: contacts and the identity go to the mailbox through the host; settings are named.
+    // Webmail: the host brings the contacts page by page, and what it left is named with its number.
     let log = agent_log(&fix);
-    assert!(
-        log.contains(
-            r#"POST /mail/op/webmail.contacts.import HTTP/1.1 {"body":{"vcard":"BEGIN:VCARD"#
-        ),
-        "{log}"
-    );
-    assert!(log.contains(r#"POST /mail/op/webmail.identities.create HTTP/1.1 {"body":{"displayName":"Info","email":"info@bobshop.example.test"}"#), "{log}");
+    for after in ["\"after\":0", "\"after\":2"] {
+        let page = |l: &&str| {
+            l.starts_with("POST /mail/op/webmail.carry ")
+                && l.contains(after)
+                && l.contains("\"info@")
+        };
+        assert_eq!(log.lines().filter(page).count(), 1, "{after}: {log}");
+    }
+    let contacts = row("webmail", "info@bobshop.example.test contacts");
     assert_eq!(
-        row(
-            "webmail",
-            "info@bobshop.example.test identity info@bobshop.example.test"
-        )["state"],
+        (&contacts["source"], &contacts["xpanel"]),
+        (&json!("3"), &json!("3"))
+    );
+    assert_eq!(code(&contacts), "webmail-contacts");
+    assert_eq!(
+        row("webmail-details", "info@bobshop.example.test identities")["state"],
         "same"
     );
+    let other = row(
+        "webmail-details",
+        "info@bobshop.example.test identities of other addresses",
+    );
     assert_eq!(
-        code(&row("webmail", "info@bobshop.example.test settings")),
-        "webmail-settings-not-carried"
+        (code(&other), &other["source"]),
+        ("webmail-identity-other-address".into(), &json!("1"))
+    );
+    for (kind, subject, source) in [
+        (
+            "webmail-details",
+            "gone@bobshop.example.test calendars",
+            json!("4"),
+        ),
+        (
+            "webmail-details",
+            "attachments of calendar entries",
+            json!("2"),
+        ),
+        ("webmail-details", "shared calendars", Value::Null),
+        (
+            "webmail",
+            "sales@bobshop.example.test calendar entries",
+            json!("3"),
+        ),
+        (
+            "webmail-details",
+            "sales@bobshop.example.test calendar files",
+            json!("1"),
+        ),
+        (
+            "webmail-details",
+            "info@bobshop.example.test damaged calendar entries",
+            json!("1"),
+        ),
+    ] {
+        let named = row(kind, subject);
+        assert_eq!(
+            (code(&named), &named["source"], &named["state"]),
+            (
+                "webmail-calendars-not-imported".into(),
+                &source,
+                &json!("not-carried")
+            ),
+            "{subject}"
+        );
+    }
+    let entries = row("webmail", "info@bobshop.example.test calendar entries");
+    assert_eq!(
+        (&entries["state"], &entries["xpanel"]),
+        (&json!("same"), &json!("4"))
+    );
+    // Fewer than the old webmail holds is no whole address book.
+    let short = row("webmail", "sales@bobshop.example.test contacts");
+    assert_eq!(
+        (&short["state"], &short["source"]),
+        (&json!("not-carried"), &json!("9"))
+    );
+    assert_eq!(code(&short), "webmail-contacts-not-imported");
+    // A file that its owner damaged is named apart from the contacts that are missing.
+    let damaged = row(
+        "webmail-details",
+        "sales@bobshop.example.test webmail files",
+    );
+    assert_eq!(
+        (&damaged["state"], &damaged["source"]),
+        (&json!("not-carried"), &json!("1"))
     );
     // Git: a repository of the home is listed; a path outside it is named.
     let git = saved_json(
@@ -22852,7 +23229,9 @@ async fn an_import_whose_restore_is_refused_or_fails_removes_the_account_and_say
     assert!(stored.exists());
     let words = stored.with_file_name(format!("{id}.facts.json"));
     let done = stored.with_file_name(format!("{id}.done.json"));
+    let contacts = stored.with_file_name(format!("{id}.webmail.json"));
     fs::write(&words, "{}").unwrap();
+    fs::write(&contacts, "{}").unwrap();
     fs::write(
         fix._sandbox.root.join("cpanel-restore-answer"),
         json!({ "home": { "compared": true }, "databases": [], "certificates": [],
@@ -22866,7 +23245,7 @@ async fn an_import_whose_restore_is_refused_or_fails_removes_the_account_and_say
     assert_eq!(ended["status"], json!("succeeded"), "{ended}");
     assert!(!stored.exists());
     assert!(
-        !words.exists() && !done.exists(),
+        !words.exists() && !done.exists() && !contacts.exists(),
         "what the host kept beside the archive goes with it"
     );
     let done = record(id).await;
@@ -27194,7 +27573,7 @@ async fn panel_gate_hashes_basic_auth_and_temporary_links_open_with_their_token(
     must_change(false);
     let (status, page) = open(Method::GET).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(page.contains("<button type=\"submit\">"), "{page}");
+    assert!(page.contains("<form method=\"post\"><button "), "{page}");
     // Uses at the same moment open one session.
     let uses = [(); 4].map(|()| tokio::spawn(open(Method::POST)));
     let mut opened = 0;
@@ -27295,6 +27674,9 @@ async fn a_temporary_session_opens_only_the_reads_on_its_list() {
     }
     let (st, me) = call(Method::GET, "/api/auth/me", None).await;
     assert_eq!(st, StatusCode::OK, "{me}");
+    // No panel opened this session, so there is none to go back to.
+    assert!(me["impersonation"].is_object());
+    assert_eq!(me["impersonation"]["returnUrl"], Value::Null);
 }
 
 /// A request whose body is not JSON: a PO catalog or an image.
@@ -39292,6 +39674,7 @@ async fn dav_sign_in_keeps_each_login_to_its_account_and_names_its_web_disk() {
                     mailbox_quota_mb: Limit::Bounded(256),
                     ftp_dir: dir.into(),
                     webdisk_read_only: webdisk.then_some(true),
+                    ftp_login: None,
                 },
                 &MutationOptions::default(),
             )

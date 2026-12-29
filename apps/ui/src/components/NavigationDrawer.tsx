@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
-import { useLocation } from 'react-router'
+import { useLocation, useNavigationType } from 'react-router'
 import { useI18n } from '../lib/i18n.tsx'
 
 const narrow = () => window.matchMedia('(max-width: 959px)')
@@ -29,6 +29,40 @@ export function useNavigationDrawer() {
   }, [mobile])
   useEffect(() => setOpen(false), [mobile, pathname, search, hash])
   return { open: opened && mobile, setOpen, mobile, trigger }
+}
+
+/**
+ * Opens a page at its start. Back, forward and a reload keep the place the browser remembers, and a
+ * hash names its own place.
+ */
+export function usePageStart(page: string) {
+  const { hash } = useLocation()
+  const type = useNavigationType()
+  const shown = useRef(page)
+  useLayoutEffect(() => {
+    if (shown.current === page) return
+    shown.current = page
+    if (type !== 'POP' && !hash) window.scrollTo({ top: 0, behavior: 'instant' })
+  }, [page, hash, type])
+}
+
+/**
+ * Scrolls a long navigation, never the document, to the entry of the current page: its section comes
+ * to the top, and an entry without a section moves only when it is out of view.
+ */
+export function revealCurrentEntry(scroller: HTMLElement) {
+  const entry = scroller.querySelector<HTMLElement>('[aria-current]')
+  if (!entry) return
+  const view = scroller.getBoundingClientRect()
+  const current = entry.getBoundingClientRect()
+  const section = entry.closest('[data-nav-section]')?.getBoundingClientRect()
+  if (section) {
+    // A section longer than the view gives its place to the entry itself.
+    const start = current.bottom - section.top > view.height ? current.top : section.top
+    scroller.scrollTop += start - view.top
+  } else if (current.top < view.top || current.bottom > view.bottom) {
+    scroller.scrollTop += current.top - view.top - (view.height - current.height) / 2
+  }
 }
 
 // Keep a single navigation tree. Only an open phone drawer is modal.

@@ -9373,9 +9373,6 @@
                     "authentication": {
                       "type": "string"
                     },
-                    "certificate": {
-                      "type": "string"
-                    },
                     "context": {
                       "properties": {
                         "mailboxes": {
@@ -9476,6 +9473,33 @@
                       },
                       "type": "array"
                     },
+                    "sending": {
+                      "properties": {
+                        "missingName": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "state": {
+                          "examples": [
+                            "closed",
+                            "open",
+                            "unknown",
+                            "untrusted"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "missingName",
+                        "state"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
                     "username": {
                       "type": [
                         "string",
@@ -9485,13 +9509,13 @@
                   },
                   "required": [
                     "authentication",
-                    "certificate",
                     "context",
                     "downloads",
                     "hostname",
                     "incoming",
                     "mailbox",
                     "outgoing",
+                    "sending",
                     "username"
                   ],
                   "type": "object"
@@ -9624,13 +9648,31 @@
                     "mailbox": {
                       "type": "string"
                     },
+                    "mailboxes": {
+                      "items": {
+                        "properties": {
+                          "mailbox": {
+                            "type": "string"
+                          },
+                          "totalBytes": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mailbox",
+                          "totalBytes"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "totalBytes": {
                       "type": "number"
                     }
                   },
-                  "required": [
-                    "mailbox"
-                  ],
                   "type": "object"
                 }
               }
@@ -42980,6 +43022,9 @@
                           "ftpDir": {
                             "type": "string"
                           },
+                          "ftpLogin": {
+                            "type": "string"
+                          },
                           "id": {
                             "type": "string"
                           },
@@ -43240,6 +43285,9 @@
                 "properties": {
                   "ftpDir": {
                     "type": "string"
+                  },
+                  "ftpLogin": {
+                    "type": "null"
                   },
                   "mailboxQuotaMb": {
                     "anyOf": [

@@ -2,7 +2,6 @@
 //! PostgreSQL provisioning SQL & pg_hba.conf entries, remote MySQL grants,
 //! and MongoDB provisioning documents.
 
-use serde::{Deserialize, Serialize};
 use xpanel_core::Result;
 pub use xpanel_core::validation::MARIADB_PRIVILEGES;
 use xpanel_core::validation::assert_db_privileges;
@@ -332,99 +331,9 @@ pub fn database_trash_comment(name: &str, trashed_at: Option<&str>) -> Result<Ve
     )])
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteMysqlGrantInput {
-    pub db: String,
-    pub user: String,
-    pub allowed_hosts: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub password_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub privileges: Option<Vec<String>>,
-}
-
 // =================================================================================================
 // PostgreSQL & MongoDB (packages/render/src/extended/index.ts)
 // =================================================================================================
-
-fn quote_pg_ident(name: &str) -> Result<String> {
-    assert_no_control("PostgreSQL identifier", name, 63)?;
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return Err(invalid(
-            "PostgreSQL identifier",
-            name,
-            "must contain only [a-z0-9_]",
-        ));
-    }
-    Ok(format!("\"{name}\""))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PostgresProvisionInput {
-    pub db: String,
-    pub role: String,
-    #[serde(default = "default_pg_encoding")]
-    pub encoding: String,
-}
-
-fn default_pg_encoding() -> String {
-    "UTF8".to_string()
-}
-
-pub fn render_postgres_provision_sql(input: &PostgresProvisionInput) -> Result<Vec<String>> {
-    let db = assert_database_name(&input.db)?;
-    let role = assert_db_user(&input.role)?;
-    let q_role = quote_pg_ident(&role)?;
-    let q_db = quote_pg_ident(&db)?;
-    if !matches!(input.encoding.as_str(), "UTF8" | "SQL_ASCII" | "LATIN1") {
-        return Err(invalid(
-            "encoding",
-            &input.encoding,
-            "unsupported PostgreSQL encoding",
-        ));
-    }
-    Ok(vec![
-        format!(
-            "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = {}) THEN CREATE ROLE {q_role} LOGIN; END IF; END $$;",
-            quote_string(&role)?
-        ),
-        format!(
-            "CREATE DATABASE {q_db} OWNER {q_role} ENCODING {};",
-            quote_string(&input.encoding)?
-        ),
-        format!("REVOKE ALL ON DATABASE {q_db} FROM PUBLIC;"),
-        format!("GRANT ALL PRIVILEGES ON DATABASE {q_db} TO {q_role};"),
-    ])
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PostgresHbaEntry {
-    pub database: String,
-    pub user: String,
-    pub address: String,
-    #[serde(default = "default_pg_auth")]
-    pub method: String,
-}
-
-fn default_pg_auth() -> String {
-    "scram-sha-256".to_string()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MongoProvisionInput {
-    pub db: String,
-    pub user: String,
-    #[serde(default)]
-    pub read_only: bool,
-}
 
 #[cfg(test)]
 mod tests {

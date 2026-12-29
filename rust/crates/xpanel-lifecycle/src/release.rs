@@ -848,14 +848,25 @@ fn load_binary_bytes(source_root: &Path, rel_path: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The installer, every script it sources or runs, and the converter that runs the installer on a
-/// server of another control panel; a release without one cannot install.
+/// The installer and every script it sources or runs; a release without one cannot install. Last
+/// the build of PHP 5.4, which a server runs when that version is installed there.
 pub const INSTALLER_SCRIPTS: [&str; 5] = [
     "scripts/install.sh",
     "scripts/install-kernel-quotas.sh",
     "scripts/el-source-builds.sh",
     "scripts/selinux-account-homes.sh",
-    "scripts/convert-server.sh",
+    "scripts/php-source/build.sh",
+];
+
+/// What the build of PHP 5.4 reads beside its script.
+pub const PHP_SOURCE_FILES: [&str; 7] = [
+    "scripts/php-source/LICENSE",
+    "scripts/php-source/SOURCES.md",
+    "scripts/php-source/libraries.patch",
+    "scripts/php-source/opcache.patch",
+    "scripts/php-source/openssl.patch",
+    "scripts/php-source/parsers.patch",
+    "scripts/php-source/security.patch",
 ];
 
 pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt> {
@@ -1060,14 +1071,13 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
     }
     let control_db_schema_version = migrations.last().map(|m| m.version).unwrap_or(0);
 
-    // 5. Optional clean installer shell scripts (never .mjs/.ts/.js).
-    for opt_script in INSTALLER_SCRIPTS {
-        let p = source_root.join(opt_script);
+    // 5. Optional clean installer shell scripts (never .mjs/.ts/.js), and what one of them reads.
+    let scripts = INSTALLER_SCRIPTS.iter().map(|rel| (*rel, 0o755));
+    for (rel, mode) in scripts.chain(PHP_SOURCE_FILES.iter().map(|rel| (*rel, 0o644))) {
+        let p = source_root.join(rel);
         if p.is_file() {
-            let raw =
-                fs::read(&p).map_err(|e| LifecycleError::io(format!("read {opt_script}"), e))?;
-            let norm = normalize_text_lf(opt_script, raw);
-            files.insert(opt_script.to_string(), (norm, 0o755));
+            let raw = fs::read(&p).map_err(|e| LifecycleError::io(format!("read {rel}"), e))?;
+            files.insert(rel.to_string(), (normalize_text_lf(rel, raw), mode));
         }
     }
 

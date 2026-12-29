@@ -8,6 +8,7 @@
   "account-task-limit": "The account reached its process limit. Stop a container or raise the plan's process limit.",
   "stale-pause": "The account's container session did not recover. Stop its containers, then refresh.",
   "newuidmap-missing": "The uidmap package is missing",
+  "user-namespaces-off": "The server's kernel does not allow user namespaces, which containers need (user.max_user_namespaces)",
   "network-helper-missing": "The container network helper (slirp4netns) is missing",
   "no-subordinate-ids": "The account has no subordinate user IDs for containers",
   "system-user": "System users cannot run containers"

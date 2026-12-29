@@ -204,6 +204,7 @@
     "suspended": "معلّق",
     "webmailOpensOnlyWhenAccount": "يفتح البريد فقط عند دخول صاحب الحساب بنفسه، ولا يمكن فتحه من جلسة مفتوحة من xWHM.",
     "openWebmail": "فتح البريد",
+    "openXmailSignIn": "فتح صفحة الدخول إلى xMail",
     "devices": "الأجهزة",
     "editQuota": "تعديل الحصة",
     "changePassword": "تغيير كلمة المرور",

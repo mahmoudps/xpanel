@@ -756,6 +756,7 @@ mod tests {
                     version: "8.3".to_string(),
                     fpm: xpanel_os::FpmSettings::default(),
                     ini: BTreeMap::new(),
+                    disabled_functions: Vec::new(),
                 }),
                 wildcard: false,
                 wildcard_doc_root: None,

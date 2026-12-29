@@ -975,9 +975,18 @@ async fn caller_to_me_json(
         None => None,
     };
     let impersonation = caller.impersonator.as_ref().map(|imp| {
+        // A support link has no panel behind it to go back to.
+        let return_url = state
+            .issuer_origin()
+            .filter(|_| !crate::handoff::is_temporary_login(Some(&imp.login)))
+            .map(|origin| match caller_surface {
+                EntryPoint::Xmail => format!("{origin}/email/accounts"),
+                _ => format!("{origin}/whm/accounts"),
+            });
         json!({
             "target": caller.mailbox.as_deref().unwrap_or_else(|| caller.username()),
             "issuer": imp.login,
+            "returnUrl": return_url,
         })
     });
     let principal_val = if let Some(ref team) = caller.team {
@@ -1072,6 +1081,9 @@ async fn caller_to_me_json(
         }
         if crate::ops_assistant::enabled(state, caller) {
             obj.insert("opsAssistant".into(), Value::Bool(true));
+        }
+        if caller_surface == EntryPoint::Xpanel {
+            obj.insert("webmailUrl".to_owned(), json!(state.target_origin()));
         }
         if caller_surface == EntryPoint::Xwhm && (caller.is_root() || caller.is_reseller()) {
             // The links are a convenience: a registry that cannot be read leaves them out.

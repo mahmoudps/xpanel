@@ -161,9 +161,9 @@ export function TransferRunPanel({ entry, locale, onChanged }: TransferRunPanelP
   }, [session.progress, session.results])
 
   const left = rows.filter(r => r.progress?.phase !== 'done').length
-  // What the run did about PHP versions this server lacked, and certificates that did not move; a retry repeats a line, shown once.
+  // What the run did about PHP versions this server lacked, and certificates and FTP names that did not move; a retry repeats a line, shown once.
   const runNotes = useMemo(
-    () => [...new Set((session.log ?? []).filter(e => e.event === 'php' || e.event === 'certificate').map(e => e.detail))],
+    () => [...new Set((session.log ?? []).filter(e => ['php', 'certificate', 'ftp'].includes(e.event)).map(e => e.detail))],
     [session.log],
   )
   const recovery = rows.some(row => row.result?.recoveryRequired && (row.progress?.phase === 'done' || row.progress?.phase === 'failed'))

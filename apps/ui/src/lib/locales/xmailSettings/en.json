@@ -270,7 +270,6 @@
   },
   "connectDevices": {
     "copiedClipboard": "Copied to clipboard",
-    "enterRecipientEmailAddress": "Enter a recipient email address.",
     "setupInstructionsSent": "Setup instructions sent",
     "serverHostnameUnavailable": "Server hostname unavailable",
     "downloadSetupFile": "Download setup file",

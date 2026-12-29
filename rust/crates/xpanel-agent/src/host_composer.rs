@@ -251,14 +251,15 @@ fn php_version(t: &Target) -> String {
 
 // ---------------------------------------------------------------- the workspace
 
-async fn composer_version(state: &AgentAppState) -> Option<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    if !Path::new(COMPOSER).exists() || !Path::new("/usr/bin/php").exists() {
-        return None;
-    }
-    let argv = [
+/// Composer needs `phar`, `iconv`, `mbstring` and `openssl`, which are shared modules that `php.ini`
+/// loads on some systems, so it is read here; as `nobody`, so that nothing in it runs as root.
+fn version_argv() -> Vec<String> {
+    [
+        "/usr/sbin/runuser",
+        "-u",
+        "nobody",
+        "--",
         "/usr/bin/php",
-        "-n",
         COMPOSER,
         "--no-plugins",
         "--no-scripts",
@@ -266,8 +267,16 @@ async fn composer_version(state: &AgentAppState) -> Option<String> {
         "--no-ansi",
         "--version",
     ]
-    .map(str::to_owned);
-    let out = state.executor.run_command(&argv).await.ok()?;
+    .map(str::to_owned)
+    .to_vec()
+}
+
+async fn composer_version(state: &AgentAppState) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    if !Path::new(COMPOSER).exists() || !Path::new("/usr/bin/php").exists() {
+        return None;
+    }
+    let out = state.executor.run_command(&version_argv()).await.ok()?;
     if !out.ok || out.stdout.len() > 1024 {
         return None;
     }
@@ -717,6 +726,14 @@ mod tests {
 
     fn tail(argv: &[String]) -> &[String] {
         &argv[argv.iter().position(|a| a == "--").unwrap() + 1..]
+    }
+
+    #[test]
+    fn the_version_is_asked_with_the_extensions_of_php_ini_and_never_as_root() {
+        let argv = version_argv();
+        assert_eq!(argv[..4], ["/usr/sbin/runuser", "-u", "nobody", "--"]);
+        assert_eq!(argv[4..6], ["/usr/bin/php", COMPOSER]);
+        assert!(!argv.iter().any(|a| a == "-n"), "{argv:?}");
     }
 
     #[test]

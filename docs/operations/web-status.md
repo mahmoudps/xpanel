@@ -1,9 +1,13 @@
 # Apache status and nginx activity
 
 A server administrator can open **Server status → Apache status** in the xWHM tools grid or
-**Services → Apache status** in the sidebar. The page at `/whm/services/web-status` refreshes on
-host metrics, service and saved-state events. **Refresh** takes another sample. A failed
-refresh hides the previous sample, including the request list.
+**Services → Apache status** in the sidebar. The page at `/whm/services/web-status` takes a sample every 2 seconds while its tab is
+visible, and on service and saved-state events. **Auto-refresh** off holds the page as it is, so the
+list can be read. **Refresh** takes another sample at any time. A failed refresh hides the previous
+sample, including the request list.
+
+Most requests end within milliseconds. A finished request therefore stays in the list, marked
+**Finished**, for 3 seconds after the page learned of it.
 
 The root-only `GET /api/server/services/web-status` and `xwhmapi service web-status` return
 the same read. `observedAt` dates the sample. `engine` is the configured engine, or `null`
@@ -19,11 +23,17 @@ When OpenLiteSpeed is selected, only nginx applies.
   an open connection without an active request.
 - Current requests cover workers reading a request, sending a reply, logging or resolving a
   name. The display is capped at 1000 rows and reports the full active count. The fields are
-  slot, process ID, mode, elapsed milliseconds, client address, virtual host and a redacted
-  request label. Apache can limit the length of host names in its scoreboard. A request still
-  receiving headers has no identifiable details. No query string, request headers, user
-  information or arbitrary path segments leave the agent. Treat even this reduced output as
-  private operational data.
+  slot, process ID, mode, elapsed milliseconds, client address, virtual host, and the method with
+  the link. Apache keeps 63 characters of an active request and 31 of its host name: a longer link
+  ends with `…` until the request finishes. A request still receiving headers has no details.
+- Finished requests (`ended`) come from `/var/log/xpanel/apache/access.log`, which has one line for
+  every request of every site, with its whole link. A sample answers those that ended within about 3
+  seconds, the latest first, from at most the last 512 KiB of the log and at most 1000 rows. `id` is
+  the place of the line in the file. Apache's requests to itself are left out. `ended` is `null` when
+  the log could not be read.
+- Links are shown whole, with their query strings, because the page answers root only and root reads
+  the same lines in the log. They can hold private data, such as a password reset link, so a temporary
+  administrator link does not open this read. Request headers are never answered.
 - [nginx stub_status](https://nginx.org/en/docs/http/ngx_http_stub_status_module.html)
   supplies active connections, reading, writing and waiting counts, total accepted and
   handled connections, and total requests. Sampling contributes to the nginx counters.

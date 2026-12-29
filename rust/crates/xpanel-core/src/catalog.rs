@@ -243,14 +243,6 @@ pub struct CatalogCounts {
     pub qualified_eligible_tools: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolDisposition {
-    pub tool_id: String,
-    pub delivery: CapabilityDelivery,
-    pub unimplemented_reason: Option<String>,
-    pub profile_exclusion: Option<ProfileExclusion>,
-}
-
 #[derive(Debug, Clone)]
 pub struct Catalog {
     groups: Vec<CatalogGroup>,

@@ -137,15 +137,12 @@ pub fn parse_who(stdout: &str) -> Vec<Session> {
     sessions
 }
 
-/// The account's FTP logins: its own user, its FTP service users and the anonymous login of
+/// The account's FTP logins: every name of its FTP service users and the anonymous login of
 /// each of its domains, compared without case.
-pub fn account_logins(
-    username: &str,
-    ftp_users: &[String],
-    domains: &[String],
-) -> BTreeSet<String> {
-    std::iter::once(username.to_owned())
-        .chain(ftp_users.iter().cloned())
+pub fn account_logins(ftp_names: &[String], domains: &[String]) -> BTreeSet<String> {
+    ftp_names
+        .iter()
+        .cloned()
         .chain(domains.iter().map(|d| format!("anonymous@{d}")))
         .map(|l| l.to_ascii_lowercase())
         .collect()
@@ -290,8 +287,7 @@ mod tests {
 
     fn logins() -> BTreeSet<String> {
         account_logins(
-            "alice",
-            &["Deploy@alice.example.test".to_owned()],
+            &["alice".to_owned(), "Deploy@alice.example.test".to_owned()],
             &["alice.example.test".to_owned()],
         )
     }

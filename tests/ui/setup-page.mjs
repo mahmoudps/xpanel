@@ -12,7 +12,7 @@ const axe = readFileSync(new URL(import.meta.resolve('axe-core/axe.min.js')), 'u
 
 const words = Object.fromEntries(['en', 'ar'].map(tag => [tag, JSON.parse(readFileSync(join(root, `apps/ui/src/lib/locales/setup/${tag}.json`), 'utf8'))]))
 const suggested = {
-  hostname: 'panel.example.com', certificate: true, addresses: ['203.0.113.10'], email: 'admin@example.com', acceptTerms: false, php: '8.3',
+  hostname: 'panel.example.com', certificate: true, addresses: ['203.0.113.10'], acceptTerms: false, php: '8.3',
   mail: true, dns: false, dnsAddress: '203.0.113.10', ftp: true, mariadb: true, modsecurity: false,
 }
 const survey = {
@@ -115,7 +115,6 @@ try {
       await next(page, lang)
 
       await expect(page.locator('main input').first()).toHaveValue('panel.example.com')
-      await expect(page.locator('input[type=email]')).toHaveValue('admin@example.com')
       await expect(page.getByText(name('name.states.here'))).toHaveCount(3)
       await sound('name')
       // Only the person accepts the authority's terms.
@@ -156,7 +155,7 @@ try {
       await setup.say('run', runOf('install', { state: 'succeeded', percent: 100, stages: ended }))
       await expect(page.getByRole('heading', { name: name('install.finished') })).toBeVisible()
       await sound('finish')
-      await expect(page.getByRole('link', { name: name('finish.openButton') })).toHaveAttribute('href', 'https://whm.panel.example.com:2087/login')
+      await expect(page.getByRole('link', { name: name('finish.openButton') })).toHaveAttribute('href', 'https://panel.example.com:2087/login')
       // The first password is on the page only once it is asked for.
       await expect(page.getByText('first-one')).toHaveCount(0)
       await page.getByRole('button', { name: name('finish.show') }).click()

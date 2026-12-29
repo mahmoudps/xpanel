@@ -30,6 +30,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
+use xpanel_lifecycle::account_calendars::is_entry;
 use xpanel_state::{CertificateSource, StateStore};
 
 use crate::cpanel_import::proof;
@@ -1163,13 +1164,17 @@ pub fn home_changes_argv(home: &str, since: u64) -> Vec<String> {
 }
 
 /// Counts what `find` listed: messages per mailbox (`mail/<domain>/<local>/...`, Dovecot's own
-/// index and size files and maildir `tmp` left out) and every other file.
+/// index and size files and maildir `tmp` left out) and every other file but what the calendar server
+/// keeps for itself, which a phone that only reads its calendar changes too.
 pub fn count_home_changes(listing: &str) -> Value {
     let mut mail: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
     let mut files = 0u64;
     for path in listing.lines().filter(|l| !l.is_empty()) {
         let parts: Vec<&str> = path.split('/').collect();
         let name = parts.last().copied().unwrap_or_default();
+        if parts.first() == Some(&".caldav") && !parts[1..].iter().all(|name| is_entry(name)) {
+            continue;
+        }
         if parts.first() == Some(&"mail") {
             let in_store = parts.len() >= 5 && matches!(parts[parts.len() - 2], "cur" | "new");
             if name.starts_with("dovecot") || name == "maildirsize" || parts.contains(&"tmp") {
@@ -1587,10 +1592,10 @@ mod tests {
         );
         assert!(argv.contains(&"@1797000000".to_owned()));
         assert!(argv.contains(&"/home/carol2/logs".to_owned()));
-        let listing = "mail/carol.example.org/info/cur/1.M1\nmail/carol.example.org/info/new/2.M2\nmail/carol.example.org/info/dovecot.index\nmail/carol.example.org/info/tmp/3\nmail/carol.example.org/info/maildirsize\npublic_html/upload.jpg\n";
+        let listing = "mail/carol.example.org/info/cur/1.M1\nmail/carol.example.org/info/new/2.M2\nmail/carol.example.org/info/dovecot.index\nmail/carol.example.org/info/tmp/3\nmail/carol.example.org/info/maildirsize\npublic_html/upload.jpg\n.caldav/.Radicale.lock\n.caldav/collection-root/u1/calendar/a.ics\n.caldav/collection-root/u1/calendar/.Radicale.cache/item/a.ics\n.caldav/collection-root/u1/calendar/.Radicale.props\n";
         assert_eq!(
             count_home_changes(listing),
-            json!({ "files": 1, "mail": [{ "mailbox": "info@carol.example.org", "messages": 2 }] })
+            json!({ "files": 2, "mail": [{ "mailbox": "info@carol.example.org", "messages": 2 }] })
         );
     }
 

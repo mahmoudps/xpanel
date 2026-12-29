@@ -11,16 +11,6 @@ use xpanel_core::{
 use xpanel_state::validate::checksum_state_tree;
 use xpanel_state::{DatabaseEngine, StateSnapshot, StoredResellerOversell};
 
-pub const REBUILT_DERIVED_TABLES: &[&str] = &[
-    "idx_resellers",
-    "idx_plans",
-    "idx_accounts",
-    "idx_domains",
-    "idx_service_users",
-    "idx_databases",
-    "search_fts",
-];
-
 pub const UNTOUCHED_OPERATIONAL_TABLES: &[&str] = &[
     "principals",
     "sessions",
@@ -74,20 +64,6 @@ pub struct SearchHit {
     pub owner_id: Option<String>,
     pub title: String,
     pub subtitle: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexedDomainRow {
-    pub id: Id,
-    pub account_id: Id,
-    pub name: String,
-    pub kind: DomainKind,
-    pub doc_root: String,
-    pub site_type: SiteType,
-    pub php_version: String,
-    pub php_handler: String,
-    pub suspended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +145,7 @@ pub struct ReindexServiceUserInput {
     pub webdisk: bool,
     pub mailbox_quota_mb: Limit,
     pub ftp_dir: String,
+    pub ftp_login: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -695,6 +672,7 @@ pub fn reindex_from_state(db: &Db, snapshot: &StateSnapshot) -> Result<ReindexRe
             webdisk: su.services.webdisk,
             mailbox_quota_mb: su.mailbox_quota_mb,
             ftp_dir: su.ftp_dir.clone(),
+            ftp_login: su.ftp_login.clone(),
         })
         .collect();
 
@@ -1023,6 +1001,7 @@ fn reindex_inner(
             if su.webdisk {
                 kw_parts.push("webdisk");
             }
+            kw_parts.extend(su.ftp_login.as_deref());
             tx.execute(
                 "INSERT INTO search_fts (kind, entity_id, account_id, owner_id, title, subtitle, keywords)
                  VALUES ('service-user', ?1, ?2, ?3, ?4, ?5, ?6)",

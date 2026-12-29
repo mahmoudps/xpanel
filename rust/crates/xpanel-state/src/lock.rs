@@ -32,7 +32,6 @@ pub const LOCK_DIR: &str = ".lock";
 pub const LOCK_OWNER_FILE: &str = "owner.json";
 pub const LOCK_INTENT_FILE: &str = "intent.json";
 pub const WRITER_MUTEX_FILE: &str = ".writer-mutex.flock";
-pub const RECONCILE_MUTEX_FILE: &str = ".reconcile-mutex.flock";
 /// Wire protocol tag shared with `packages/state/src/writer-lock.ts` for TS/Rust coexistence.
 const PROTOCOL_FLOCK: &str = "sqlite-v1";
 

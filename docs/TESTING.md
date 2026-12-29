@@ -128,11 +128,14 @@ Rebuild the UI after editing it so the browser uses the same scripts and styles 
 ```bash
 pnpm --filter @xpanel/ui build
 node tests/ui/tools-grid-skip-link.mjs
+node tests/ui/navigation-scroll.mjs
+node tests/ui/web-status.mjs
 node tests/ui/sign-in-interface.mjs
 node tests/ui/transfer-source-selection.mjs
 node tests/ui/folder-path.mjs
 node tests/ui/partial-restore.mjs
 node tests/ui/form-feedback.mjs
+node tests/ui/mail-programs.mjs
 node tests/ui/xwhm-security-forms.mjs
 node tests/ui/setup-page.mjs
 node apps/ui/scripts/test-table-navigation.mjs
@@ -147,6 +150,9 @@ node apps/ui/scripts/test-table-navigation.mjs
   field, a result replaces the older error without covering a button, a saved row shows before the list is read
   again, and a tab that cannot be drawn leaves the page and its other tabs working. English and Arabic at 1280,
   390 and 320 px.
+- Email accounts and the settings for mail programs, there and in xMail's Connect devices: the list shows the used space
+  of its mailboxes from one read, the settings tell whether mail programs can send and what is missing, and an empty or
+  wrong address is told on its field and nothing is sent. English and Arabic at 1280, 390 and 320 px.
 - Service, security and server forms: the header saves only the form on the screen, each form keeps its own save, an
   unsaved edit outlives a change of the tab, a firewall prefix list is never replaced unseen, the SSH form saves as one
   and asks before it closes a way to sign in, every changed page template is saved, the quotas start on the file system

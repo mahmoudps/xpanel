@@ -8,12 +8,15 @@
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use xpanel_core::{AccountStatus, ErrorCode, Result, XpanelError};
-use xpanel_os::web::{DEFAULT_TLS_CERT, DEFAULT_TLS_KEY, XP_ACME_DIR, XP_SSL_DIR, cert_covers};
+use xpanel_os::web::{
+    DEFAULT_TLS_CERT, DEFAULT_TLS_KEY, XP_ACME_DIR, XP_SSL_DIR, cert_covers, pair_intact,
+};
 use xpanel_state::autossl::{
     AUTOSSL_INTERVAL_MS, AUTOSSL_POLICY_FILE, AUTOSSL_RUN_FILE, AutoSslReason, next_run_ms,
     parse_iso_ms,
@@ -35,11 +38,10 @@ const CERTBOT_WORK_DIR: &str = "/var/lib/xpanel/certbot-work";
 const CERTBOT_LOGS_DIR: &str = "/var/log/xpanel/certbot";
 const CERTBOT_WEBROOT: &str = "/var/lib/xpanel/certbot-webroot";
 
-/// Makes the server's own certificate again when it is lost, self-signed as `install.sh` makes it:
+/// Makes the server's own certificate again when it is lost or damaged, self-signed as `install.sh` makes it:
 /// nginx starts with no site at all while a file that its settings name is missing.
 pub async fn ensure_default_certificate(executor: &LinuxHostExecutor) -> Result<()> {
-    let filled = |path: &str| std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
-    if !Path::new("/etc/xpanel").is_dir() || (filled(DEFAULT_TLS_CERT) && filled(DEFAULT_TLS_KEY)) {
+    if !Path::new("/etc/xpanel").is_dir() || pair_intact(DEFAULT_TLS_CERT, DEFAULT_TLS_KEY) {
         return Ok(());
     }
     let folder = DEFAULT_TLS_KEY.trim_end_matches("/privkey.pem");
@@ -67,7 +69,7 @@ pub async fn ensure_default_certificate(executor: &LinuxHostExecutor) -> Result<
         let argv = ["/usr/bin/chmod", mode, "--", path].map(str::to_owned);
         executor.run_command(&argv).await?;
     }
-    tracing::warn!("the server's own certificate was missing and is made again");
+    tracing::warn!("the server's own certificate was missing or damaged and is made again");
     Ok(())
 }
 
@@ -96,6 +98,8 @@ fn default_certificate_argv() -> Vec<String> {
 
 /// The authority certbot asks, whose name every working resolver finds.
 const AUTHORITY_HOST: &str = "acme-v02.api.letsencrypt.org";
+/// How long one question may take whether requests for a name arrive here.
+const PROOF_SECS: u64 = 5;
 /// One order: the request, the answer to its challenge and the wait for the authority.
 const ORDER_TIMEOUT: Duration = Duration::from_secs(300);
 /// How many new certificates wait for one reload of the web server, and how long the first of
@@ -298,6 +302,9 @@ enum Lookup {
 /// What a request for a certificate needs beside the stored state.
 trait CertificateHost: Sync {
     fn lookup(&self, name: &str) -> impl Future<Output = Lookup> + Send;
+    /// Whether another server at this address, such as a proxy, sends what it is asked for the
+    /// name on to this one.
+    fn passes_on(&self, name: &str, address: IpAddr) -> impl Future<Output = bool> + Send;
     /// One order at the authority, from the request to the issued files.
     fn certbot(&self, argv: &[String]) -> impl Future<Output = Result<CommandResult>> + Send;
     fn install(
@@ -319,6 +326,34 @@ impl CertificateHost for AgentAppState {
         }
     }
 
+    async fn passes_on(&self, name: &str, address: IpAddr) -> bool {
+        // The name is a customer's: it must not lead a request of this server into its own network.
+        if !xpanel_os::validate::is_public_address(&address) {
+            return false;
+        }
+        let (file, word) = (random_word(), random_word());
+        let path = Path::new(XP_ACME_DIR).join(&file);
+        // nginx reads it as its own user.
+        let written = std::fs::write(&path, &word)
+            .and_then(|()| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)));
+        let answer = match written {
+            Ok(()) => {
+                LinuxHostExecutor::with_limits((PROOF_SECS + 5) * 1000, 4096)
+                    .run_command(&proof_argv(name, address, &file))
+                    .await
+            }
+            Err(e) => Err(xpanel_err(ErrorCode::ServiceUnavailable, e.to_string())),
+        };
+        let _ = std::fs::remove_file(&path);
+        match answer {
+            Ok(answer) => answer.ok && answer.stdout == word,
+            Err(e) => {
+                tracing::warn!(%name, error = %e.message, "not known whether requests for the name arrive here");
+                false
+            }
+        }
+    }
+
     async fn certbot(&self, argv: &[String]) -> Result<CommandResult> {
         LinuxHostExecutor {
             timeout: ORDER_TIMEOUT,
@@ -335,6 +370,47 @@ impl CertificateHost for AgentAppState {
     async fn apply(&self) -> Value {
         apply_web_config(self).await
     }
+}
+
+fn random_word() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Asks the server at `address`, and no other, for a file of the challenge folder as the authority
+/// does: over plain HTTP, and over HTTPS where the name itself redirects there.
+fn proof_argv(name: &str, address: IpAddr, file: &str) -> Vec<String> {
+    let address = match address {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    let mut argv = [
+        crate::transfer_source::CURL,
+        "-q",
+        "--silent",
+        "--fail",
+        "--insecure",
+        "--location",
+        "--max-redirs",
+        "2",
+        "--proto",
+        "=http,https",
+        "--noproxy",
+        "*",
+        "--max-filesize",
+        "64",
+        "--max-time",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    argv.push(PROOF_SECS.to_string());
+    for port in [80, 443] {
+        argv.push("--connect-to".to_owned());
+        argv.push(format!("{name}:{port}:{address}:{port}"));
+    }
+    // A redirect to another name or port ends at a closed port of this server.
+    argv.extend(["--connect-to", "::127.0.0.1:1", "--"].map(str::to_owned));
+    argv.push(format!("http://{name}/.well-known/acme-challenge/{file}"));
+    argv
 }
 
 /// Why a request brought no certificate.
@@ -461,13 +537,29 @@ async fn addresses(
     }
 }
 
+/// Whether requests for a name arrive here, as those of the authority must: each of its addresses
+/// is one it is served on, or the first other one passes them on.
+async fn arrives_here(
+    host: &impl CertificateHost,
+    name: &str,
+    found: &BTreeSet<IpAddr>,
+    served_ips: &BTreeSet<IpAddr>,
+) -> bool {
+    match found.difference(served_ips).next() {
+        Some(other) => host.passes_on(name, *other).await,
+        None => !found.is_empty(),
+    }
+}
+
 /// The names of one request.
 enum Names {
-    /// Those that resolve to an address the domain is served on, and the `www.` alias when it is
-    /// left out although visitors may use it: it points elsewhere, or its name servers are silent.
+    /// Those whose requests arrive here, and the `www.` alias when it is left out although visitors
+    /// may use it: it leads elsewhere, or its name servers are silent.
     Request {
         names: Vec<String>,
         left_out: Vec<String>,
+        /// The name for mail programs, when it is among `names`.
+        mail: Option<String>,
     },
     /// The domain itself is not reached here, so the authority would refuse it.
     Skip(AutoSslReason, BTreeSet<IpAddr>),
@@ -476,17 +568,15 @@ enum Names {
 async fn names_to_request(
     host: &impl CertificateHost,
     domain: &Domain,
+    mail: Option<String>,
     served_ips: &BTreeSet<IpAddr>,
 ) -> std::result::Result<Names, Refused> {
-    let here = |found: &BTreeSet<IpAddr>| {
-        !found.is_empty() && found.iter().all(|ip| served_ips.contains(ip))
-    };
     match addresses(host, &domain.name).await? {
         None => return Ok(Names::Skip(AutoSslReason::DnsNoAnswer, BTreeSet::new())),
         Some(found) if found.is_empty() => {
             return Ok(Names::Skip(AutoSslReason::DnsNoAddress, found));
         }
-        Some(found) if !here(&found) => {
+        Some(found) if !arrives_here(host, &domain.name, &found, served_ips).await => {
             return Ok(Names::Skip(AutoSslReason::DnsNotPointingHere, found));
         }
         Some(_) => {}
@@ -496,12 +586,64 @@ async fn names_to_request(
     if !domain.name.starts_with("www.") {
         let www = format!("www.{}", domain.name);
         match addresses(host, &www).await? {
-            Some(found) if here(&found) => names.push(www),
             Some(found) if found.is_empty() => {}
+            Some(found) if arrives_here(host, &www, &found, served_ips).await => names.push(www),
             _ => left_out.push(www),
         }
     }
-    Ok(Names::Request { names, left_out })
+    // One that points elsewhere is another mail server's: nothing is missing here. A proxy in front
+    // of sites passes no mail on.
+    let here = |f: BTreeSet<IpAddr>| !f.is_empty() && f.is_subset(served_ips);
+    let mail = match mail {
+        Some(name) if addresses(host, &name).await?.is_some_and(here) => Some(name),
+        _ => None,
+    };
+    names.extend(mail.clone());
+    Ok(Names::Request {
+        names,
+        left_out,
+        mail,
+    })
+}
+
+/// `mail.<domain>`, the name mail programs are given, when the domain has mailboxes. None when it
+/// is a site of its own, which has a certificate of its own.
+fn mail_host(store: &StateStore, domain: &Domain) -> Result<Option<String>> {
+    let users = store.list_service_users(Some(&domain.account_id))?;
+    let has_mailboxes = users.iter().any(|user| {
+        let at = user.login.split_once('@');
+        user.services.email && at.is_some_and(|(_, d)| d.eq_ignore_ascii_case(&domain.name))
+    });
+    let name = format!("mail.{}", domain.name);
+    let asked = has_mailboxes
+        && xpanel_core::validation::validate_domain_name(&name).is_ok()
+        && store.get_domain(&name)?.is_none();
+    Ok(asked.then_some(name))
+}
+
+/// The AutoSSL certificate of a domain that lacks the domain's name for mail. A domain with an
+/// uploaded certificate has none: a new one in its place would take the uploaded one away.
+fn without_mail_host(
+    store: &StateStore,
+    domain: &Domain,
+    certs: &[StoredCertificate],
+) -> Result<Option<String>> {
+    let own = [domain.name.clone(), format!("www.{}", domain.name)];
+    let mail = format!("mail.{}", domain.name);
+    let mut covering = certs.iter().filter(|c| covers(c, &domain.name));
+    // One with names of other sites too would lose them.
+    let first = covering
+        .clone()
+        .next()
+        .filter(|c| c.names.iter().all(|n| own.contains(n)));
+    let Some(first) = first else {
+        return Ok(None);
+    };
+    let uploaded = covering.any(|c| c.source != CertificateSource::Acme);
+    if uploaded || certs.iter().any(|c| covers(c, &mail)) || mail_host(store, domain)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(first.id.clone()))
 }
 
 fn ensure_webroot() -> Result<()> {
@@ -602,20 +744,14 @@ async fn install_files(state: &AgentAppState, id: &str, lineage: &str) -> Result
         )
     };
     std::fs::create_dir_all(&dir).map_err(io)?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
-    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
     let cert_path = dir.join("fullchain.pem");
     let key_path = dir.join("privkey.pem");
     for (src, dst) in [("fullchain.pem", &cert_path), ("privkey.pem", &key_path)] {
         // Write beside, then rename, so nginx never reads a half-written pair member.
         let tmp = dst.with_extension("pem.new");
         std::fs::copy(live.join(src), &tmp).map_err(io)?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
-        }
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
         std::fs::rename(&tmp, dst).map_err(io)?;
     }
     let cert_s = cert_path.to_string_lossy().to_string();
@@ -656,14 +792,13 @@ async fn install_files(state: &AgentAppState, id: &str, lineage: &str) -> Result
     })
 }
 
-/// Whether the files of the saved certificate `id` are on this server.
+/// Whether the files of the saved certificate `id` are on this server and whole.
 pub(crate) fn pair_on_disk(id: &str) -> bool {
-    xpanel_os::web::cert_paths(id)
-        .is_ok_and(|(cert, key)| Path::new(&cert).is_file() && Path::new(&key).is_file())
+    xpanel_os::web::cert_paths(id).is_ok_and(|(cert, key)| pair_intact(&cert, &key))
 }
 
 fn files_present(c: &StoredCertificate) -> bool {
-    Path::new(&c.cert_path).is_file() && Path::new(&c.key_path).is_file()
+    pair_intact(&c.cert_path, &c.key_path)
 }
 
 /// The addresses a domain is reached at: the ones it is bound to (IPv4, IPv6) and, behind 1:1 NAT,
@@ -724,13 +859,15 @@ async fn apply_web_config(state: &AgentAppState) -> Value {
 }
 
 /// Requests, installs and records a certificate for one domain. Returns the result row; a
-/// domain whose names do not point here comes back `skipped` without contacting the CA.
+/// domain whose names do not point here comes back `skipped` without contacting the CA. With
+/// `for_mail` the certificate is still good and asked again only to have the name for mail.
 async fn issue_for(
     host: &impl CertificateHost,
     store: &StateStore,
     domain: &Domain,
     acc: &StoredAccount,
     reuse_id: Option<String>,
+    for_mail: bool,
 ) -> std::result::Result<Value, Refused> {
     let pool = store.get_ip_pool()?;
     let bound = [
@@ -740,8 +877,20 @@ async fn issue_for(
     let served = served_ips(bound, &pool);
     crate::job_progress::phase("names");
     let expected = public_ips(bound, &pool);
-    let (names, left_out) = match names_to_request(host, domain, &served).await? {
-        Names::Request { names, left_out } => (names, left_out),
+    let asked = names_to_request(host, domain, mail_host(store, domain)?, &served).await?;
+    let (mut names, mut left_out, mail) = match asked {
+        Names::Request { mail: None, .. } if for_mail => {
+            return Ok(skipped_row(
+                &domain.name,
+                &acc.username,
+                AutoSslReason::Valid,
+            ));
+        }
+        Names::Request {
+            names,
+            left_out,
+            mail,
+        } => (names, left_out, mail),
         Names::Skip(reason, found) => {
             return Ok(json!({
                 "domain": domain.name,
@@ -757,7 +906,16 @@ async fn issue_for(
     let lineage = format!("xpanel-{id}");
     // certbot places the order, answers the HTTP-01 challenge and waits for the CA in one run.
     crate::job_progress::phase("order");
-    run_certbot(host, &lineage, &names).await?;
+    match (run_certbot(host, &lineage, &names).await, mail) {
+        // A name for mail that the authority does not reach must not cost the site its certificate.
+        (Err(Refused::Order(said)), Some(mail)) if !for_mail => {
+            tracing::warn!(name = %mail, %said, "the certificate is requested without the name for mail");
+            names.retain(|n| *n != mail);
+            left_out.push(mail);
+            run_certbot(host, &lineage, &names).await?;
+        }
+        (done, _) => done?,
+    }
     crate::job_progress::phase("install");
     let files = host.install(&id, &lineage).await?;
     store.upsert_certificate(
@@ -886,7 +1044,7 @@ pub async fn issue(state: &AgentAppState, request: IssueRequest) -> Result<Value
         reuse_id,
     } = request;
     crate::job_progress::item(Some(&domain.name));
-    let outcome = issue_for(state, &store, &domain, &acc, reuse_id).await;
+    let outcome = issue_for(state, &store, &domain, &acc, reuse_id, false).await;
     finish_run();
     let row = outcome.map_err(Refused::into_error)?;
     if row["outcome"] != "issued" {
@@ -919,15 +1077,15 @@ fn not_pointing_here(name: &str, row: &Value) -> XpanelError {
         format!("{name} has no address; point it to {expected}, then request the certificate again")
     } else {
         format!(
-            "{name} points to {found}; point it to {expected}, then request the certificate again"
+            "{name} points to {found}, which does not pass requests on to this server; point it to {expected}, then request the certificate again"
         )
     };
     xpanel_err(ErrorCode::Validation, message)
 }
 
 /// Requests, installs and records the certificate of one WHM domain forward. No account or hosted
-/// site owns the name, so the record has no account; the name must resolve to the forward's own
-/// address. `reuse_id` renews that lineage in place.
+/// site owns the name, so the record has no account; requests for the name must arrive at the
+/// forward's own address. `reuse_id` renews that lineage in place.
 async fn issue_forward_cert(
     host: &impl CertificateHost,
     store: &StateStore,
@@ -939,7 +1097,7 @@ async fn issue_forward_cert(
         .parse()
         .map_err(|_| xpanel_err(ErrorCode::Validation, "the forward address is invalid"))?;
     let resolved = addresses(host, &forward.domain).await?.unwrap_or_default();
-    if resolved.is_empty() || resolved.iter().any(|r| *r != ip) {
+    if !arrives_here(host, &forward.domain, &resolved, &BTreeSet::from([ip])).await {
         return Err(Refused::Name(xpanel_err(
             ErrorCode::Validation,
             format!("{} does not resolve to {}", forward.domain, forward.ip),
@@ -1055,6 +1213,8 @@ async fn run_for(
     let mut waiting = 0;
     let mut applied = tokio::time::Instant::now();
     let mut reconcile = json!({ "state": "not-needed" });
+    // Good certificates without the name for mail, with the place of the domain's row.
+    let mut for_mail = Vec::new();
     let domains = store.live().list_domains(account_id)?;
     let count = domains.len() as u64;
     for (done, domain) in domains.into_iter().enumerate() {
@@ -1083,12 +1243,17 @@ async fn run_for(
         );
         let reuse_id = match decision {
             Decision::Skip(reason) => {
-                results.push(json!({ "domain": domain.name, "username": acc.username, "outcome": "skipped", "reason": reason }));
+                if reason == AutoSslReason::Valid
+                    && let Some(id) = without_mail_host(store, &domain, &certs)?
+                {
+                    for_mail.push((results.len(), domain.clone(), acc.clone(), id));
+                }
+                results.push(skipped_row(&domain.name, &acc.username, reason));
                 continue;
             }
             Decision::Issue { reuse_id } => reuse_id,
         };
-        match issue_for(host, store, &domain, &acc, reuse_id).await {
+        match issue_for(host, store, &domain, &acc, reuse_id, false).await {
             Ok(row) if row["outcome"] == "issued" => {
                 issued += 1;
                 waiting += 1;
@@ -1146,6 +1311,32 @@ async fn run_for(
             }
         }
     }
+    // Last, so that a limit of the authority takes no certificate from a site that has none.
+    for (row, domain, acc, id) in for_mail {
+        if stopped.is_some() {
+            break;
+        }
+        crate::job_progress::item(Some(&domain.name));
+        match issue_for(host, store, &domain, &acc, Some(id), true).await {
+            Ok(done) => {
+                let new = u64::from(done["outcome"] == "issued");
+                issued += new;
+                waiting += new as usize;
+                results[row] = done;
+            }
+            // The certificate it has stays good, so nothing of the site failed.
+            Err(e) => {
+                stopped = e.stops_until().map(|until| (e.reason(), until));
+                let said = e.detail();
+                tracing::warn!(domain = %domain.name, %said, "the certificate has no name for mail");
+            }
+        }
+        if waiting == APPLY_EVERY || (waiting > 0 && applied.elapsed() >= APPLY_WITHIN) {
+            reconcile = host.apply().await;
+            waiting = 0;
+            applied = tokio::time::Instant::now();
+        }
+    }
     if waiting > 0 {
         reconcile = host.apply().await;
     }
@@ -1160,6 +1351,10 @@ async fn run_for(
         "stopped": stopped.map(|(reason, _)| reason),
         "resumeAt": stopped.map(|(_, at)| iso_of(at)),
     }))
+}
+
+fn skipped_row(domain: &str, username: &str, reason: AutoSslReason) -> Value {
+    json!({ "domain": domain, "username": username, "outcome": "skipped", "reason": reason })
 }
 
 fn failed_row(domain: &str, username: Option<&str>, refused: Refused) -> Value {
@@ -1248,12 +1443,16 @@ mod tests {
     struct FakeHost {
         /// Names that point to another server.
         elsewhere: Vec<String>,
+        /// Those of them whose server passes requests on to this one.
+        proxied: Vec<String>,
         /// Names whose name servers do not answer; `*` when the resolver itself does not.
         silent: Vec<String>,
         /// The silent ones answer like names that do not exist, as with `myhostname`.
         unknown: bool,
         /// What certbot prints from this order on, counted from 1.
         refuses: Option<(usize, &'static str)>,
+        /// A name the authority does not reach.
+        unreached: Option<&'static str>,
         lookups: Mutex<Vec<String>>,
         orders: Mutex<Vec<String>>,
         order_takes: Duration,
@@ -1280,14 +1479,21 @@ mod tests {
             Lookup::Addresses(BTreeSet::from([address.parse().unwrap()]))
         }
 
+        async fn passes_on(&self, name: &str, address: IpAddr) -> bool {
+            assert_eq!(address.to_string(), "198.51.100.9");
+            self.proxied.iter().any(|s| s == name)
+        }
+
         async fn certbot(&self, argv: &[String]) -> Result<CommandResult> {
             tokio::time::sleep(self.order_takes).await;
             let mut orders = self.orders.lock().unwrap();
             orders.push(argv.last().unwrap().clone());
+            let unreached = self.unreached.is_some_and(|n| argv.iter().any(|a| a == n));
             let said = self
                 .refuses
                 .filter(|(from, _)| orders.len() >= *from)
-                .map(|(_, said)| said);
+                .map(|(_, said)| said)
+                .or(unreached.then_some("Detail: 192.0.2.10: Invalid response: 404"));
             Ok(CommandResult {
                 ok: said.is_none(),
                 code: i32::from(said.is_some()),
@@ -1322,6 +1528,171 @@ mod tests {
         run_for(host, &open_store(&state), &policy, None, false)
             .await
             .unwrap()
+    }
+
+    /// The state of `run_over` with a mailbox at the first `with_mail` sites, and what its runs do.
+    struct MailSites {
+        store: StateStore,
+        _state: (std::sync::Arc<AgentAppState>, xpanel_db::client::Db),
+        _dir: crate::test_dir::TestDir,
+    }
+
+    impl MailSites {
+        fn new(sites: usize, with_mail: usize) -> Self {
+            let dir = crate::test_dir::TestDir::new("xpanel-autossl-mail");
+            let state = crate::routes::tests::test_state(&dir);
+            let names: Vec<String> = (0..sites).map(|n| format!("s{n:03}.test")).collect();
+            crate::routes::tests::test_domains(&dir, &names);
+            let store = open_store(&state.0);
+            for name in &names[..with_mail] {
+                let mailbox = json!({
+                    "accountId": "11111111-1111-4111-8111-111111111111", "login": format!("info@{name}"),
+                    "passwordHash": format!("$6$salt$salt${}", "a".repeat(86)),
+                    "services": { "email": true, "ftp": false, "webdisk": false },
+                    "mailboxQuotaMb": 100, "ftpDir": "public_html",
+                });
+                let mailbox = serde_json::from_value(mailbox).unwrap();
+                store
+                    .create_service_user(&mailbox, &MutationOptions::default())
+                    .unwrap();
+            }
+            Self {
+                store,
+                _state: state,
+                _dir: dir,
+            }
+        }
+
+        async fn run(&self, host: &FakeHost) -> Value {
+            let policy = AutoSslPolicy::from_value(None);
+            run_for(host, &self.store, &policy, None, false)
+                .await
+                .unwrap()
+        }
+
+        /// Saves a certificate with files, valid for long, and gives it to the site.
+        fn has(&self, dir: &Path, site: &str, source: CertificateSource, names: &[&str]) {
+            let file = |name: &str, kind: &str| {
+                let path = dir.join(format!("{site}-{name}"));
+                let pem = format!("-----BEGIN {kind}-----\nMAA=\n-----END {kind}-----\n");
+                std::fs::write(&path, pem).unwrap();
+                path.to_string_lossy().into_owned()
+            };
+            let domain = self.store.get_domain(site).unwrap().unwrap();
+            let id = uuid::Uuid::new_v4().to_string();
+            let acme = source == CertificateSource::Acme;
+            let certificate = NewCertificate {
+                id: Some(id.clone()),
+                account_id: Some(domain.account_id.clone()),
+                names: names.iter().map(|n| (*n).to_owned()).collect(),
+                source,
+                challenge: acme.then_some(AcmeChallenge::Http01),
+                not_before: None,
+                not_after: "2099-01-01T00:00:00.000Z".to_owned(),
+                auto_renew: acme,
+                cert_path: file("fullchain.pem", "CERTIFICATE"),
+                key_path: file("privkey.pem", "PRIVATE KEY"),
+                chain_path: None,
+                fingerprint_sha256: None,
+            };
+            let options = MutationOptions::default();
+            self.store
+                .upsert_certificate(&certificate, &options)
+                .unwrap();
+            let patch = DomainPatch {
+                certificate_id: Some(Some(id)),
+                ..DomainPatch::default()
+            };
+            self.store
+                .update_domain(&domain.id, &patch, &options)
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_site_with_mailboxes_gets_its_name_for_mail_too() {
+        // The third site has no mailbox; the mail of the second one is served elsewhere.
+        let host = FakeHost {
+            elsewhere: vec!["mail.s001.test".to_owned()],
+            ..FakeHost::default()
+        };
+        let run = MailSites::new(3, 2).run(&host).await;
+        let names = |n: usize| run["results"][n]["names"].clone();
+        assert_eq!(
+            names(0),
+            json!(["s000.test", "www.s000.test", "mail.s000.test"])
+        );
+        assert_eq!(names(1), json!(["s001.test", "www.s001.test"]));
+        assert_eq!(names(2), json!(["s002.test", "www.s002.test"]));
+        assert_eq!(run["results"][1]["leftOut"], json!([]));
+
+        // The site has its certificate without the name the authority does not reach.
+        let host = FakeHost {
+            unreached: Some("mail.s000.test"),
+            ..FakeHost::default()
+        };
+        let run = MailSites::new(1, 1).run(&host).await;
+        assert_eq!(host.orders.lock().unwrap().len(), 2);
+        let row = &run["results"][0];
+        assert_eq!(row["outcome"], "issued");
+        assert_eq!(row["names"], json!(["s000.test", "www.s000.test"]));
+        assert_eq!(row["leftOut"], json!(["mail.s000.test"]));
+    }
+
+    #[tokio::test]
+    async fn a_good_certificate_gets_the_name_for_mail_after_the_sites_that_have_none() {
+        use CertificateSource::{Acme, Upload};
+        let sites = MailSites::new(5, 5);
+        let files = crate::test_dir::TestDir::new("xpanel-autossl-files");
+        sites.has(&files, "s000.test", Acme, &["s000.test", "www.s000.test"]);
+        sites.has(&files, "s001.test", Upload, &["s001.test"]);
+        sites.has(&files, "s002.test", Acme, &["s002.test", "mail.s002.test"]);
+        sites.has(&files, "s003.test", Acme, &["s003.test", "shop.test"]);
+        // Only the last site has no certificate.
+        let host = FakeHost::default();
+        let run = sites.run(&host).await;
+        assert_eq!(
+            *host.orders.lock().unwrap(),
+            ["mail.s004.test", "mail.s000.test"]
+        );
+        let outcomes = |run: &Value| -> Vec<String> {
+            let rows = run["results"].as_array().unwrap();
+            let outcomes = rows
+                .iter()
+                .map(|r| r["outcome"].as_str().unwrap().to_owned());
+            outcomes.collect()
+        };
+        assert_eq!(
+            outcomes(&run),
+            ["issued", "skipped", "skipped", "skipped", "issued"]
+        );
+        assert_eq!(run["counts"]["issued"], 2);
+
+        // Refused: the site keeps the certificate it has, and no request goes without the name.
+        let sites = MailSites::new(1, 1);
+        sites.has(&files, "s000.test", Acme, &["s000.test"]);
+        let host = FakeHost {
+            unreached: Some("mail.s000.test"),
+            ..FakeHost::default()
+        };
+        let run = sites.run(&host).await;
+        assert_eq!(host.orders.lock().unwrap().len(), 1);
+        assert_eq!(run["results"][0]["reason"], "valid");
+        assert_eq!(run["counts"]["refused"], 0);
+        // The name leads elsewhere: nothing is requested.
+        let host = FakeHost {
+            elsewhere: vec!["mail.s000.test".to_owned()],
+            ..FakeHost::default()
+        };
+        let run = sites.run(&host).await;
+        assert!(host.orders.lock().unwrap().is_empty());
+        assert_eq!(run["results"][0]["reason"], "valid");
+        // A limit of the authority is told, and when the run goes on.
+        let host = FakeHost {
+            refuses: Some((1, NEW_ORDERS)),
+            ..FakeHost::default()
+        };
+        assert_eq!(sites.run(&host).await["stopped"], "rate-limited");
     }
 
     /// What certbot prints when the authority refuses an order.
@@ -1428,7 +1799,7 @@ mod tests {
         );
         assert_eq!(
             not_pointing_here("s000.test", row).message,
-            "s000.test points to 198.51.100.9; point it to 192.0.2.10, then request the certificate again"
+            "s000.test points to 198.51.100.9, which does not pass requests on to this server; point it to 192.0.2.10, then request the certificate again"
         );
         // The other one has its certificate, without the name visitors would be warned at.
         let row = &run["results"][1];
@@ -1438,6 +1809,54 @@ mod tests {
             run["counts"],
             json!({ "issued": 1, "refused": 1, "notReached": 0 })
         );
+    }
+
+    #[tokio::test]
+    async fn a_site_behind_a_proxy_gets_a_certificate_when_its_requests_arrive_here() {
+        let behind = |n: usize| [format!("s{n:03}.test"), format!("www.s{n:03}.test")];
+        let host = FakeHost {
+            elsewhere: (0..3)
+                .flat_map(behind)
+                .chain(["mail.s000.test".to_owned()])
+                .collect(),
+            proxied: [&behind(0)[..], &behind(1)[..1]].concat(),
+            ..FakeHost::default()
+        };
+        let run = MailSites::new(3, 1).run(&host).await;
+        let rows = &run["results"];
+        // The proxy passes no mail on: the name for mail stays out.
+        assert_eq!(rows[0]["names"], json!(["s000.test", "www.s000.test"]));
+        assert_eq!(rows[1]["names"], json!(["s001.test"]));
+        assert_eq!(rows[1]["leftOut"], json!(["www.s001.test"]));
+        assert_eq!(rows[2]["reason"], "dns-not-pointing-here");
+    }
+
+    #[tokio::test]
+    async fn the_proof_asks_only_the_public_address_of_the_name() {
+        let argv = proof_argv("a.test", "2606:4700::9".parse().unwrap(), "f00");
+        let pins: Vec<&str> = argv
+            .windows(2)
+            .filter(|w| w[0] == "--connect-to")
+            .map(|w| w[1].as_str())
+            .collect();
+        // The last one takes every other name and port, also those of a redirect.
+        assert_eq!(
+            pins,
+            [
+                "a.test:80:[2606:4700::9]:80",
+                "a.test:443:[2606:4700::9]:443",
+                "::127.0.0.1:1"
+            ]
+        );
+        assert_eq!(
+            argv.last().unwrap(),
+            "http://a.test/.well-known/acme-challenge/f00"
+        );
+        let dir = crate::test_dir::TestDir::new("xpanel-autossl-proof");
+        let (state, _db) = crate::routes::tests::test_state(&dir);
+        for inner in ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "fd00::5"] {
+            assert!(!state.passes_on("a.test", inner.parse().unwrap()).await);
+        }
     }
 
     #[tokio::test]

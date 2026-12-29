@@ -306,9 +306,7 @@ export function AddonServicesPage(props: WorkspacePageProps) {
       <PageHeader
         title={pageTitle}
         breadcrumbs={breadcrumbs}
-        statusPill={
-          <LiveReadState state={view?.state === 'read' ? 'verified' : 'host-gated'} />
-        }
+        statusPill={view && <LiveReadState state={view.state === 'read' ? 'verified' : 'host-gated'} />}
         primaryAction={{
           label: translate(locale, 'common.refresh'),
           icon: <RefreshCw className="size-4" />,

@@ -75,6 +75,7 @@ pub(crate) async fn root_caller(state: &AppState, username: &str) -> Option<Call
         mailbox: None,
         impersonator: None,
         cli_peer: false,
+        ip: None,
     })
 }
 

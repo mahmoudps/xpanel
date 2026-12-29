@@ -9,7 +9,7 @@
 //! stages the previous binding the same way. The deadline lives in the staged and the saved
 //! file, so a restarted agent arms the revert again ([`arm_after_restart`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -24,8 +24,13 @@ use xpanel_lifecycle::tls::{
     PATH_CONFIG, validate_management_access, validate_management_tls_config,
 };
 
+use xpanel_os::mail::{MailTls, mail_hostname_tls};
+use xpanel_os::time_util::now_epoch_millis;
+use xpanel_os::types::Certificate;
+
 use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
 use crate::executor::CommandResult;
+use crate::ports::{StateSnapshot, is_valid_domain_name};
 use crate::routes::AgentAppState;
 use crate::selinux;
 
@@ -274,24 +279,12 @@ fn conflict(message: impl Into<String>, reason: &str) -> XpanelError {
 type Listener = (&'static str, String, u16);
 
 fn named(binding: &ManagementAccess, hostname: &str) -> [Listener; 3] {
-    let host = |own: &Option<String>, fallback: String| own.clone().unwrap_or(fallback);
+    let host = |own: &Option<String>| own.clone().unwrap_or_else(|| hostname.to_owned());
     let ManagementAccess { ports, hosts } = binding;
     [
-        (
-            "xpanel",
-            host(&hosts.xpanel, hostname.to_owned()),
-            ports.xpanel,
-        ),
-        (
-            "xwhm",
-            host(&hosts.xwhm, format!("whm.{hostname}")),
-            ports.xwhm,
-        ),
-        (
-            "xmail",
-            host(&hosts.xmail, format!("mail.{hostname}")),
-            ports.xmail,
-        ),
+        ("xpanel", host(&hosts.xpanel), ports.xpanel),
+        ("xwhm", host(&hosts.xwhm), ports.xwhm),
+        ("xmail", host(&hosts.xmail), ports.xmail),
     ]
 }
 
@@ -671,11 +664,83 @@ pub async fn arm_after_restart(state: Arc<AgentAppState>) {
     }
 }
 
+/// The names of the sites here that a certificate covers, each with the one that lasts longest. A
+/// certificate answers only for the names of the account that holds it.
+fn certified_names(
+    snapshot: &StateSnapshot,
+    now_ms: i64,
+    whole: impl Fn(&str) -> bool,
+) -> BTreeMap<String, MailTls> {
+    let holders: BTreeMap<&str, &str> = snapshot
+        .domains
+        .iter()
+        .map(|d| (d.name.as_str(), d.account_id.as_str()))
+        .collect();
+    let holder = |name: &str| {
+        let host = name.strip_prefix("*.").unwrap_or(name);
+        let above = std::iter::successors(Some(host), |n| n.split_once('.').map(|(_, rest)| rest));
+        above.filter_map(|n| holders.get(n).copied()).next()
+    };
+    let mut certs = crate::compiler::to_os_certificates(&snapshot.certificates);
+    certs.retain(|c| whole(&c.id));
+    let mut names = BTreeMap::new();
+    for name in certs.iter().flat_map(|c| &c.names) {
+        let name = name.to_ascii_lowercase();
+        let host = name.strip_prefix("*.").unwrap_or(&name);
+        let Some(account) = holder(&name).filter(|_| is_valid_domain_name(host).is_ok()) else {
+            continue;
+        };
+        let own: Vec<Certificate> = certs
+            .iter()
+            .filter(|c| c.account_id.as_deref().is_none_or(|a| a == account))
+            .cloned()
+            .collect();
+        if let Some(tls) = mail_hostname_tls(&name, &own, None, now_ms) {
+            names.insert(name, tls);
+        }
+    }
+    names
+}
+
+/// The servers of the panel's ports for the names of the sites here.
+pub(crate) fn site_names(snapshot: &StateSnapshot) -> Option<String> {
+    let site = std::fs::read_to_string(crate::service_detail::MANAGEMENT_INGRESS_CONF).ok()?;
+    let whole = crate::autossl::pair_on_disk;
+    let names = certified_names(snapshot, now_epoch_millis(), whole);
+    xpanel_os::panel_names::render(&site, &names)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use std::sync::Mutex;
+
+    #[test]
+    fn the_panels_ports_take_the_certificate_of_each_site_here() {
+        use crate::mail_certificate::tests::{ALICE, BOB, snapshot};
+        let [a, b, lost] = [
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        ];
+        let state = snapshot(&[
+            (a, Some(ALICE), &["a.test", "WWW.a.test", "b.test"]),
+            (b, Some(BOB), &["*.b.test", "elsewhere.test"]),
+            (lost, Some(BOB), &["b.test"]),
+        ]);
+        let found = certified_names(&state, 1_800_000_000_000, |id| id != lost);
+        let found: Vec<(&str, bool)> = found
+            .iter()
+            .map(|(name, tls)| (name.as_str(), tls.cert_file.contains(a)))
+            .collect();
+        // Not a site of another account, one that is not here, or one whose files are lost.
+        assert_eq!(
+            found,
+            [("*.b.test", false), ("a.test", true), ("www.a.test", true)]
+        );
+        // Expired ones answer nothing.
+        assert!(certified_names(&state, 2_000_000_000_000, |_| true).is_empty());
+    }
 
     #[derive(Default)]
     struct FakeHost {
@@ -782,7 +847,7 @@ mod tests {
             .unwrap();
         assert_eq!(out["outcome"], "applying");
         assert_eq!(out["deadline"], "2026-12-16T10:02:00Z");
-        assert_eq!(out["origins"]["xwhm"], "https://whm.panel.example.com:8443");
+        assert_eq!(out["origins"]["xwhm"], "https://panel.example.com:8443");
         // The firewall ran with the old and the new ports before anything moved.
         assert_eq!(
             h.firewall_runs.lock().unwrap()[0],

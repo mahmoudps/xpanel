@@ -753,8 +753,13 @@ pub fn router() -> Router<AppState> {
             post(crate::inplace_migration::cleanup),
         )
         .route(
+            "/api/server/inplace/runs/{id}/accounts",
+            post(crate::inplace_migration::accounts_apply),
+        )
+        .route(
             "/api/server/inplace/runs/{id}/accounts/{user}",
             put(crate::inplace_migration::account_put)
+                .post(crate::inplace_migration::account_settle)
                 .delete(crate::inplace_migration::account_delete),
         )
         .route("/api/server/cluster", get(server_cluster_get))
@@ -3643,10 +3648,18 @@ fn left_on_host(state: &AppState, target: &Account) -> Result<Value, ApiError> {
         .into_iter()
         .map(|u| u.name)
         .collect();
+    let domains: Vec<String> = state
+        .store
+        .list_domains(Some(&target.id))?
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
     Ok(json!({
+        "id": target.id,
         "username": target.username,
         "uid": target.uid,
         "home": target.home,
+        "domains": domains,
         "databases": dbs,
         "dbUsers": db_users,
     }))
@@ -4414,7 +4427,7 @@ async fn resellers_email(
                 .into(),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -6725,7 +6738,7 @@ async fn server_mail_maintenance_jobs_post(
                 .into(),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -7376,7 +7389,7 @@ async fn server_mail_marketing_post(
                         detail: Default::default(),
                         outcome: xpanel_core::AuditOutcome::Ok,
                         principal_id: Some(caller.principal_id().to_owned()),
-                        ip: None,
+                        ip: caller.ip.clone(),
                     },
                     None,
                 )
@@ -7524,7 +7537,7 @@ async fn server_mail_outbound_hold(
                     xpanel_core::AuditOutcome::Failed
                 },
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -8122,7 +8135,7 @@ async fn backups_workspace_sub_post(
                     detail: detail.into(),
                     outcome: xpanel_core::AuditOutcome::Ok,
                     principal_id: Some(caller.principal_id().to_owned()),
-                    ip: None,
+                    ip: caller.ip.clone(),
                 },
                 None,
             )
@@ -8171,7 +8184,7 @@ async fn backups_workspace_sub_post(
     }
     if let Some((id, "test")) = backup_destination_action(&rest) {
         let digest = backup_destination_digest(&state, &caller, id, &parsed).await?;
-        let res = state
+        let mut res = state
             .forward_agent_json(
                 Some(&caller),
                 Method::POST,
@@ -8179,6 +8192,7 @@ async fn backups_workspace_sub_post(
                 Some(json!({ "expectedTargetDigest": digest })),
             )
             .await?;
+        translate_texts(&mut res, &["error"], reader_locale(&headers));
         return Ok(json_response(res));
     }
     let res = state
@@ -9456,7 +9470,7 @@ async fn transfers_cpanel_imports_account(
 
 /// What each import counted on both servers and what it left for a person: one import with `id`,
 /// else every one that ran. `mailClosed` says why mail programs outside cannot send to this server,
-/// when they cannot.
+/// when they cannot and an account in the report has a mailbox.
 async fn transfers_cpanel_imports_report(
     State(state): State<AppState>,
     RawQuery(q): RawQuery,
@@ -9478,11 +9492,14 @@ async fn transfers_cpanel_imports_report(
     let mut res = state
         .store_read("transfers.cpanel_imports.report", json!({ "id": id }))
         .await?;
-    let services = "/host/services/certificates";
-    let served = state.forward_agent_json(Some(&caller), Method::GET, services, None);
-    res["mailClosed"] = served
-        .await
-        .map_or(Value::Null, |v| v["mailClosed"].clone());
+    res["mailClosed"] = Value::Null;
+    if crate::cpanel_imports::has_mailboxes(&res) {
+        let services = "/host/services/certificates";
+        let served = state.forward_agent_json(Some(&caller), Method::GET, services, None);
+        if let Ok(view) = served.await {
+            res["mailClosed"] = view["mailClosed"].clone();
+        }
+    }
     translate_texts(
         &mut res,
         &["message", "error", "detail", "mailClosed"],
@@ -11040,7 +11057,7 @@ async fn panel_binding_audit(
                     .collect(),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -11473,7 +11490,7 @@ async fn host_change_of(
                 detail,
                 outcome,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -11854,7 +11871,7 @@ async fn server_sec_delete(
                 detail,
                 outcome,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -12151,7 +12168,7 @@ async fn mongodb_upload(
                 detail,
                 outcome,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -12340,7 +12357,7 @@ async fn server_databases_write(
                 detail,
                 outcome,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -12749,7 +12766,7 @@ async fn server_host_tools_write(
                     detail,
                     outcome,
                     principal_id: Some(caller.principal_id().to_owned()),
-                    ip: None,
+                    ip: caller.ip.clone(),
                 },
                 None,
             )
@@ -13257,7 +13274,7 @@ async fn dns_cluster_audit(state: &AppState, caller: &CallerContext, action: &st
                     .unwrap_or_default(),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -13798,7 +13815,7 @@ async fn server_dns_ops_post(
                         detail: [("cleaned".to_owned(), res["cleaned"].clone())].into(),
                         outcome: xpanel_core::AuditOutcome::Ok,
                         principal_id: Some(caller.principal_id().to_owned()),
-                        ip: None,
+                        ip: caller.ip.clone(),
                     },
                     None,
                 )
@@ -13950,7 +13967,7 @@ async fn server_logs_get(
                         detail: Default::default(),
                         outcome: xpanel_core::AuditOutcome::Ok,
                         principal_id: Some(caller.principal_id().to_owned()),
-                        ip: None,
+                        ip: caller.ip.clone(),
                     },
                     None,
                 )
@@ -14058,7 +14075,7 @@ async fn server_notification_templates_action(
                 detail: detail.into_iter().collect(),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -14205,7 +14222,7 @@ async fn server_web_stack_action(
                     .collect(),
                     outcome: xpanel_core::AuditOutcome::Ok,
                     principal_id: Some(caller.principal_id().to_owned()),
-                    ip: None,
+                    ip: caller.ip.clone(),
                 },
                 None,
             )
@@ -15423,7 +15440,7 @@ async fn server_announcements_email(
                 .into(),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -16068,7 +16085,7 @@ async fn server_support_bundle(
                     detail: [("manifest".to_owned(), json!(manifest))].into(),
                     outcome: xpanel_core::AuditOutcome::Ok,
                     principal_id: Some(caller.principal_id().to_owned()),
-                    ip: None,
+                    ip: caller.ip.clone(),
                 },
                 None,
             )
@@ -16224,7 +16241,7 @@ async fn audit_outbound_test(
                 detail: [("status".to_owned(), status.unwrap_or(Value::Null))].into(),
                 outcome,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -16262,7 +16279,7 @@ async fn server_config_as_code_get(
                 detail: [("files".to_owned(), json!(files))].into(),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -16644,7 +16661,7 @@ async fn site_software_audit(
                     xpanel_core::AuditOutcome::Failed
                 },
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )
@@ -17280,7 +17297,7 @@ async fn audit_hook_change(state: &AppState, caller: &CallerContext, action: &st
                 detail: Default::default(),
                 outcome: xpanel_core::AuditOutcome::Ok,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             None,
         )

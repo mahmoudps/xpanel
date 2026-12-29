@@ -12,7 +12,7 @@ Check the host first ([step 1](#1-check-the-host)) and point the DNS names at it
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash
 ```
 
-It opens the [setup page](#the-setup-page). To install in the terminal instead, give options after `| sudo bash -s --`: `--dry-run` shows the plan, `--management-hostname=NAME` installs. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. `--migrate-in-place --dry-run` plans the conversion of a server that runs another panel, or none, and changes nothing; this release carries it out for aaPanel only ([CONVERT.md](CONVERT.md#8-aapanel)).
+It opens the [setup page](#the-setup-page). To install in the terminal instead, give options after `| sudo bash -s --`: `--dry-run` shows the plan, `--management-hostname=NAME` installs. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. `--migrate-in-place --dry-run` plans the conversion of a server that runs another panel, or none, and changes nothing. [CONVERT.md](CONVERT.md#1-what-is-open) names the panels and systems this release converts.
 
 `xpanel-install.sh` stops at the first problem. It:
 
@@ -43,7 +43,7 @@ sudo bash xpanel-install.sh --dry-run
 The steps are:
 
 1. **Server**: the system, memory, free space, account isolation, disk limits, ports and public address, measured. A point that would stop the install is named here, and nothing can be started until it is repaired.
-2. **Name and certificate**: the panel's name, taken from the server's own name when it has a public one, and whether its three names point here, looked up again until they do. The Let's Encrypt terms are never accepted for you.
+2. **Name and certificate**: the panel's name, taken from the server's own name when it has a public one, and whether it points here, looked up again and again. The Let's Encrypt terms are never accepted for you.
 3. **Services** and the PHP version, chosen by the measured memory and system.
 4. **Review**: every choice with a way back, the same install as one command, and an optional trial that runs the installer's dry run and changes nothing.
 5. **Install**: the stages, the share done by finished stages and handled packages, and the installer's own output. `/var/log/xpanel-setup.log` keeps it. At the end the page links to xWHM and shows the administrator's first password when asked, which the panel replaces at the first sign-in; if only the certificate is missing, it asks for it again.
@@ -57,13 +57,15 @@ Steps 3 to 5 below describe the same installation by hand, from release files yo
 | Requirement | Detail |
 |---|---|
 | Operating system | Ubuntu 22.04 LTS, Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 12, Debian 13, AlmaLinux or Rocky Linux 8, 9 or 10, or CentOS Stream 9 or 10. These are the qualification profiles. On 2026-12-24 the public release 0.1.266 was installed on a clean lab guest of each system except the three of version 10 with MariaDB, mail, DNS and FTP, then updated to 0.1.267 while every one of these services kept answering. This includes mail with Dovecot 2.4 on Ubuntu 26.04 and Debian 13. Mail to and from other hosts was not part of these trials. AlmaLinux 10, Rocky Linux 10 and CentOS Stream 10 joined them the same day: the public release 0.1.268 installed on a clean lab guest of each with the same services and SELinux enforcing, ran a site on every PHP version from 7.4 to 8.6 across them, and kept every service after a restart. On CentOS Stream 10, a 0.1.267 installed with the installer of 0.1.268 was updated to 0.1.268 while every service kept answering. Install 0.1.268 or later on version 10: earlier releases stop there with "SELinux refused the xpanel-account-probe context". AlmaLinux 8.10 and Rocky Linux 8.10 followed that day with a lab build of 0.1.269, which they need: see [Enterprise Linux 8](#enterprise-linux-8). |
-| Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs cPanel, Plesk, HestiaCP, CyberPanel or aaPanel keeps its panel: install xPanel on another one and transfer the accounts from xWHM → Transfers. A server with aaPanel 8, Apache and one site on Ubuntu 24.04 can be converted in place, with a way back ([CONVERT.md](CONVERT.md#8-aapanel)); for the other panels this release only plans it. |
+| Server | A fresh server dedicated to xPanel, with root access and a running systemd. A server that runs another panel keeps it: install xPanel on another one and transfer the accounts from xWHM → Transfers. HestiaCP, CyberPanel and aaPanel can also be converted in place, with a way back, on [these systems](CONVERT.md#1-what-is-open). |
 | cgroups | The cgroup v2 unified hierarchy with the `cpu`, `memory`, `io` and `pids` controllers. The installer refuses without them. AlmaLinux 8 and Rocky Linux 8 start with cgroup v1: see [Enterprise Linux 8](#enterprise-linux-8). |
+| IPv6 | A kernel with IPv6; the server needs no IPv6 address. The installer refuses a kernel that starts with `ipv6.disable=1`. To switch IPv6 off, set `net.ipv6.conf.all.disable_ipv6=1` in `/etc/sysctl.d/` instead. |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
 | `/home` | ext4, where the installer enables journaled user quota, or XFS mounted with `uquota` at boot. An account is created on a filesystem without user quota too, but its disk limit is then not in force: the answer of the change, the account list and **Site health** in xWHM say so until quotas are on (step 4 of [First start](#6-first-start)). Disk limits for single sites also need XFS mounted with `prjquota`; they are optional. |
 | Kernel | The installer makes sure every bootable kernel carries the quota format modules. On Ubuntu 22.04 and 24.04 it adds `linux-modules-extra` when needed. Ubuntu 26.04 and Debian ship these modules with every kernel. |
 | SELinux | On Enterprise Linux, SELinux stays enforcing; the installer sets the ports, booleans and file contexts xPanel needs, and loads three small rule modules from `/etc/xpanel/*.cil`: the account probe connection, the OpenDKIM spool lookup, and the pipes the agent hands to systemd when it starts a confined helper. Version 8 with `--with-dns` gets a fourth, for the zones and DNSSEC keys of PowerDNS. |
 | Package updates | Many new servers run their own package update right after their first start. The installer waits up to 10 minutes for it and says what it waits for, then ends with the reason; run it again once the update ended. |
+| Package source | When a source of Debian or Ubuntu does not give every package, the installer asks for the missing ones up to 6 times, 30 seconds apart, then ends with their names and the reason. What arrived is kept, so a later run asks only for the rest. A source that gives no list, such as one of a program that is gone, is left out, and the end names it when a package is missing. On AlmaLinux, Rocky and CentOS Stream it is the same. |
 | Existing services | The xPanel API and agent must not be running. Existing DNS configuration and zones are preserved, and the installer refuses to take them over without a reviewed migration. An existing MariaDB data directory is kept; it must be running with local root socket access. |
 
 The live installer provisions Apache with `mpm-itk` behind nginx. It refuses other web engine or MPM choices, so no account ever shares an identity.
@@ -138,8 +140,8 @@ Ubuntu 26.04 on 2026-12-27:
 | Enterprise Linux 9 and 10 | Remi (`remi-safe`) | 7.4, 8.0 to 8.6 |
 | Enterprise Linux 8 | Remi (`remi-safe`) | 5.6, 7.0, 7.1, 7.2, 7.3, 7.4, 8.0 to 8.6 |
 
-- **Software, PHP** offers exactly that list for the server it runs on. Asking for another version is refused with the
-  range the system builds ("PHP 5.6 is not built for this system: its package source builds PHP 7.4 to 8.6").
+- **Software, PHP** offers that list for the server it runs on, and PHP 5.4, which the server builds itself (below).
+  Asking for another version is refused with the range the system builds ("PHP 5.6 is not built for this system: its package source builds PHP 7.4 to 8.6").
 - An account chooses among the versions with PHP-FPM installed on its server
   (`GET /api/domains`, `phpVersions`); a request that puts a site on another version is refused.
 - `php` in a scheduled task or a shell is the server's default version, whichever others are installed: xPanel writes
@@ -151,6 +153,18 @@ Ubuntu 26.04 on 2026-12-27:
 - The package set follows what each version builds in: `json` is its own package below PHP 8.0 and `opcache` below
   8.5; on Enterprise Linux `zip` is `pecl-zip` below 8.6 and `zip` from 8.6, `sodium` is
   `pecl-libsodium` below 7.2, and `json` is `pecl-jsonc` on 5.6.
+- **PHP 5.4** is in no package source, and its makers ended all fixes for it in September 2015. A server that needs it
+  for an old site builds it from pinned sources with the published security fixes of later versions, and installs it as
+  one package beside the others: `xwhmapi php install 5.4` or **Software, PHP**. The build needs a compiler, which is
+  installed with it, 700 MB of free memory, 1200 MB of free disk and 15 to 20 minutes. It
+  works at the lowest priority and leaves nothing behind when it is stopped. PHP 5.4 is never the server's default and
+  never stands in for a version from 5.5 on; a moved site that ran 5.4 or older gets it. `short_open_tag` is off in it
+  as in every other version, so that a change of version never shows a page's code to visitors; a move turns it on for
+  each site whose code opens with `<?`, and a site uploaded by hand needs it in its own PHP settings. On Enterprise Linux 9
+  and 10 a site on PHP 5.4 cannot make or check signatures with SHA-1 (`openssl_sign()` and `openssl_verify()` without
+  an algorithm), because the system refuses them, as it does for every other PHP version there. A release that
+  changes the fixes builds it again by itself. `scripts/php-source/SOURCES.md` lists the sources, every fix, what it does not have
+  and the faults that stay open.
 - The panel's own PHP tools (phpMyAdmin, phpPgAdmin) run on a version from 7.4 to 8.4, the range their packaged
   releases support, whatever versions the sites use. The phpMyAdmin package of Ubuntu 26.04 and Debian 13 starts on 8.2
   at least, and only such versions are offered for it there. OpenLiteSpeed's PHP is offered for 7.4 to 8.4.
@@ -163,15 +177,15 @@ The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL
 
 ## 2. Plan DNS and the firewall
 
-Choose one management host name, for example `panel.example.com`. Before installing, point these three names at the server's management address:
+Choose one management host name, for example `panel.example.com`, and point it at the server's management address before installing. The three products open there, each on its own port:
 
-| Name | Product | URL |
-|---|---|---|
-| `panel.example.com` | xPanel | `https://panel.example.com:2083` |
-| `whm.panel.example.com` | xWHM | `https://whm.panel.example.com:2087` |
-| `mail.panel.example.com` | xMail | `https://mail.panel.example.com:2096` |
+| Product | URL |
+|---|---|
+| xPanel | `https://panel.example.com:2083` |
+| xWHM | `https://panel.example.com:2087` |
+| xMail | `https://panel.example.com:2096` |
 
-The three products need three distinct host names because browsers share cookies across the ports of one host. Keeping them under one registrable domain lets the one-time handoffs between products carry their `SameSite=Strict` cookies.
+Any other name of the server leads to these addresses on the same ports, the names of the hosted sites too: `https://site.example:2083` answers with the certificate of that site, so the browser shows no warning. With `/cpanel`, `/whm` or `/webmail` after it, `https://panel.example.com` leads to them without a port. Two more names are optional: `whm.panel.example.com` and `mail.panel.example.com` lead to xWHM and xMail without a port or a path once they point at the server; the next certificate then covers them too. [The ingress guide](../deploy/nginx/README.md#which-address-leads-where) lists every case.
 
 Make these ports reachable from the internet:
 
@@ -245,7 +259,7 @@ bash /root/xpanel-src/scripts/install.sh --dry-run --new-install \
   --release-keys-file=/root/xpanel-trust/release-keys.json \
   --with-mail --with-dns --dns-address=<management address> --with-ftp --with-mariadb \
   --management-hostname=panel.example.com --management-address=<management address> \
-  --acme-email=hostmaster@example.com --accept-acme-terms
+  --accept-acme-terms
 ```
 
 Review the output before continuing. A dry run does not certify package availability, services or host permissions.
@@ -264,8 +278,8 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 | `--with-ftp` | Pure-FTPd |
 | `--with-mariadb` | MariaDB with protected local administrator access |
 | `--with-modsecurity` | ModSecurity for nginx, with the OWASP Core Rule Set on Debian and Ubuntu. On Enterprise Linux add a rule set under xWHM → Security → Web application firewall. The software center installs the same packages later, from the same system profile. Refused on Ubuntu 22.04 before anything is installed ("ModSecurity for nginx is not packaged for Ubuntu 22.04"): jammy builds `libmodsecurity3` and `modsecurity-crs` but no nginx connector, `libnginx-mod-http-modsecurity`, in jammy, jammy-updates, jammy-security or `ppa:ondrej/php` (read 2026-12-21), and the ondrej nginx PPA no longer exists. The software center lists ModSecurity there as unavailable and refuses to install it. Enterprise Linux 8 builds no nginx connector either and is refused the same way. |
-| `--management-hostname=NAME` | Required: the name the panel answers on, `panel.example.com` in [step 2](#2-plan-dns-and-the-firewall). Without it the installer refuses before it changes the host. Given alone, the panel is installed and started, `xwhmapi` works as root on the server, and ports `2083`, `2087` and `2096` answer after `xpanel-ctl tls apply` with the four options of the next row. `--migrate-in-place` requires it as well ([CONVERT.md](CONVERT.md#1-before-you-start)) |
-| `--management-hostname`, `--management-address`, `--acme-email`, `--accept-acme-terms` | The management TLS step, all four together: a Let's Encrypt certificate for the three management names and the nginx ingress. Repeat `--management-address` for each address. By passing `--accept-acme-terms` you accept the certificate authority's terms. |
+| `--management-hostname=NAME` | Required: the name the panel answers on, `panel.example.com` in [step 2](#2-plan-dns-and-the-firewall). Without it the installer refuses before it changes the host. Given alone, the panel is installed and started, `xwhmapi` works as root on the server, and ports `2083`, `2087` and `2096` answer after `xpanel-ctl tls apply` with the three options of the next row. `--migrate-in-place` requires it as well ([CONVERT.md](CONVERT.md#2-before-you-start)) |
+| `--management-hostname`, `--management-address`, `--accept-acme-terms` | The management TLS step, all three together: a Let's Encrypt certificate for the management name and the nginx ingress. Repeat `--management-address` for each address. By passing `--accept-acme-terms` you accept the certificate authority's terms. |
 
 The installer runs in numbered phases and records each one in `/var/lib/xpanel/install-journal.json.log`. It:
 
@@ -284,14 +298,14 @@ If the run stops, correct the cause it names and run the same command again. The
 
 ## 6. First start
 
-1. The installer started the services. If you installed with the name alone, point the three names at the server, then get the certificate:
+1. The installer started the services. If you installed with the name alone, point it at the server, then get the certificate:
 
    ```sh
    xpanel-ctl tls apply --management-hostname=panel.example.com --management-address=<public address> \
-     --acme-email=hostmaster@example.com --accept-acme-terms
+     --accept-acme-terms
    ```
 
-2. Open `https://whm.panel.example.com:2087/login`, sign in as `root` with the password the installer saved in `/root/xpanel-root-password` (mode `0600`), and set a new password when prompted. The API took that password from `/var/lib/xpanel/root-password.request` at its first start and deleted the request. Without a browser, set the new password as root in the server's shell, which needs neither a session nor the saved password:
+2. Open `https://panel.example.com:2087/login`, sign in as `root` with the password the installer saved in `/root/xpanel-root-password` (mode `0600`), and set a new password when prompted. The API took that password from `/var/lib/xpanel/root-password.request` at its first start and deleted the request. Without a browser, set the new password as root in the server's shell, which needs neither a session nor the saved password:
 
    ```sh
    read -rs -p "New root password: " p; printf %s "$p" | xwhmapi root set-password password=@-; unset p

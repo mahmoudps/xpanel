@@ -16,7 +16,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{Engine, ErrorCode, OsFamily, Result, StoredMessage};
-use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
+use xpanel_os::validate::{PHP_FROM_SOURCE, SUPPORTED_PHP_VERSIONS};
 use xpanel_os::{PackageRole, RenderedFile, XpanelOsProfile, profile_for_supported_os};
 
 use crate::crypto_util::sha256_hex;
@@ -526,7 +526,9 @@ fn current_selection(
             &PROFILES[0]
         };
         let mut sel = Selection::of(base);
-        let php = installed_php_versions(installed, state.os.family);
+        let mut php = installed_php_versions(installed, state.os.family);
+        // It has no packages a selection could name.
+        php.retain(|v| v != PHP_FROM_SOURCE);
         if !php.is_empty() {
             sel.php_versions = php;
         }

@@ -647,52 +647,6 @@ pub struct HomeMove {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AccountLimitResourcesOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk_mb: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bandwidth_mb_month: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub io_read_bps: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub io_write_bps: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub io_read_iops: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub io_write_iops: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_mb: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_processes: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cpu_percent: Option<Option<Limit>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLimitCapsOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub addon_domains: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alias_domains: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subdomains: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mailboxes: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forwarders: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mailing_lists: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ftp_accounts: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub databases: Option<Option<Limit>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub php_workers: Option<Option<Limit>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AccountLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<BTreeMap<String, Option<Limit>>>,
@@ -845,6 +799,10 @@ pub struct PhpSettings {
     pub handler: PhpHandler,
     pub fpm: FpmSettings,
     pub ini: BTreeMap<String, String>,
+    /// PHP functions this site may not call beside those the server disables for every site: its old
+    /// server kept them from it. An administrator frees one for the account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_functions: Vec<String>,
 }
 
 /// What a site serves with, as the web configuration takes it.
@@ -996,6 +954,9 @@ pub struct ServiceUser {
     pub ftp_dir: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webdisk_read_only: Option<bool>,
+    /// The second name this login has for FTP: the one it had on the server it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ftp_login: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1012,6 +973,9 @@ pub struct StoredServiceUser {
     pub ftp_dir: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webdisk_read_only: Option<bool>,
+    /// The second name this login has for FTP: the one it had on the server it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ftp_login: Option<String>,
 }
 
 /// The Web Disk server of one login and folder: the compiler names its socket with this id, and
@@ -1026,6 +990,14 @@ pub fn webdisk_instance_id(subject: &str, dir: &str, read_only: bool) -> String 
     crate::atomic::sha256_hex(&payload)[..12].to_string()
 }
 
+impl StoredServiceUser {
+    /// Whether the login is one of the FTP accounts the plan limits. The one the account itself
+    /// signs in with is not: no panel counts it.
+    pub fn is_limited_ftp(&self, username: &str) -> bool {
+        self.services.ftp && self.ftp_login.as_deref() != Some(username)
+    }
+}
+
 impl From<&StoredServiceUser> for ServiceUser {
     fn from(u: &StoredServiceUser) -> Self {
         Self {
@@ -1036,6 +1008,7 @@ impl From<&StoredServiceUser> for ServiceUser {
             mailbox_quota_mb: u.mailbox_quota_mb,
             ftp_dir: u.ftp_dir.clone(),
             webdisk_read_only: u.webdisk_read_only,
+            ftp_login: u.ftp_login.clone(),
         }
     }
 }
@@ -1053,6 +1026,8 @@ pub struct NewServiceUser {
     pub ftp_dir: String,
     #[serde(default)]
     pub webdisk_read_only: Option<bool>,
+    #[serde(default)]
+    pub ftp_login: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1062,6 +1037,8 @@ pub struct ServiceUserPatch {
     pub mailbox_quota_mb: Option<Limit>,
     pub ftp_dir: Option<String>,
     pub webdisk_read_only: Option<Option<bool>>,
+    #[serde(default)]
+    pub remove_ftp_login: bool,
     pub password_hash: Option<String>,
 }
 
@@ -1368,18 +1345,6 @@ pub struct Ipv6Range {
     pub notes: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IpPoolState {
-    pub ips: Vec<ServerIpEntry>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Ipv6RangesState {
-    pub ranges: Vec<Ipv6Range>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MailOutboundMode {
@@ -1459,17 +1424,6 @@ impl MailRoutingState {
             }
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MailDomainSummary {
-    pub domain: String,
-    pub domain_id: Id,
-    pub account_id: Id,
-    pub mailbox_count: usize,
-    pub forwarder_count: usize,
-    pub domain_forwarder_count: usize,
 }
 
 // ---------------------------------------------------------------------------

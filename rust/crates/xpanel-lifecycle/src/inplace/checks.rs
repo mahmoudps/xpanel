@@ -4,27 +4,32 @@
 //! every account, read from what xPanel holds after the cutover.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 use xpanel_state::paths::{STATE_ROOT, account_cron};
 
-use crate::error::Result;
+use crate::error::{LifecycleError, Result};
 use crate::inplace::model::{
     Account, Check, CheckState, CronJob, DatabaseUser, Domain, Host, Mapping, MappingState, Notice,
     Pass, Plan,
 };
 use crate::inplace::panels::stack;
 use crate::inplace::panels::{
-    db_client, list, mysql_program, panel_name, run_quiet, sql, text, unhex, xpanel_home,
+    db_client, list, moved, mysql_program, panel_name, run_quiet, sql, text, unhex, xpanel_home,
 };
 use crate::inplace::system::{
-    START_SERVERS, START_SITES, last_line, run, unit_state, xpanel_php_units,
+    JOURNAL_DIR, START_SERVERS, START_SITES, last_line, run, unit_state, xpanel_php_units,
 };
 use crate::safe_path;
+use crate::{account_calendars, account_database};
 
-/// The largest Roundcube file of a mailbox that is opened.
-const RCUBE_MAX_BYTES: u64 = 256 << 20;
+/// How long a mailbox's Roundcube file may take to give the number of its contacts: half of what its reader has, so that
+/// one which is counted can be read in time too.
+const RCUBE_MAX_TIME: Duration = Duration::from_secs(5);
 
 /// xPanel's own sign-in to its database server, as its installer writes it.
 const XPANEL_DB_SIGN_IN: &str = "--defaults-extra-file=/etc/xpanel/mariadb-admin.cnf";
@@ -51,7 +56,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
         Pass::Before | Pass::BeforeAgain => db_client(host, plan.detection.panel),
         Pass::After | Pass::Final => vec![mysql_program(host), XPANEL_DB_SIGN_IN.to_owned()],
     };
-    let contacts = Contacts::read(host, plan, &client, pass);
+    let contacts = Contacts::read(host, plan, &client, pass)?;
     let panel = panel_name(plan.detection.panel);
     let mut out: Vec<Check> = contacts
         .unread
@@ -61,7 +66,7 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
                 "webmail",
                 store,
                 CheckState::NotProbed,
-                true,
+                false,
                 None,
                 None,
                 Some(why.clone()),
@@ -114,8 +119,8 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
         }
         for c in &a.certificates {
             let served = served_certificate(host, &addresses, &c.domain);
-            // One that had expired served no site before: a change of it is named, not failed.
-            let critical = served.as_ref().is_none_or(|(_, valid)| *valid);
+            // One that had expired or named another site served none: a change of it is named, not failed.
+            let critical = served.as_ref().is_none_or(|(_, good)| *good);
             out.push(answered(
                 pass,
                 "certificate",
@@ -146,17 +151,16 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
                 out.push(answered(pass, "webmail", &m.address, true, n));
             }
         }
-        let carried: u64 = a
-            .mailboxes
-            .iter()
-            .filter_map(|m| contacts.carried(&m.address))
-            .sum();
         let dav = match pass {
-            Pass::Before | Pass::BeforeAgain => dav_items(host, &a.home.join(".caldav"))
-                .map(|(events, cards)| (events, cards + carried))
-                .or((carried > 0).then_some((0, carried))),
+            Pass::Before | Pass::BeforeAgain => {
+                let boxes = || a.mailboxes.iter().map(|m| m.address.to_ascii_lowercase());
+                let events = boxes()
+                    .filter_map(|m| contacts.entries.get(&m))
+                    .sum::<u64>();
+                Some((events, boxes().filter_map(|m| contacts.total(&m)).sum()))
+            }
             Pass::After | Pass::Final => {
-                dav_items(host, &xpanel_home(a).join(".caldav/collection-root"))
+                dav_items(host, &xpanel_home(a).join(account_calendars::STORE))
             }
         };
         // Empty calendars are not carried: there is nothing to compare.
@@ -463,8 +467,9 @@ fn is_suspended(a: &Account, d: &Domain) -> bool {
 
 /// The checks of a pass against the `before` pass, with every check only the new server answers.
 /// An answer that differs is judged by `change`, a check not probed before is never passed, and a
-/// check that gives no answer now fails. After a rollback the same server answers again, so every
-/// check counts. A suspended site keeps the verdict its answer gave it.
+/// check that gives no answer now fails. A certificate is critical where the one before was good: a
+/// better one now says nothing of what the source served. After a rollback the same server answers
+/// again, so every check counts. A suspended site keeps the verdict its answer gave it.
 pub fn compare(pass: Pass, before: &[Check], now: Vec<Check>) -> Vec<Check> {
     let again = pass == Pass::BeforeAgain;
     let same =
@@ -473,7 +478,8 @@ pub fn compare(pass: Pass, before: &[Check], now: Vec<Check>) -> Vec<Check> {
     for mut c in now {
         if let Some(b) = before.iter().find(|b| same(b, &c)) {
             c.before = b.before.clone();
-            c.critical |= b.critical || again;
+            let now = c.critical && c.kind != "certificate";
+            c.critical = now || b.critical || again;
             if matches!(c.kind.as_str(), "site" | "https") && c.detail.is_some() {
                 // A suspended site: its answer now decided it, not the one before.
             } else if b.state == CheckState::NotProbed {
@@ -496,6 +502,10 @@ pub fn compare(pass: Pass, before: &[Check], now: Vec<Check>) -> Vec<Check> {
                 }
                 c.detail = Some(detail);
             }
+        }
+        if c.state == CheckState::Failed && c.after.is_none() {
+            c.detail
+                .get_or_insert_with(|| "no answer after the cutover".to_owned());
         }
         out.push(c);
     }
@@ -566,6 +576,14 @@ fn change(kind: &str, was: &str, is: &str, again: bool) -> Change {
             ([.., _], [.., _]) => Change::Fine,
             _ => Change::Differs,
         },
+        // Every entry comes into a store of its own here, where a device may have added one since.
+        "dav" if counts(was).len() == counts(is).len() => {
+            let less = counts(was)
+                .iter()
+                .zip(counts(is))
+                .any(|(was, is)| is < *was);
+            if less { Change::Differs } else { Change::Fine }
+        }
         _ => Change::Differs,
     }
 }
@@ -610,7 +628,7 @@ fn check(
 }
 
 /// The server's own IPv4 addresses, then the loopback one.
-fn server_addresses(host: &dyn Host) -> Vec<String> {
+pub(super) fn server_addresses(host: &dyn Host) -> Vec<String> {
     let mut out: Vec<String> = run_quiet(host, &["hostname", "-I"])
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
@@ -704,17 +722,22 @@ fn present(host: &dyn Host, path: &Path) -> bool {
 
 /// The contacts each mailbox holds at the source, store by store: Roundcube's databases
 /// (`<database>.contacts`), CyberPanel's `cyberpanel.wm_contacts`, a cPanel mailbox's own
-/// `~/etc/<d>/<l>.rcube.db` and, before the cutover, its cPanel address book in `~/.caldav`.
+/// `~/etc/<d>/<l>.rcube.db` and its address books in cPanel's calendar server, `~/.caldav`.
 /// The panel's databases stay until `cleanup`, so after the cutover these are still the source.
 #[derive(Debug, Default)]
 struct Contacts {
     stores: BTreeMap<String, Vec<(String, u64)>>,
-    /// Stores that hold contacts this run cannot count per mailbox, with the reason.
+    /// The events, tasks and journal entries that cPanel's calendar server keeps for a mailbox.
+    entries: BTreeMap<String, u64>,
+    /// Stores whose contacts cannot be counted through a fault of their own, with the reason. They are named and do
+    /// not fail a run: a customer can damage the file of a mailbox or plant one.
     unread: Vec<(String, String)>,
 }
 
 impl Contacts {
-    fn read(host: &dyn Host, plan: &Plan, client: &[String], pass: Pass) -> Self {
+    /// Fails where this server is the reason that a mailbox's file gives no number. A return goes to its end all the
+    /// same: there the missing answer fails the mailbox's check.
+    fn read(host: &dyn Host, plan: &Plan, client: &[String], pass: Pass) -> Result<Self> {
         let mut c = Self::default();
         let mut add = |address: String, store: String, n: u64| {
             c.stores
@@ -722,13 +745,31 @@ impl Contacts {
                 .or_default()
                 .push((store, n));
         };
+        // The old panel's name of the server: the conversion gives the server another one.
+        let accounts = &plan.inventory.accounts;
+        let mut names = server_addresses(host);
+        names.extend(plan.server.hostname.clone());
+        names.extend(
+            accounts
+                .iter()
+                .flat_map(|a| a.domains.iter().map(|d| d.name.clone())),
+        );
         for db in stack::WEBMAIL_DATABASES {
             let statement = format!(
-                "SELECT HEX(u.username), COUNT(c.contact_id) FROM `{db}`.users u LEFT JOIN `{db}`.contacts c ON c.user_id = u.user_id AND c.del = 0 GROUP BY u.user_id, u.username"
+                "SELECT HEX(u.username), COUNT(c.contact_id), HEX(u.mail_host) FROM `{db}`.users u LEFT JOIN `{db}`.contacts c ON c.user_id = u.user_id AND c.del = 0 GROUP BY u.user_id, u.username, u.mail_host"
             );
-            for r in sql(host, client, &statement).unwrap_or_default() {
+            let rows = sql(host, client, &statement);
+            if rows.is_none() && has_table(host, client, db, "contacts") {
+                let why = "the database gives no number of its contacts".to_owned();
+                c.unread.push((format!("{db}.contacts"), why));
+            }
+            for r in rows.unwrap_or_default() {
                 let user = r.first().and_then(|h| unhex(h));
                 let n = r.get(1).and_then(|n| n.parse::<u64>().ok());
+                let at = r.get(2).and_then(|h| unhex(h)).unwrap_or_default();
+                if !own_mail_host(&at, &names) {
+                    continue;
+                }
                 if let (Some(user), Some(n)) = (user, n) {
                     add(user, format!("{db}.contacts"), n);
                 }
@@ -757,25 +798,63 @@ impl Contacts {
                 let Some((local, domain)) = m.address.rsplit_once('@') else {
                     continue;
                 };
-                let file = home
-                    .join("etc")
-                    .join(domain)
-                    .join(format!("{local}.rcube.db"));
-                if let Some(n) = rcube_contacts(host, &file) {
-                    add(m.address.clone(), file.display().to_string(), n);
+                let own = m.own_inbox.then(|| a.user.clone());
+                let own_file = own.as_ref().map(|login| format!("{login}.rcube.db"));
+                let files = std::iter::once(format!("{domain}/{local}.rcube.db")).chain(own_file);
+                for file in files.map(|file| Path::new("etc").join(file)) {
+                    match rcube_contacts(host, &home, &file) {
+                        Ok(n) => add(m.address.clone(), home.join(file).display().to_string(), n),
+                        Err(e) if e.kind() == ErrorKind::NotFound => {}
+                        Err(e) if e.kind() == ErrorKind::InvalidData => {
+                            let why = "the webmail file is damaged, too large, in use or no plain file: its contacts are not counted";
+                            let store = format!("{} in {}", m.address, file.display());
+                            c.unread.push((store, why.to_owned()));
+                        }
+                        Err(_) if pass == Pass::BeforeAgain => {}
+                        Err(e) => {
+                            let what = format!("count the contacts of {}", m.address);
+                            return Err(LifecycleError::io(what, e));
+                        }
+                    }
                 }
-                let book = a.home.join(".caldav").join(&m.address);
-                // An empty one has nothing to compare: each cPanel mailbox gets one with its first
-                // visit, and none is made for it here.
-                if matches!(pass, Pass::Before | Pass::BeforeAgain)
-                    && let Some((_, n)) = dav_items(host, &book)
-                    && n > 0
-                {
-                    add(m.address.clone(), book.display().to_string(), n);
+                let users: Vec<String> = std::iter::once(m.address.clone()).chain(own).collect();
+                let real = host.path(&home);
+                let held = std::fs::symlink_metadata(&real)
+                    .and_then(|home| account_calendars::count(&real, &users, home.uid()));
+                let held = match held {
+                    Ok(held) => held,
+                    Err(e) if e.kind() == ErrorKind::NotFound => Default::default(),
+                    Err(_) if pass == Pass::BeforeAgain => Default::default(),
+                    Err(e) => {
+                        let what = format!("count the calendar entries of {}", m.address);
+                        return Err(LifecycleError::io(what, e));
+                    }
+                };
+                let store = Path::new(".caldav").join(&m.address);
+                // Each cPanel mailbox gets its calendar and address book with its first visit: an empty one has
+                // nothing to compare.
+                if held.cards > 0 {
+                    add(
+                        m.address.clone(),
+                        home.join(&store).display().to_string(),
+                        held.cards,
+                    );
+                }
+                if held.entries > 0 {
+                    c.entries
+                        .insert(m.address.to_ascii_lowercase(), held.entries);
+                }
+                if held.unread > 0 {
+                    let store = format!("{} in {}", m.address, store.display());
+                    let why = format!(
+                        "{} files or entries of the calendar server are damaged, too large or no plain file: they are not counted",
+                        held.unread
+                    );
+                    c.unread.push((store, why));
                 }
             }
         }
-        c
+        Ok(c)
     }
 
     /// Every contact of the mailbox at the source; None when no store names it.
@@ -784,19 +863,35 @@ impl Contacts {
             .get(&address.to_ascii_lowercase())
             .map(|s| s.iter().map(|(_, n)| n).sum())
     }
+}
 
-    /// The contacts the cutover carries into the mailbox's address book from its webmail, which
-    /// an address book of `~/.caldav` does not need.
-    fn carried(&self, address: &str) -> Option<u64> {
-        let stores = self.stores.get(&address.to_ascii_lowercase())?;
-        Some(
-            stores
-                .iter()
-                .filter(|(s, _)| !s.contains("/.caldav/"))
-                .map(|(_, n)| n)
-                .sum(),
-        )
-    }
+/// Whether the mail server a Roundcube user signed in to is this one, by its own `names` and those of its sites. A
+/// user of another server has no mailbox here that could hold the contacts.
+fn own_mail_host(at: &str, names: &[String]) -> bool {
+    let at = at.to_ascii_lowercase();
+    let at = at.rsplit_once("://").map_or(at.as_str(), |(_, host)| host);
+    let bare = at.split(':').next().unwrap_or_default();
+    matches!(
+        bare,
+        "" | "localhost" | "localhost.localdomain" | "127.0.0.1" | "["
+    ) || names.iter().any(|n| {
+        let n = n.to_ascii_lowercase();
+        bare == n
+            || at == n
+            || bare
+                .strip_suffix(&n)
+                .is_some_and(|below| below.ends_with('.'))
+    })
+}
+
+/// Whether the database server has this table, whose rows it gave no answer about.
+fn has_table(host: &dyn Host, client: &[String], database: &str, table: &str) -> bool {
+    let statement = format!(
+        "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{database}' AND TABLE_NAME = '{table}'"
+    );
+    sql(host, client, &statement)
+        .and_then(|r| r.first()?.first()?.parse::<u64>().ok())
+        .is_some_and(|n| n > 0)
 }
 
 /// Contacts in CyberPanel's webmail table by mailbox. Its mailbox column is the one text column
@@ -806,12 +901,15 @@ fn cyberpanel_contacts(
     client: &[String],
     addresses: &BTreeSet<String>,
 ) -> std::result::Result<BTreeMap<String, u64>, String> {
-    let rows = sql(host, client, "SELECT COUNT(*) FROM cyberpanel.wm_contacts")
+    let rows = match sql(host, client, "SELECT COUNT(*) FROM cyberpanel.wm_contacts")
         .and_then(|r| r.first()?.first()?.parse::<u64>().ok())
-        .unwrap_or(0);
-    if rows == 0 {
-        return Ok(BTreeMap::new());
-    }
+    {
+        None if has_table(host, client, "cyberpanel", "wm_contacts") => {
+            return Err("the table gives no number of its contacts".to_owned());
+        }
+        None | Some(0) => return Ok(BTreeMap::new()),
+        Some(rows) => rows,
+    };
     let columns = sql(
         host,
         client,
@@ -860,30 +958,18 @@ fn cyberpanel_contacts(
     }
 }
 
-/// The contacts in a cPanel mailbox's Roundcube file, opened read-only with SQLite's defensive
-/// mode; None when there is no such plain file.
-fn rcube_contacts(host: &dyn Host, file: &Path) -> Option<u64> {
-    let real = host.path(file);
-    let meta = std::fs::symlink_metadata(&real).ok()?;
-    if !meta.is_file() || meta.len() > RCUBE_MAX_BYTES {
-        return None;
-    }
-    let conn = rusqlite::Connection::open_with_flags(
-        &real,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
-        .ok()?;
-    conn.query_row("SELECT COUNT(*) FROM contacts WHERE del = 0", [], |r| {
-        r.get::<_, i64>(0)
-    })
-    .ok()
-    .and_then(|n| u64::try_from(n).ok())
+/// The contacts in the Roundcube file `file` below a cPanel account's home. The kind of an error says whose fault it
+/// is, as [`account_database::open`] has it.
+fn rcube_contacts(host: &dyn Host, home: &Path, file: &Path) -> std::io::Result<u64> {
+    let home = host.path(home);
+    let uid = std::fs::symlink_metadata(&home)?.uid();
+    let private = host.path(Path::new(JOURNAL_DIR));
+    let db = account_database::open(&home, file, uid, &private, RCUBE_MAX_TIME)?;
+    account_database::webmail_contacts(&db)
 }
 
-/// Events (`.ics`) and cards (`.vcf`) in a calendar and contact store, links not followed; None
-/// when the folder is not there.
+/// Events (`.ics`) and cards (`.vcf`) in the calendar and contact store here, links not followed; None when the folder
+/// is not there.
 fn dav_items(host: &dyn Host, dir: &Path) -> Option<(u64, u64)> {
     fn walk(dir: &Path, depth: usize, n: &mut (u64, u64)) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -893,6 +979,9 @@ fn dav_items(host: &dyn Host, dir: &Path) -> Option<(u64, u64)> {
             let Ok(t) = e.file_type() else { continue };
             let name = e.file_name();
             let name = name.to_string_lossy();
+            if !account_calendars::is_entry(&name) {
+                continue;
+            }
             if t.is_dir() && depth > 0 {
                 walk(&e.path(), depth - 1, n);
             } else if t.is_file() && name.ends_with(".ics") {
@@ -946,7 +1035,7 @@ fn principals_of(users: &[Value]) -> BTreeMap<String, String> {
 fn vcards(host: &dyn Host, a: &Account, principal: &str) -> Option<u64> {
     let root = host.path(
         &xpanel_home(a)
-            .join(".caldav/collection-root")
+            .join(account_calendars::STORE)
             .join(principal),
     );
     let mut n = None;
@@ -957,7 +1046,8 @@ fn vcards(host: &dyn Host, a: &Account, principal: &str) -> Option<u64> {
             continue;
         }
         let cards = safe_path::names(&book).unwrap_or_default();
-        let cards = (cards.iter()).filter(|c| c.to_string_lossy().ends_with(".vcf"));
+        let cards = (cards.iter().map(|c| c.to_string_lossy()))
+            .filter(|c| account_calendars::is_entry(c) && c.ends_with(".vcf"));
         *n.get_or_insert(0) += cards.count() as u64;
     }
     n
@@ -968,7 +1058,7 @@ fn vcards(host: &dyn Host, a: &Account, principal: &str) -> Option<u64> {
 fn backup_here(host: &dyn Host, a: &Account, panel: &str, archive: &Path) -> Option<PathBuf> {
     let home = xpanel_home(a);
     let name = archive.file_name()?;
-    let moved = archive.strip_prefix(&a.home).ok().map(|rel| home.join(rel));
+    let moved = archive.starts_with(&a.home).then(|| moved(a, archive));
     [
         Some(archive.to_path_buf()),
         Some(home.join("backups").join(panel).join(name)),
@@ -1216,7 +1306,10 @@ fn tls(host: &dyn Host, addresses: &[String], domain: &str) -> Check {
 }
 
 /// The names a certificate covers, in lower case, and its end date.
-fn read_certificate(host: &dyn Host, pem: &[u8]) -> Option<(Vec<String>, Option<String>)> {
+pub(super) fn read_certificate(
+    host: &dyn Host,
+    pem: &[u8],
+) -> Option<(Vec<String>, Option<String>)> {
     let argv = [
         "openssl",
         "x509",
@@ -1227,14 +1320,18 @@ fn read_certificate(host: &dyn Host, pem: &[u8]) -> Option<(Vec<String>, Option<
     ];
     let read = host.run(&argv, Some(pem)).ok().filter(|o| o.ok())?;
     let shown = String::from_utf8_lossy(&read.stdout);
-    let names = shown
+    let until = shown.lines().find_map(|l| l.strip_prefix("notAfter="));
+    Some((dns_names(&shown), until.map(str::to_owned)))
+}
+
+/// The host names in what `openssl x509 -ext subjectAltName` printed, in lower case.
+fn dns_names(shown: &str) -> Vec<String> {
+    shown
         .lines()
         .flat_map(|l| l.split(','))
         .filter_map(|n| n.trim().strip_prefix("DNS:"))
         .map(|n| n.trim().to_ascii_lowercase())
-        .collect();
-    let until = shown.lines().find_map(|l| l.strip_prefix("notAfter="));
-    Some((names, until.map(str::to_owned)))
+        .collect()
 }
 
 /// The certificate in what `openssl s_client` printed, without what differs in each connection.
@@ -1268,8 +1365,21 @@ fn given_certificate(host: &dyn Host, addresses: &[String], domain: &str) -> Opt
     })
 }
 
+/// The domains of the accounts' certificates for which this server gives one that browsers refuse.
+pub(super) fn refused_certificates(host: &dyn Host, accounts: &[Account]) -> Vec<String> {
+    let addresses = server_addresses(host);
+    accounts
+        .iter()
+        .flat_map(|a| &a.certificates)
+        .filter(|c| served_certificate(host, &addresses, &c.domain).is_some_and(|(_, good)| !good))
+        .map(|c| c.domain.clone())
+        .collect()
+}
+
 /// The certificate the server gives for `domain`: its SHA-256 fingerprint and end date, and
-/// whether it was valid then.
+/// whether it was good then: it had not expired and names the domain (OpenLiteSpeed gives another
+/// site's where it did not load the site's own). One of an authority this server does not know counts
+/// as good: a proxy in front of the site may ask for exactly that one.
 fn served_certificate(
     host: &dyn Host,
     addresses: &[String],
@@ -1285,6 +1395,8 @@ fn served_certificate(
                 "-fingerprint",
                 "-sha256",
                 "-enddate",
+                "-ext",
+                "subjectAltName",
             ],
             Some(&pem),
         )
@@ -1296,8 +1408,9 @@ fn served_certificate(
             .map(|(_, f)| f.trim().to_owned())
     })?;
     let until = shown.lines().find_map(|l| l.strip_prefix("notAfter="))?;
-    let valid = not_after(until).is_some_and(|end| end > now());
-    Some((format!("sha256 {fingerprint} until {until}"), valid))
+    let good = not_after(until).is_some_and(|end| end > now())
+        && dns_names(&shown).iter().any(|n| covers(n, domain));
+    Some((format!("sha256 {fingerprint} until {until}"), good))
 }
 
 /// Whether a certificate name covers a host name: the same, or a wildcard of its parent.
@@ -1487,7 +1600,7 @@ pub fn is_critical(row: &Mapping) -> bool {
 /// the database and mail servers, never from the plan alone.
 pub fn mapping(host: &dyn Host, plan: &Plan) -> Result<Vec<Mapping>> {
     let server = Server::read(host);
-    let contacts = Contacts::read(host, plan, &server.client, Pass::After);
+    let contacts = Contacts::read(host, plan, &server.client, Pass::After)?;
     let panel = panel_name(plan.detection.panel);
     let mut out = Vec::new();
     for a in &plan.inventory.accounts {
@@ -2213,17 +2326,24 @@ fn map_items(
         .service_users
         .iter()
         .filter(|u| u["services"]["ftp"] == Value::Bool(true))
-        .filter_map(|u| Some((text(&u["login"])?, text(&u["ftpDir"]).unwrap_or_default())))
+        .flat_map(|u| {
+            let dir = text(&u["ftpDir"]).unwrap_or_default();
+            let names = [text(&u["login"]), text(&u["ftpLogin"])];
+            names.into_iter().flatten().map(move |n| (n, dir.clone()))
+        })
         .collect();
     for f in &a.ftp_users {
-        let rel = f
-            .home
-            .strip_prefix(&a.home)
-            .unwrap_or(&f.home)
+        let folder = moved(a, &f.home);
+        let rel = folder
+            .strip_prefix(&home)
+            .unwrap_or(&folder)
             .to_string_lossy()
             .trim_matches('/')
             .to_owned();
-        let name = f.xpanel_name.as_ref().unwrap_or(&f.name);
+        // A login keeps the name it had, or has the one the plan gave it.
+        let name = (f.xpanel_name.as_ref())
+            .filter(|_| !ftp.contains_key(&f.name))
+            .unwrap_or(&f.name);
         let source = format!("{} ~/{rel}", f.name);
         match ftp.get(name) {
             None => rows.missing(

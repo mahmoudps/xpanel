@@ -11,6 +11,8 @@ use xpanel_core::Result;
 pub(crate) const FACTS: &str = "facts";
 /// What the last restore or sync did (`super::finished`).
 pub(crate) const DONE: &str = "done";
+/// The contacts and identities of the source's webmail (`super::webmail`).
+pub(crate) const WEBMAIL: &str = "webmail";
 
 fn path(state_root: &Path, id: &str, what: &str) -> PathBuf {
     state_root.join(format!("server/transfers/cpanel/{id}.{what}.json"))

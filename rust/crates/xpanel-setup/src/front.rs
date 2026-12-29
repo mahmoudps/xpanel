@@ -203,7 +203,7 @@ fn said(glance: &Glance) -> String {
             panel: Some(name),
             ..
         } => format!(
-            "xPanel is installed: https://whm.{name}:2087/login, user root, first password in /root/xpanel-root-password."
+            "xPanel is installed: https://{name}:2087/login, user root, first password in /root/xpanel-root-password."
         ),
         Glance {
             installed: true, ..
@@ -274,6 +274,6 @@ mod tests {
         glance.panel = Some("panel.example.com".to_owned());
         assert!(said(&glance).contains("certificate is still missing"));
         glance.error = None;
-        assert!(said(&glance).contains("https://whm.panel.example.com:2087/login, user root"));
+        assert!(said(&glance).contains("https://panel.example.com:2087/login, user root"));
     }
 }

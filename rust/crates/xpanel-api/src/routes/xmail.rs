@@ -433,7 +433,7 @@ async fn emit_mailbox_audit(
                 detail: detail_map,
                 outcome: parsed_outcome,
                 principal_id: Some(caller.principal_id().to_owned()),
-                ip: None,
+                ip: caller.ip.clone(),
             },
             mailbox_scope(ctx),
         )

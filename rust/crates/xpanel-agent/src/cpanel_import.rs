@@ -53,6 +53,7 @@ mod server_facts;
 pub(crate) mod source_php;
 mod tar_links;
 mod web_config;
+pub(crate) mod webmail;
 
 pub use db_names::ServerNames;
 pub(crate) use formats::{Rehomed, rehome_file};
@@ -889,6 +890,11 @@ struct ReadState {
     /// The source server's own name, from `meta/hostname`.
     source_hostname: Option<String>,
     maildirs: BTreeSet<String>,
+    /// The entries that cPanel's calendar server keeps in `.caldav/<user>/`, by its webmail user; how many files are
+    /// attached to them; and whether a user shares a calendar with another.
+    calendars: BTreeMap<String, u64>,
+    calendar_attachments: u64,
+    calendar_shares: bool,
     inbox_messages: u64,
     /// The account's own inbox is an mdbox store, whose messages only Dovecot can count.
     inbox_store: bool,
@@ -943,6 +949,10 @@ struct ReadState {
     php_pools: BTreeMap<String, PhpPool>,
     /// The PHP settings a restore gives single sites: folder of the home, setting and value.
     site_php: Vec<(String, String, String)>,
+    /// The PHP settings of single sites that no `.user.ini` holds, by domain, for the plan.
+    system_php: BTreeMap<String, BTreeMap<String, String>>,
+    /// What the server gives every site of each PHP version, as [`source_php::server_wide`] reads it.
+    server_php: Value,
     user_ini_bytes: u64,
     /// The `.htaccess` files whose PHP lines were guarded, those left as they are because their
     /// sections do not pair up, and the settings `.user.ini` cannot hold.
@@ -1473,6 +1483,33 @@ fn note_mail_store(s: &mut ReadState, home_rel: &str) {
     }
 }
 
+/// Counts a calendar entry, task (`.ics`) or contact (`.vcf`) of cPanel's calendar server.
+fn note_calendar(s: &mut ReadState, e: &HomeEntry<'_>) -> Result<()> {
+    let Some(rel) = e.rel.strip_prefix(".caldav/").filter(|_| s.of_cpanel()) else {
+        return Ok(());
+    };
+    if e.kind != Kind::File || e.size == 0 {
+        return Ok(());
+    }
+    s.calendar_shares |= rel == ".sharing";
+    let (user, file) = match rel.split('/').collect::<Vec<_>>()[..] {
+        [user, _, file] => (user, file),
+        [_, _, of, ..] => {
+            s.calendar_attachments += u64::from(of.ends_with(".cpd"));
+            return Ok(());
+        }
+        _ => return Ok(()),
+    };
+    if !(file.ends_with(".ics") || file.ends_with(".vcf")) {
+        return Ok(());
+    }
+    if !s.calendars.contains_key(user) {
+        s.holds(user.len())?;
+    }
+    *s.calendars.entry(user.to_owned()).or_default() += 1;
+    Ok(())
+}
+
 /// `rel` with each Maildir++ folder (`mail/.<name>`, `mail/<domain>/<local>/.<name>`) named as
 /// Dovecot names it on disk here: in IMAP modified UTF-7. A source whose Dovecot keeps names in
 /// UTF-8 (Plesk's does) would leave a folder Dovecot lists but cannot open.
@@ -1778,6 +1815,7 @@ fn on_home(
     }
     s.note_inbox(&e);
     note_mail_store(s, rel);
+    note_calendar(s, &e)?;
     let link = linked.or_else(|| e.link.clone());
     store_home(s, &e, link, replaced, body, sink)
 }
@@ -2793,8 +2831,6 @@ fn read_live(
     tree.lend_databases(&mut s);
     let mut read = finalize(s, now_iso)?;
     source_php::settle(&mut read, &server["php"]);
-    source_php::encoded(&mut read, &server["facts"]);
-    source_php::connections(&mut read, &server["facts"], None);
     mail_route::settle(&mut read, &server["mail"]);
     host_lines::settle(&mut read, &Value::Null);
     note_web_files(&mut read, &server["webFiles"]);
@@ -3953,43 +3989,122 @@ fn mail_hashes(text: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The FTP logins of `proftpdpasswd` on this account's domains, each with its folder relative
-/// to the account home. The account's own login and cPanel's log login are the account itself.
-/// A login that is also a mailbox gets FTP on that mailbox when both have the same password.
-fn build_ftp(s: &mut ReadState, own: &BTreeSet<String>, mailboxes: &mut [Value]) -> Vec<Value> {
-    let Some(text) = s.ftp.clone() else {
-        return Vec::new();
-    };
+/// One line of `proftpdpasswd`: the login, its stored password and its folder relative to the
+/// account home (None: outside it).
+struct FtpLine {
+    login: String,
+    password: String,
+    rel: Option<String>,
+}
+
+fn ftp_lines(s: &ReadState) -> Vec<FtpLine> {
     let home = s
         .userdata
         .values()
         .find_map(|d| d.homedir.clone())
         .unwrap_or_else(|| format!("/home/{}", s.source_user));
+    let text = s.ftp.as_deref().unwrap_or_default();
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let f: Vec<&str> = line.split(':').collect();
+            let dir = f.get(5).copied().unwrap_or_default().trim_end_matches('/');
+            let rel = dir
+                .strip_prefix(home.as_str())
+                .filter(|r| r.is_empty() || r.starts_with('/'))
+                .map(|r| r.trim_start_matches('/').to_owned())
+                .filter(|r| {
+                    r.split('/')
+                        .all(|seg| r.is_empty() || (!seg.is_empty() && seg != "." && seg != ".."))
+                        && !has_control(r)
+                });
+            FtpLine {
+                login: f[0].to_owned(),
+                password: f.get(1).copied().unwrap_or_default().to_owned(),
+                rel,
+            }
+        })
+        .collect()
+}
+
+/// The FTP logins of `proftpdpasswd` on this account's domains. cPanel's log login is the account
+/// itself, whose own login `add_own_ftp` adds. A login that is also a mailbox gets FTP on that
+/// mailbox when both have the same password.
+fn build_ftp(s: &mut ReadState, own: &BTreeSet<String>, mailboxes: &mut [Value]) -> Vec<Value> {
     let mut out = Vec::new();
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let f: Vec<&str> = line.split(':').collect();
-        let login = f[0].to_ascii_lowercase();
+    for line in ftp_lines(s) {
+        let login = line.login.to_ascii_lowercase();
         if !login.contains('@') {
             continue;
         }
-        let dir = f.get(5).copied().unwrap_or_default().trim_end_matches('/');
-        let rel = dir
-            .strip_prefix(home.as_str())
-            .filter(|r| r.is_empty() || r.starts_with('/'))
-            .map(|r| r.trim_start_matches('/').to_owned())
-            .filter(|r| {
-                r.split('/')
-                    .all(|seg| r.is_empty() || (!seg.is_empty() && seg != "." && seg != ".."))
-                    && !has_control(r)
-            });
-        let hash = f.get(1).and_then(|h| service_password::kept(h));
+        let hash = service_password::kept(&line.password);
         let login = FtpLogin {
             login: &login,
             source: &login,
         };
-        add_ftp(s, own, mailboxes, &mut out, login, rel, hash);
+        add_ftp(s, own, mailboxes, &mut out, login, line.rel, hash);
     }
     out
+}
+
+/// The account's own FTP login, which signs in with the name of the account: on its main address,
+/// or beside it when that address has another password. Of an account with another name here it is
+/// one more FTP account, which the plan can refuse, so it never becomes part of a mailbox. The lock
+/// on the stored password of a suspended account goes: its logins are closed here too until it is
+/// back.
+fn add_own_ftp(
+    s: &mut ReadState,
+    own: &BTreeSet<String>,
+    mailboxes: &mut [Value],
+    out: &mut Vec<Value>,
+    primary: &str,
+    rel: Option<String>,
+    password: &str,
+) {
+    let source = s.source_user.clone();
+    let user = source.to_ascii_lowercase();
+    let open = password.trim_start_matches('!');
+    let hash = service_password::kept(if s.suspended { open } else { password });
+    let address = [format!("{user}@{primary}"), format!("{user}-ftp@{primary}")]
+        .into_iter()
+        .find(|a| {
+            let free = |m: &Value| {
+                source == s.target
+                    && m["ftpDir"].is_null()
+                    && m["authString"].as_str() == hash.as_deref()
+            };
+            !out.iter().any(|f| f["login"] == *a)
+                && mailboxes
+                    .iter()
+                    .find(|m| m["address"] == *a)
+                    .is_none_or(free)
+        });
+    let (Some(address), true) = (address, hash.is_some()) else {
+        s.warn(
+            "ftp-account-skipped",
+            format!(
+                "the login {} reaches this account's files at the source and is not imported; make an FTP account for it here",
+                clip(&source, 64)
+            ),
+            None,
+        );
+        return;
+    };
+    let login = FtpLogin {
+        login: &address,
+        source: &source,
+    };
+    add_ftp(s, own, mailboxes, out, login, rel, hash);
+}
+
+/// Whether an FTP login may keep its name of the source here: not a name no login here may have, nor
+/// the name of an account that has another one here, unless no account here can ever take it.
+fn keeps_ftp_name(s: &ReadState, source: &str) -> bool {
+    use xpanel_state::validate::{validate_ftp_login, validate_username};
+    (source != s.source_user
+        || source == s.target
+        || validate_username(&source.to_ascii_lowercase()).is_err())
+        && validate_ftp_login(source).is_ok()
 }
 
 /// An FTP account's login here, and the one it signed in with at the source.
@@ -3999,7 +4114,8 @@ struct FtpLogin<'a> {
 }
 
 /// One FTP login with its folder in the new home (None: outside it) and its kept hash. A login
-/// on a mailbox with the same password becomes FTP on that mailbox.
+/// on a mailbox with the same password becomes FTP on that mailbox. The name it had at the source
+/// signs in here too (`ftpLogin`) where it can be kept.
 fn add_ftp(
     s: &mut ReadState,
     own: &BTreeSet<String>,
@@ -4016,7 +4132,15 @@ fn add_ftp(
             None,
         );
     };
-    let renamed = |s: &mut ReadState| {
+    let named = |s: &mut ReadState, item: &mut Value| {
+        if source == login {
+            return;
+        }
+        item["sourceLogin"] = json!(source);
+        if keeps_ftp_name(s, source) {
+            item["ftpLogin"] = json!(source);
+            return;
+        }
         s.warn(
             "ftp-account-renamed",
             format!(
@@ -4039,9 +4163,7 @@ fn add_ftp(
     if let Some(m) = mailboxes.iter_mut().find(|m| m["address"] == login) {
         if hash.is_some() && m["authString"].as_str() == hash.as_deref() {
             m["ftpDir"] = json!(rel);
-            if source != login {
-                renamed(s);
-            }
+            named(s, m);
         } else {
             skip(
                 s,
@@ -4055,10 +4177,7 @@ fn add_ftp(
     if let Some(h) = hash {
         item["authString"] = json!(h);
     }
-    if source != login {
-        item["sourceLogin"] = json!(source);
-        renamed(s);
-    }
+    named(s, &mut item);
     out.push(item);
 }
 
@@ -4761,9 +4880,15 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
         s.clean("file", "public_html/cgi-bin", "empty cPanel CGI directory");
     }
     let mut mailboxes = build_mailboxes(&mut s, &own);
-    let ftp_accounts = build_ftp(&mut s, &own, &mut mailboxes);
+    let mut ftp_accounts = build_ftp(&mut s, &own, &mut mailboxes);
     let mail = build_mail(&mut s, &own);
     s.add_inbox(&primary, &mut mailboxes, &ftp_accounts, &mail)?;
+    // After the main inbox, whose address and password it shares.
+    if let Some(line) = ftp_lines(&s).into_iter().find(|l| l.login == source) {
+        let (rel, password) = (line.rel, line.password);
+        let to = &mut ftp_accounts;
+        add_own_ftp(&mut s, &own, &mut mailboxes, to, &primary, rel, &password);
+    }
     // A server without a panel is packed in the same layout, with less in it.
     let panel = s.cp.as_ref().is_some_and(|cp| cp.get("SOURCE").is_none());
     formats::password_notices(&mut s, &db_users, &mailboxes, &ftp_accounts);
@@ -4807,6 +4932,10 @@ fn finalize(mut s: ReadState, now_iso: &str) -> Result<ReadResult> {
             Some(json!({ "domain": d.name, "codes": codes }))
         })
         .collect();
+    if s.recorder.is_some() {
+        s.site_php =
+            php_directives::of_planned_sites(&planned.domains, &s.server_php, |d| s.php.own.get(d));
+    }
     let mut read = assemble(s, planned, now_iso)?;
     read.user_ini.extend(made);
     read.plan["phpSource"] = php;
@@ -4969,6 +5098,51 @@ fn behind_links(links: &BTreeMap<String, String>, folder: &str) -> String {
     folder.to_owned()
 }
 
+/// Adds the PHP settings a site has of its own to its entry of the plan.
+fn own_php_ini<'a>(domain: &mut Value, own: impl Iterator<Item = (&'a String, &'a String)>) {
+    for (key, value) in own {
+        domain["phpIni"][key] = json!(value);
+    }
+}
+
+/// The domains that have mail at the source, or a DKIM key in its DNS.
+fn domains_with_mail(
+    mailboxes: &[Value],
+    mail: &[Value],
+    lists: &[Value],
+    zones: &[Value],
+) -> BTreeSet<String> {
+    let addresses =
+        (mailboxes.iter().map(|m| &m["address"])).chain(lists.iter().map(|l| &l["address"]));
+    let of_address = addresses.filter_map(|a| Some(a.as_str()?.rsplit_once('@')?.1.to_owned()));
+    let routed = (mail.iter().filter(|d| routes_mail(d))).filter_map(|d| d["domain"].as_str());
+    let keys = zones.iter().flat_map(|z| {
+        let zone = z["zone"].as_str().unwrap_or_default();
+        let texts = z["records"].as_array().into_iter().flatten();
+        texts.filter(|r| r["type"] == "TXT").filter_map(move |r| {
+            let name = r["name"].as_str()?.trim_end_matches('.');
+            let (_, domain) = name.split_once("._domainkey")?;
+            Some(match domain.trim_start_matches('.') {
+                "" => zone.to_owned(),
+                full if full == zone || full.ends_with(&format!(".{zone}")) => full.to_owned(),
+                part => format!("{part}.{zone}"),
+            })
+        })
+    });
+    of_address
+        .chain(routed.map(str::to_owned))
+        .chain(keys)
+        .collect()
+}
+
+/// Whether a domain's mail settings do more than reject unknown recipients, as every domain here
+/// does by default.
+fn routes_mail(d: &Value) -> bool {
+    d["defaultAddress"]["kind"] != "reject"
+        || d["forwardDomain"].is_string()
+        || (d["forwarders"].as_array()).is_some_and(|rows| !rows.is_empty())
+}
+
 /// Certificates, DKIM keys, cron jobs and Leech Protection, then the plan and its notices.
 fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
     let Planned {
@@ -4988,6 +5162,13 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
             login["ftpDir"] = json!(behind_links(&s.home_links, folder));
         }
     }
+    if !ftp_accounts.is_empty() {
+        s.warn(
+            "ftp-needs-encryption",
+            "FTP programs must sign in with encryption here (explicit TLS on port 21), unless this server's FTP settings allow sign-ins without it",
+            None,
+        );
+    }
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let (certificates, certificates_left) = select_certificates(&mut s, &domains, now_iso);
     // A moved key keeps signing under the source's selector, which the imported zone publishes.
@@ -4995,9 +5176,10 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         .into_iter()
         .filter(|(d, _)| own.contains(d))
         .collect();
+    let mailed = domains_with_mail(&mailboxes, &mail, &s.mailing_lists, &zones);
     let new_keys: Vec<&str> = own
         .iter()
-        .filter(|d| !dkim.contains_key(*d))
+        .filter(|d| !dkim.contains_key(*d) && mailed.contains(*d))
         .map(String::as_str)
         .collect();
     // Where no mail server runs, no mail of these domains was ever signed.
@@ -5093,14 +5275,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
             json!({ "code": "warnings-truncated", "message": format!("{more} more warnings") }),
         );
     }
-    // A domain already rejects unknown recipients by default. Review only active rules.
-    mail.retain(|d| {
-        d["defaultAddress"]["kind"] != "reject"
-            || d["forwardDomain"].is_string()
-            || d["forwarders"]
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty())
-    });
+    mail.retain(routes_mail);
     let mut unmapped: Vec<Value> = s
         .warnings
         .iter()
@@ -5184,6 +5359,15 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         })
         .map(|r| json!({ "path": r }))
         .collect();
+    let mut calendars: Vec<Value> = (s.calendars.iter())
+        .map(|(user, n)| json!({ "user": names::shown(user), "entries": n }))
+        .collect();
+    if s.calendar_attachments > 0 {
+        calendars.push(json!({ "left": "attachments", "entries": s.calendar_attachments }));
+    }
+    if s.calendar_shares {
+        calendars.push(json!({ "left": "shares" }));
+    }
     let plan = json!({
         "format": s.format,
         "services": services,
@@ -5193,12 +5377,16 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "topDir": s.top,
         "sourceUsername": s.source_user,
         "account": account,
-        "domains": domains.iter().map(|d| {
-            let mut out = d.to_json();
-            let pool = s.php_pools.get(&d.name);
-            out["phpWorkers"] = json!(pool.and_then(|p| p.workers));
-            out
-        }).collect::<Vec<_>>(),
+        "domains": domains
+            .iter()
+            .map(|d| {
+                let mut plan = d.to_json();
+                own_php_ini(&mut plan, s.system_php.get(&d.name).into_iter().flatten());
+                let pool = s.php_pools.get(&d.name);
+                plan["phpWorkers"] = json!(pool.and_then(|p| p.workers));
+                plan
+            })
+            .collect::<Vec<_>>(),
         "phpEncoded": encoded,
         "phtml": phtml,
         "phpNoCharset": no_charset,
@@ -5207,6 +5395,7 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
         "remoteDbHosts": remote,
         "dnsZones": zones,
         "mailboxes": mailboxes,
+        "webmailCalendars": calendars,
         "ftpAccounts": ftp_accounts,
         "dkimKept": dkim.keys().collect::<Vec<_>>(),
         "mail": mail,
@@ -5610,6 +5799,7 @@ pub fn inspect(
     host_lines::settle(&mut read, &facts["webFiles"]);
     server_facts::unserved(&mut read, |program| Path::new(program).is_file());
     note_empty_mailboxes(&mut read);
+    webmail::settle(&mut read, state_root, id)?;
     Ok(
         json!({ "archive": id, "bytes": bytes, "sha256": sha256, "plan": read.plan, "unmapped": read.unmapped }),
     )
@@ -7334,6 +7524,116 @@ DROP DATABASE bob_wp;\n";
         assert_eq!(plan["ftpAccounts"][0]["ftpDir"], json!(""));
         assert_eq!(plan["ftpAccounts"][0]["passwordResetRequired"], json!(true));
         assert!(!codes(plan).iter().any(|c| c == "ftp-accounts-not-imported"));
+    }
+
+    #[test]
+    fn the_accounts_own_ftp_login_keeps_its_name() {
+        let hash = |c: &str| format!("$6$s${}", c.repeat(86));
+        // The FTP password, the one of the mailbox at the account's address, and its name here.
+        let read = |password: &str, mailbox: Option<String>, target: Option<&str>| {
+            let ftp = format!(
+                "bob:{password}:1:1:bob:/home/bob:/bin/ftpsh\nbob_logs:{password}:1:1:bob:/home/bob/logs:/bin/ftpsh\n"
+            );
+            let shadow = mailbox.map(|h| format!("bob:{h}:19000::::::\n"));
+            let mut items = vec![Item::File("cpmove-bob/proftpdpasswd", ftp.as_bytes())];
+            if let Some(shadow) = &shadow {
+                let users = b"bob:x:1:1::/home/bob/mail/bob.example/bob:/home/bob\n";
+                items.extend([
+                    Item::File("cpmove-bob/homedir/etc/bob.example/passwd", users),
+                    Item::File(
+                        "cpmove-bob/homedir/etc/bob.example/shadow",
+                        shadow.as_bytes(),
+                    ),
+                ]);
+            }
+            let limits = Limits::default();
+            let plan = read_archive(sample(&items).as_slice(), target, limits, None, NOW)
+                .unwrap()
+                .plan;
+            let all = ["ftpAccounts", "mailboxes"].map(|k| plan[k].as_array().unwrap().clone());
+            let own: Vec<Value> = (all.concat().into_iter())
+                .filter(|f| f["sourceLogin"] == "bob")
+                .collect();
+            let said: Vec<String> = (plan["warnings"].as_array().unwrap().iter())
+                .filter(|w| w["code"].as_str().unwrap().starts_with("ftp-account"))
+                .map(|w| w["message"].as_str().unwrap().to_owned())
+                .collect();
+            (own, said)
+        };
+        let named = |item: &Value| {
+            assert_eq!(item["ftpDir"], "");
+            assert_eq!(item["authString"], format!("{{SHA512-CRYPT}}{}", hash("b")));
+            let at = item["login"].as_str().or(item["address"].as_str());
+            (at.unwrap().to_owned(), item["ftpLogin"].clone())
+        };
+        let same = Some(hash("b"));
+        for (mailbox, at) in [
+            (None, "bob@bob.example"),
+            (same.clone(), "bob@bob.example"),
+            (Some(hash("c")), "bob-ftp@bob.example"),
+        ] {
+            let (own, said) = read(&hash("b"), mailbox, None);
+            assert_eq!(own.len(), 1, "{own:?}");
+            assert_eq!(named(&own[0]), (at.to_owned(), json!("bob")));
+            assert_eq!(said, [""; 0]);
+        }
+        // Another name here: the login is a plain FTP account, and never part of a mailbox.
+        let (own, said) = read(&hash("b"), same, Some("bobby"));
+        assert_eq!(
+            named(&own[0]),
+            ("bob-ftp@bob.example".to_owned(), Value::Null)
+        );
+        assert_eq!(
+            said,
+            ["FTP account bob signs in as bob-ftp@bob.example here"]
+        );
+        // A password that cannot be kept, or that is locked: said, as for every other login.
+        for password in ["$1$x$y", &format!("!{}", hash("b"))] {
+            let (own, said) = read(password, None, None);
+            assert!(own.is_empty(), "{own:?}");
+            assert!(
+                said.len() == 1
+                    && said[0].starts_with("the login bob reaches this account's files"),
+                "{said:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_renamed_accounts_ftp_name_is_kept_where_no_account_here_can_take_it() {
+        let hash = format!("$6$s${}", "b".repeat(86));
+        for (source, target, kept) in [
+            ("bob", "bobby", false),
+            ("Bob", "bobby", false),
+            ("bob.example", "bobexample", true),
+            ("bob_example-ftp7", "bobexampleftp7", true),
+            ("sixteenletters16", "bobby", false),
+            ("seventeenletters7", "seventeenletter", true),
+            ("www-data", "wwwdata1", false),
+        ] {
+            let mut s = ReadState {
+                source_user: source.to_owned(),
+                target: target.to_owned(),
+                ..ReadState::default()
+            };
+            // The mailbox at its address has the same password and still stays without FTP.
+            let address = format!("{}@bob.example", source.to_ascii_lowercase());
+            let stored = format!("{{SHA512-CRYPT}}{hash}");
+            let mut mailboxes = [json!({ "address": address, "authString": stored })];
+            let own = BTreeSet::from(["bob.example".to_owned()]);
+            let mut out = Vec::new();
+            let (to, home) = (&mut out, Some(String::new()));
+            add_own_ftp(&mut s, &own, &mut mailboxes, to, "bob.example", home, &hash);
+            assert!(mailboxes[0]["ftpDir"].is_null(), "{source}");
+            assert_eq!(out.len(), 1, "{source}");
+            let name = if kept { json!(source) } else { Value::Null };
+            assert_eq!(out[0]["ftpLogin"], name, "{source}");
+            let renamed = s
+                .warnings
+                .iter()
+                .any(|w| w["code"] == "ftp-account-renamed");
+            assert_eq!(renamed, !kept, "{source}");
+        }
     }
 
     #[test]

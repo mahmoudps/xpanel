@@ -14,7 +14,6 @@ export interface Choices {
   readonly hostname: string
   readonly certificate: boolean
   readonly addresses: readonly string[]
-  readonly email: string
   readonly acceptTerms: boolean
   readonly php: string
   readonly mail: boolean

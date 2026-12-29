@@ -1008,6 +1008,7 @@
     "ftpLoginSaved": "FTP login saved",
     "protocol": "Protocol",
     "retention": "Retention",
+    "keptDays": "{days, plural, one {# day} other {# days}}",
     "testConnection": "Test connection",
     "revokeActive": "Revoke active",
     "activate": "Activate",
@@ -1445,16 +1446,12 @@
     "checkedHere": "Checked here",
     "notCopied": "Not copied",
     "transferProgress": "Transfer progress",
-    "stopAfterCurrentAccount": "Stop after the current account",
     "retryStarted": "Retry started",
     "retryAccountsNotMovedLeft": "Retry the accounts not moved ({left})",
-    "viewUpdatesEachAccountMoves": "This view updates as each account moves.",
     "retryBlockedDnsMailMay": "Retry is blocked. DNS or mail may still point to the destination. Check both servers for new messages and data before starting a new transfer.",
     "nothingHasRunYet": "Nothing has run yet",
     "runReviewedSessionCopyAccounts": "Run a reviewed session to copy its accounts. Each account shows its phase and what was copied.",
-    "revert": "Revert",
-    "accountsMoved": "Accounts moved: {done} of {total}.",
-    "accountsMovedFailed": "Accounts moved: {done} of {total}; failed: {failed}."
+    "revert": "Revert"
   },
   "linuxTools": {
     "timeZoneChanged": "Time zone changed",

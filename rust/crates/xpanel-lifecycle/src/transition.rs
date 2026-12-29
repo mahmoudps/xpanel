@@ -616,10 +616,20 @@ fn detect_http2_style(existing_conf: &str) -> NginxHttp2Style {
     NginxHttp2Style::Directive
 }
 
-pub(crate) fn sync_management_nginx(paths: &LifecyclePaths) -> Result<bool> {
+/// What of the panel's own site was written anew.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct SettledSite {
+    /// nginx's site, which a reload brings in.
+    nginx: bool,
+    /// The addresses in the API's settings, which it reads when it starts.
+    origins: bool,
+}
+
+/// Brings the panel's site and the addresses its API knows to the way of the release at `root`.
+pub(crate) fn sync_management_site(paths: &LifecyclePaths, root: &Path) -> Result<SettledSite> {
     let tls_path = paths.management_tls_path();
     if !tls_path.exists() {
-        return Ok(false);
+        return Ok(SettledSite::default());
     }
     let cfg_bytes =
         fs::read(&tls_path).map_err(|e| LifecycleError::io("read management-tls.json", e))?;
@@ -628,29 +638,36 @@ pub(crate) fn sync_management_nginx(paths: &LifecyclePaths) -> Result<bool> {
     let config = tls::validate_management_tls_config(&cfg_val)?;
 
     let access_path = paths.etc_dir.join("management-access.json");
-    let access = if access_path.exists() {
+    let mut access = if access_path.exists() {
         let ab = fs::read(&access_path)
             .map_err(|e| LifecycleError::io("read management-access.json", e))?;
         let av: serde_json::Value = serde_json::from_slice(&ab)
             .map_err(|e| LifecycleError::json("parse management-access.json", e))?;
-        Some(tls::validate_management_access(&av)?)
+        tls::validate_management_access(&av)?
     } else {
-        None
+        tls::ManagementAccess::default()
     };
+    let known = fs::read_to_string(root.join(xpanel_state::state_keys::RELEASE_FILE)).ok();
+    if !xpanel_state::state_keys::takes_panels_on_one_name(known.as_deref()) {
+        let hosts = &mut access.hosts;
+        for (host, label) in [(&mut hosts.xwhm, "whm"), (&mut hosts.xmail, "mail")] {
+            host.get_or_insert_with(|| format!("{label}.{}", config.hostname));
+        }
+    }
 
     // `tls apply` makes the site, with the files it includes, for the address of this server. The
     // settings alone may be another server's, brought back here from a backup.
     let ingress_path = paths.nginx_conf_dir.join("xpanel-management.conf");
     let Ok(existing_ingress) = fs::read_to_string(&ingress_path) else {
-        return Ok(false);
+        return Ok(SettledSite::default());
     };
     let Some(certificate_generation) = extract_cert_gen_from_nginx(&existing_ingress) else {
-        return Ok(false);
+        return Ok(SettledSite::default());
     };
 
     let state = tls::ManagementTlsState {
         config,
-        access,
+        access: Some(access),
         certificate_generation,
         http2: detect_http2_style(&existing_ingress),
         spa_listeners: vec![
@@ -660,19 +677,52 @@ pub(crate) fn sync_management_nginx(paths: &LifecyclePaths) -> Result<bool> {
         ],
     };
     let rendered = tls::render_management_nginx(&paths.current_link().to_string_lossy(), &state)?;
-    if existing_ingress == rendered {
-        return Ok(false);
+    let nginx = existing_ingress != rendered;
+    if nginx {
+        tls::write_site(&ingress_path, &rendered)?;
+        // A reload does not say that an address cannot be bound; until the test passes, no site's
+        // change is taken either.
+        if paths.execute_host_commands
+            && let Err(refused) = tls::test_nginx()
+        {
+            trust::write_atomic_file(&ingress_path, existing_ingress.as_bytes(), 0o644)?;
+            return Err(refused);
+        }
     }
-    trust::write_atomic_file(&ingress_path, rendered.as_bytes(), 0o644)?;
-    // A reload does not say that an address cannot be bound; until the test passes, no site's
-    // change is taken either.
-    if paths.execute_host_commands
-        && let Err(refused) = tls::test_nginx()
-    {
-        trust::write_atomic_file(&ingress_path, existing_ingress.as_bytes(), 0o644)?;
-        return Err(refused);
+    let points = tls::management_profiles(&state);
+    let origins = tls::write_api_origins(&paths.etc_dir.join("api.env"), &points)?;
+    Ok(SettledSite { nginx, origins })
+}
+
+/// Puts an email address back into the certificate settings of the panel for a release that does
+/// not read them without one: its renewal would stop, and the certificate would end unseen. That
+/// release renews with the account the certificate has, so the address goes nowhere.
+fn restore_management_email(paths: &LifecyclePaths, target_root: &Path) -> Result<()> {
+    let known = fs::read_to_string(target_root.join(xpanel_state::state_keys::RELEASE_FILE)).ok();
+    if xpanel_state::state_keys::reads_certificate_without_email(known.as_deref()) {
+        return Ok(());
     }
-    Ok(true)
+    let path = paths.management_tls_path();
+    let saved = fs::read(&path).map_err(|e| LifecycleError::io("read management-tls.json", e))?;
+    let mut settings: serde_json::Value = serde_json::from_slice(&saved)
+        .map_err(|e| LifecycleError::json("parse management-tls.json", e))?;
+    let hostname = tls::validate_management_tls_config(&settings)?.hostname;
+    if settings.get(tls::SAVED_EMAIL).is_some() {
+        return Ok(());
+    }
+    // That release takes only letters after the last dot, and a name may end in punycode there.
+    let letters = hostname
+        .rsplit('.')
+        .next()
+        .is_some_and(|end| end.len() > 1 && end.bytes().all(|b| b.is_ascii_alphabetic()));
+    let domain = if letters {
+        &hostname
+    } else {
+        "localhost.localdomain"
+    };
+    settings[tls::SAVED_EMAIL] = format!("root@{domain}").into();
+    write_atomic_json(&path, &settings, 0o600)?;
+    Ok(())
 }
 
 /// Verify SQLite integrity via `PRAGMA quick_check` in read-only mode.
@@ -1496,21 +1546,22 @@ pub fn write_managed_units(
     Ok((panel_entries, coord_entries))
 }
 
-/// Writes the units and the panel's nginx site as the running release has them: the coordinator of
-/// the release before made the update, with its own text of both. True when a unit changed, which a
-/// service takes at its next start. The caller holds the writer admission.
+/// Writes the units and the panel's site as the running release has them: the coordinator of the
+/// release before made the update, with its own text of both. True when a service has to start
+/// again, for a unit or for the addresses of the panels. The caller holds the writer admission.
 pub fn settle_host_files(paths: &LifecyclePaths) -> Result<bool> {
     let root = fs::read_link(paths.current_link())?;
-    let root = root.to_string_lossy();
-    if sync_management_nginx(paths)? {
+    let site = sync_management_site(paths, &root)?;
+    if site.nginx {
         reload_nginx(paths)?;
     }
+    let root = root.to_string_lossy();
 
     let (panel, coordinator) = managed_units(paths, &root)?;
     if panel.iter().chain(&coordinator).all(|unit| {
         fs::read(paths.systemd_dir.join(&unit.name)).is_ok_and(|now| now == unit.content.as_bytes())
     }) {
-        return Ok(false);
+        return Ok(site.origins);
     }
     let mut installation: InstallationReceipt = read_receipt(&paths.installation_path())?;
     let mut coordinator: CoordinatorReceipt = read_receipt(&paths.coordinator_path())?;
@@ -2370,7 +2421,7 @@ fn restore_previous(
     // The panel comes back also while nginx refuses its settings: it serves on with the ones it
     // has loaded, and the command line needs no nginx.
     if paths.management_tls_path().exists()
-        && let Err(refused) = sync_management_nginx(paths).and_then(|_| reload_nginx(paths))
+        && let Err(refused) = sync_management_site(paths, &root).and_then(|_| reload_nginx(paths))
     {
         eprintln!("nginx did not take its settings again: {refused}");
     }
@@ -2731,7 +2782,8 @@ fn switch_release(paths: &LifecyclePaths, switch: ReleaseSwitch) -> Result<Lifec
         owned_files.extend(panel_units);
 
         if paths.management_tls_path().exists() {
-            sync_management_nginx(paths)?;
+            restore_management_email(paths, &target_root)?;
+            sync_management_site(paths, &target_root)?;
             reload_nginx(paths)?;
         }
 

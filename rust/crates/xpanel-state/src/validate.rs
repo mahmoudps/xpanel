@@ -14,9 +14,9 @@ use xpanel_core::{
     XpanelError,
 };
 use xpanel_os::validate::{
-    DAV_PUBLIC_PORTS, MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, assert_proxy_options,
-    assert_site_options, assert_site_redirect, assert_site_upstream, sanitize_php_ini,
-    validate_domain_index_files,
+    DAV_PUBLIC_PORTS, MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, PHP_FROM_SOURCE,
+    assert_function_names, assert_proxy_options, assert_site_options, assert_site_redirect,
+    assert_site_upstream, sanitize_php_ini, validate_domain_index_files,
 };
 
 pub const MIN_ACCOUNT_UID: u32 = 20_000;
@@ -591,6 +591,35 @@ pub fn parse_service_login(login: &str) -> Result<(String, String)> {
     let canonical = service_login(local, domain)?;
     let (l, d) = canonical.split_once('@').expect("canonical has @");
     Ok((l.to_owned(), d.to_owned()))
+}
+
+/// The second name of an FTP login. It has no `@`, so it is never the address of another login.
+pub fn validate_ftp_login(name: &str) -> Result<String> {
+    if name.len() > EMAIL_LOCAL_MAX
+        || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(validation(
+            "invalid FTP name: letters, digits, . _ -; at most 64; starts with a letter or digit",
+        )
+        .on_field("ftpLogin"));
+    }
+    // The reserved names are listed without their signs: `www-data` is `wwwdata`.
+    let bare: String = name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if RESERVED_USERNAMES.contains(&bare.as_str())
+        || RESERVED_USERNAME_PREFIXES
+            .iter()
+            .any(|p| bare.starts_with(p))
+    {
+        return Err(validation(format!("the FTP name \"{name}\" is reserved")).on_field("ftpLogin"));
+    }
+    Ok(name.to_owned())
 }
 
 pub fn assert_email(s: &str, what: &str) -> Result<String> {
@@ -1991,6 +2020,7 @@ pub fn assert_domain_change(
     if before.is_none_or(|b| b.php.ini != after.php.ini) {
         sanitize_php_ini(&after.php.ini, None).map_err(|e| e.on_field("php"))?;
     }
+    assert_function_names(&after.php.disabled_functions).map_err(|e| e.on_field("php"))?;
     let was = before.map(|b| b.site.clone().unwrap_or_default());
     let now = after.site.clone().unwrap_or_default();
     assert_site_options(&SiteOptions {
@@ -2156,6 +2186,12 @@ pub fn validate_service_user_file(
         } else {
             None
         },
+        ftp_login: u
+            .ftp_login
+            .as_deref()
+            .filter(|_| u.services.ftp)
+            .map(validate_ftp_login)
+            .transpose()?,
     })
 }
 
@@ -2580,7 +2616,11 @@ pub fn validate_server_settings(s: &ServerSettings, allow_prefork: bool) -> Resu
         backend_port: s.backend_port,
         backend_tls_port: s.backend_tls_port,
         default_site: s.default_site.clone(),
-        default_php_version: s.default_php_version.clone(),
+        default_php_version: s
+            .default_php_version
+            .as_deref()
+            .map(validate_default_php_version)
+            .transpose()?,
         php_function_exceptions: s.php_function_exceptions.clone(),
         php_ini: s
             .php_ini
@@ -2656,6 +2696,16 @@ fn validate_server_ssh_settings(
         ));
     }
     Ok(ssh.clone())
+}
+
+/// The version that only old sites need is never the one a new site gets.
+fn validate_default_php_version(version: &str) -> Result<String> {
+    if version == PHP_FROM_SOURCE {
+        return Err(validation(
+            "the makers of PHP 5.4 ended all fixes for it, so it cannot be the server's default",
+        ));
+    }
+    Ok(version.to_owned())
 }
 
 /// Server php.ini values per PHP version. The directive rules are applied by the panel before

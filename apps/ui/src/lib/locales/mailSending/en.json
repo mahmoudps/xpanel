@@ -1,0 +1,16 @@
+{
+  "label": "Sending from mail programs",
+  "state": {
+    "open": "Works now",
+    "closed": "Not possible yet",
+    "untrusted": "Not trusted yet",
+    "unknown": "Not known"
+  },
+  "closed": "Mail programs cannot send yet",
+  "closedUntil": "Ports 465 and 587 stay closed outside this server until a trusted certificate covers {name}. Point {name} to this server, then request the certificate under SSL/TLS in xPanel or wait for AutoSSL. Sending on the webmail pages works.",
+  "closedReady": "The certificate is there: the mail server opens ports 465 and 587 with its next update. Sending on the webmail pages works.",
+  "untrusted": "Mail programs do not trust this mail server yet",
+  "untrustedUntil": "Mail programs refuse the connection or show a warning until a trusted certificate covers {name}. Point {name} to this server, then request the certificate under SSL/TLS in xPanel or wait for AutoSSL. Sending on the webmail pages works.",
+  "unknown": "It is not known whether mail programs can send",
+  "unknownWhy": "The ports of the mail server could not be read. Open these settings again in a moment."
+}

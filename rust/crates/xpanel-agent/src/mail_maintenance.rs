@@ -3,7 +3,11 @@
 //! Every doveadm argv is fixed and names exactly one saved mailbox login after `-u`.
 
 use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt as _;
 use time::OffsetDateTime;
+use tokio::time::Instant;
 use xpanel_core::progress::{Outcome, Tracker};
 
 use crate::host_jobs::job_summary;
@@ -19,6 +23,9 @@ const DOVEADM: &str = "/usr/bin/doveadm";
 const DOVECONF: &str = "/usr/bin/doveconf";
 const MAILBOX_LIST_MAX: usize = 1000;
 pub const JOB_MAILBOXES_MAX: usize = 32;
+/// How many mailboxes of an account are read side by side for its list, and for how long in all.
+const USAGE_AT_ONCE: usize = 4;
+const USAGE_LIMIT: Duration = Duration::from_secs(8);
 
 fn refuse(code: ErrorCode, msg: &str) -> xpanel_core::XpanelError {
     xpanel_err_detail(code, msg, &[("stateChanged", json!(false))])
@@ -513,6 +520,32 @@ where
     usage_view(mailbox, run(folders_argv(mailbox)).await.as_deref())
 }
 
+/// The used space of an account's mailboxes in one pass. `totalBytes` is null for a mailbox that
+/// could not be read, or not before `until`.
+pub async fn disk_usage_list<R, F>(run: R, mailboxes: &[String], until: Instant) -> Value
+where
+    R: Fn(Vec<String>) -> F,
+    F: std::future::Future<Output = Option<String>>,
+{
+    let run = &run;
+    let reads = mailboxes.iter().map(|mailbox| async move {
+        let mut total = Value::Null;
+        if Instant::now() < until
+            && let Ok(Ok(view)) = tokio::time::timeout_at(until, disk_usage(run, mailbox)).await
+        {
+            total = view["totalBytes"].clone();
+        }
+        json!({ "mailbox": mailbox, "totalBytes": total })
+    });
+    // Made first, so the stream holds no closure.
+    let reads: Vec<_> = reads.collect();
+    let rows: Vec<Value> = futures::stream::iter(reads)
+        .buffered(USAGE_AT_ONCE)
+        .collect()
+        .await;
+    json!({ "observedAt": now_iso_millis_utc(), "mailboxes": rows })
+}
+
 /// Clears one folder of one mailbox by a preset, then proves it: the folder's fresh read and an
 /// empty search with the same selection. Nothing outside that folder and mailbox is named.
 pub async fn disk_cleanup<R, F>(run: R, mailbox: &str, preset: &str) -> Result<Value>
@@ -575,7 +608,8 @@ where
     Ok(after)
 }
 
-/// The Email Disk Usage routes: a read when `cleanup` is None, else the cleanup body.
+/// The Email Disk Usage routes: a read when `cleanup` is None, else the cleanup body. A read
+/// without a mailbox gives the used space of every mailbox of the account.
 pub async fn account_disk_usage(
     executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
@@ -596,6 +630,17 @@ pub async fn account_disk_usage(
                 ));
             }
             (body["mailbox"].as_str(), body["preset"].as_str())
+        }
+        None if mailbox.is_none() => {
+            let own: Vec<String> = mailboxes(store)?
+                .into_iter()
+                .filter(|r| r["account"] == username)
+                .filter_map(|r| r["login"].as_str().map(str::to_owned))
+                .take(MAILBOX_LIST_MAX)
+                .collect();
+            doveadm_ready()?;
+            let run = |a: Vec<String>| async move { output(executor, &a).await };
+            return Ok(disk_usage_list(run, &own, Instant::now() + USAGE_LIMIT).await);
         }
         None => (mailbox, None),
     };
@@ -778,6 +823,35 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn the_list_reads_every_mailbox_and_leaves_out_what_it_cannot_measure() {
+        let reads = std::cell::Cell::new(0);
+        let run = |a: Vec<String>| {
+            reads.set(reads.get() + 1);
+            let user = a[a.iter().position(|x| x == "-u").unwrap() + 1].clone();
+            async move {
+                match user.as_str() {
+                    "broken@a.test" => None,
+                    "slow@a.test" => std::future::pending().await,
+                    "empty@a.test" => Some("[]".to_owned()),
+                    _ => Some(r#"[{"mailbox":"INBOX","messages":"1","vsize":"7"},{"mailbox":"Junk","messages":"1","vsize":"5"}]"#.to_owned()),
+                }
+            }
+        };
+        let names = ["broken", "empty", "info", "slow", "x1", "x2"].map(|n| format!("{n}@a.test"));
+        let until = Instant::now() + Duration::from_millis(50);
+        let view = disk_usage_list(&run, &names, until).await;
+        let rows = view["mailboxes"].as_array().unwrap();
+        let of = |k: &str| rows.iter().map(|r| r[k].clone()).collect::<Vec<_>>();
+        assert_eq!(json!(of("mailbox")), json!(names));
+        assert_eq!(json!(of("totalBytes")), json!([null, 0, 12, null, 12, 12]));
+        // Past its time it starts no more programs.
+        assert_eq!(reads.replace(0), 6);
+        let view = disk_usage_list(&run, &names, until).await;
+        assert_eq!(view["mailboxes"][2]["totalBytes"], Value::Null);
+        assert_eq!(reads.get(), 0);
     }
 
     #[tokio::test]

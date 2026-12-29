@@ -52,19 +52,6 @@ pub const BANDWIDTH_USED_PERCENT: Levels = Levels {
     warning: 80.0,
     problem: 100.0,
 };
-pub const CHECK_IDS: [&str; 11] = [
-    "load",
-    "memory",
-    "swap",
-    "disk-space",
-    "disk-inodes",
-    "services",
-    "drift",
-    "certificates",
-    "reboot",
-    "bandwidth",
-    "separation",
-];
 const MAX_ITEMS: usize = 25;
 /// Pseudo and read-only image filesystems are full by design; they are counted, not graded.
 const UNGRADED_FILESYSTEMS: [&str; 7] = [
@@ -93,7 +80,7 @@ impl HealthState {
 
 /// Every reason a check or an item gives. The Server Health page has words for each one in both
 /// languages (`monitoringLabels.healthReasons`).
-pub const REASONS: [&str; 67] = [
+pub const REASONS: [&str; 68] = [
     "load_ok",
     "load_high",
     "load_overloaded",
@@ -147,6 +134,7 @@ pub const REASONS: [&str; 67] = [
     "cert_expiring",
     "cert_expired",
     "cert_lost",
+    "panel_cert_lost",
     "cert_unread",
     "reboot_required",
     "reboot_not_required",
@@ -943,13 +931,15 @@ pub fn drift_check(report: Option<&DriftReport>) -> HealthCheck {
     })
 }
 
+/// The saved certificates and, by the panel's name, its own one while the files of that are lost.
 pub fn certificates_check(
     certs: &[CertificateRecord],
     now: OffsetDateTime,
     on_disk: &dyn Fn(&str) -> bool,
+    panel_lost: Option<&str>,
 ) -> HealthCheck {
     let window = (CERTIFICATE_EXPIRY_DAYS * 86_400) as f64;
-    let items: Vec<HealthItem> = certs
+    let mut items: Vec<HealthItem> = certs
         .iter()
         .filter_map(|c| {
             let name = c.names.first().map_or("-", String::as_str);
@@ -1021,6 +1011,16 @@ pub fn certificates_check(
         .collect();
     let n = |reason| items.iter().filter(|i| i.reason == reason).count();
     let (expiring, expired, lost) = (n("cert_expiring"), n("cert_expired"), n("cert_lost"));
+    items.extend(panel_lost.map(|name| {
+        item(
+            name,
+            HealthState::Problem,
+            "panel_cert_lost",
+            json!({}),
+            "the files of the panel's own certificate are lost or damaged",
+            None,
+        )
+    }));
     let facts = json!({
         "saved": certs.len(), "expiring": expiring, "expired": expired, "lost": lost,
         "days": CERTIFICATE_EXPIRY_DAYS,
@@ -1029,7 +1029,7 @@ pub fn certificates_check(
         "{} saved certificates; {expiring} expire within {CERTIFICATE_EXPIRY_DAYS} days; {expired} expired; {lost} without files",
         certs.len(),
     );
-    if certs.is_empty() {
+    if certs.is_empty() && items.is_empty() {
         return listed(check(
             "certificates",
             HealthState::Ok,
@@ -1337,7 +1337,12 @@ pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
     let [memory, swap] = memory_checks(meminfo.as_deref());
     let [disk, inode] = disk_checks(space.as_deref(), inodes.as_deref());
     let certs = match &snapshot {
-        Some(s) => certificates_check(&s.certificates, observed, &crate::autossl::pair_on_disk),
+        Some(s) => certificates_check(
+            &s.certificates,
+            observed,
+            &crate::autossl::pair_on_disk,
+            crate::service_detail::panel_certificate_lost().as_deref(),
+        ),
         None => check(
             "certificates",
             HealthState::Unavailable,
@@ -1506,13 +1511,21 @@ mod tests {
         ];
         let now = datetime!(2026-12-23 0:00 UTC);
         let reasons = |on_disk: bool| -> Vec<String> {
-            let check = certificates_check(&certs, now, &|_| on_disk);
+            let check = certificates_check(&certs, now, &|_| on_disk, None);
             assert_eq!(check.state, HealthState::Problem);
             let items = check.items.unwrap();
             items.into_iter().map(|i| i.reason).collect()
         };
         assert_eq!(reasons(true), ["cert_expired"]);
         assert_eq!(reasons(false), ["cert_lost", "cert_lost"]);
+        // The panel's own certificate is no saved one.
+        let check = certificates_check(&[], now, &|_| true, Some("panel.example.test"));
+        assert_eq!(check.state, HealthState::Problem);
+        let item = &check.items.unwrap()[0];
+        assert_eq!(
+            (item.name.as_str(), item.reason.as_str()),
+            ("panel.example.test", "panel_cert_lost")
+        );
     }
 
     #[test]

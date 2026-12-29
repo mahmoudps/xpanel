@@ -48,6 +48,28 @@ fn io(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> LifecycleErr
     LifecycleError::io_with(context)
 }
 
+/// Holds room for the return while a run changes the server: a disk that a site or a log fills
+/// meanwhile would leave the return without its journal and without the old packages.
+pub const RESERVE: &str = "/var/lib/xpanel-inplace/reserve";
+pub const RESERVE_BYTES: u64 = if cfg!(test) { 4096 } else { 512 << 20 };
+
+pub fn keep_reserve(host: &dyn Host) -> Result<()> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(host.path(Path::new(RESERVE)))
+        .map_err(io("keep room for the return"))?;
+    nix::fcntl::posix_fallocate(&file, 0, RESERVE_BYTES as _)
+        .map_err(|e| LifecycleError::io("keep room for the return", std::io::Error::from(e)))
+}
+
+pub fn give_reserve(host: &dyn Host) {
+    // Without one there is nothing to give.
+    let _ = fs::remove_file(host.path(Path::new(RESERVE)));
+}
+
 /// Refuses when the filesystem of the snapshot has less room than the plan needs.
 pub fn check_space(host: &dyn Host, dir: &Path, needed: u64) -> Result<()> {
     let mut at = host.path(dir);
@@ -437,7 +459,9 @@ pub fn recorded_packages(host: &dyn Host, dir: &Path) -> Result<Vec<(String, boo
 
 /// Holds in `packages/` what brings each package back: what [`held::hold`] keeps of the panel's own
 /// and of every RPM package, and Debian's package files of the others at their installed versions.
-/// `moved` is what the quarantine moves and returns itself.
+/// One whose file does not come is held like the panel's own: no source offers its version any more
+/// on a server without the latest updates, or none answers. `moved` is what the quarantine moves
+/// and returns itself.
 pub fn hold_packages(
     host: &dyn Host,
     dir: &Path,
@@ -448,10 +472,19 @@ pub fn hold_packages(
 ) -> Result<()> {
     let folder = dir.join(PACKAGES);
     private_dir(host, &folder)?;
-    let (held, packages): (Vec<_>, Vec<_>) =
+    let (mut held, mut packages): (Vec<_>, Vec<_>) =
         (packages.iter().cloned()).partition(|(name, _)| packager == Packager::Dnf || own(name));
+    if Packager::download(host, &folder, &packages).is_err() {
+        // apt fetches none of a list with one it cannot find.
+        packages.retain(|p| {
+            let came = Packager::download(host, &folder, std::slice::from_ref(p)).is_ok();
+            if !came {
+                held.push(p.clone());
+            }
+            came
+        });
+    }
     held::hold(host, &folder, packager, &held, moved)?;
-    Packager::download(host, &folder, &packages)?;
     let files = package_files(host, dir)?;
     for f in &files {
         fs::set_permissions(host.path(f), fs::Permissions::from_mode(0o600))
@@ -478,6 +511,20 @@ pub fn return_packages(host: &dyn Host, dir: &Path, run: &str, packager: Package
     Ok(())
 }
 
+/// Takes away the packages of a database server that are not those of before the run, where the
+/// server it had was the panel's own: MariaDB's `mariadb-client` keeps Ubuntu's
+/// `mariadb-client-10.6` out, and dpkg installs none of [`hold_packages`]' beside it.
+pub fn drop_newer_database(host: &dyn Host, dir: &Path) -> Result<()> {
+    let (before, now) = (recorded_needs(host, dir)?, Packager::Apt.needs(host)?);
+    let (before, now): (BTreeSet<_>, BTreeSet<_>) = (versions(&before), versions(&now));
+    let newer: Vec<String> = now
+        .difference(&before)
+        .filter(|(name, _)| stack::kept(name))
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    Packager::Apt.take_back(host, &newer, "--remove")
+}
+
 /// Each installed package of a list [`Packager::needs`] gave, with its version. RPM may hold one
 /// name more than once: for two architectures, or a kernel.
 fn versions<'a, T: FromIterator<(&'a str, &'a str)>>(needs: &'a str) -> T {
@@ -499,7 +546,7 @@ fn fetch(host: &dyn Host, folder: &Path, name: &str, had: &str, now: Option<&str
         Packager::download(host, folder, &[(name.to_owned(), version.to_owned())]).is_ok()
     };
     if !get(had)
-        && let Ok(Some(offered)) = Packager::offered(host, name)
+        && let Ok(Some(offered)) = Packager::Apt.offered(host, name)
         && now != Some(offered.as_str())
     {
         get(&offered);
@@ -543,18 +590,52 @@ pub fn return_versions(host: &dyn Host, dir: &Path, packager: Packager) -> Resul
             fetch(host, &folder, name, version, has);
         }
     }
-    Packager::install_files(host, &package_files(host, &older)?)
+    // A return comes here twice, and the folder keeps what the first time installed. One a cut left
+    // half-way is not in `now`, and goes in again.
+    let mut files = package_files(host, &older)?;
+    files.retain(|f| {
+        let file = f.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        // apt writes a version's colon so in a file name.
+        let own = |(name, has): (&&str, &&str)| format!("{name}_{}_", has.replace(':', "%3a"));
+        !now.iter().any(|p| file.starts_with(&own(p)))
+    });
+    Packager::install_files(host, &files)
 }
 
-/// Installs again those of `gone` a source still offers: Debian packages of before the run that
-/// left since without being among those [`hold_packages`] holds, as an old kernel the system's own
-/// update removed.
+/// Each package at another version than before the run, as `name (old -> new)`. One that is gone is
+/// not among them.
+pub fn other_versions(host: &dyn Host, dir: &Path, packager: Packager) -> Result<Vec<String>> {
+    let (before, now) = (recorded_needs(host, dir)?, packager.needs(host)?);
+    let (before, now): (BTreeSet<_>, BTreeSet<_>) = (versions(&before), versions(&now));
+    let of = |list: &BTreeSet<(&str, &str)>, name: &str| {
+        let own = list.iter().filter(|(n, _)| *n == name).map(|(_, v)| *v);
+        own.collect::<Vec<_>>().join(", ")
+    };
+    let names: BTreeSet<&str> = before.difference(&now).map(|(name, _)| *name).collect();
+    Ok(names
+        .into_iter()
+        .filter(|name| *name != RPM_KEY && now.iter().any(|(n, _)| n == name))
+        .map(|name| format!("{name} ({} -> {})", of(&before, name), of(&now, name)))
+        .collect())
+}
+
+/// Installs again those of `gone` a source still offers: packages of before the run that left since
+/// without being among those [`hold_packages`] holds, as an old kernel the system's own update
+/// removed or what a package of MariaDB's own repository took the place of.
 pub fn return_lost(host: &dyn Host, dir: &Path, packager: Packager, gone: &[String]) -> Result<()> {
-    if packager != Packager::Apt || gone.is_empty() {
+    if gone.is_empty() {
         return Ok(());
     }
     let needs = recorded_needs(host, dir)?;
     let before: BTreeMap<_, _> = versions(&needs);
+    if packager == Packager::Dnf {
+        for name in gone {
+            if let Some(version) = before.get(name.as_str()) {
+                Packager::install_again(host, name, version)?;
+            }
+        }
+        return Ok(());
+    }
     let lost = dir.join("lost");
     let folder = lost.join(PACKAGES);
     private_dir(host, &folder)?;
@@ -924,7 +1005,10 @@ pub fn record_folders(host: &dyn Host, dir: &Path, accounts: &[Account]) -> Resu
     }
     for a in accounts {
         for name in HOME_FOLDERS {
-            let path = a.home.join(name);
+            // The agent goes through a link of the account (DirectAdmin's `public_html`).
+            let Some(path) = folder_of(host, &a.home.join(name)) else {
+                continue;
+            };
             if let Some(mode) = mode_of(&path) {
                 line(&mode, &path);
             }
@@ -951,6 +1035,14 @@ pub fn record_folders(host: &dyn Host, dir: &Path, accounts: &[Account]) -> Resu
         }
     }
     write_private(&host.path(&dir.join(FOLDERS)), out.as_bytes())
+}
+
+/// The folder `path` leads to, as the agent finds it when it sets the folder up.
+fn folder_of(host: &dyn Host, path: &Path) -> Option<PathBuf> {
+    let open = safe_path::folder(&host.path(path), false).ok()?;
+    let real = fs::read_link(safe_path::at(&open)).ok()?;
+    let root = fs::canonicalize(host.path(Path::new("/"))).ok()?;
+    Some(Path::new("/").join(real.strip_prefix(root).ok()?))
 }
 
 /// `sysctl.txt`: every kernel setting as the kernel holds it, `<name> = <value>`.
@@ -1021,10 +1113,12 @@ pub fn restore_folders(host: &dyn Host, dir: &Path) -> Result<()> {
             .filter(|m| *m <= 0o7777)
             .ok_or_else(damaged)?;
         // Opened as a folder, never through a link: an account owns what its home holds.
-        let opened = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(host.path(&path));
+        let opened = safe_path::entry(&host.path(&path), false).and_then(|(_dir, entry)| {
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(entry)
+        });
         if let Ok(folder) = opened {
             folder
                 .set_permissions(fs::Permissions::from_mode(mode))
@@ -1263,6 +1357,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_rpm_package_another_took_the_place_of_comes_back_at_its_version_or_the_offered_one() {
+        let mut host = Fixture::new();
+        host.file(
+            "/snapshot/needs.tsv",
+            "ii \tshared-config\t\t0:3.2.6-2.el9.noarch\nii \told-tool\t\t0:1.0-1.el9.noarch\n",
+        );
+        host.answer_with(&["dnf"], |args, _| Output {
+            status: i32::from(args.iter().any(|a| a == "old-tool-0:1.0-1.el9.noarch")),
+            ..Output::default()
+        });
+        let gone = ["shared-config", "old-tool"].map(str::to_owned);
+        return_lost(&host, Path::new("/snapshot"), Packager::Dnf, &gone).unwrap();
+        let installed: Vec<String> = (host.calls().iter())
+            .filter(|c| c[0] == "dnf" && !c.contains(&"--downloadonly".to_owned()))
+            .map(|c| c.last().unwrap().clone())
+            .collect();
+        assert_eq!(
+            installed,
+            ["shared-config-0:3.2.6-2.el9.noarch", "old-tool"]
+        );
+    }
+
+    #[test]
+    fn a_leaving_package_whose_file_does_not_come_is_held_as_it_is_installed() {
+        let mut host = Fixture::new();
+        let entry =
+            |name: &str| format!("Package: {name}\nStatus: install ok installed\nVersion: 1\n\n");
+        host.file(
+            "/var/lib/dpkg/status",
+            &["exim4-base", "vsftpd"].map(entry).concat(),
+        )
+        .file(
+            "/var/lib/dpkg/info/exim4-base.list",
+            "/.\n/usr\n/usr/sbin/exim4\n",
+        )
+        .file("/usr/sbin/exim4", "the server's")
+        .dir("/snapshot");
+        // No source offers this version of Exim any more, and apt fetches none of such a list.
+        host.answer_with(&["env", "-C"], |args, _| {
+            if args.iter().any(|a| a == "exim4-base=1") {
+                return Output {
+                    status: 100,
+                    ..Output::default()
+                };
+            }
+            fs::write(Path::new(&args[2]).join("vsftpd_1_amd64.deb"), "").unwrap();
+            Output::default()
+        });
+        let packages = ["exim4-base", "vsftpd"].map(|n| (n.to_owned(), "1".to_owned()));
+        let dir = Path::new("/snapshot");
+        hold_packages(&host, dir, Packager::Apt, &packages, |_| false, &[]).unwrap();
+        let folder = host.path(&dir.join(PACKAGES));
+        assert_eq!(
+            fs::read_to_string(folder.join("entries")).unwrap(),
+            entry("exim4-base")
+        );
+        assert!(
+            folder.join("files.tar.zst").exists() && folder.join("vsftpd_1_amd64.deb").exists()
+        );
+    }
+
+    #[test]
     fn a_package_the_install_took_to_a_newer_version_gets_its_own_back() {
         let mut host = Fixture::new();
         let dir = Path::new("/snapshot");
@@ -1350,6 +1506,56 @@ mod tests {
                 "php8.1-cli_1_amd64.deb"
             ]
         );
+    }
+
+    /// A return brings the versions back twice, once for each install it undoes.
+    #[test]
+    fn an_old_version_is_installed_once_and_what_stays_newer_is_named() {
+        let nftables = "nftables (1.0.9-1ubuntu0.1 -> 1.0.9-1ubuntu0.2)";
+        // What dpkg has, the file the return fetched, whether that one goes in, and what is named.
+        for (state, common, file, goes_in, named) in [
+            ("ii", "2:101", "2%3a92", true, "php-common (2:92 -> 2:101)"),
+            ("ii", "2:92", "2%3a92", false, ""),
+            ("ii", "2:93", "2%3a93", false, "php-common (2:92 -> 2:93)"),
+            // A cut between unpacking and setting up.
+            ("iU", "2:92", "2%3a92", true, ""),
+        ] {
+            let mut host = Fixture::new();
+            let dir = Path::new("/snapshot");
+            let fetched = format!("/snapshot/older/packages/php-common_{file}_all.deb");
+            host.file(
+                "/snapshot/needs.tsv",
+                "ii \tnftables\t, \t1.0.9-1ubuntu0.1\nii \tphp-common\t, \t2:92\nii \tgone\t, \t1\n",
+            )
+            .file(&fetched, "");
+            host.dir("/usr/sbin");
+            host.answer(
+                &["dpkg-query"],
+                &format!(
+                    "ii \tnftables\t, \t1.0.9-1ubuntu0.2\n{state} \tphp-common\t, \t{common}\n"
+                ),
+            );
+            // No source offers an old version now.
+            host.answer_with(&["env", "-C"], |_, _| Output {
+                status: 100,
+                ..Output::default()
+            });
+            host.answer(&["env", "DEBIAN_FRONTEND=noninteractive"], "");
+            return_versions(&host, dir, Packager::Apt).unwrap();
+            let calls = host.calls();
+            let files: Vec<&String> = (calls.iter().flatten())
+                .filter(|a| a.ends_with(".deb"))
+                .collect();
+            assert_eq!(
+                files.len(),
+                usize::from(goes_in),
+                "{state} {common}: {files:?}"
+            );
+            assert!(files.iter().all(|f| f.ends_with(&fetched)));
+            let mut other = vec![nftables];
+            other.extend(Some(named).filter(|n| !n.is_empty()));
+            assert_eq!(other_versions(&host, dir, Packager::Apt).unwrap(), other);
+        }
     }
 
     #[test]

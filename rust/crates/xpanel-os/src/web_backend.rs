@@ -10,25 +10,24 @@ use xpanel_core::{
     XpanelError,
 };
 
-use crate::profiles::{install_files, profile_for_supported_os};
 use crate::types::{
     ConfigTest, Domain, HostAction, PhpSettings, ServerSettings, WafSitePolicy, XpanelOsProfile,
     served_folder,
 };
 use crate::validate::{
-    DANGEROUS_FUNCTIONS, FORBIDDEN_PHP_DIRECTIVES, PhpIniScope, XPANEL_FPM_SOCKET_DIR,
-    apache_quote, assert_account, assert_backend_port, assert_disabled_functions,
-    assert_domain_name, assert_handler_available, assert_php_version, assert_safe_abs_path,
-    assert_served_name, assert_system_user, assert_web_directives, include_lines, ini_value,
-    invalid, of_site, ols_value, php_function_switch, php_ini_scope, refuse_prefork,
-    sanitize_php_ini, validate_apache_workers, validate_domain_index_files, validate_fpm,
-    validate_username,
+    DANGEROUS_FUNCTIONS, FORBIDDEN_PHP_DIRECTIVES, PHP_FROM_SOURCE, PhpIniScope,
+    XPANEL_FPM_SOCKET_DIR, apache_quote, assert_account, assert_backend_port,
+    assert_disabled_functions, assert_domain_name, assert_function_names, assert_handler_available,
+    assert_php_version, assert_safe_abs_path, assert_served_name, assert_system_user,
+    assert_web_directives, include_lines, ini_value, invalid, of_site, ols_value,
+    php_function_switch, php_ini_scope, refuse_prefork, sanitize_php_ini, validate_apache_workers,
+    validate_domain_index_files, validate_fpm, validate_username,
 };
 use crate::web::{
     ACCOUNT_PAGE_ALIAS, AccountPageKind, SiteGroup, SiteMode, XP_APACHE_LOG_DIR,
     XP_DEFAULT_SITE_DIR, account_page_dir, group_sites, site_mode, system_php_lib_dir,
 };
-use crate::{InstallOptions, RenderedFile, SupportedOs, account_config, account_logs};
+use crate::{RenderedFile, account_config, account_logs};
 
 /// Makes a request nginx received over HTTPS one of HTTPS to Apache (`xpanel-apache-https`).
 const HTTPS_MODULE: &str = "/opt/xpanel/current/rust/bin/mod_xpanel_https.so";
@@ -151,9 +150,10 @@ pub fn php_isolation(
     account: &Account,
     folder: &str,
     os: &XpanelOsProfile,
-    version: &str,
+    php: &PhpSettings,
     opts: &PhpIsolationOptions,
 ) -> Result<PhpIsolation> {
+    let version = php.version.as_str();
     let tmp_dir = format!("{}/tmp", account.home);
     let mut dirs = vec![folder.to_owned(), tmp_dir.clone()];
     if opts.include_system_php_lib {
@@ -165,16 +165,26 @@ pub fn php_isolation(
         .then(|| pear_library(version));
     dirs.extend(pear.clone());
     let open_basedir = dirs.join(":");
-    assert_disabled_functions(&opts.allowed_functions)?;
+    assert_function_names(&opts.allowed_functions)?;
+    assert_function_names(&php.disabled_functions)?;
     let global = opts.global_disabled_functions.as_deref();
     assert_disabled_functions(global.unwrap_or_default())?;
     let named = |names: &[String], f: &str| names.iter().any(|n| n == f);
-    let off = |f: &&str| {
-        php_function_switch(f).is_none_or(|switch| {
-            global.is_none_or(|g| named(g, switch)) && !named(&opts.allowed_functions, switch)
-        })
-    };
-    let list: Vec<&str> = DANGEROUS_FUNCTIONS.iter().copied().filter(off).collect();
+    let mut list: Vec<&str> = DANGEROUS_FUNCTIONS
+        .iter()
+        .copied()
+        .filter(|f| php_function_switch(f).is_none_or(|s| global.is_none_or(|g| named(g, s))))
+        .collect();
+    for f in &php.disabled_functions {
+        if !list.contains(&f.as_str()) {
+            list.push(f);
+        }
+    }
+    // One of the list without a switch stays off, whatever an exception names.
+    list.retain(|f| match php_function_switch(f) {
+        Some(switch) => !named(&opts.allowed_functions, switch),
+        None => DANGEROUS_FUNCTIONS.contains(f) || !named(&opts.allowed_functions, f),
+    });
     let disable_functions = list.join(",");
     let mut admin = vec![
         ("open_basedir".to_string(), open_basedir.clone()),
@@ -188,6 +198,8 @@ pub fn php_isolation(
         let program = format!("{SITE_SENDMAIL} -t -i");
         admin.push(("sendmail_path".to_string(), program));
     }
+    // PHP 5.5 added this one; 5.4 takes the folder from TMPDIR and logs an error for each worker.
+    admin.retain(|(k, _)| k != "sys_temp_dir" || version != PHP_FROM_SOURCE);
     Ok(PhpIsolation {
         tmp_dir,
         open_basedir,
@@ -261,13 +273,7 @@ pub fn render_fpm_pool(
         return Err(refuse_prefork());
     }
     let user = &account.username;
-    let iso = php_isolation(
-        account,
-        &account.home,
-        os,
-        &domain_php.version,
-        &opts.isolation,
-    )?;
+    let iso = php_isolation(account, &account.home, os, domain_php, &opts.isolation)?;
 
     let locked: BTreeSet<&str> = opts
         .ini_defaults
@@ -1091,7 +1097,7 @@ fn apache_vhost_body(
     // PHP-FPM keeps a request's value for the next one of the same worker, whatever its site:
     // each site sends its own, also the one with the pool's.
     let folder = site.php_folder(account);
-    let php = php_isolation(account, folder, os, &d.php.version, &opts.isolation)?;
+    let php = php_isolation(account, folder, os, &d.php, &opts.isolation)?;
     head.push(format!(
         "ProxyFCGISetEnvIf \"true\" PHP_ADMIN_VALUE {}",
         apache_quote(
@@ -1150,13 +1156,6 @@ pub fn render_apache_vhosts(
 }
 
 // ---- .htaccess isolation & PHP directive translation --------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HtaccessIsolationViolation {
-    pub line: usize,
-    pub directive: String,
-    pub reason: String,
-}
 
 fn join_apache_logical_lines(content: &str) -> Vec<(usize, usize, String)> {
     let raw: Vec<&str> = content
@@ -1522,7 +1521,7 @@ pub fn render_ols_ext_processor(
     )?;
     let w = validate_fpm(&php.fpm, opts.worker_cap.unwrap_or(Limit::Unlimited))?;
     let user = &account.username;
-    let iso = php_isolation(account, &account.home, os, &php.version, &opts.isolation)?;
+    let iso = php_isolation(account, &account.home, os, php, &opts.isolation)?;
     let lsphp_bin = os.lsphp_binary(&php.version)?;
     let max_req = if w.max_requests == 0 {
         10_000
@@ -1741,7 +1740,7 @@ fn ols_render_group(
                 account,
                 site.php_folder(account),
                 os,
-                &d.php.version,
+                &d.php,
                 &opts.isolation,
             )?;
             let ini = ini_entries(&d.php.ini, None)?;
@@ -2027,30 +2026,14 @@ pub fn ols_config_test(os: &XpanelOsProfile) -> Result<ConfigTest> {
     })
 }
 
-// ---- Concrete `ServiceConfigRenderer` -----------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct XpanelServiceConfigRenderer;
-
-impl crate::ServiceConfigRenderer for XpanelServiceConfigRenderer {
-    fn render_web_config(
-        &self,
-        os: &SupportedOs,
-        opts: &InstallOptions,
-    ) -> Result<Vec<RenderedFile>> {
-        let profile = profile_for_supported_os(os)?;
-        install_files(&profile, opts, None)
-    }
-}
-
 #[cfg(test)]
 mod ols_tests {
     use super::*;
-    use crate::SupportedOsId;
     use crate::types::{
         AccountRenderExt, Certificate, CertificateSource, DomainRedirect, FpmSettings,
     };
     use crate::validate::PHP_EXCEPTION_FUNCTIONS;
+    use crate::{InstallOptions, SupportedOs, SupportedOsId, profile_for_supported_os};
     use xpanel_core::{AccountStatus, DomainKind, ShellAccess};
 
     fn debian() -> XpanelOsProfile {
@@ -2180,6 +2163,56 @@ mod ols_tests {
     }
 
     #[test]
+    fn the_functions_an_old_server_kept_from_a_site_stay_off_until_the_account_may_call_them() {
+        let os = debian();
+        let mut php = domain(
+            "d1",
+            "example.com",
+            DomainKind::Primary,
+            "/home/alice",
+            "8.3",
+        )
+        .php;
+        php.disabled_functions = vec!["exec".to_owned(), "show_source".to_owned()];
+        let off = |php: &PhpSettings, global: Option<&[&str]>, allowed: &[&str]| -> Vec<String> {
+            let words = |l: &[&str]| l.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
+            let opts = PhpIsolationOptions {
+                global_disabled_functions: global.map(words),
+                allowed_functions: words(allowed),
+                ..Default::default()
+            };
+            let iso = php_isolation(&alice(), "/home/alice", &os, php, &opts).unwrap();
+            iso.disable_functions
+                .split(',')
+                .map(str::to_owned)
+                .collect()
+        };
+        let has = |list: &[String], f: &str| list.iter().filter(|x| *x == f).count();
+        let all = off(&php, None, &[]);
+        assert_eq!((has(&all, "exec"), has(&all, "show_source")), (1, 1));
+        // The server lets every site run programs; the old one did not let this site.
+        let freed = off(&php, Some(&[]), &[]);
+        assert_eq!((has(&freed, "exec"), has(&freed, "system")), (1, 0));
+        assert_eq!((has(&freed, "putenv"), has(&freed, "show_source")), (0, 1));
+        let allowed = off(&php, Some(&[]), &["exec", "show_source"]);
+        assert_eq!(
+            (has(&allowed, "exec"), has(&allowed, "show_source")),
+            (0, 0)
+        );
+        // `proc_open` frees what belongs to it, and nothing frees `pcntl_fork`.
+        php.disabled_functions = vec!["proc_close".to_owned()];
+        assert_eq!(has(&off(&php, Some(&[]), &[]), "proc_close"), 1);
+        let allowed = off(&php, Some(&[]), &["proc_open", "pcntl_fork"]);
+        assert_eq!(
+            (has(&allowed, "proc_close"), has(&allowed, "pcntl_fork")),
+            (0, 1)
+        );
+        php.disabled_functions = vec!["exec\nx".to_owned()];
+        let opts = PhpIsolationOptions::default();
+        assert!(php_isolation(&alice(), "/home/alice", &os, &php, &opts).is_err());
+    }
+
+    #[test]
     fn a_pools_socket_unit_names_its_folder_and_no_other_unit_does() {
         let paths = fpm_paths("alice", "8.3").unwrap();
         assert_eq!(paths.socket_unit, "xpanel-php-fpm-alice-8.3.socket");
@@ -2250,6 +2283,7 @@ mod ols_tests {
                     ..Default::default()
                 },
                 ini: BTreeMap::from([("memory_limit".to_string(), "256M".to_string())]),
+                disabled_functions: Vec::new(),
             },
             wildcard: false,
             wildcard_doc_root: None,
@@ -2624,7 +2658,14 @@ mod ols_tests {
             &alice(),
             "/home/alice",
             &os,
-            "8.3",
+            &domain(
+                "d1",
+                "example.com",
+                DomainKind::Primary,
+                "/home/alice",
+                "8.3",
+            )
+            .php,
             &PhpIsolationOptions::default(),
         )
         .unwrap();
@@ -2768,6 +2809,73 @@ mod ols_tests {
         shared[0].wildcard_doc_root = None;
         assert!(nginx(&own).contains("*.example.com"));
         assert_eq!(nginx(&own), nginx(&shared));
+    }
+
+    /// `example.net` is another name of the site, `shop.example.com` a site with documents of its
+    /// own.
+    #[test]
+    fn mail_programs_find_their_servers_at_the_domains_with_settings_only() {
+        use crate::web::MailAutoconfig;
+        let settings_of = |name: &str| MailAutoconfig {
+            hostname: "mail.example.com".into(),
+            names: vec![
+                (format!("autoconfig.{name}"), None),
+                (
+                    format!("autodiscover.{name}"),
+                    Some(crate::mail::MailTls {
+                        cert_file: "/m/cert.pem".into(),
+                        key_file: "/m/key.pem".into(),
+                    }),
+                ),
+            ],
+        };
+        let nginx = |domains: &[&str]| {
+            let options = crate::web::NginxSiteOptions {
+                mail_autoconfig: domains
+                    .iter()
+                    .map(|d| (d.to_string(), settings_of(d)))
+                    .collect(),
+                own_mail_documents: ["shop.example.com".to_owned()].into(),
+                ..Default::default()
+            };
+            crate::web::render_nginx_site(
+                &AccountRenderExt {
+                    account: alice(),
+                    bandwidth_limited_month: None,
+                    extra_ips: Vec::new(),
+                },
+                &wildcard_domains(),
+                &settings(Engine::Apache),
+                &[],
+                &options,
+            )
+            .unwrap()
+        };
+        assert!(!nginx(&[]).contains("autoconfig"));
+
+        let conf = nginx(&["example.com"]);
+        let count = |line: &str| conf.lines().filter(|l| l.trim() == line).count();
+        let site = conf.split("# site ").find(|p| p.starts_with("example.com"));
+        let servers = site.unwrap().matches("\nserver {").count();
+        assert_eq!(
+            count("location = /.well-known/autoconfig/mail/config-v1.1.xml {"),
+            servers
+        );
+        assert!(conf.contains("<hostname>mail.example.com</hostname><port>993</port>"));
+        assert!(!conf.contains("if ($host = \"example.net\")"), "{conf}");
+        // Thunderbird takes the settings over HTTP; Outlook needs the certificate.
+        assert_eq!(count("server_name autoconfig.example.com;"), 1);
+        assert_eq!(count("server_name autodiscover.example.com;"), 2);
+        assert_eq!(count("ssl_certificate /m/cert.pem;"), 1);
+
+        let conf = nginx(&["shop.example.com"]);
+        assert!(!conf.contains("/.well-known/autoconfig/"), "{conf}");
+        assert!(conf.contains("server_name autoconfig.shop.example.com;"));
+
+        // nginx reads no longer value than this.
+        let long = [["a".repeat(61).as_str(); 4].join("."), "test".into()].join(".");
+        let xml = crate::web::render_autoconfig_xml(&long, &long).unwrap();
+        assert!(xml.len() < 4000, "{}", xml.len());
     }
 
     fn account_render() -> OlsAccountRender {
@@ -3262,7 +3370,7 @@ rewrite {{
             "pm.max_spawn_rate",
             "pm.status_listen",
         ];
-        for version in ["5.6", "7.0", "7.4", "8.5", "8.6"] {
+        for version in ["5.4", "5.6", "7.0", "7.4", "8.5", "8.6"] {
             let mut php = domain(
                 "d1",
                 "example.com",
@@ -3279,6 +3387,8 @@ rewrite {{
                 .unwrap()
                 .content;
             assert!(pool.contains(&format!("PHP {version} pool")), "{pool}");
+            assert!(pool.contains("env[TMPDIR] = /home/alice/tmp"), "{pool}");
+            assert_eq!(pool.contains("sys_temp_dir"), version != "5.4", "{pool}");
             for directive in newer_only {
                 assert!(!pool.contains(directive), "{version}: {directive}");
                 assert!(!master.contains(directive), "{version}: {directive}");

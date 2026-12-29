@@ -160,25 +160,126 @@ test('the installer refuses ModSecurity on Ubuntu 22.04 before anything is insta
   for (const name of ['libnginx-mod-http-modsecurity', 'modsecurity-crs']) assert.ok(noble.all.includes(name), name)
 })
 
+const packageJob = source.match(/^if \[\[ "\$PACKAGE_JOB" -eq 1 \]\]; then\n[\s\S]*?\n  exit 0\nfi\n/m)?.[0]
+
+const offeredSitesPhp = source.match(/^offered_sites_php\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+
 test('the package job before a conversion installs PHP and only downloads the rest', linux, () => {
-  const block = source.match(/^if \[\[ "\$PACKAGE_JOB" -eq 1 \]\]; then\n[\s\S]*?\n  exit 0\nfi\n/m)?.[0]
-  assert.ok(block, 'the package job is missing from install.sh')
+  assert.ok(packageJob && offeredSitesPhp, 'the package job is missing from install.sh')
   const stub = `set -euo pipefail
-OS_FAMILY=debian PACKAGE_JOB=1 PHP_VERSION=8.3 PACKAGES=(nginx php8.3-fpm php8.3-cli php-pear) PACKAGES_AHEAD=(php5.6-fpm php5.6-none)
-leave_out_held_packages() { echo held; }
+OS_FAMILY=debian PACKAGE_JOB=1 INSTALL_AHEAD="$INSTALL" PHP_VERSION=8.3 PACKAGES=(nginx php8.3-fpm php8.3-cli php-pear) SITES_PHP=(php5.6-fpm php5.6-none "$@")
+${offeredSitesPhp}leave_out_held_packages() { echo held; }
+SCRIPT_DIR=/release/scripts UNREAD_SOURCES=""
+test_downloads() { echo "test $*"; }
+fetch_server_settings() { echo settings; }
+see_after_removal() { AFTER_REMOVAL=(--without-the-old); }
+mktemp() { echo /after; }
+systemctl() { return 5; }
+systemd-run() { echo "build \${*: -2}"; [[ "$*" == *" --property=TemporaryFileSystem=/usr/local "* ]]; }
+rm() { :; }
 id() { echo 0; }
 die() { echo "$1" >&2; exit 1; }
 finish_package_change() { echo finish; }
 add_package_sources() { echo sources; }
 ensure_kernel_quota_format() { echo kernel; }
-apt-cache() { shift 2; for name in "$@"; do [[ "$name" == *-none ]] || echo " $name | 1.0 | http://archive.example"; done; }
-apt_get() { echo "$*"; }
+apt-cache() { while [[ "$1" != -- ]]; do shift; done; shift; for name in "$@"; do [[ "$name" == *-none || "$name" == php5.4-* ]] || echo " $name | 1.0 | http://archive.example"; done; }
+apt_get() { if [[ " $* " == *" -s "* ]]; then [[ "$*" != *gmagick*imagick* ]]; else echo "$*"; fi; }
 `
-  const run = spawnSync('bash', ['-c', stub + block], { encoding: 'utf8' })
+  const run = (install, ...ahead) => {
+    const run = spawnSync('bash', ['-c', stub + packageJob, 'job', ...ahead], { encoding: 'utf8', env: { ...process.env, INSTALL: install } })
+    assert.equal(run.status, 0, run.stderr)
+    return run.stdout.trim().split('\n')
+  }
+  const job = (...ahead) => run('1', ...ahead)
+  const before = ['finish', 'sources', 'kernel', 'held']
+  const rest = (...php) => ['--without-the-old install -y --no-install-recommends --download-only', 'test']
+    .map((step) => [step, 'nginx php8.3-fpm php8.3-cli php-pear', ...php].join(' '))
+  const php = ['php5.6-fpm', 'php8.3-cli', 'php8.3-fpm']
+  assert.deepEqual(job(), [...before, `install -y --no-install-recommends ${php.join(' ')}`, ...rest(...php), 'settings'])
+  // PHP 5.4 is in no source: it is built between the packages it needs and the ones only downloaded.
+  const folder = '/var/lib/xpanel-inplace/php-build'
+  assert.deepEqual(job('gcc', 'php5.4-fpm').slice(5), [
+    `build /release/scripts/php-source/build.sh ${folder}`,
+    `install -y --no-install-recommends ${folder}/php5.4-fpm.deb`,
+    ...rest('gcc', ...php),
+    'settings',
+  ])
+  // Beside servers that come from packages nothing is installed. Of two builds that exclude each other the first comes.
+  assert.deepEqual(run('0'), [...before, ...rest('php5.6-fpm'), 'settings'])
+  assert.deepEqual(run('0', 'php5.6-imagick', 'php5.6-gmagick').slice(4), [...rest('php5.6-fpm', 'php5.6-gmagick'), 'settings'])
+})
+
+test('on Enterprise Linux the package job also installs what the source builds need, whatever the old panel keeps out', linux, () => {
+  const stub = `set -euo pipefail
+OS_FAMILY=rhel INSTALL_AHEAD="$INSTALL" PACKAGE_JOB=1 PHP_VERSION=8.3 PHP_COMPACT=83 BUILD_PACKAGES=(make gcc) SITES_PHP=(php56-php-fpm)
+PACKAGES=(httpd php-fpm php83-php-fpm make gcc)
+id() { echo 0; }
+die() { echo "$1" >&2; exit 1; }
+add_dnf_sources() { echo sources; }
+ensure_kernel_quota_format() { echo kernel; }
+build_el_webalizer_ahead() { echo webalizer; }
+fetch_el_sources_ahead() { echo source; }
+fetch_server_settings() { echo settings; }
+see_after_removal() { AFTER_REMOVAL=(--without-the-old); }
+mktemp() { echo /after; }
+rm() { :; }
+dnf_command() { echo "$*"; }
+`
+  const job = (install) => {
+    const run = spawnSync('bash', ['-c', stub + packageJob], { encoding: 'utf8', env: { ...process.env, INSTALL: install } })
+    assert.equal(run.status, 0, run.stderr)
+    return run.stdout.trim().split('\n')
+  }
+  const fetch = 'install -y --without-the-old --disableexcludes=all --setopt=install_weak_deps=False --setopt=keepcache=True --downloadonly'
+  const fetched = `${fetch} httpd php-fpm php83-php-fpm make gcc`
+  assert.deepEqual(job('0'), ['kernel', 'sources', fetched, `${fetch} --skip-broken php56-php-fpm`, 'settings', 'source'])
+  assert.deepEqual(job('1'), [
+    'kernel', 'sources',
+    'install -y --disableexcludes=all --setopt=install_weak_deps=False --skip-broken make gcc php83-php-fpm php56-php-fpm',
+    fetched, 'settings', 'source', 'webalizer',
+  ])
+})
+
+test('packages are fetched for the server without the old panel: its records and sources stay out, and nothing of the server changes', linux, (t) => {
+  const see = source.match(/^see_after_removal\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  assert.ok(see, 'see_after_removal is missing from install.sh')
+  const dir = mkdtempSync(join(tmpdir(), 'after-removal-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const records = ['web', 'web-common', 'kept'].map((name) => `Package: ${name}\nStatus: install ok installed\nDescription: a\n web\n`).join('\n')
+  const run = spawnSync('bash', ['-c', `set -euo pipefail
+mkdir ${dir}/apt ${dir}/after; touch ${dir}/apt/old.list ${dir}/apt/own.sources; printf '%s' "$RECORDS" > ${dir}/status
+OS_FAMILY=debian PACKAGES_GONE=(web) SOURCES_GONE=(/etc/apt/sources.list.d/old.list)
+${see.replaceAll('/etc/apt/sources.list.d/.', `${dir}/apt/.`).replaceAll('/var/lib/dpkg/status', `${dir}/status`)}
+see_after_removal ${dir}/after
+grep ^Package ${dir}/after/status; ls ${dir}/after/sources; ls ${dir}/apt; printf '%s\n' "\${AFTER_REMOVAL[@]}" | grep =`],
+  { encoding: 'utf8', env: { ...process.env, RECORDS: records } })
   assert.equal(run.status, 0, run.stderr)
   assert.deepEqual(run.stdout.trim().split('\n'), [
-    'finish', 'sources', 'kernel', 'held',
-    'install -y --no-install-recommends php5.6-fpm php8.3-cli php8.3-fpm',
-    'install -y --no-install-recommends --download-only nginx php8.3-fpm php8.3-cli php-pear',
+    'Package: web-common', 'Package: kept', 'own.sources', 'old.list', 'own.sources',
+    `Dir::State::status=${dir}/after/status`, `Dir::Etc::sourceparts=${dir}/after/sources`, 'Dir::Cache::pkgcache=', 'Dir::Cache::srcpkgcache=',
   ])
+})
+
+test('Webalizer built ahead lies in the folder of the in-place engine, and a failed build ends nothing', linux, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'webalizer-ahead-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const builds = readFileSync(fileURLToPath(new URL('./el-source-builds.sh', import.meta.url)), 'utf8')
+  const ahead = builds.match(/^EL_WEBALIZER_AHEAD=[\s\S]*?\n\}\n/m)?.[0].replace('/var/lib/xpanel-inplace', dir)
+  assert.ok(ahead, 'build_el_webalizer_ahead is missing')
+  const build = (body) => spawnSync('bash', ['-c', `set -euo pipefail
+EL_WEBALIZER_BINARY=/usr/bin/webalizer EL_SOURCE_BUILD_DIR=/var/lib/xpanel/source-builds
+install_el_webalizer() { ${body}; }
+${ahead}
+build_el_webalizer_ahead; echo "then $EL_WEBALIZER_BINARY"; ls ${dir}`], { encoding: 'utf8' })
+  const built = build('mkdir -p "$EL_SOURCE_BUILD_DIR"; echo built > "$EL_WEBALIZER_BINARY"')
+  assert.deepEqual([built.status, built.stdout], [0, 'then /usr/bin/webalizer\nwebalizer\n'], built.stderr)
+  const failed = build('false; echo built > "$EL_WEBALIZER_BINARY"')
+  assert.deepEqual([failed.status, failed.stdout], [0, 'then /usr/bin/webalizer\n'], failed.stderr)
+})
+
+test('a source build of the agent leaves its version, so a later update of its package is noticed', () => {
+  const job = source.match(/^if \[\[ -n "\$EL_SOURCE_BUILD" \]\]; then\n[\s\S]*?\nfi\n/m)?.[0] ?? ''
+  for (const [name, bound] of [['webalizer', ''], ['awstats', ''], ['fts-xapian', ' dovecot']]) {
+    assert.ok(job.includes(`${name}) install_el_${name.replace('-', '_')}; record_el_source_build ${name}${bound} ;;`), name)
+  }
 })

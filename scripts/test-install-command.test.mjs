@@ -35,7 +35,7 @@ const full = [
   '--migrate-in-place', '--cleanup-after-verify', '--no-auto-rollback', '--dry-run', '--php=7.4', '--with-mail',
   '--with-dns', '--dns-address=192.0.2.10', '--with-ftp', '--with-mariadb', '--with-modsecurity',
   '--management-hostname=panel.example.com', '--management-address=192.0.2.10', '--management-address=2001:db8::10',
-  '--acme-email=hostmaster@example.com', '--accept-acme-terms', '--version=0.1.214', '--archive-key=/root/xpanel-trust/archive.key',
+  '--accept-acme-terms', '--version=0.1.214', '--archive-key=/root/xpanel-trust/archive.key',
 ]
 
 test('the generator builds every option it offers, and reads back what it prints', () => {
@@ -73,14 +73,14 @@ test('a value the shell would read as more than one word is refused, never quote
   for (const value of hostile) {
     const choices = {
       ...defaultChoices(model), dns: true, dnsAddress: value, tls: true, hostname: value, addresses: value,
-      acmeEmail: value, acceptAcmeTerms: true, version: value, archiveKey: value,
+      acceptAcmeTerms: true, version: value, archiveKey: value,
     }
     const built = buildCommand(model, choices)
-    assert.deepEqual(built.errors, ['dnsAddress', 'hostname', 'addresses', 'acmeEmail', 'version', 'archiveKey'], value)
+    assert.deepEqual(built.errors, ['dnsAddress', 'hostname', 'addresses', 'version', 'archiveKey'], value)
     assert.ok(built.args.every((arg) => /^--[a-z-]+(=[A-Za-z0-9@%+:,./_-]+)?$/.test(arg)), built.args.join(' '))
   }
   const missing = buildCommand(model, { ...defaultChoices(model), tls: true, dns: true })
-  assert.deepEqual(missing.errors, ['dnsAddress', 'hostname', 'addresses', 'acmeEmail', 'acceptAcmeTerms'])
+  assert.deepEqual(missing.errors, ['dnsAddress', 'hostname', 'addresses', 'acceptAcmeTerms'])
   assert.deepEqual(buildCommand(model, { ...defaultChoices(model), hostname: 'panel.example.org', php: '9.0' }).errors, ['php'])
 })
 
@@ -134,13 +134,13 @@ test('the options of a built command pass xpanel-install.sh and the dry run of i
   assert.match(run.stdout, /Package List/)
 })
 
-test('the panel name stands alone, and a certificate asks for all four options', () => {
+test('the panel name stands alone, and a certificate asks for all three options', () => {
   const alone = buildCommand(model, { ...defaultChoices(model), hostname: 'panel.example.test' })
   assert.deepEqual([alone.errors, alone.args], [[], ['--management-hostname=panel.example.test']])
   assert.deepEqual(choicesFromArgs(model, alone.args), { ...defaultChoices(model), hostname: 'panel.example.test' })
   assert.deepEqual(buildCommand(model, { ...defaultChoices(model), dryRun: true, hostname: 'Panel.example.org' }).errors, ['hostname'])
   assert.deepEqual(buildCommand(model, { ...defaultChoices(model), tls: true, hostname: 'panel.example.test' }).errors,
-    ['hostname', 'addresses', 'acmeEmail', 'acceptAcmeTerms'])
+    ['hostname', 'addresses', 'acceptAcmeTerms'])
 })
 
 test('a conversion needs the panel name for its plan too', () => {
@@ -184,13 +184,18 @@ test('install.sh takes the certificate step with every management option but the
 test('the last words of an install say how to get the certificate that is missing', linux, () => {
   const note = readFileSync(installer, 'utf8').match(/^closing_note\(\) \{\n[\s\S]*?^\}/m)?.[0]
   assert.ok(note, 'closing_note is missing from install.sh')
-  const say = (state) => spawnSync('bash', ['-c', `${note}\nMANAGEMENT_NAME=panel.example.com ROOT_PASSWORD_FILE=/root/password
+  const say = (state) => spawnSync('bash', ['-c', `${note}\nMANAGEMENT_NAME=panel.example.com ROOT_PASSWORD_FILE=/root/xpanel-root-password
 MANAGEMENT_TLS_ARGS=(--management-hostname=panel.example.com --management-address=192.0.2.10); closing_note "$1"`, 'bash', state], { encoding: 'utf8' }).stdout
   assert.doesNotMatch(say('issued'), /tls apply|no certificate/)
   assert.match(say('later'), /tls apply --management-hostname=panel\.example\.com --management-address=<public address>/)
   assert.match(say('refused'), /no certificate yet: the reason is above/)
   assert.match(say('refused'), /tls apply --management-hostname=panel\.example\.com --management-address=192\.0\.2\.10\n/)
-  for (const state of ['issued', 'later', 'refused']) assert.match(say(state), /Sign in at https:\/\/whm\.panel\.example\.com:2087\/login as root/)
+  // A conversion asks for the words alone, long after its install step.
+  const args = ['--new-install', '--in-place-run', '--with-dns', '--dns-address=192.0.2.5', '--management-hostname=panel.example.com']
+  const asked = spawnSync('bash', [installer, ...args, '--closing-note=later'], { encoding: 'utf8' })
+  assert.equal(asked.stdout, say('later').replace('<public address>', '192.0.2.5'), asked.stderr)
+  assert.match(asked.stdout, /with the password in \/root\//)
+  for (const state of ['issued', 'later', 'refused']) assert.match(say(state), /Sign in at https:\/\/panel\.example\.com:2087\/login as root/)
 })
 
 test('the page is the one the generator writes', () => {
@@ -213,7 +218,7 @@ test('the page catalogs pass the catalog checks and hold exactly the keys the pa
 
 test('the management name and addresses follow the rules xpanel-ctl tls plan enforces', () => {
   const tls = (hostname, addresses) => buildCommand(model, {
-    ...defaultChoices(model), tls: true, hostname, addresses, acmeEmail: 'ops@panel.example.org', acceptAcmeTerms: true,
+    ...defaultChoices(model), tls: true, hostname, addresses, acceptAcmeTerms: true,
   }).errors
   assert.deepEqual(tls('panel.example.org', '203.0.113.7 2001:db8::7'), [])
   for (const hostname of ['Panel.Example.org', 'panel', 'panel.local', 'panel.test', 'panel.example', '203.0.113.7',

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use xpanel_core::{ErrorCode, Result};
 use xpanel_lifecycle::inplace::model::Panel;
-use xpanel_lifecycle::inplace::system::{quarantine_target, set_aside};
+use xpanel_lifecycle::inplace::system::quarantine_target;
 use xpanel_lifecycle::safe_path;
 
 use super::{
@@ -30,6 +30,10 @@ use crate::error::xpanel_err;
 
 /// The folder of Dovecot's search plugin at the top of a Maildir.
 const SEARCH_INDEX: &str = "xapian-indexes";
+
+/// The entry at the top of a Maildir that names its running filter script. xPanel writes a file of
+/// its own there where it holds filters of the mailbox.
+const FILTER: &str = ".dovecot.sieve";
 
 /// A `subscriptions` file larger than this stays as it is.
 const SUBSCRIPTIONS_CAP: u64 = 1024 * 1024;
@@ -212,12 +216,32 @@ pub(crate) fn restructure(
             continue;
         }
         make_parents(ctx, &m.to)?;
-        rename_once(ctx, &m.from, &m.to)?;
+        if m.from.ends_with(FILTER) {
+            filter_aside(ctx, m)?;
+        } else {
+            rename_once(ctx, &m.from, &m.to)?;
+        }
     }
     if let Some(path) = &record.subscriptions {
         rewrite(ctx, path, &ctx.saved(path), &Content::Subscriptions)?;
     }
     Ok(())
+}
+
+/// Sets the running filter aside and leaves its like in its place, which runs until xPanel writes
+/// its own there.
+fn filter_aside(ctx: &Ctx<'_>, m: &Move) -> Result<()> {
+    if !ctx.exists(&m.to) {
+        rename_once(ctx, &m.from, &m.to)?;
+    }
+    if ctx.exists(&m.from) {
+        return Ok(());
+    }
+    let Ok(script) = fs::read_link(ctx.full(&m.to)) else {
+        return super::create(ctx, &m.from, &m.to, 0o600);
+    };
+    let (_dir, link) = ctx.entry(&m.from).map_err(|e| unreadable(&m.from, &e))?;
+    std::os::unix::fs::symlink(script, link).map_err(|e| super::unchangeable(&m.from, &e))
 }
 
 /// Puts a restructured Maildir back as its record shows it, newest move first, once the indexes
@@ -261,8 +285,7 @@ fn set_indexes_aside(ctx: &Ctx<'_>, maildir: &Path) -> Result<()> {
         }
     }
     for path in found {
-        set_aside(ctx.host(), &ctx.job.run, &path)
-            .map_err(|e| xpanel_err(ErrorCode::PreconditionFailed, e.to_string()))?;
+        super::aside(ctx, &path)?;
     }
     Ok(())
 }
@@ -321,7 +344,8 @@ fn moves(ctx: &Ctx<'_>, maildir: &Path, inbox: Option<&Path>, notes: &mut Notes)
             entries(ctx, read, notes)?
         };
         for (name, m) in files {
-            if m.is_file() && rebuilt_by_dovecot(&name) {
+            let filter = read == read_at && name == FILTER && !m.is_dir();
+            if filter || (m.is_file() && rebuilt_by_dovecot(&name)) {
                 moves.push(Move {
                     from: at.join(&name),
                     to: quarantine(ctx, &read.join(&name))?,

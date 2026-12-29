@@ -1,6 +1,8 @@
 //! cPanel & WHM: what it installs and owns, read on a lab server (section 14.7), and its account
 //! list from `/var/cpanel/users`.
 
+use std::net::IpAddr;
+
 use super::{key_values, list_dir, read_text, valid_user};
 use crate::error::Result;
 use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts, ServerFacts};
@@ -228,6 +230,15 @@ pub(super) fn accounts(host: &dyn Host) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The addresses `ipaliases` adds at each start: `address:netmask:broadcast` lines of `/etc/ips`.
+pub(super) fn addresses(host: &dyn Host) -> Vec<IpAddr> {
+    read_text(host, "/etc/ips")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split(':').next()?.trim().parse().ok())
+        .collect()
+}
+
 /// Each package of `/var/cpanel/packages` with the limits it holds.
 pub(super) fn packages(host: &dyn Host) -> Result<Vec<HostingPackage>> {
     let mut out = Vec::new();
@@ -245,23 +256,49 @@ pub(super) fn packages(host: &dyn Host) -> Result<Vec<HostingPackage>> {
     Ok(out)
 }
 
-/// What cPanel keeps the system's package tool from installing, over its versions.
+/// What cPanel, DirectAdmin and aaPanel keep the system's package tool from installing, over their
+/// versions.
 const EXCLUDED: &[&str] = &[
+    "*ftp*",
+    "MariaDB*",
+    "MariaDB-server*",
+    "MySQL*",
+    "apache*",
+    "bind*",
     "bind-chroot",
+    "bind-chroot*",
     "courier*",
+    "da_*",
     "dovecot*",
     "exim*",
     "filesystem",
+    "httpd",
     "httpd*",
+    // As aaPanel writes it.
+    "mairadb",
+    "mariadb*",
+    "mariadb-server*",
+    "mod_*",
     "mod_ssl*",
     "mydns*",
+    "mysql",
+    "mysql*",
+    "mysql-community-server*",
+    "mysql-server*",
+    "nginx",
+    "nginx*",
     "nsd*",
     "p0f",
+    "php",
     "php*",
     "proftpd*",
     "pure-ftpd*",
+    "python-psutil",
+    "python2-psutil",
+    "sendmail*",
     "spamassassin*",
     "squirrelmail*",
+    "vsftpd",
 ];
 
 /// A file of `/etc/pam.d` without cPHulk's module, which cPanel makes every login need, or None
@@ -275,7 +312,7 @@ pub fn without_login_guard(settings: &str) -> Option<String> {
     })
 }
 
-/// dnf's settings without the packages cPanel excludes, or None where it excludes none. What an
+/// dnf's settings without the packages the panel excludes, or None where it excludes none. What an
 /// administrator added to the same line stays.
 pub fn without_exclusions(settings: &str) -> Option<String> {
     let mut found = false;

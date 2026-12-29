@@ -5,30 +5,32 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
-use xpanel_os::validate::{SUPPORTED_PHP_VERSIONS, is_domain_name};
+use xpanel_os::validate::SUPPORTED_PHP_VERSIONS;
 
-use super::{exists, list_dir, notice, read_text, run_quiet, safe_path};
+use super::{exists, list_dir, moved, notice, read_text, run_quiet, safe_path, xpanel_home};
 use crate::error::{LifecycleError, Result};
 use crate::inplace::model::{Account, Detection, Host, Notice, Panel, PanelFacts, Retired};
-use crate::inplace::system::{
-    MYSQL_DATA, programs_below, run, run_ok, same_filesystem, unit_state,
-};
+use crate::inplace::system::{MYSQL_DATA, programs_below, run_ok, unit_state};
 
 pub const FACTS: PanelFacts = PanelFacts {
     panel: Panel::Aapanel,
     markers: &["/www/server/panel/class/common.py"],
     version_file: Some("/www/server/panel/class/common.py"),
     monitor_units: &[],
-    units: &["btpanel", "bt", "site_total"],
-    packages: &[],
-    package_sources: &[],
+    // Its mail plugin signs and checks mail with rspamd.
+    units: &["btpanel", "bt", "site_total", "rspamd"],
+    packages: &["rspamd"],
+    package_sources: &[
+        "/etc/apt/sources.list.d/rspamd.list",
+        "/etc/yum.repos.d/rspamd.repo",
+    ],
     // Its PHP versions, its boot scripts and its links join them where they are ([`retire`]).
     paths: &[
         "/www/server/panel",
         "/www/server/apache",
+        "/www/server/nginx",
         "/www/server/mysql",
         "/www/server/pure-ftpd",
         "/www/server/phpmyadmin",
@@ -39,11 +41,20 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/www/server/stop",
         "/www/server/btapache-*",
         "/www/server/lib.pl",
+        // The mail plugin's: its keys, its spam filter and what Postfix asks its records with.
+        "/www/server/dkim",
+        "/etc/rspamd",
+        "/etc/postfix/btrule.cf",
+        "/etc/postfix/sqlite_virtual_*.cf",
+        // The zones of its name server.
+        "/var/named/chroot/etc/named.rfc1912.zones*",
+        "/var/named/chroot/var/named/*.zone",
+        "/var/named/chroot/var/named/*.zone_aadef",
     ],
     // `www` is the login of the sites and `mysql` that of the database server.
-    system_users: &[],
+    system_users: &["vmail"],
     databases: &[],
-    mail_roots: &[],
+    mail_roots: &[MAIL],
     backups: &["/www/backup"],
     logs: &[
         "/www/wwwlogs/{domain}-access_log",
@@ -53,31 +64,65 @@ pub const FACTS: PanelFacts = PanelFacts {
     ],
     webmail: &[],
     unmount: None,
-    settings: &["/etc/my.cnf", "/etc/ufw"],
+    settings: &[
+        "/etc/my.cnf",
+        "/etc/ufw",
+        "/etc/postfix/main.cf",
+        "/etc/postfix/master.cf",
+        "/etc/dovecot/dovecot.conf",
+    ],
     cron_marks: &["/www/server/cron/", "/www/server/panel/"],
     measured: Some("aaPanel 8.0.2 on Ubuntu 24.04"),
 };
+
+/// Where its mail plugin keeps the mail, each domain in a folder of its name.
+const MAIL: &str = "/www/vmail";
+/// Where it puts the folder of a new site.
+const SITES: &str = "/www/wwwroot";
+const MAIL_PLUGIN: &str = "/www/server/panel/plugin/mail_sys";
+
+/// Which name server its DNS manager installed, and the list of the zones that one answers for.
+const NAME_SERVER: &str = "/www/server/panel/class_v2/ssl_dnsV2/aadns.pl";
+const ZONES: &str = "/var/named/chroot/etc/named.rfc1912.zones";
+
+/// The systems on which a conversion of aaPanel and its way back have passed.
+const SYSTEMS: [(&str, &str); 4] = [
+    ("ubuntu", "22.04"),
+    ("ubuntu", "24.04"),
+    ("debian", "12"),
+    ("rocky", "9"),
+];
 
 const SERVERS: &str = "/www/server";
 const PHP: &str = "/www/server/php";
 
 /// The folders of its programs, in the order they stop: the panel first, which starts the others
 /// again, and the database server last.
-const PROGRAMS: [&str; 6] = ["panel", "site_total", "apache", "pure-ftpd", "php", "mysql"];
-
-/// How long the database server may take to write its data and end, and any other program.
-pub const DATABASE_STOP: Duration = Duration::from_secs(600);
-pub const PROGRAM_STOP: Duration = Duration::from_secs(30);
+pub const PROGRAMS: &[&str] = &[
+    "/www/server/panel",
+    "/www/server/site_total",
+    "/www/server/apache",
+    "/www/server/nginx",
+    "/www/server/pure-ftpd",
+    "/www/server/php",
+    "/www/server/mysql",
+];
 
 /// Files of the system's folders that are the panel's when they name its own.
-const NAMED: [&str; 8] = [
+const NAMED: [&str; 14] = [
     "/etc/init.d/bt",
     "/etc/init.d/httpd",
+    "/etc/init.d/nginx",
     "/etc/init.d/mysqld",
     "/etc/init.d/pure-ftpd",
     "/etc/systemd/system/httpd.service",
+    "/etc/systemd/system/nginx.service",
     "/etc/systemd/system/site_total.service",
     "/usr/lib/systemd/system/btpanel.service",
+    "/usr/lib/systemd/system/httpd.service",
+    "/usr/lib/systemd/system/mysqld.service",
+    "/usr/lib/systemd/system/nginx.service",
+    "/usr/lib/systemd/system/pure-ftpd.service",
     "/etc/my.cnf",
 ];
 
@@ -107,9 +152,14 @@ const RECORDS: [(&str, &[&str]); 5] = [
 /// The addresses its own firewall rule accepts before ufw is asked.
 const ALLOWED: &str = "aapanel.ipv4.whitelist";
 
+/// Its web servers whose sites the conversion takes over.
+const WEB_SERVERS: [&str; 2] = [
+    "/www/server/apache/bin/httpd",
+    "/www/server/nginx/sbin/nginx",
+];
+
 /// Servers of its app store this conversion does not take over.
-const OTHER_SERVERS: [(&str, &str); 6] = [
-    ("/www/server/nginx/sbin/nginx", "nginx"),
+const OTHER_SERVERS: [(&str, &str); 5] = [
     ("/usr/local/lsws/bin/lswsctrl", "OpenLiteSpeed"),
     ("/www/server/redis", "Redis"),
     ("/usr/local/memcached", "Memcached"),
@@ -221,35 +271,6 @@ fn sites(host: &dyn Host) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// The site, named by its domain as the reader names it (`title_of` in `aapanel.py`). Only the
-/// server with one site is converted ([`unsupported`]).
-pub(super) fn accounts(host: &dyn Host) -> Result<Vec<String>> {
-    let sites = sites(host)?;
-    let [site] = &sites[..] else {
-        return Ok(Vec::new());
-    };
-    let plain = |n: &str| n.trim().trim_end_matches('.').to_lowercase();
-    let names: Vec<String> = rows(host, "domain")?
-        .iter()
-        .filter(|d| value(d, "pid") == value(site, "id"))
-        .map(|d| plain(value(d, "name")))
-        .filter(|n| is_domain_name(n))
-        .collect();
-    let mut name = plain(value(site, "name"));
-    if !names.contains(&name)
-        && let Some(first) = names.first()
-    {
-        name.clone_from(first);
-    }
-    if let Some(bare) = name.strip_prefix("www.")
-        && bare.contains('.')
-        && !names.iter().any(|n| n == bare)
-    {
-        name = bare.to_owned();
-    }
-    Ok(is_domain_name(&name).then_some(name).into_iter().collect())
-}
-
 /// The addresses the panel blocks without an end. It keeps them in a list beside ufw's rules, and
 /// makes that list again itself at each start of the server.
 pub fn blocked(host: &dyn Host) -> Result<Vec<String>> {
@@ -274,12 +295,35 @@ pub fn blocked(host: &dyn Host) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// [`blocked`], put into ufw before every other rule.
-pub fn keep_blocked(host: &dyn Host) -> Result<()> {
-    for address in blocked(host)? {
-        run_ok(host, &["ufw", "prepend", "deny", "from", &address])?;
+/// [`blocked`], put into ufw before every other rule, or into firewalld, which asks what it
+/// refuses before what it lets in.
+pub fn keep_blocked(host: &dyn Host, d: &Detection) -> Result<()> {
+    let blocked = blocked(host)?;
+    if behind(d, "ufw") {
+        for address in &blocked {
+            run_ok(host, &["ufw", "prepend", "deny", "from", address])?;
+        }
+        return Ok(());
     }
-    Ok(())
+    for address in &blocked {
+        let family = if address.contains(':') {
+            "ipv6"
+        } else {
+            "ipv4"
+        };
+        let rule = format!("rule family=\"{family}\" source address=\"{address}\" drop");
+        run_ok(
+            host,
+            &[
+                "firewall-cmd",
+                "-q",
+                "--permanent",
+                "--add-rich-rule",
+                &rule,
+            ],
+        )?;
+    }
+    run_ok(host, &["firewall-cmd", "-q", "--reload"]).map(|_| ())
 }
 
 /// What of the panel's part in the firewall ends with it.
@@ -291,23 +335,44 @@ pub(super) fn firewall_notices(host: &dyn Host, d: &Detection) -> Vec<Notice> {
         .skip(1)
         .filter_map(|l| l.split_whitespace().next())
         .collect();
+    let allow = match behind(d, "firewalld") {
+        true => "firewall-cmd --permanent --zone=trusted --add-source=ADDRESS",
+        false => "ufw allow from ADDRESS",
+    };
     if !allowed.is_empty() {
         out.push(notice(
             "panel-allowed-addresses",
             format!(
-                "aaPanel lets these addresses past the firewall, and that ends with the next restart of the server: {}; allow one with `ufw allow from ADDRESS` if it needs a port that is not open to everybody",
+                "aaPanel lets these addresses past the firewall, and that ends with the next restart of the server: {}; allow one with `{allow}` if it needs a port that is not open to everybody",
                 allowed.join(", ")
             ),
             None,
         ));
     }
-    let port = read_text(host, "/www/server/panel/data/port.pl")
-        .and_then(|p| p.trim().parse::<u16>().ok());
-    if let Some(port) = port.filter(|_| behind_ufw(d)) {
+    let panel = read_text(host, "/www/server/panel/data/port.pl").unwrap_or_default();
+    let (tool, commands): (_, Vec<String>) = if behind(d, "ufw") {
+        // `ufw delete` takes a rule only as it was added: with its protocol or without one.
+        let added = run_quiet(host, &["ufw", "show", "added"]).unwrap_or_default();
+        let added = String::from_utf8_lossy(&added.stdout);
+        let rules =
+            (added.lines()).filter_map(|l| l.strip_prefix("ufw allow ")?.split_whitespace().next());
+        let commands = (rules.filter(|rule| its_port(rule, &panel)))
+            .map(|rule| format!("`ufw delete allow {rule}`"));
+        ("ufw", commands.collect())
+    } else {
+        let open = ["firewall-cmd", "--permanent", "--list-ports"];
+        let open = run_quiet(host, &open).unwrap_or_default();
+        let open = String::from_utf8_lossy(&open.stdout);
+        let ports = (open.split_whitespace()).filter(|port| its_port(port, &panel));
+        let commands = ports.map(|port| format!("`firewall-cmd --permanent --remove-port={port}`"));
+        ("firewalld", commands.collect())
+    };
+    if !commands.is_empty() {
         out.push(notice(
             "panel-ports-left",
             format!(
-                "ufw keeps the ports of aaPanel ({port}) and of its phpMyAdmin (888) open, and nothing answers there after the conversion: `ufw delete allow {port}/tcp` and `ufw delete allow 888/tcp` shut them"
+                "{tool} keeps ports of aaPanel and of its phpMyAdmin open, and nothing answers there after the conversion; these commands shut them: {}",
+                commands.join(", ")
             ),
             None,
         ));
@@ -315,8 +380,14 @@ pub(super) fn firewall_notices(host: &dyn Host, d: &Detection) -> Vec<Notice> {
     out
 }
 
-fn behind_ufw(d: &Detection) -> bool {
-    d.stack.firewall.iter().any(|f| f == "ufw")
+/// Whether a rule (`888/tcp`) opens the port of the panel or of its phpMyAdmin.
+fn its_port(rule: &str, panel: &str) -> bool {
+    let port = rule.split('/').next().unwrap_or_default();
+    port == panel.trim() || port == "888"
+}
+
+fn behind(d: &Detection, firewall: &str) -> bool {
+    d.stack.firewall.iter().any(|f| f == firewall)
 }
 
 /// The client's settings that sign root in to the panel's database server: the panel keeps the
@@ -337,8 +408,9 @@ pub(super) fn sign_in(host: &dyn Host) -> Result<Option<String>> {
         .map(|(_, v)| PathBuf::from(v.trim()))
         .filter(|s| safe_path(s))
         .unwrap_or_else(|| PathBuf::from("/tmp/mysql.sock"));
+    // A client of MariaDB 11.4 or newer asks for TLS, on a socket too, and aaPanel's build has none.
     Ok(Some(format!(
-        "[client]\nuser=root\npassword=\"{quoted}\"\nsocket={}\n",
+        "[client]\nuser=root\npassword=\"{quoted}\"\nloose-ssl-verify-server-cert=0\nsocket={}\n",
         socket.display()
     )))
 }
@@ -354,15 +426,24 @@ pub(super) fn unsupported(
 ) -> Result<Vec<Notice>> {
     let mut out = Vec::new();
     let mut say = |why: String| out.push(notice("panel-shape-unsupported", why, None));
-    if (d.os.id.as_str(), d.os.version_id.as_str()) != ("ubuntu", "24.04") {
-        say("an aaPanel server is converted on Ubuntu 24.04 only".to_owned());
+    // Enterprise Linux names its minor release too, which changes with each update.
+    let version = match d.os.id.as_str() {
+        "ubuntu" => d.os.version_id.as_str(),
+        _ => d.os.version_id.split('.').next().unwrap_or_default(),
+    };
+    if !SYSTEMS.contains(&(&d.os.id, version)) {
+        let known = SYSTEMS.map(|(id, version)| format!("{id} {version}"));
+        say(format!(
+            "an aaPanel server is converted on these systems only: {}",
+            known.join(", ")
+        ));
     }
     match d.panel_version.as_deref() {
-        Some(version) if version.split('.').next() == Some("8") => {}
+        Some(version) if known_version(version) => {}
         Some(version) => say(format!(
-            "aaPanel {version} is on this server, and the conversion knows the records of aaPanel 8 only"
+            "aaPanel {version} is on this server, and the conversion knows the records of aaPanel 7.65 and 8 only: update an older panel first"
         )),
-        None => say("the version of aaPanel cannot be read from its file class/common.py, and the conversion knows the records of aaPanel 8 only".to_owned()),
+        None => say("the version of aaPanel cannot be read from its file class/common.py, and the conversion knows the records of aaPanel 7.65 and 8 only".to_owned()),
     }
     for (table, columns) in RECORDS {
         let missing = match find_rows(host, table)? {
@@ -385,21 +466,40 @@ pub(super) fn unsupported(
             ));
         }
     }
+    let names_kept = read_text(host, NAME_SERVER).is_some_and(|t| t.trim() == "pdns");
     for (path, name) in SYSTEM_SERVERS {
-        if exists(host, path) {
+        let its_own = match name {
+            "Dovecot" => exists(host, MAIL_PLUGIN),
+            "PowerDNS" => names_kept,
+            _ => false,
+        };
+        if exists(host, path) && !its_own {
             say(format!(
                 "{name} is installed on this server beside aaPanel, and the conversion would put xPanel's own server in its place without what it serves: remove it first if nothing needs it"
             ));
         }
     }
-    if exists(host, "/www/server/panel/plugin/mail_sys") {
-        say("aaPanel's mail plugin is on this server, and the conversion does not take over its mail yet: move it to a new server instead".to_owned());
+    if names_kept {
+        let listed = read_text(host, ZONES).unwrap_or_default();
+        let nobodys: Vec<&str> = (listed.lines())
+            .filter_map(|l| l.trim_start().strip_prefix("zone")?.split('"').nth(1))
+            .filter(|z| !accounts.iter().any(|a| a.zones.iter().any(|own| own == z)))
+            .collect();
+        if !nobodys.is_empty() {
+            say(format!(
+                "aaPanel's name server answers for these domains, which no site here has, and after the conversion nobody would: delete their zones in aaPanel, or give each a site there first: {}",
+                nobodys.join(", ")
+            ));
+        }
     }
-    if !exists(host, "/www/server/apache/bin/httpd") {
-        say("aaPanel's Apache is not here, and it is the only web server of it the conversion takes over".to_owned());
+    if !WEB_SERVERS.iter().any(|w| exists(host, w)) {
+        say("neither aaPanel's nginx nor its Apache is here, and the conversion takes over the sites of these two only".to_owned());
     }
     if d.stack.firewall.iter().any(|f| f == "nftables") {
         say("nftables.service loads the firewall rules of /etc/nftables.conf, a file xPanel writes itself: move those rules to ufw and turn that service off first".to_owned());
+    }
+    if exists(host, "/sys/fs/selinux/enforce") {
+        say("SELinux is on on this server, which the installation of aaPanel turns off, and the conversion is not tried with it: move the sites to a new server instead".to_owned());
     }
     if exists(host, FIREWALL_SERVICE) {
         say("aaPanel's own firewall service (BT-FirewallServices) is on this server, and the conversion does not take over the rules it keeps beside ufw: move the site to a new server instead".to_owned());
@@ -421,31 +521,28 @@ pub(super) fn unsupported(
             say(why.to_owned());
         }
     }
-    if !blocked(host)?.is_empty() && !behind_ufw(d) {
-        say("aaPanel blocks addresses here, and the conversion keeps them blocked in ufw, which is off: turn the firewall on in aaPanel first".to_owned());
+    if !blocked(host)?.is_empty() && !behind(d, "ufw") && !behind(d, "firewalld") {
+        say("aaPanel blocks addresses here, and the conversion keeps them blocked in ufw or firewalld, which is off: turn the firewall on in aaPanel first".to_owned());
     }
     let sites = sites(host)?;
-    if sites.len() != 1 {
+    if sites.is_empty() {
+        say("aaPanel has no site here, so there is nothing to take over".to_owned());
+    }
+    let projects: Vec<&str> = (sites.iter())
+        .filter(|s| !matches!(value(s, "project_type"), "" | "PHP"))
+        .map(|s| value(s, "name"))
+        .collect();
+    if !projects.is_empty() {
         say(format!(
-            "aaPanel has {} sites here, and the conversion takes over a server with one",
-            sites.len()
+            "these sites are projects of another language than PHP, which the conversion does not take over yet: {}",
+            projects.join(", ")
         ));
-    }
-    if sites
-        .iter()
-        .any(|s| !matches!(value(s, "project_type"), "" | "PHP"))
-    {
-        say(
-            "the site is a project of another language than PHP, which the conversion does not take over yet"
-                .to_owned(),
-        );
-    }
-    if rows(host, "sites")?.len() != sites.len() || !rows(host, "binding")?.is_empty() {
-        say("folders of the site have a site or a name of their own, which the conversion does not take over yet".to_owned());
     }
     for a in accounts {
         for root in a.domains.iter().filter_map(|x| x.doc_root.as_ref()) {
-            if root == &a.home || !root.starts_with(&a.home) {
+            // A mail domain without a site gets an empty one beside its mail.
+            let inside = root.starts_with(&a.home) || root.starts_with(xpanel_home(a));
+            if moved(a, root) == xpanel_home(a) || !inside {
                 say(format!(
                     "the web server serves {}, which is not a folder inside the site's own ({}): what lies beside the served files would be open to visitors",
                     root.display(),
@@ -454,13 +551,34 @@ pub(super) fn unsupported(
                 break;
             }
         }
+        // Each folder is renamed into the home of its account.
+        if std::fs::symlink_metadata(host.path(&a.home)).is_ok_and(|m| m.is_symlink()) {
+            say(format!(
+                "the folder of {} ({}) is a link: give the site the folder it leads to in aaPanel first",
+                a.user,
+                a.home.display()
+            ));
+        }
+        let around = (accounts.iter()).find(|b| {
+            b.user != a.user && a.home.starts_with(&b.home) && (a.home != b.home || a.user > b.user)
+        });
+        if let Some(b) = around {
+            say(format!(
+                "the folder of {} ({}) is that of {} ({}) or lies inside it, and each site's folder moves into an account of its own here: give the site a folder outside the other's in aaPanel first",
+                site_name(a),
+                a.home.display(),
+                site_name(b),
+                b.home.display()
+            ));
+        }
         let php: BTreeSet<&str> = (a.domains.iter())
             .filter_map(|x| x.php.as_deref())
             .filter(|v| !SUPPORTED_PHP_VERSIONS.contains(v))
             .collect();
         for version in php {
             say(format!(
-                "the site runs on PHP {version}, which xPanel does not have: change the site to a newer version in aaPanel and try it there first"
+                "{} runs on PHP {version}, which xPanel does not have: change the site to a newer version in aaPanel and try it there first",
+                site_name(a)
             ));
         }
     }
@@ -470,23 +588,20 @@ pub(super) fn unsupported(
     {
         say(n.message.clone());
     }
-    if !rows(host, "ftps")?.is_empty() {
-        say(
-            "aaPanel has FTP logins here, which the conversion does not take over yet: delete them in aaPanel and make them again in xPanel"
-                .to_owned(),
-        );
-    }
     let databases = rows(host, "databases")?;
-    let elsewhere = |r: &Row| {
-        !none(value(r, "sid"))
-            || !none(value(r, "db_type"))
-            || !matches!(value(r, "type").to_ascii_lowercase().as_str(), "" | "mysql")
-    };
-    if databases.len() > 1 || databases.iter().any(elsewhere) {
-        say(
-            "aaPanel has more than one database here, or one that is not of its own MariaDB, which the conversion does not take over yet"
-                .to_owned(),
-        );
+    let elsewhere: Vec<&str> = (databases.iter())
+        .filter(|r| {
+            !none(value(r, "sid"))
+                || !none(value(r, "db_type"))
+                || !matches!(value(r, "type").to_ascii_lowercase().as_str(), "" | "mysql")
+        })
+        .map(|r| value(r, "name"))
+        .collect();
+    if !elsewhere.is_empty() {
+        say(format!(
+            "these databases are not of aaPanel's own MariaDB, which the conversion does not take over yet: {}",
+            elsewhere.join(", ")
+        ));
     }
     database_shape(host, d, &mut say)?;
     if !installer.iter().any(|o| o == "--with-mariadb") {
@@ -498,7 +613,24 @@ pub(super) fn unsupported(
     Ok(out)
 }
 
-/// The database server's data are renamed into the place of the system's MariaDB, never copied.
+/// Whether the conversion was tried with the records of this version: 7.65 and those of 8.
+fn known_version(version: &str) -> bool {
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(7)), Some(Ok(minor))) => minor >= 65,
+        (Some(Ok(major)), _) => major == 8,
+        _ => false,
+    }
+}
+
+/// The name the panel's operator knows a site by.
+fn site_name(a: &Account) -> &str {
+    let main = a.domains.iter().find(|d| d.kind == "primary");
+    main.map_or(&a.user, |d| &d.name)
+}
+
+/// The database server's data are renamed into the place of the system's MariaDB or mounted there,
+/// never copied.
 fn database_shape(host: &dyn Host, d: &Detection, say: &mut impl FnMut(String)) -> Result<()> {
     let Some(built) = &d.built_database else {
         say(
@@ -515,8 +647,13 @@ fn database_shape(host: &dyn Host, d: &Detection, say: &mut impl FnMut(String)) 
             built.base.display()
         ));
     }
-    let folder = std::fs::symlink_metadata(host.path(&built.data)).is_ok_and(|m| m.is_dir());
-    if !folder || !same_filesystem(host, &built.data, Path::new(MYSQL_DATA))? {
+    if !std::fs::symlink_metadata(host.path(&built.data)).is_ok_and(|m| m.is_dir()) {
+        say(format!(
+            "the data folder of the database server ({}) is a link: name the folder it leads to as datadir in /etc/my.cnf and restart the server first",
+            built.data.display()
+        ));
+    }
+    if built.own_disk {
         say(format!(
             "the data folder of the database server ({}) has no place on its own filesystem in /var/lib: it is renamed there, never copied",
             built.data.display()
@@ -546,12 +683,16 @@ pub(super) fn retire(host: &dyn Host, retired: &mut Retired) -> Result<()> {
             retired.paths.push(Path::new(PHP).join(&name));
             retired.units.push(format!("php-fpm-{name}.service"));
             named.push(format!("/etc/init.d/php-fpm-{name}"));
+            named.push(format!("/usr/lib/systemd/system/php-fpm-{name}.service"));
         }
     }
     for (name, _) in list_dir(host, "/etc/ld.so.conf.d")? {
         named.push(format!("/etc/ld.so.conf.d/{name}"));
     }
-    let own = |text: String| text.contains("/www/server/") || text.contains("/etc/init.d/bt");
+    // Where a server has no tool for boot scripts, the panel makes units that call them, and a
+    // package may lay its own file there (MariaDB's `mysqld.service`).
+    let marks = ["/www/server/", "/etc/init.d/bt", "/etc/init.d/mysqld"];
+    let own = |text: String| marks.iter().any(|m| text.contains(m));
     for file in named {
         if read_text(host, &file).is_some_and(own) {
             retired.paths.push(PathBuf::from(file));
@@ -620,7 +761,7 @@ pub fn replaced_files<'r>(host: &dyn Host, retired: &'r Retired) -> Vec<&'r Path
 }
 
 /// Where a link leads, its `..` taken by name.
-fn resolved(link: &Path, target: &Path) -> PathBuf {
+pub(super) fn resolved(link: &Path, target: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in link.parent().unwrap_or(Path::new("/")).join(target).iter() {
         if part == ".." {
@@ -643,17 +784,17 @@ pub(super) fn left(
     let known = |p: &Path| {
         let within = |k: &Path| k.starts_with(p) || p.starts_with(k);
         retired.paths.iter().any(|r| r == p)
-            || FACTS.backups.iter().any(|b| Path::new(b) == p)
+            || (FACTS.backups.iter().chain(FACTS.mail_roots)).any(|b| Path::new(b) == p)
             || Some(p) == data
             || a.iter()
                 .any(|a| within(&a.home) || a.logs.iter().any(|l| l == p))
     };
     let mut left = Vec::new();
-    for folder in ["/www", "/www/wwwroot", SERVERS, PHP] {
+    for folder in ["/www", SITES, SERVERS, PHP] {
         for (name, _) in list_dir(host, folder).unwrap_or_default() {
             let path = Path::new(folder).join(name);
             let holds = |f: &str| Path::new(f).starts_with(&path);
-            if !known(&path) && !holds("/www/wwwroot") && !holds(PHP) {
+            if !known(&path) && !holds(SITES) && !holds(PHP) {
                 left.push(path.display().to_string());
             }
         }
@@ -671,53 +812,6 @@ pub(super) fn left(
     )]
 }
 
-/// The program folder of [`PROGRAMS`] at `/www/server` and where the run quarantined it: a
-/// program that runs on is known by the name its file has now.
-fn places(quarantine: &Path, folder: &str) -> [PathBuf; 2] {
-    let own = Path::new(SERVERS).join(folder);
-    let moved = quarantine.join(own.strip_prefix("/").unwrap_or(&own));
-    [own, moved]
-}
-
-/// Ends what still runs of the panel's programs, the ones systemd does not know among them, and
-/// waits until each is gone: none is killed, and the database server gets the time to write.
-pub fn end(
-    host: &dyn Host,
-    quarantine: &Path,
-    program: Duration,
-    database: Duration,
-) -> Result<()> {
-    for folder in PROGRAMS {
-        let limit = if folder == "mysql" { database } else { program };
-        let started = Instant::now();
-        let mut asked = BTreeSet::new();
-        loop {
-            let left = programs_below(host, &places(quarantine, folder))?;
-            if left.is_empty() {
-                break;
-            }
-            for pid in left.iter().filter(|p| !asked.contains(*p)) {
-                // One that ended meanwhile is no error.
-                run(host, &["kill", "-TERM", &pid.to_string()])?;
-            }
-            asked.extend(left.iter().copied());
-            if started.elapsed() >= limit {
-                return Err(LifecycleError::attention(
-                    "INPLACE_PROGRAM_RUNS",
-                    format!(
-                        "{} programs of {SERVERS}/{folder} still run {} seconds after they were asked to end (process {}); end them and run again",
-                        left.len(),
-                        limit.as_secs(),
-                        left[0]
-                    ),
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
-    Ok(())
-}
-
 /// The units whose programs run, also where systemd does not know it: the panel starts and stops
 /// its servers through their scripts.
 pub fn running_units(host: &dyn Host) -> Result<Vec<String>> {
@@ -732,6 +826,7 @@ pub fn running_units(host: &dyn Host) -> Result<Vec<String>> {
     for (folder, unit) in [
         ("site_total", "site_total"),
         ("apache", "httpd"),
+        ("nginx", "nginx"),
         ("pure-ftpd", "pure-ftpd"),
         ("mysql", "mysqld"),
     ] {
@@ -749,9 +844,12 @@ pub fn running_units(host: &dyn Host) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::inplace::model::{BuiltDatabase, Domain, OsFacts, Output, Stack};
     use crate::inplace::panels::fixture::{Fixture, account};
+    use crate::inplace::system::end_programs;
 
     /// A server of the one shape the conversion takes over.
     /// The tables, their columns and the number of their rows are those of an aaPanel 8.0.2 in use,
@@ -848,6 +946,7 @@ mod tests {
                 version: "10.11.10-MariaDB-log".into(),
                 base: "/www/server/mysql".into(),
                 data: "/www/server/data".into(),
+                own_disk: false,
                 socket: "/tmp/db.sock".into(),
                 settings: BTreeMap::new(),
                 limited: BTreeMap::new(),
@@ -857,7 +956,8 @@ mod tests {
     }
 
     fn site() -> Account {
-        let mut a = account("www");
+        let mut a = account("bobexample");
+        a.shared_login = Some("www".into());
         a.home = "/www/wwwroot/bob.example".into();
         a.domains = vec![Domain {
             name: "bob.example".into(),
@@ -884,24 +984,26 @@ mod tests {
     }
 
     #[test]
-    fn the_site_and_the_sign_in_come_from_the_panels_records() {
+    fn the_version_and_the_sign_in_come_from_the_panels_records() {
         let fx = server();
         assert_eq!(version(&fx).as_deref(), Some("8.0.2"));
-        assert_eq!(accounts(&fx).expect("sites"), ["bob.example"]);
         assert_eq!(
             sign_in(&fx).expect("sign-in").as_deref(),
-            Some("[client]\nuser=root\npassword=\"a\\\"b\\\\c\"\nsocket=/tmp/db.sock\n")
+            Some(
+                "[client]\nuser=root\npassword=\"a\\\"b\\\\c\"\nloose-ssl-verify-server-cert=0\nsocket=/tmp/db.sock\n"
+            )
         );
         fx.file("/www/server/panel/data/db/site.db", "no records at all");
         assert!(
-            accounts(&fx).is_err(),
+            sites(&fx).is_err(),
             "records that cannot be read are no empty server"
         );
     }
 
     #[test]
-    fn the_systems_mariadb_must_be_known_and_of_the_same_series() {
-        let built = detection().built_database.expect("a built server");
+    fn a_mariadb_of_the_same_series_must_be_known_and_offered() {
+        let d = detection();
+        let built = d.built_database.as_ref().expect("a built server");
         for (candidate, code) in [
             ("1:10.11.14-0ubuntu0.24.04.1", None),
             ("1:11.8.2-1", Some("database-series-differs")),
@@ -911,12 +1013,62 @@ mod tests {
             fx.answer(
                 &["env", "LC_ALL=C", "apt-cache"],
                 &format!("mariadb-server:\n  Candidate: {candidate}\n"),
-            );
+            )
+            // MariaDB's own repository has none for this system.
+            .answer_with(&["curl"], |_, _| Output {
+                status: 22,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+            .file("/etc/os-release", "ID=ubuntu\nVERSION_CODENAME=noble\n");
             let (mut notices, mut refusals) = (Vec::new(), Vec::new());
-            super::super::built_database_plan(&fx, &built, &mut notices, &mut refusals)
-                .expect("plan");
+            super::super::built_database_plan(
+                &fx,
+                &d.os,
+                built,
+                &mut Vec::new(),
+                &mut notices,
+                &mut refusals,
+            )
+            .expect("plan");
             let codes: Vec<&str> = refusals.iter().map(|n| n.code.as_str()).collect();
             assert_eq!(codes, Vec::from_iter(code), "{candidate}");
+        }
+    }
+
+    #[test]
+    fn the_libraries_of_mysql_leave_only_where_mariadbs_own_repository_comes() {
+        let mut d = detection();
+        (d.os.id, d.os.version_id) = ("rocky".into(), "9.9".into());
+        let built = d.built_database.as_ref().expect("a built server");
+        for (offered, leaves) in [("10.5.29", &["mysql-libs"][..]), ("10.11.14", &[])] {
+            let mut fx = server();
+            let needs = "\tmysql-common(x86-64) = 8.0.46-1.el9 is needed by (installed) mysql-libs-8.0.46-1.el9.x86_64\n";
+            fx.answer(&["dnf", "-q"], &format!("{offered}\n"))
+                .answer(&["rpm", "-qf"], "Rocky Enterprise Software Foundation\n")
+                .answer(&["curl"], "")
+                .answer_with(&["rpm", "-e", "--test"], move |names, _| Output {
+                    status: 1,
+                    stdout: Vec::new(),
+                    stderr: if names.len() == 4 {
+                        needs.into()
+                    } else {
+                        Vec::new()
+                    },
+                })
+                .answer(&["rpm", "-q", "--qf"], "mysql-libs\n");
+            let (mut leaving, mut notices, mut refusals) = (Vec::new(), Vec::new(), Vec::new());
+            super::super::built_database_plan(
+                &fx,
+                &d.os,
+                built,
+                &mut leaving,
+                &mut notices,
+                &mut refusals,
+            )
+            .expect("plan");
+            assert!(refusals.is_empty(), "{refusals:?}");
+            assert_eq!(leaving, leaves, "{offered}");
         }
     }
 
@@ -936,17 +1088,77 @@ mod tests {
         };
         one(&detection(), &[], &[site()], "--with-mariadb");
         let mut d = detection();
-        d.os.version_id = "22.04".into();
-        one(&d, &all, &[site()], "Ubuntu 24.04");
+        d.os.version_id = "20.04".into();
+        one(&d, &all, &[site()], "ubuntu 24.04, debian 12");
+        for (id, version, known) in [
+            ("rocky", "9.9", true),
+            ("almalinux", "8.10", false),
+            ("rocky", "10.1", false),
+            ("ubuntu", "24.10", false),
+        ] {
+            let mut d = detection();
+            (d.os.id, d.os.version_id) = (id.into(), version.into());
+            let said = reasons(&fx, &d, &all, &[site()]);
+            assert_eq!(said.is_empty(), known, "{id} {version}: {said:?}");
+        }
+        for (version, known) in [
+            ("7.65.0", true),
+            ("8.0.9", true),
+            ("7.0.30", false),
+            ("7", false),
+            ("9.0.0", false),
+        ] {
+            let mut d = detection();
+            d.panel_version = Some(version.into());
+            let said = reasons(&fx, &d, &all, &[site()]);
+            assert_eq!(said.is_empty(), known, "{version}: {said:?}");
+        }
+        let mut d = detection();
+        if let Some(built) = d.built_database.as_mut() {
+            built.own_disk = true;
+        }
+        one(&d, &all, &[site()], "never copied");
         let mut d = detection();
         d.built_database = None;
         one(&d, &all, &[site()], "did not answer");
+        // The whole folder of a site is what the web server serves, in most of them.
+        let whole = |place: Option<PathBuf>| {
+            let mut a = site();
+            a.domains[0].doc_root = Some(a.home.clone());
+            a.home_place = place;
+            [a]
+        };
+        one(&detection(), &all, &whole(None), "open to visitors");
+        let served = whole(Some("public_html".into()));
+        assert_eq!(
+            reasons(&fx, &detection(), &all, &served),
+            Vec::<String>::new()
+        );
+        let beside = |user: &str, home: &str| {
+            let mut a = site();
+            a.user = user.into();
+            a.domains[0].name = format!("{user}.example");
+            a.home = home.into();
+            a.domains[0].doc_root = Some(a.home.join("public_html"));
+            [site(), a]
+        };
+        let own = beside("ann", "/www/wwwroot/bob.example.old");
+        assert_eq!(reasons(&fx, &detection(), &all, &own), Vec::<String>::new());
+        let inner = beside("ann", "/www/wwwroot/bob.example/shop");
+        one(&detection(), &all, &inner, "the folder of ann.example");
+        let same = beside("ann", "/www/wwwroot/bob.example");
+        one(&detection(), &all, &same, "the folder of bob.example");
+        fx.dir("/srv");
+        std::os::unix::fs::symlink(
+            "/www/wwwroot/bob.example",
+            fx.path(Path::new("/srv/ann.example")),
+        )
+        .expect("link");
+        let linked = beside("ann", "/srv/ann.example");
+        one(&detection(), &all, &linked, "is a link");
         let mut a = site();
-        a.domains[0].doc_root = Some(a.home.clone());
-        one(&detection(), &all, &[a], "open to visitors");
-        let mut a = site();
-        a.domains[0].php = Some("5.4".into());
-        one(&detection(), &all, &[a], "PHP 5.4");
+        a.domains[0].php = Some("5.3".into());
+        one(&detection(), &all, &[a], "PHP 5.3");
         let encoded = notice("php-encoded-unrunnable", "encoded files".to_owned(), None);
         let said = unsupported(
             &fx,
@@ -962,14 +1174,12 @@ mod tests {
         one(&detection(), &all, &[site()], "another database server");
         std::fs::remove_dir_all(fx.path(Path::new("/var/lib/mysql"))).expect("remove");
         for (statement, names) in [
-            ("INSERT INTO ftps (name) VALUES ('bob')", "FTP logins"),
+            ("UPDATE databases SET sid = 2", "own MariaDB"),
             (
-                "INSERT INTO binding (domain) VALUES ('a.bob.example')",
-                "a name of their own",
+                "UPDATE sites SET project_type = 'Node'",
+                "yet: www.bob.example",
             ),
-            ("UPDATE databases SET sid = 2", "not of its own MariaDB"),
-            ("UPDATE sites SET project_type = 'Node'", "another language"),
-            ("INSERT INTO sites (name) VALUES ('x.example')", "2 sites"),
+            ("DELETE FROM sites", "no site here"),
         ] {
             let fx = server();
             records(&fx, statement);
@@ -991,9 +1201,9 @@ mod tests {
         assert!(said.len() == 1 && said[0].contains("port forwards"));
         let fx = server();
         fx.dir("/www/server/redis");
-        fx.dir("/www/server/panel/plugin/mail_sys");
+        fx.dir("/usr/sbin/dovecot");
         let said = reasons(&fx, &detection(), &all, &[site()]);
-        assert!(said[0].contains("Redis") && said[1].contains("mail plugin"));
+        assert!(said[0].contains("Redis") && said[1].contains("Dovecot"));
     }
 
     /// [`server`] with the answers of its programs: the whole plan, from the detection on, takes it.
@@ -1031,31 +1241,129 @@ mod tests {
             &["env", "LC_ALL=C", "apt-cache"],
             "mariadb-server:\n  Candidate: 1:10.11.14-0ubuntu0.24.04.1\n",
         )
+        .answer(&["dnf", "-q"], "10.11.14\n")
+        .answer(&["rpm", "-qf"], "AlmaLinux\n")
         .answer_with(&["xpanel-agent", "inplace-read"], move |args, _| {
-            let out = args.iter().position(|a| a == "--out").expect("--out") + 1;
-            let read = r#"{"plan": {"sourceUsername": "www", "account": {"username": "bobexamp"},
-                "domains": [{"name": "bob.example", "kind": "primary", "docRoot": "public_html",
-                             "phpVersion": "5.6"}]},
-                "unmapped": [], "adopt": {"home": "/www/wwwroot/bob.example"}}"#;
-            std::fs::write(&args[out], read).expect("answer");
+            if args.last().is_some_and(|a| a == "--list") {
+                return told("bob.example\nann.example\n".to_owned());
+            }
+            let of = |flag: &str| Some(&args[args.iter().position(|a| a == flag)? + 1]);
+            let name = of("--account").expect("--account");
+            let own = name.replace('.', "");
+            let user = of("--user").unwrap_or(&own);
+            // The web server serves the whole folder of the second site.
+            let (served, place) = match name.starts_with("ann") {
+                true => ("public_html", r#", "place": "public_html""#),
+                false => ("web", ""),
+            };
+            let read = format!(
+                r#"{{"plan": {{"sourceUsername": "www", "account": {{"username": "{user}"}},
+                "domains": [{{"name": "{name}", "kind": "primary", "docRoot": "{served}",
+                              "phpVersion": "5.6"}}],
+                "ftpAccounts": [{{"login": "{user}_ftp", "ftpDir": "{served}/up"}}]}},
+                "unmapped": [], "adopt": {{"home": "/www/wwwroot/{name}",
+                                           "homeTarget": "/home/{user}"{place}}}}}"#
+            );
+            std::fs::write(of("--out").expect("--out"), read).expect("answer");
             told(String::new())
         });
         fx
     }
 
-    fn refusals(fx: &Fixture) -> Vec<Notice> {
+    fn whole_plan(fx: &Fixture) -> crate::inplace::model::Plan {
         let installer =
             ["--with-mariadb", "--management-hostname=panel.example.com"].map(str::to_owned);
         let d = super::super::detect(fx).expect("detect");
         assert_eq!(d.panel, Panel::Aapanel);
-        super::super::plan(fx, &d, &installer)
-            .expect("plan")
-            .refusals
+        super::super::plan(fx, &d, &installer, &[]).expect("plan")
+    }
+
+    fn refusals(fx: &Fixture) -> Vec<Notice> {
+        whole_plan(fx).refusals
     }
 
     #[test]
     fn a_server_with_the_records_of_an_aapanel_in_use_is_taken() {
-        assert_eq!(refusals(&answering()), []);
+        let fx = answering();
+        records(
+            &fx,
+            "INSERT INTO sites (name, path) VALUES ('ann.example', '/www/wwwroot/ann.example');
+             INSERT INTO binding (pid, domain, path) VALUES (1, 'shop.bob.example', 'shop');
+             INSERT INTO ftps (pid, name) VALUES (1, 'bob'), (2, 'ann');
+             INSERT INTO databases (pid, name) VALUES (2, 'ann');",
+        );
+        assert_eq!(refusals(&fx), []);
+    }
+
+    /// The mail plugin runs Dovecot, and the DNS manager PowerDNS, with records the reader knows.
+    #[test]
+    fn the_servers_of_its_mail_plugin_and_its_dns_manager_are_taken_over() {
+        let fx = answering();
+        fx.file("/usr/sbin/dovecot", "")
+            .file("/usr/sbin/pdns_server", "")
+            .dir(MAIL_PLUGIN);
+        fx.file(NAME_SERVER, "pdns").file(ZONES, "");
+        let plan = whole_plan(&fx);
+        assert_eq!(plan.refusals, []);
+        fx.dir("/www/vmail/bob.example/info");
+        assert_eq!(whole_plan(&fx).mail_roots, [Path::new(MAIL)]);
+
+        fx.file(
+            ZONES,
+            "zone \"lost.example\" IN {\n        type master;\n};\n",
+        );
+        let [refused] = &refusals(&fx)[..] else {
+            panic!("one refusal")
+        };
+        assert!(refused.message.ends_with(": lost.example"), "{refused:?}");
+
+        // One that the panel did not install answers for zones it does not know.
+        fx.file(ZONES, "").file(NAME_SERVER, "bind");
+        assert!(
+            refusals(&fx)[0]
+                .message
+                .starts_with("PowerDNS is installed")
+        );
+    }
+
+    /// The sites share one login on the old panel; here each account has its own, with a name that
+    /// nothing on the server has.
+    #[test]
+    fn each_site_becomes_an_account_with_a_login_and_a_name_of_its_own() {
+        let fx = answering();
+        fx.dir("/home/annexample");
+        let plan = whole_plan(&fx);
+        let [bob, ann] = &plan.inventory.accounts[..] else {
+            panic!("two accounts: {:?}", plan.inventory.accounts);
+        };
+        assert_eq!(
+            [&bob.user, &ann.user],
+            ["bobexample", "annexample2"],
+            "a folder has the second name already"
+        );
+        let renamed = plan.notices.iter().find(|n| n.code == "account-renamed");
+        assert!(renamed.is_some_and(|n| n.message.contains("annexample2")));
+        for a in [bob, ann] {
+            assert_eq!(a.shared_login.as_deref(), Some("www"));
+            assert_eq!(a.xpanel_user, None);
+        }
+        let root = |a: &Account| a.domains[0].doc_root.clone().expect("a folder");
+        let ftp = |a: &Account| a.ftp_users[0].home.clone();
+        assert_eq!(root(bob), Path::new("/www/wwwroot/bob.example/web"));
+        assert_eq!(ftp(bob), Path::new("/www/wwwroot/bob.example/web/up"));
+        assert_eq!(moved(bob, &root(bob)), Path::new("/home/bobexample/web"));
+        // The folder itself is served, so it becomes the one of the home that is.
+        assert_eq!(root(ann), Path::new("/www/wwwroot/ann.example"));
+        assert_eq!(ftp(ann), Path::new("/www/wwwroot/ann.example/up"));
+        assert_eq!(
+            moved(ann, &ftp(ann)),
+            Path::new("/home/annexample2/public_html/up")
+        );
+        assert!(
+            plan.retired.system_users.is_empty(),
+            "the shared login stays: {:?}",
+            plan.retired.system_users
+        );
     }
 
     /// The conversion of aaPanel is open, so these refusals are all that keeps another shape out.
@@ -1069,10 +1377,9 @@ mod tests {
         };
 
         for system in [
-            "ID=ubuntu\nVERSION_ID=\"22.04\"\n",
+            "ID=ubuntu\nVERSION_ID=\"20.04\"\n",
             "ID=ubuntu\nVERSION_ID=\"24.10\"\n",
             "ID=ubuntu\nVERSION_ID=\"26.04\"\n",
-            "ID=debian\nVERSION_ID=\"12\"\n",
             "ID=debian\nVERSION_ID=\"13\"\n",
             "ID=\"almalinux\"\nVERSION_ID=\"9.4\"\n",
             "ID=\"rocky\"\nVERSION_ID=\"8.10\"\n",
@@ -1081,7 +1388,7 @@ mod tests {
         ] {
             let fx = answering();
             fx.file("/etc/os-release", system);
-            refused(&fx, "Ubuntu 24.04 only");
+            refused(&fx, "on these systems only");
         }
         for (version, words) in [
             ("        g.version = '7.0.9'\n", "aaPanel 7.0.9"),
@@ -1092,13 +1399,11 @@ mod tests {
             refused(&fx, words);
         }
         for (path, words) in [
-            ("/www/server/nginx/sbin/nginx", "runs nginx"),
             ("/usr/local/lsws/bin/lswsctrl", "runs OpenLiteSpeed"),
             ("/www/server/redis/redis.conf", "runs Redis"),
             ("/usr/local/memcached/bin/memcached", "runs Memcached"),
             ("/www/server/mongodb/bin/mongod", "runs MongoDB"),
             ("/www/server/pgsql/bin/postgres", "runs PostgreSQL"),
-            ("/www/server/panel/plugin/mail_sys/info.json", "mail plugin"),
             (FIREWALL_SERVICE, "own firewall service"),
             ("/usr/sbin/nginx", "nginx is installed"),
             ("/usr/sbin/named", "BIND is installed"),
@@ -1113,24 +1418,9 @@ mod tests {
             refused(&fx, words);
         }
         for (statement, words) in [
-            ("INSERT INTO ftps (name) VALUES ('bob')", "FTP logins"),
-            ("DELETE FROM sites", "0 sites"),
-            ("INSERT INTO sites (name) VALUES ('x.example')", "2 sites"),
+            ("DELETE FROM sites", "no site here"),
             ("UPDATE sites SET project_type = 'Node'", "another language"),
-            (
-                "ALTER TABLE sites ADD parent_id STRING DEFAULT 0;
-                 INSERT INTO sites (name, parent_id) VALUES ('x', 1)",
-                "a name of their own",
-            ),
-            (
-                "INSERT INTO binding (domain) VALUES ('a.bob.example')",
-                "a name of their own",
-            ),
-            (
-                "INSERT INTO databases (name) VALUES ('two')",
-                "more than one database",
-            ),
-            ("UPDATE databases SET sid = 2", "not of its own MariaDB"),
+            ("UPDATE databases SET sid = 2", "not of aaPanel's own"),
             (
                 "INSERT INTO firewall_country (country) VALUES ('X')",
                 "country rules",
@@ -1150,7 +1440,7 @@ mod tests {
             ),
             (
                 "INSERT INTO black_white (ip, add_type, timeout) VALUES ('192.0.2.9', 'black', 0)",
-                "ufw, which is off",
+                "firewalld, which is off",
             ),
             ("DROP TABLE ftps", "do not have ftps,"),
             (
@@ -1163,18 +1453,28 @@ mod tests {
             refused(&fx, words);
         }
         let fx = answering();
+        fx.file("/sys/fs/selinux/enforce", "0");
+        refused(&fx, "SELinux is on");
+        let fx = answering();
         std::fs::remove_file(fx.path(Path::new("/www/server/apache/bin/httpd"))).expect("remove");
-        refused(&fx, "aaPanel's Apache is not here");
+        refused(&fx, "neither aaPanel's nginx nor its Apache");
+        fx.file("/www/server/nginx/sbin/nginx", "");
+        assert_eq!(refusals(&fx), []);
     }
 
     #[test]
     fn an_address_the_panel_blocks_stays_blocked_and_one_it_lets_in_is_named() {
         let mut fx = server();
         fx.file("/www/server/panel/data/port.pl", "8888\n");
-        fx.answer(&["ufw", "prepend"], "").answer(
-            &["ipset", "list"],
-            "Name: aapanel.ipv4.whitelist\nNumber of entries: 1\nMembers:\n192.0.2.7 timeout 0\n",
-        );
+        fx.answer(&["ufw", "prepend"], "")
+            .answer(
+                &["ipset", "list"],
+                "Name: aapanel.ipv4.whitelist\nNumber of entries: 1\nMembers:\n192.0.2.7 timeout 0\n",
+            )
+            .answer(
+                &["ufw", "show", "added"],
+                "Added user rules (see 'ufw status' for running firewall):\nufw allow 22/tcp\nufw allow 888/tcp\nufw allow 8888 comment 'panel'\nufw allow out 8888\nufw allow from 192.0.2.7 to any port 888\n",
+            );
         records(
             &fx,
             "INSERT INTO black_white (ip, add_type, timeout) VALUES ('192.0.2.9', 'black', 0), ('198.51.100.7/24', 'black', 0),
@@ -1182,7 +1482,7 @@ mod tests {
         );
         let mut d = detection();
         let said = reasons(&fx, &d, &["--with-mariadb"], &[site()]);
-        assert!(said.len() == 1 && said[0].contains("ufw, which is off"));
+        assert!(said.len() == 1 && said[0].contains("firewalld, which is off"));
         d.stack.firewall = vec!["ufw".into()];
         assert_eq!(
             reasons(&fx, &d, &["--with-mariadb"], &[site()]),
@@ -1190,11 +1490,12 @@ mod tests {
         );
         let said = firewall_notices(&fx, &d);
         assert!(said[0].message.contains("192.0.2.7;"));
-        assert!(said[1].message.contains("(8888)"));
+        let commands = "them: `ufw delete allow 888/tcp`, `ufw delete allow 8888`";
+        assert!(said[1].message.ends_with(commands), "{}", said[1].message);
 
-        keep_blocked(&fx).expect("kept");
+        keep_blocked(&fx, &d).expect("kept");
         let asked: Vec<String> = (fx.calls().iter())
-            .filter(|c| c[0] == "ufw")
+            .filter(|c| c[..2] == ["ufw", "prepend"])
             .map(|c| c[1..].join(" "))
             .collect();
         assert_eq!(
@@ -1202,6 +1503,33 @@ mod tests {
             [
                 "prepend deny from 192.0.2.9",
                 "prepend deny from 198.51.100.7/24"
+            ]
+        );
+
+        fx.answer(&["firewall-cmd", "-q"], "").answer(
+            &["firewall-cmd", "--permanent", "--list-ports"],
+            "22/tcp 888/tcp 8888/tcp 39000-40000/tcp\n",
+        );
+        d.stack.firewall = vec!["firewalld".into()];
+        assert_eq!(
+            reasons(&fx, &d, &["--with-mariadb"], &[site()]),
+            Vec::<String>::new()
+        );
+        let said = firewall_notices(&fx, &d);
+        assert!(said[0].message.contains("--add-source=ADDRESS`"));
+        let commands = "them: `firewall-cmd --permanent --remove-port=888/tcp`, `firewall-cmd --permanent --remove-port=8888/tcp`";
+        assert!(said[1].message.ends_with(commands), "{}", said[1].message);
+        keep_blocked(&fx, &d).expect("kept");
+        let asked: Vec<String> = (fx.calls().iter())
+            .filter(|c| c[..2] == ["firewall-cmd", "-q"])
+            .map(|c| c[2..].join(" "))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                "--permanent --add-rich-rule rule family=\"ipv4\" source address=\"192.0.2.9\" drop",
+                "--permanent --add-rich-rule rule family=\"ipv4\" source address=\"198.51.100.7/24\" drop",
+                "--reload"
             ]
         );
         records(
@@ -1214,6 +1542,19 @@ mod tests {
     #[test]
     fn what_names_the_panel_goes_with_it_and_the_rest_is_named() {
         let fx = server();
+        let units = "/usr/lib/systemd/system";
+        fx.file(
+            &format!("{units}/mysqld.service"),
+            "ExecStart=/etc/init.d/mysqld start\n",
+        )
+        .file(
+            &format!("{units}/php-fpm-56.service"),
+            "ExecStart=/www/server/php/56/sbin/php-fpm\n",
+        )
+        .file(
+            &format!("{units}/nginx.service"),
+            "ExecStart=/usr/sbin/nginx\n",
+        );
         let mut r = Retired {
             paths: FACTS.paths.iter().map(PathBuf::from).collect(),
             ..Retired::default()
@@ -1225,7 +1566,9 @@ mod tests {
             [
                 "/www/server/php/56",
                 "/etc/init.d/mysqld",
+                "/usr/lib/systemd/system/mysqld.service",
                 "/etc/my.cnf",
+                "/usr/lib/systemd/system/php-fpm-56.service",
                 "/etc/ld.so.conf.d/mysql.conf",
                 "/usr/bin/mysql",
                 "/etc/rc2.d/S01mysqld"
@@ -1288,7 +1631,8 @@ mod tests {
                 stderr: Vec::new(),
             }
         });
-        end(&fx, q, Duration::from_secs(5), Duration::from_secs(5)).expect("end");
+        let limit = Duration::from_secs(5);
+        end_programs(&fx, q, PROGRAMS, limit, limit).expect("end");
         let asked: Vec<String> = fx.calls().into_iter().map(|c| c[2].clone()).collect();
         assert_eq!(
             asked,
@@ -1299,7 +1643,8 @@ mod tests {
         let mut fx = Fixture::new();
         runs(&fx, 11, "/www/server/mysql/bin/mariadbd");
         fx.answer(&["kill", "-TERM"], "");
-        let e = end(&fx, q, Duration::ZERO, Duration::ZERO).expect_err("it runs on");
+        let e =
+            end_programs(&fx, q, PROGRAMS, Duration::ZERO, Duration::ZERO).expect_err("it runs on");
         assert!(e.to_string().contains("process 11"), "{e}");
     }
 }

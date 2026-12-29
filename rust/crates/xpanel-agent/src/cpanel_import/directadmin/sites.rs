@@ -87,7 +87,13 @@ pub(super) fn read_docs(docs: &BTreeMap<String, String>, user: &str, home: &str)
                     !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 });
             }
-            ("server", _) => {}
+            ("server", "admin.list") => h.admins = Some(text.to_owned()),
+            ("server", _) => {
+                let slot = file.strip_prefix("php-fpm");
+                if let Some(slot) = slot.and_then(|name| name.strip_suffix(".conf")) {
+                    h.pools.insert(slot.to_owned(), text.to_owned());
+                }
+            }
             (_, "domain.conf") => {
                 h.domains.insert(d, key_values(text));
             }

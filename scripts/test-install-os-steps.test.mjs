@@ -62,7 +62,7 @@ test('a new server-wide Redis stays off, and one the server had before stays as 
 })
 
 const bootstrap = readFileSync(fileURLToPath(new URL('./xpanel-install.sh', import.meta.url)), 'utf8')
-const [waiting, waitingToo] = [source, bootstrap].map((text) => text.match(/^package_command\(\) \{\n[\s\S]*?\n\}\n\napt_get\(\) \{\n.*\n\}\n/m)?.[0])
+const [waiting, waitingToo] = [source, bootstrap].map((text) => text.match(/^missing_downloads\(\) \{\n[\s\S]*?\nread_package_lists\(\) \{\n[\s\S]*?\n\}\n/m)?.[0])
 const holds = process.platform === 'linux' && ['apt-get', 'python3'].every((tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0)
 
 /** Runs apt_get, with a limit of `limit` seconds, on an apt folder of its own whose `lock` another program holds for `held` seconds. */
@@ -127,7 +127,139 @@ test('a package command waits for the lock of another one, says so, and ends wit
   }))
 })
 
+/** Runs `command` where apt-get writes `errors` and ends with 100 the first `failing` times it is asked for what is not a list. */
+function failingApt(failing, errors, { command = 'apt_get install --download-only php8.3-cli', lists = '' } = {}) {
+  const script = `set -euo pipefail
+calls=$(mktemp); trap 'rm -f "$calls"' EXIT
+sleep() { echo "pause $1"; }
+apt-get() {
+  if [[ "$*" == *" update "* ]]; then
+    echo lists; [[ -z "$LISTS" ]] || { echo "$LISTS" >&2; return 100; }
+    return 0
+  fi
+  echo asked; echo >> "$calls"
+  (($(wc -l < "$calls") > ${failing})) || { echo "$ERRORS" >&2; return 100; }
+}
+${waiting}
+${command}`
+  const run = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, ERRORS: errors, LISTS: lists } })
+  const count = (line) => run.stdout.split('\n').filter((l) => l === line).length
+  return { status: run.status, asked: count('asked'), pauses: count('pause 30'), lists: count('lists'), errors: run.stderr.trim().split('\n') }
+}
+
+/** What apt-get says of two packages its source did not give. */
+const notGiven = (reason) => [...['php5.6-intl_5.6.40-109%2bubuntu24.04.1_amd64', 'php8.3-cli_8.3.37-2_amd64']
+  .map((file) => `E: Failed to fetch https://archive.example/pool/main/p/php/${file}.deb  ${reason} [IP: 192.0.2.1 443]`),
+'E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?'].join('\n')
+
+test('packages a source did not give are asked for again, and the last line says which are missing and why', { skip: process.platform !== 'linux' }, () => {
+  const missing = '2 missing (503  Service Unavailable [IP: 192.0.2.1 443]): php5.6-intl, php8.3-cli'
+  const came = failingApt(2, notGiven('503  Service Unavailable'))
+  assert.deepEqual([came.status, came.asked, came.pauses, came.lists], [0, 3, 2, 0])
+  assert.equal(came.errors[0], `Some packages did not arrive, asking again in 30 seconds: ${missing}`)
+  assert.doesNotMatch(came.errors.join('\n'), /ERROR/)
+  const never = failingApt(100, notGiven('503  Service Unavailable'))
+  assert.deepEqual([never.status, never.asked, never.pauses], [100, 6, 5])
+  assert.equal(never.errors.at(-1), `ERROR: packages did not arrive after 6 of 6 tries; run this again later, what arrived is kept. ${missing}`)
+})
+
+test('a download that stands still is ended and asked for again, and one that crawls is left alone', { skip: process.platform !== 'linux' }, async (t) => {
+  const quick = waiting.replace('DOWNLOAD_SILENCE=300', 'DOWNLOAD_SILENCE=1').replaceAll('read -rt 5 -u', 'read -rt 0.2 -u')
+  const run = (kind, command) => new Promise((done) => {
+    const bin = mkdtempSync(join(tmpdir(), 'xpanel-silent-'))
+    t.after(() => rmSync(bin, { recursive: true, force: true }))
+    // "stuck" waits for ever at its first call, "dead" at each, "crawl" writes a byte now and then for longer than the limit.
+    writeFileSync(join(bin, 'apt-get'), `#!/bin/bash
+echo asked; exec 7<> <(:)
+[[ ${kind} != stuck || ! -e ${bin}/before ]] || exit 0
+: > ${bin}/before
+if [[ ${kind} == crawl ]]; then for _ in {1..12}; do echo > ${bin}/part; read -rt 0.2 -u 7; done; exit 0; fi
+read -rt 30 -u 7
+`, { mode: 0o755 })
+    const child = spawn('bash', ['-c', `set -euo pipefail\nPATH=${bin}:$PATH\n${quick}\nPACKAGE_TRIES=3\n${command}`])
+    let said = ''
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (part) => { said += part })
+    child.on('close', (status) => done({ status, asked: said.match(/^asked$/gm)?.length, still: said.match(/^E: The download stood still, nothing arrived for 1 seconds\.$/gm)?.length ?? 0 }))
+  })
+  const [stuck, lists, dead, crawl, install] = await Promise.all([
+    run('stuck', 'apt_get install --download-only hello'), run('stuck', 'read_package_lists'), run('dead', 'apt_get install --download-only hello'),
+    run('crawl', 'apt_get install --download-only hello'), run('stuck', '(sleep 2.5; pkill -P $$ -x apt-get) & apt_get install hello'),
+  ])
+  assert.deepEqual(stuck, { status: 0, asked: 2, still: 1 })
+  assert.deepEqual(lists, { status: 0, asked: 2, still: 1 })
+  assert.deepEqual([dead.status !== 0, dead.asked, dead.still], [true, 3, 3])
+  assert.deepEqual(crawl, { status: 0, asked: 1, still: 0 })
+  // One that changes the server is never ended by the watch.
+  assert.deepEqual([install.asked, install.still], [1, 0])
+})
+
+test('a package that was replaced at its source since the lists were read is asked for once more by new lists', { skip: process.platform !== 'linux' }, () => {
+  const replaced = failingApt(1, notGiven('404  Not Found'))
+  assert.deepEqual([replaced.status, replaced.asked, replaced.pauses, replaced.lists], [0, 2, 0, 1])
+  // The source does not have the file by its new list either, so asking again brings nothing.
+  const absent = failingApt(100, notGiven('404  Not Found'))
+  assert.deepEqual([absent.status, absent.asked, absent.pauses, absent.lists], [100, 2, 0, 1])
+  assert.match(absent.errors.at(-1), /^ERROR: packages did not arrive after 1 of 6 tries; .* 2 missing \(404  Not Found /)
+})
+
+test('a dead package source of another panel does not end an install, and a missing package names it', { skip: process.platform !== 'linux' }, () => {
+  const unsigned = "E: The repository 'http://unsigned.example/el stable InRelease' is not signed."
+  const command = 'read_package_lists; read_package_lists; apt_get install hello'
+  const gone = failingApt(0, '', { command, lists: unsigned })
+  assert.deepEqual([gone.status, gone.asked, gone.pauses, gone.lists], [0, 1, 0, 2])
+  assert.equal(gone.errors.at(-1), 'Going on without the package sources that gave no list: 1 missing (is not signed.): unsigned.example/el')
+  // One that may come back is waited for once, not at every reading.
+  const away = `${unsigned}\nW: Failed to fetch http://away.example/debian/dists/stable/InRelease  Could not resolve 'away.example'`
+  const unknown = failingApt(100, 'E: Unable to locate package hello', { command, lists: away })
+  assert.deepEqual([unknown.status, unknown.asked, unknown.pauses, unknown.lists], [100, 1, 5, 7])
+  assert.equal(unknown.errors.at(-1), 'ERROR: Unable to locate package hello These package sources gave no list: 2 missing (is not signed.): unsigned.example/el, away.example/debian')
+  // Without the option apt-get ends well although a source gave nothing.
+  for (const text of [source, bootstrap]) assert.match(text, /apt_get -o APT::Update::Error-Mode=any update -y/)
+})
+
+test('a package source is asked to be added as often as its packages are', { skip: process.platform !== 'linux' }, () => {
+  const again = source.match(/^ask_again\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  assert.ok(again, 'ask_again is missing from install.sh')
+  const run = (failing) => spawnSync('bash', ['-c', `set -euo pipefail
+PACKAGE_TRIES=4 calls=0
+sleep() { echo "pause $1"; }
+add() { calls=$((calls + 1)); ((calls > ${failing})); }
+${again}
+ask_again add one || echo "never, $calls times"`], { encoding: 'utf8' })
+  assert.deepEqual([run(0).stdout, run(2).stdout], ['', 'pause 30\npause 30\n'])
+  assert.match(run(9).stdout, /^(pause 30\n){3}never, 4 times\n$/)
+})
+
+test('a package file that was spoiled in the cache is found while the old panel still serves, and downloaded again', { skip: process.platform !== 'linux' }, (t) => {
+  const testing = source.match(/^test_downloads\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  assert.ok(testing, 'test_downloads is missing from install.sh')
+  const cache = mkdtempSync(join(tmpdir(), 'xpanel-archives-'))
+  t.after(() => rmSync(cache, { recursive: true, force: true }))
+  const run = (arrives) => spawnSync('bash', ['-c', `set -euo pipefail
+die() { echo "die $*"; exit 1; }
+AFTER_REMOVAL=()
+named="SHA256:$(printf whole | sha256sum | cut -d' ' -f1)"
+apt_get() {
+  case "$*" in
+    *--print-uris*) echo "Reading"; [[ "$*" == *Acquire::ForceHash=SHA256* && ${arrives} != refused ]]; echo "'http://a.example/one.deb' one.deb 5 $named"; echo "'http://a.example/two.deb' two.deb 5 $named" ;;
+    *--download-only*) echo download; printf ${arrives} > ${cache}/two.deb ;;
+  esac
+}
+printf whole > ${cache}/one.deb; printf spoil > ${cache}/two.deb
+${testing.replaceAll('/var/cache/apt/archives', cache)}
+test_downloads one two`], { encoding: 'utf8' })
+  const mended = run('whole')
+  assert.deepEqual([mended.status, mended.stdout, mended.stderr], [0, 'download\n', 'The package file two.deb is spoiled, downloading it again.\n'])
+  const broken = run('spoil')
+  assert.equal(broken.status, 1)
+  assert.match(broken.stdout, /^die A package arrived spoiled twice\./m)
+  // Files that could not be compared did not pass.
+  assert.equal(run('refused').status, 1)
+})
+
 const [dnfWait, dnfWaitToo] = [source, bootstrap].map((text) => text.match(/^dnf_command\(\) \{\n[\s\S]*?\n\}\n/m)?.[0])
+
+const dnfNeeds = 'PACKAGE_TRIES=6\nUNREAD_SOURCES=""\nDNF_LEFT_OUT=()\n'
 
 /** Runs dnf_command, with a limit of `limit` seconds, where pgrep finds another dnf the first `busy` times. */
 function busyDnf(busy, limit) {
@@ -136,7 +268,7 @@ left=${busy}
 pgrep() { ((left-- > 0)); }
 sleep() { SECONDS=$((SECONDS + $1)); }
 dnf() { echo "dnf $*"; }
-${dnfWait.replaceAll('600', String(limit))}
+${dnfNeeds}${dnfWait.replaceAll('600', String(limit))}
 dnf_command install -y nginx`
   return spawnSync('bash', ['-c', script], { encoding: 'utf8' })
 }
@@ -158,34 +290,134 @@ test('both installers start dnf only when no other package job runs', () => {
   assert.match(ended.stderr, /ERROR: another package job still runs after .* Run this again once it ended\./)
 })
 
+test('dnf is asked again for what did not arrive, and goes on without a source that gives no list', { skip: process.platform !== 'linux' }, () => {
+  const run = (body) => spawnSync('bash', ['-c', `set -euo pipefail
+pgrep() { return 1; }
+sleep() { echo "pause $1"; }
+calls=0
+${body}
+${dnfNeeds}${dnfWait}
+dnf_command install -y nginx`], { encoding: 'utf8' })
+  const lines = (text) => text.trim().split('\n')
+  const busy = run('dnf() { ((++calls > 2)) || { echo "Status code: 503 for https://a.example/x.rpm" >&2; return 1; }; echo "dnf $*"; }')
+  assert.deepEqual([busy.status, lines(busy.stdout)], [0, ['pause 30', 'pause 30', 'dnf install -y nginx']])
+  const list = `Curl error (6): Couldn't resolve host name for https://old.example/repodata/repomd.xml`
+  const dead = run(`dnf() { [[ "$*" == *--setopt=old-panel.skip_if_unavailable=1* ]] || { printf '%s\\n' "  - ${list}" "Error: Failed to download metadata for repo 'old-panel': Cannot download repomd.xml" >&2; return 1; }; echo "dnf $*"; }`)
+  assert.equal(dead.status, 0, dead.stderr)
+  assert.equal(lines(dead.stdout).at(-1), 'dnf --setopt=old-panel.skip_if_unavailable=1 install -y nginx')
+  assert.equal(lines(dead.stderr).at(-1), `Going on without the package source old-panel, which gave no list: ${list}`)
+  // Another refusal is no matter of time.
+  const refused = run('dnf() { echo "Error: Unable to find a match: nginx" >&2; return 1; }')
+  assert.deepEqual([refused.status, refused.stdout, refused.stderr], [1, '', 'Error: Unable to find a match: nginx\n'])
+})
+
+test('what was fetched ahead is installed from the cache alone, whatever source of the old panel is dead', () => {
+  assert.ok(source.includes('\n  dnf_with_fetched install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"\n'))
+  const fetched = source.match(/^dnf_with_fetched\(\) \{\n[\s\S]*?^\}\n/m)?.[0]
+  assert.ok(fetched, 'dnf_with_fetched is missing from install.sh')
+  const run = (ahead, cached) => spawnSync('bash', ['-c', `set -euo pipefail
+PACKAGES_FETCHED=${ahead} PACKAGE_TRIES=20
+dnf_command() { echo "$PACKAGE_TRIES $*"; [[ "$1" != -C ]] || return ${cached}; }
+${fetched}
+dnf_with_fetched install -y nginx`], { encoding: 'utf8' }).stdout.trim().split('\n')
+  const cache = '3 -C --setopt=*.skip_if_unavailable=1 install -y nginx'
+  assert.deepEqual(run(1, 0), [cache])
+  // The sites stand still by then: a source that does not answer is left out, and the wait is short.
+  assert.deepEqual(run(1, 1), [cache, '3 --setopt=*.skip_if_unavailable=1 install -y nginx'])
+  assert.deepEqual(run(0, 0), ['20 install -y nginx'])
+})
+
 test('the module built on Enterprise Linux brings its compiler, whatever services are chosen', () => {
-  assert.match(source, /"rhel" && "\$APACHE_MPM" == "itk" \]\]; then\n\s*PACKAGES\+=\([^)]*\bgcc\b[^)]*\bmake\b[^)]*\)/)
+  assert.match(source, /\n  BUILD_PACKAGES=\([^)]*\bmake\b/)
+  assert.match(source, /"rhel" && "\$APACHE_MPM" == "itk" \]\]; then\n[^\n]*\n\s*BUILD_PACKAGES\+=\([^)]*\bgcc\b/)
+  assert.ok(source.includes('\n[[ "$OS_FAMILY" == "rhel" ]] && PACKAGES+=("${BUILD_PACKAGES[@]}")\n'))
+})
+
+const serverSettings = (name) => {
+  const code = [/^SERVER_SETTINGS=[\s\S]*?\nfi\n/m, /^installed_packages\(\) \{\n[\s\S]*?^\}\n/m, new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}\\n`, 'm')]
+    .map((part) => source.match(part)?.[0])
+  assert.ok(code.every(Boolean), `${name} or what it reads is missing from install.sh`)
+  return code.join('')
+}
+const below = (root, code) => code.replaceAll(/(?<=[\s'"])\/(etc|usr)\//g, `${root}/$1/`)
+
+test('on Enterprise Linux a newer package lays the settings, and the same one is laid again', { skip: process.platform !== 'linux' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'xpanel-server-settings-'))
+  try {
+    const run = spawnSync('bash', ['-c', `set -euo pipefail
+OS_FAMILY=rhel
+mkdir -p ${root}/etc/postfix ${root}/etc/pdns ${root}/etc/dovecot; touch ${root}/etc/postfix/main.cf
+die() { echo "die $*"; exit 1; }
+rpm() { [[ "$*" == *pure-ftpd* ]] || echo "\${@: -1}"; }
+dnf_with_fetched() { echo "$*"; case "$*" in install*dovecot) touch ${root}/etc/dovecot/dovecot.conf ;; reinstall*pdns) touch ${root}/etc/pdns/pdns.conf ;; esac; }
+${below(root, serverSettings('restore_server_settings'))}
+restore_server_settings`], { encoding: 'utf8' })
+    assert.equal(run.status, 0, run.stdout + run.stderr)
+    assert.deepEqual(run.stdout.trim().split('\n'), [
+      'install -y --setopt=install_weak_deps=False --setopt=keepcache=True dovecot',
+      'install -y --setopt=install_weak_deps=False --setopt=keepcache=True pdns',
+      'reinstall -y --setopt=keepcache=True pdns'
+    ])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('the settings packages of the servers that stay come before the old panel stops, or the conversion does not start', { skip: process.platform !== 'linux' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'xpanel-server-settings-'))
+  try {
+    const fetch = (family, script) => spawnSync('bash', ['-c', `set -euo pipefail
+OS_FAMILY=${family} AFTER_REMOVAL=(--without-the-old) PACKAGES_GONE=(dovecot-old) PATHS_GONE=(${root}/etc/dovecot)
+mkdir -p ${root}/etc/postfix ${root}/etc/dovecot ${root}/etc/pdns ${root}/etc/powerdns ${root}/etc/mysql
+touch ${root}/etc/postfix/main.cf ${root}/etc/dovecot/dovecot.conf ${root}/etc/pdns/pdns.conf ${root}/etc/powerdns/pdns.conf ${root}/etc/mysql/mariadb.cnf
+die() { echo "die $*"; exit 1; }
+test_downloads() { echo "test $*"; }
+${script}
+${below(root, serverSettings('fetch_server_settings'))}
+fetch_server_settings`], { encoding: 'utf8' }).stdout.trim().split('\n')
+    // Dovecot's folder goes with the old panel; Pure-FTPd has no settings file now, and is not installed.
+    const debian = (found) => `dpkg-query() { case "$*" in *dovecot*) printf 'ii  dovecot-core\\nii  dovecot-old\\n' ;; *pure*) ;; *) echo 'ii  other' ;; esac; }
+apt_get() { [[ "$*" != *' -s '* ]] || { echo '${found}'; return; }; echo "$*"; }`
+    const asked = ['--without-the-old install -y --no-install-recommends --reinstall --download-only dovecot-core', 'test --reinstall dovecot-core']
+    assert.deepEqual(fetch('debian', debian('Inst dovecot-core [1] (1 a)')), asked)
+    assert.match(fetch('debian', debian('')).at(-1), /^die No package source has dovecot-core .*Update the package, then start again\.$/)
+    const rhel = (newer, same) => `rpm() { [[ "$*" == *pure-ftpd* ]] || echo "\${@: -1}"; }
+dnf_command() { [[ "$*" != *repoquery* ]] || { echo '${newer}'; return; }; echo "$1 \${@: -1}"; [[ "$1" != reinstall ]] || return ${same}; }`
+    assert.deepEqual(fetch('rhel', rhel('dovecot-2', 0)), ['install dovecot'])
+    assert.deepEqual(fetch('rhel', rhel('', 0)), ['reinstall dovecot'])
+    assert.match(fetch('rhel', rhel('', 1)).at(-1), /^die No package source has dovecot /)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('a server that stays gets the settings of its own package back, and one that is not installed is left out', { skip: process.platform !== 'linux' }, () => {
-  const restore = source.match(/^restore_server_settings\(\) \{\n[\s\S]*?^\}\n/m)?.[0]
-  assert.ok(restore, 'restore_server_settings is missing from install.sh')
+  const restore = serverSettings('restore_server_settings')
   const root = mkdtempSync(join(tmpdir(), 'xpanel-server-settings-'))
   try {
     const script = `set -euo pipefail
 OS_FAMILY=debian
 mkdir -p ${root}/etc/postfix ${root}/etc/dovecot/private ${root}/etc/powerdns ${root}/etc/mysql/mariadb.conf.d ${root}/usr/share/postfix
 touch ${root}/etc/powerdns/pdns.conf ${root}/etc/dovecot/private/dovecot.pem; echo dist > ${root}/usr/share/postfix/master.cf.dist
+mkdir -p ${root}/usr/sbin; printf '#!/bin/sh\necho "certificate $*"\n' > ${root}/usr/sbin/make-ssl-cert; chmod +x ${root}/usr/sbin/make-ssl-cert
 die() { echo "die $*"; exit 1; }
 install() { cp -- "\${@: -2:1}" "\${@: -1}"; }
 debconf-set-selections() { cat > /dev/null; }
 dpkg-query() { case "$*" in *dovecot*) printf 'ii  dovecot-core\\nrc  dovecot-lmtpd\\nii  dovecot-imapd\\n' ;; *pure-ftpd*) echo 'rc  pure-ftpd' ;; *mysql*) printf 'ii  mysql-common\\nii  mariadb-common\\n' ;; *) echo 'ii  postfix' ;; esac; }
 apt_get() { echo "\${UCF_FORCE_CONFFMISS:-} $*"; case "$*" in *dovecot*) touch ${root}/etc/dovecot/dovecot.conf ;; *) touch ${root}/etc/mysql/mariadb.cnf ;; esac; }
 package_command() { echo "$* with $(cat ${root}/etc/postfix/master.cf)"; touch ${root}/etc/postfix/main.cf; }
-${restore.replaceAll(/(?<=[\s'"])\/(etc|usr)\//g, `${root}/$1/`)}
+${below(root, restore)}
 restore_server_settings
 restore_server_settings`
     const run = spawnSync('bash', ['-c', script], { encoding: 'utf8' })
     assert.equal(run.status, 0, run.stdout + run.stderr)
+    const certificate = 'certificate generate-default-snakeoil --no-overwrite'
     assert.deepEqual(run.stdout.trim().split('\n'), [
+      certificate,
       '1 install -y --no-install-recommends --reinstall -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold dovecot-core dovecot-imapd',
       '1 install -y --no-install-recommends --reinstall -o Dpkg::Options::=--force-confmiss -o Dpkg::Options::=--force-confold mysql-common mariadb-common',
-      'dpkg-reconfigure --frontend=noninteractive postfix with dist'
+      'dpkg-reconfigure --frontend=noninteractive postfix with dist',
+      certificate
     ])
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -194,7 +426,7 @@ restore_server_settings`
 
 test('the log folder has the permissions of a boot once the packages are in', () => {
   const set = source.indexOf('\nsystemd-tmpfiles --create --prefix=/var/log || die ')
-  assert.ok(set > source.lastIndexOf('dnf_command install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"'))
+  assert.ok(set > source.lastIndexOf('dnf_with_fetched install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"'))
   assert.ok(set > source.indexOf('--no-install-recommends -o Dpkg::Options::=--force-confdef'))
 })
 
@@ -203,11 +435,11 @@ test('the package install leaves out what is held at its version, and gives Pure
   const leave = source.match(/^leave_out_held_packages\(\) \{\n[\s\S]*?^\}\n/m)?.[0]
   assert.ok(leave, 'install.sh does not read the held packages')
   const left = (rows) => spawnSync('bash', ['-c', `set -euo pipefail
-PACKAGES=(nginx mariadb-server acl) PACKAGES_AHEAD=(mariadb-server)
+PACKAGES=(nginx mariadb-server acl) SITES_PHP=(mariadb-server)
 dpkg-query() { printf '${rows}'; }
 ${leave}
 leave_out_held_packages
-echo "\${PACKAGES[*]}\${PACKAGES_AHEAD[*]/#/, }"`], { encoding: 'utf8' }).stdout.trim()
+echo "\${PACKAGES[*]}\${SITES_PHP[*]/#/, }"`], { encoding: 'utf8' }).stdout.trim()
   assert.equal(left('ii  nginx\\nhi  mariadb-server\\nhn  acl\\n'), 'nginx acl')
   assert.equal(left('ii  nginx\\n'), 'nginx mariadb-server acl, mariadb-server')
 })
@@ -298,4 +530,34 @@ test('another entry for the PHP repository is switched off, for apt refuses two 
   const run = spawnSync('bash', ['-c', script, 'install', apt], { encoding: 'utf8' })
   assert.deepEqual([run.status, run.stdout.trim().split('\n').sort(), run.stderr], [0, ['on.sources', 'php.list', 'sury.sources', 'web.list'], ''])
   for (const [name, [, wanted]] of Object.entries(files)) assert.equal(readFileSync(join(apt, name), 'utf8'), wanted, name)
+})
+
+test('a conversion hears from the dry run what stops the install on this server, and a plain dry run asks nothing', { skip: process.platform !== 'linux' }, () => {
+  const check = source.match(/^assert_kernel_preflight\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  const asks = source.match(/^if \[\[ "\$DRY_RUN" -eq 1 \]\]; then\n(?: *#.*\n)*(.*assert_kernel_preflight)\n/m)?.[1]
+  assert.ok(check && asks, 'the dry run does not check the kernel')
+  const dry = (converts, major, gone = '/sys/fs/cgroup') => {
+    const script = `OS_FAMILY=rhel OS_MAJOR=${major} IN_PLACE_RUN=${converts}; die() { echo "$*"; exit 1; }\n${check.replaceAll(gone, '/nowhere')}\n${asks}`
+    const out = spawnSync('bash', ['-c', `set -euo pipefail\n${script}`], { encoding: 'utf8' })
+    return [out.status, out.stdout.trim()]
+  }
+  assert.deepEqual(dry(0, 8), [0, ''])
+  assert.match(dry(1, 8).join(' '), /^1 .*grubby --update-kernel=ALL/)
+  assert.match(dry(1, 9).join(' '), /^1 cgroup v2 unified hierarchy/)
+  assert.match(dry(1, 9, '/proc/net/if_inet6').join(' '), /^1 This kernel runs without IPv6/)
+})
+
+test('a conversion on Enterprise Linux 8 changes the streams the old panel enabled, never that of a database server', { skip: process.platform !== 'linux' }, () => {
+  const block = source.match(/^ {2}if \(\(\$\{#MODULE_STREAMS\[@\]\}\)\); then\n[\s\S]*?\n {2}fi\n/m)?.[0]
+  assert.ok(block, 'install.sh enables no module streams')
+  const enabled = (converts, installed) => {
+    const stubs = `IN_PLACE_RUN=${converts}; MODULE_STREAMS=(nginx:1.24 mariadb:10.11 postgresql:16); dnf_command() { echo "$*"; }; die() { exit 1; }
+      rpm() { [[ " ${installed} " == *" \${!#} "* ]]; }`
+    const out = spawnSync('bash', ['-c', `set -euo pipefail\n${stubs}\n${block}`], { encoding: 'utf8' })
+    assert.equal(out.status, 0, out.stderr)
+    return out.stdout.trim()
+  }
+  assert.equal(enabled(0, 'mariadb-server'), 'module enable -y nginx:1.24 mariadb:10.11 postgresql:16')
+  assert.equal(enabled(1, ''), 'module enable -y --setopt=module_stream_switch=True nginx:1.24 mariadb:10.11 postgresql:16')
+  assert.equal(enabled(1, 'mariadb-server'), 'module enable -y --setopt=module_stream_switch=True nginx:1.24 postgresql:16')
 })

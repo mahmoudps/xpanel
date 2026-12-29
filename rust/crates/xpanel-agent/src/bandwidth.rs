@@ -731,15 +731,6 @@ fn now_iso(now: OffsetDateTime) -> String {
         .unwrap_or_default()
 }
 
-/// Why a limit mark is lifted.
-pub const LIFT_REASONS: [&str; 5] = [
-    "month-rollover",
-    "limit-raised",
-    "enforcement-off",
-    "account-inactive",
-    "relieved",
-];
-
 /// The facts one enforcement decision reads for an account.
 #[derive(Debug, Clone, Copy)]
 pub struct LimitFacts<'a> {

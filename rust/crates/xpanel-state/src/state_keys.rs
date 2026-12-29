@@ -57,6 +57,18 @@ const VALUE_RULES: [ValueRule; 3] = [
     },
 ];
 
+/// The certificate settings of the panel without an email address. They lie outside the state root,
+/// and a rollback puts the address back for a release that lacks this name.
+const CERTIFICATE_WITHOUT_EMAIL: &str = "value:certificate-without-email";
+
+/// The three panels on one name. The API of a release that lacks this name starts only with three
+/// different ones, and a rollback gives them back to it.
+const PANELS_ON_ONE_NAME: &str = "value:panels-on-one-name";
+
+/// A field of the SSH guard's policy, whose type is the agent's. A release that lacks this name
+/// refuses the whole policy and bans nobody until it is saved again.
+const GUARD_COUNTS_MAIL: &str = "mailSignIns";
+
 /// What a record holds as a domain or an address and is read through `validate_domain_name`.
 const DOMAIN_KEYS: [&str; 17] = [
     "address",
@@ -89,11 +101,18 @@ fn has_hyphen_in_punycode(name: &str) -> bool {
     })
 }
 
-/// The names in the list that are no field of a saved type: the rules for values, and the keys of
-/// Tweak Settings that came after the first release with this list.
+/// The names in the list that are no field of a saved type: the rules for values, the certificate
+/// settings of the panel, a field of the guard's policy, and the keys of Tweak Settings that came
+/// after the first release with this list.
 pub fn names_beside_fields() -> impl Iterator<Item = &'static str> {
     let rules = VALUE_RULES.iter().map(|rule| rule.name);
-    rules.chain([TWEAK_DEFAULT_COLLATION, TWEAK_DEFAULT_MODE])
+    rules.chain([
+        CERTIFICATE_WITHOUT_EMAIL,
+        PANELS_ON_ONE_NAME,
+        GUARD_COUNTS_MAIL,
+        TWEAK_DEFAULT_COLLATION,
+        TWEAK_DEFAULT_MODE,
+    ])
 }
 
 fn names(list: &str) -> BTreeSet<&str> {
@@ -112,6 +131,17 @@ fn unknown_to(known: Option<&str>) -> BTreeSet<&str> {
             .filter_map(|line| line.strip_suffix(" +"))
             .collect(),
     }
+}
+
+/// Whether a release reads the certificate settings of the panel without an email address, `known`
+/// as in [`unknown_to`].
+pub fn reads_certificate_without_email(known: Option<&str>) -> bool {
+    !unknown_to(known).contains(CERTIFICATE_WITHOUT_EMAIL)
+}
+
+/// Whether the panels of a release may share one name, `known` as in [`unknown_to`].
+pub fn takes_panels_on_one_name(known: Option<&str>) -> bool {
+    !unknown_to(known).contains(PANELS_ON_ONE_NAME)
 }
 
 /// Every saved record under `root`, by its path there.

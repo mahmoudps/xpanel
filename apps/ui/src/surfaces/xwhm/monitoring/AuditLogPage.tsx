@@ -40,6 +40,8 @@ function filterParams(filters: typeof NO_FILTERS): URLSearchParams {
   return params
 }
 
+const INTEGRITY_EVERY_MS = 60_000
+
 export default function AuditLogPage(props: WorkspacePageProps) {
   const { title, breadcrumbs } = useWhmPageMeta(props)
   const { locale, t } = useI18n()
@@ -69,10 +71,10 @@ export default function AuditLogPage(props: WorkspacePageProps) {
   const entries = auditResource.data?.entries ?? []
 
   const [verifyRun, setVerifyRun] = useState(0)
-  // The server reads the whole log to check its chain, so it does when the page opens or is asked.
+  // The server reads the whole log to check its chain, so new entries wait up to a minute for it.
   const integrity = useLiveResource<{ readonly chain: AuditChainSummary } | null>(
     async (signal) => (isRoot ? apiGet<{ readonly chain: AuditChainSummary }>('/api/audit/integrity', { signal }) : null),
-    { deps: [isRoot, verifyRun] },
+    { deps: [isRoot, verifyRun], topics: [], everyMs: INTEGRITY_EVERY_MS },
   )
   const chain = integrity.data?.chain
 

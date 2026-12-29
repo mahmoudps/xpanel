@@ -38,12 +38,11 @@
   "tls": {
     "legend": "Panel name and certificate",
     "enable": "Get a Let's Encrypt certificate for the panel",
-    "enableHint": "Point the three management names at this server first. Without this, the panel opens in the browser only after you add the certificate later.",
+    "enableHint": "Point the management name at this server first. Without this, the panel opens in the browser only after you add the certificate later.",
     "hostname": "Management host name",
-    "hostnameHint": "The panel needs this name to install, such as {example}. xWHM and xMail then answer at {whm} and {mail}.",
+    "hostnameHint": "The panel needs this name to install, such as {example}. xPanel, xWHM and xMail open at it on ports 2083, 2087 and 2096.",
     "addresses": "Management addresses",
     "addressesHint": "The server's public addresses, separated by spaces.",
-    "email": "Certificate contact email",
     "accept": "I accept the Let's Encrypt terms of service"
   },
   "release": {
@@ -68,7 +67,6 @@
     "dnsAddress": "Enter an IPv4 or IPv6 address.",
     "hostname": "Enter a host name such as {example}.",
     "addresses": "Enter one or more IPv4 or IPv6 addresses.",
-    "acmeEmail": "Enter an email address.",
     "acceptAcmeTerms": "Accept the terms to get the certificate.",
     "version": "Enter a version such as {example}.",
     "archiveKey": "Enter a full path such as {example}."

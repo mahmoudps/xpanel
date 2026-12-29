@@ -3,7 +3,7 @@
 //! The HTTP status handler can also be selected by an account's distributed configuration.
 //! Read the Apache scoreboard directly instead. No request URI or credential is sent to a listener.
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::net::IpAddr;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::time::Duration;
@@ -300,11 +300,93 @@ async fn apache_status(run: &impl HostRun, family: OsFamily) -> Option<Value> {
     {
         return None;
     }
-    let data = tokio::task::spawn_blocking(move || read_scoreboard(pid))
-        .await
-        .ok()??;
+    let (data, log) = tokio::task::spawn_blocking(move || {
+        // The log first: a request that ends in between is still listed once.
+        let log = format!("{}/access.log", xpanel_os::web::XP_APACHE_LOG_DIR);
+        let log = File::open(log).and_then(log_tail).ok();
+        (read_scoreboard(pid), log)
+    })
+    .await
+    .ok()?;
     let now = u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1000).ok()?;
-    parse_apache(&data, now, number)
+    let mut view = parse_apache(&data?, now, number)?;
+    view["ended"] = json!(log.map(|(at, tail)| ended_requests(at, &tail, now)));
+    Some(view)
+}
+
+/// How long a finished request is answered. The log dates a request to the second.
+const ENDED_US: i128 = 3_000_000 + 1_000_000;
+const LOG_TAIL: u64 = 512 * 1024;
+const LOG_TIME: &[time::format_description::BorrowedFormatItem<'_>] = time::macros::format_description!(
+    "[day]/[month repr:short]/[year]:[hour]:[minute]:[second] [offset_hour sign:mandatory][offset_minute]"
+);
+
+/// The end of the access log of every site, and where in the file it begins.
+fn log_tail(mut log: File) -> std::io::Result<(u64, Vec<u8>)> {
+    let at = log.metadata()?.len().saturating_sub(LOG_TAIL);
+    log.seek(SeekFrom::Start(at))?;
+    let mut tail = Vec::new();
+    log.take(LOG_TAIL).read_to_end(&mut tail)?;
+    Ok((at, tail))
+}
+
+/// The requests that ended in the last seconds, the latest first. Most end within milliseconds, between
+/// two samples of the scoreboard, and Apache keeps no more than 63 characters of a request there.
+fn ended_requests(from: u64, tail: &[u8], now_us: u64) -> Vec<Value> {
+    let mut requests = Vec::new();
+    let whole = tail.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+    let mut at = from + whole as u64 + 1;
+    for line in tail[..whole].rsplit(|b| *b == b'\n') {
+        at -= line.len() as u64 + 1;
+        // The first line of a tail has lost its beginning.
+        if requests.len() == MAX_ROWS || (at == from && from > 0) {
+            break;
+        }
+        let Some((ended_us, mut request)) = ended_request(&String::from_utf8_lossy(line)) else {
+            continue;
+        };
+        if ended_us + ENDED_US < i128::from(now_us) {
+            break;
+        }
+        request["id"] = json!(at);
+        requests.push(request);
+    }
+    requests
+}
+
+/// One `xpanel_vhost` line: when the request ended, in microseconds, and what the page shows of it.
+/// `None` for Apache's own requests to itself too.
+fn ended_request(line: &str) -> Option<(i128, Value)> {
+    let (client, rest) = line.split_once(' ')?;
+    let (host, rest) = rest.split_once(' ')?;
+    let (_, rest) = rest.split_once(" [")?;
+    let (started, rest) = rest.split_once("] \"")?;
+    // Apache writes a quote inside the request as `\"`.
+    let mut escaped = false;
+    let end = rest.bytes().position(|b| {
+        let quote = b == b'"' && !escaped;
+        escaped = b == b'\\' && !escaped;
+        quote
+    })?;
+    let (request, rest) = (&rest[..end], &rest[end + 1..]);
+    if rest.ends_with("(internal dummy connection)\"") {
+        return None;
+    }
+    let took_us: u64 = rest.split_ascii_whitespace().nth(2)?.parse().ok()?;
+    let started = time::OffsetDateTime::parse(started, LOG_TIME).ok()?;
+    Some((
+        started.unix_timestamp_nanos() / 1000 + i128::from(took_us),
+        json!({
+            "elapsedMs": took_us / 1000, "client": client, "virtualHost": host,
+            "request": method_and_link(request),
+        }),
+    ))
+}
+
+fn method_and_link(request: &str) -> &str {
+    request
+        .rsplit_once(" HTTP/")
+        .map_or(request, |(link, _)| link)
 }
 
 // Apache aligns the global, process and worker records at eight bytes
@@ -402,23 +484,15 @@ fn field(bytes: &[u8]) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-// A secret may occur in *any* path segment. Retain the method and only public, fixed
-// resource names. Never return the raw request, query, user information or request headers.
-fn request_label(raw: &str) -> Option<String> {
-    let mut fields = raw.split_ascii_whitespace();
-    let method = fields.next()?;
-    if !matches!(
-        method,
-        "GET" | "POST" | "HEAD" | "OPTIONS" | "PUT" | "PATCH" | "DELETE" | "PROPFIND"
-    ) {
-        return None;
-    }
-    let path = fields.next()?.split(['?', '#']).next()?;
-    let target = match path {
-        "/" | "/index.php" | "/index.html" | "/robots.txt" | "/favicon.ico" | "*" => path,
-        _ => "/…",
-    };
-    Some(format!("{method} {target}"))
+/// The request of a worker record. Apache cuts it to the size of the field.
+fn active_request(worker: &[u8; WORKER]) -> Option<String> {
+    let request = field(&worker[152..216])?;
+    let link = method_and_link(request);
+    Some(if link.len() == 63 {
+        format!("{link}…")
+    } else {
+        link.to_owned()
+    })
 }
 
 fn prefork_slots(data: &[u8]) -> Option<usize> {
@@ -492,16 +566,16 @@ fn parse_apache(data: &[u8], now_us: u64, version: &str) -> Option<Value> {
         }
         // While reading headers Apache may still have the *previous* request in this slot.
         let current = status != 'R';
-        let request = current
-            .then(|| field(&worker[152..216]).and_then(request_label))
-            .flatten();
+        let request = current.then(|| active_request(worker)).flatten();
         let host = current
             .then(|| field(&worker[216..248]))
             .flatten()
             .filter(|s| {
                 s.bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c))
-            });
+            })
+            // nginx is in front: the port is Apache's own, never the one of the link.
+            .map(|s| s.rsplit_once(':').map_or(s, |(name, _)| name));
         let client = if current {
             field(&worker[272..336]).and_then(|s| s.parse::<IpAddr>().ok())
         } else {
@@ -665,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn apache_counts_real_slots_and_omits_prior_requests_and_sensitive_paths() {
+    fn apache_counts_real_slots_and_omits_prior_requests() {
         // Linux APR + Apache prefork, 8 process slots and one thread per process.
         assert_eq!(apr_object(), "/dev/shm/ShM.cc64b87dH5976412d");
         let mut data = scoreboard(8);
@@ -678,9 +752,9 @@ mod tests {
             row[32..40].copy_from_slice(&4u64.to_ne_bytes());
             row[40..48].copy_from_slice(&200u64.to_ne_bytes());
             row[64..72].copy_from_slice(&2_500_000u64.to_ne_bytes());
-            let line = b"POST /reset/sensitive?private=1 HTTP/1.1";
+            let line = b"POST /forum/post.php?id=7 HTTP/1.1";
             row[152..152 + line.len()].copy_from_slice(line);
-            row[216..228].copy_from_slice(b"example.test");
+            row[216..233].copy_from_slice(b"example.test:8080");
             row[272..281].copy_from_slice(b"192.0.2.1");
         }
         let view = parse_apache(&data, 3_000_000, "2.4.66").unwrap();
@@ -696,17 +770,59 @@ mod tests {
         assert_eq!(row["elapsedMs"], 500);
         assert_eq!(row["client"], "192.0.2.1");
         assert_eq!(row["virtualHost"], "example.test");
-        assert_eq!(row["request"], "POST /…");
+        assert_eq!(row["request"], "POST /forum/post.php?id=7");
         for name in ["request", "virtualHost", "client", "elapsedMs"] {
             assert!(view["requests"][1][name].is_null());
         }
-        assert!(!view.to_string().contains("sensitive"));
-        assert!(!view.to_string().contains("private"));
+        // A link that fills Apache's field goes on.
+        let line = [&b"GET /"[..], &[b'a'; 58]].concat();
+        data[376 + WORKER + 152..][..63].copy_from_slice(&line);
+        let view = parse_apache(&data, 3_000_000, "2.4.66").unwrap();
         assert_eq!(
-            request_label("GET /index.php?private=1 HTTP/1.1").as_deref(),
-            Some("GET /index.php")
+            view["requests"][0]["request"],
+            format!("GET /{}…", "a".repeat(58))
         );
-        assert!(request_label("unrecognized /").is_none());
+    }
+
+    #[test]
+    fn finished_requests_come_from_the_log_with_their_whole_link() {
+        let line = |time: &str, request: &str, took: &str, agent: &str| {
+            format!(
+                "192.0.2.1 example.test - - [28/Dec/2026:{time} +0200] \"{request}\" 200 688 {took} \"-\" \"{agent}\"\n"
+            )
+        };
+        let link = format!("GET /vb/{}?t=7&p=8", "a".repeat(80));
+        let old = line("20:34:10", "GET /old HTTP/1.1", "900", "Mozilla/5.0");
+        let slow = line(
+            "20:33:20",
+            &format!("{link} HTTP/1.1"),
+            "59000000",
+            "Mozilla/5.0",
+        );
+        let own = line(
+            "20:34:20",
+            "OPTIONS * HTTP/1.0",
+            "50",
+            "Apache/2.4.58 (internal dummy connection)",
+        );
+        let odd = line("20:34:20", r#"GET /a\" b HTTP/1.1"#, "10440", "x");
+        let log = format!("{old}{slow}{own}{odd}192.0.2.9 example.test - - [28/De");
+        // 20:34:21 in the log's zone.
+        let now = 1_798_482_861_000_000;
+        let ended = ended_requests(100, log.as_bytes(), now);
+        assert_eq!(
+            json!(ended),
+            json!([
+                {"id": 100 + old.len() + slow.len() + own.len(), "elapsedMs": 10, "client": "192.0.2.1", "virtualHost": "example.test",
+                 "request": r#"GET /a\" b"#},
+                {"id": 100 + old.len(), "elapsedMs": 59_000,
+                 "client": "192.0.2.1", "virtualHost": "example.test", "request": link},
+            ])
+        );
+        // A tail that begins inside a line does not answer that line; a whole file does.
+        assert_eq!(ended_requests(100, odd.as_bytes(), now).len(), 0);
+        assert_eq!(ended_requests(0, odd.as_bytes(), now).len(), 1);
+        assert!(ended_requests(0, b"", now).is_empty());
     }
 
     #[test]

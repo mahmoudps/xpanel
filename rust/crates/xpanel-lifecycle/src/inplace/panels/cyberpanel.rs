@@ -70,6 +70,10 @@ pub const FACTS: PanelFacts = PanelFacts {
     measured: Some("CyberPanel 3.0 build 22 on Ubuntu 22.04"),
 };
 
+/// The folders of the programs the panel's services start: its web server, the panel's own web
+/// server and the panel.
+pub const PROGRAMS: &[&str] = &["/usr/local/lsws", "/usr/local/lscp", "/usr/local/CyberCP"];
+
 /// The command line of a watchdog: a loop of the panel's own, in no unit of its own, that starts
 /// a server again each minute it finds it down.
 const WATCHDOG: &str = "^([^ ]*/)?bash (/etc/cyberpanel/watchdog[.]sh|/usr(/local)?/bin/watchdog) ";
@@ -113,9 +117,15 @@ pub fn start_watchdogs(host: &dyn Host, recorded: &str) -> Result<()> {
 }
 
 /// Whether a line of `/etc/rc.local` is one of the two the panel's installer adds.
-pub fn watchdog_line(line: &str) -> bool {
+fn watchdog_line(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().take(3).collect();
     matches!(words[..], ["nohup", "watchdog", "lsws" | "mariadb"])
+}
+
+/// Whether a line starts something of the panel: a watchdog, or the acme.sh its installer adds to
+/// root's shells, which name an error at every start once its folder is gone.
+pub fn start_line(line: &str) -> bool {
+    watchdog_line(line) || line.contains("\"/root/.acme.sh/acme.sh.")
 }
 
 /// Whether the panel's installer made this `/etc/rc.local` and no one added to it.
@@ -152,7 +162,7 @@ fn cyberpanel_db(host: &dyn Host, statement: &str) -> Result<Vec<Vec<String>>> {
     sql(host, &client, statement).ok_or_else(|| {
         LifecycleError::prerequisite(
             "INPLACE_CYBERPANEL_DB",
-            "CyberPanel's database did not answer: its sites cannot be listed",
+            "CyberPanel's database did not answer root, so its sites cannot be listed: the database server must run, and /root/.my.cnf must hold its administrator's user and password (CyberPanel keeps the password in /etc/cyberpanel/mysqlPassword)",
         )
     })
 }

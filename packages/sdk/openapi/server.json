@@ -76216,6 +76216,39 @@
                             "null"
                           ]
                         },
+                        "ended": {
+                          "items": {
+                            "properties": {
+                              "client": {
+                                "type": "string"
+                              },
+                              "elapsedMs": {
+                                "type": "number"
+                              },
+                              "id": {
+                                "type": "number"
+                              },
+                              "request": {
+                                "type": "string"
+                              },
+                              "virtualHost": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "client",
+                              "elapsedMs",
+                              "id",
+                              "request",
+                              "virtualHost"
+                            ],
+                            "type": "object"
+                          },
+                          "type": [
+                            "array",
+                            "null"
+                          ]
+                        },
                         "idle": {
                           "type": "number"
                         },
@@ -76300,6 +76333,7 @@
                         "busy",
                         "bytes",
                         "bytesPerSecond",
+                        "ended",
                         "idle",
                         "requests",
                         "requestsPerSecond",
@@ -87140,6 +87174,9 @@
                           "ftpDir": {
                             "type": "string"
                           },
+                          "ftpLogin": {
+                            "type": "string"
+                          },
                           "id": {
                             "type": "string"
                           },
@@ -87400,6 +87437,9 @@
                 "properties": {
                   "ftpDir": {
                     "type": "string"
+                  },
+                  "ftpLogin": {
+                    "type": "null"
                   },
                   "mailboxQuotaMb": {
                     "anyOf": [

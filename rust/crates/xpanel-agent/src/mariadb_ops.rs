@@ -315,6 +315,11 @@ pub(crate) fn admin_args(bin: &str) -> Vec<String> {
     v
 }
 
+/// The dump program with xPanel's administrator sign-in: root itself may have none.
+pub(crate) fn dump_args() -> Result<Vec<String>> {
+    client_bin(&["/usr/bin/mariadb-dump", "/usr/bin/mysqldump"]).map(admin_args)
+}
+
 /// Every schema and every user name MariaDB holds, whoever made them.
 pub async fn names_held(exec: &LinuxHostExecutor) -> Result<(Vec<String>, Vec<String>)> {
     let rows = exec

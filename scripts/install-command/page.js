@@ -1,7 +1,7 @@
 // The browser half of docs/install/index.html. `PAGE` (the installer model, the default choices and
 // both catalogs) and `buildCommand` come before this script, from scripts/install-command.mjs.
 const CHECKBOXES = ['dryRun', 'mail', 'dns', 'ftp', 'mariadb', 'modsecurity', 'tls', 'acceptAcmeTerms']
-const TEXTS = ['dnsAddress', 'hostname', 'addresses', 'acmeEmail', 'version', 'archiveKey']
+const TEXTS = ['dnsAddress', 'hostname', 'addresses', 'version', 'archiveKey']
 const SELECTS = ['engine', 'php']
 const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
 const DIRECTIONS = { en: 'ltr', ar: 'rtl' }

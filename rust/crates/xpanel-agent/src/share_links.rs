@@ -3,14 +3,14 @@
 //! the link was made for.
 
 use std::fs::{File, Metadata};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use axum::http::{HeaderValue, header};
 use axum::response::Response;
-use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
 use serde::Deserialize;
 use xpanel_core::{AccountStatus, ErrorCode, Result};
+use xpanel_lifecycle::safe_path::open_below;
 use xpanel_state::paths::server_file;
 
 use crate::crypto_util::sha256_hex;
@@ -89,28 +89,6 @@ fn open(account: &AccountRecord, file: &str) -> Result<(File, Metadata)> {
     open_below(home, below, account.account.uid).map_err(|_| unavailable())
 }
 
-/// Opens the regular file of `uid` at `file` below `home`, through no link and with no second name.
-pub(crate) fn open_below(home: &Path, file: &Path, uid: u32) -> std::io::Result<(File, Metadata)> {
-    let home = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(home)?;
-    let how = OpenHow::new()
-        .flags(OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOCTTY | OFlag::O_CLOEXEC)
-        .resolve(
-            ResolveFlag::RESOLVE_BENEATH
-                | ResolveFlag::RESOLVE_NO_SYMLINKS
-                | ResolveFlag::RESOLVE_NO_MAGICLINKS
-                | ResolveFlag::RESOLVE_NO_XDEV,
-        );
-    let file = File::from(openat2(&home, file, how)?);
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != uid || meta.nlink() != 1 {
-        return Err(std::io::ErrorKind::PermissionDenied.into());
-    }
-    Ok((file, meta))
-}
-
 /// The download header with the file's name: plain letters for old readers, the full name beside it.
 fn attachment(name: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
@@ -131,32 +109,6 @@ fn attachment(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_link_opens_the_accounts_own_file_below_its_home_only() {
-        let dir = crate::test_dir::TestDir::new("xpanel-share");
-        let home = dir.join("home");
-        std::fs::create_dir_all(home.join("docs")).unwrap();
-        std::fs::write(home.join("docs/list.txt"), "ready").unwrap();
-        std::fs::write(dir.join("other.txt"), "other").unwrap();
-        std::os::unix::fs::symlink(dir.join("other.txt"), home.join("docs/link.txt")).unwrap();
-        std::fs::hard_link(dir.join("other.txt"), home.join("docs/hard.txt")).unwrap();
-        let uid = std::fs::metadata(&home).unwrap().uid();
-        let open = |file: &str, uid| open_below(&home, Path::new(file), uid);
-
-        assert_eq!(open("docs/list.txt", uid).unwrap().1.len(), 5);
-        for refused in [
-            "docs",
-            "docs/none.txt",
-            "docs/link.txt",
-            "docs/hard.txt",
-            "../other.txt",
-        ] {
-            let missing = open(refused, uid).unwrap_err().kind() == std::io::ErrorKind::NotFound;
-            assert_eq!(missing, refused == "docs/none.txt", "{refused}");
-        }
-        assert!(open("docs/list.txt", uid + 1).is_err());
-    }
 
     #[test]
     fn the_download_carries_the_files_name() {

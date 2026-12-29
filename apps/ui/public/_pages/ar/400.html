@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>تعذّرت قراءة الطلب</title>
+<style>
+:root { color-scheme: light dark; --bg: #f4f6fa; --surface: #fff; --text: #0b1220; --text-2: #334155; --muted: #526074; --line: #e2e8f0; --accent: #0a6a5f; --fill: #0a6a5f; --fill-hover: #075249; --soft: #e1f2ee; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #090d16; --surface: #111827; --text: #f1f5f9; --text-2: #cbd5e1; --muted: #94a3b8; --line: #1e293b; --accent: #4fe0c2; --fill: #0d7369; --fill-hover: #0a5d55; --soft: #143331; }
+}
+* { box-sizing: border-box; margin: 0; }
+body { min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 16px; background: var(--bg); color: var(--text-2); font: 16px/1.6 "IBM Plex Sans", "IBM Plex Sans Arabic", system-ui, sans-serif; }
+main { inline-size: 100%; max-inline-size: 480px; }
+article { padding: 32px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 18px -6px rgb(15 23 42 / .1); overflow-wrap: anywhere; }
+.other { display: none; }
+.other:target { display: block; }
+.other:target ~ article { display: none; }
+.head { display: flex; align-items: center; justify-content: space-between; margin-block-end: 24px; }
+svg { inline-size: 48px; block-size: 48px; padding: 12px; border-radius: 12px; background: var(--soft); fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+h1 { margin-block-end: 8px; color: var(--text); font-size: 24px; line-height: 1.35; font-weight: 600; text-wrap: balance; }
+p { margin-block-end: 16px; }
+p:last-child, form { margin-block-end: 0; }
+code { padding: 2px 6px; border-radius: 4px; background: var(--bg); color: var(--text); font: 14px/1.6 "IBM Plex Mono", ui-monospace, monospace; unicode-bidi: isolate; white-space: nowrap; }
+.code { margin-block-start: 24px; padding-block-start: 16px; border-block-start: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+.button { margin-block-start: 8px; display: inline-flex; align-items: center; min-block-size: 44px; padding: 8px 20px; border: 0; border-radius: 8px; background: var(--fill); color: #fff; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.button:hover { background: var(--fill-hover); }
+.switch { display: inline-flex; align-items: center; min-block-size: 44px; margin-inline: -8px; padding-inline: 8px; color: var(--accent); font-size: 14px; text-underline-offset: 4px; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+@media (max-width: 480px) { article { padding: 24px; } }
+@media (forced-colors: active) { .button { border: 1px solid; } }
+</style>
+</head>
+<body>
+<main>
+<article id="en" lang="en" dir="ltr" class="other">
+<div class="head"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 20h18zM12 10v4M12 17v.01"/></svg><a class="switch" href="#ar" lang="ar" dir="rtl">العربية</a>
+</div>
+<h1>The request could not be read</h1>
+<p>The browser sent something the server does not understand. Open the address again. If this page stays, delete the cookies of this address.</p>
+<p><a class="button" href="/">Open the start page</a></p>
+<p class="code"><bdi dir="ltr">HTTP 400</bdi></p>
+</article>
+<article id="ar" lang="ar" dir="rtl">
+<div class="head"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 20h18zM12 10v4M12 17v.01"/></svg><a class="switch" href="#en" lang="en" dir="ltr">English</a>
+</div>
+<h1>تعذّرت قراءة الطلب</h1>
+<p>أرسل المتصفح طلبًا لم يفهمه الخادم. افتح العنوان من جديد. وإذا بقيت هذه الصفحة، فاحذف ملفات تعريف الارتباط لهذا العنوان.</p>
+<p><a class="button" href="/">فتح صفحة البداية</a></p>
+<p class="code"><bdi dir="ltr">HTTP 400</bdi></p>
+</article>
+</main>
+</body>
+</html>

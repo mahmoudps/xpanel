@@ -11,8 +11,3 @@ export const FREEABLE_PHP_FUNCTIONS = ['exec', 'shell_exec', 'system', 'passthru
 export function phpFunctionMeaning(locale: LocaleCode, name: string): string | undefined {
   return lookupMessage(locale, `phpFunctions.${name}`) ?? undefined
 }
-
-/** Whether a site can run commands on the server with one of these functions. */
-export function runsCommands(names: readonly string[]): boolean {
-  return names.some(name => name !== 'symlink' && name !== 'link')
-}

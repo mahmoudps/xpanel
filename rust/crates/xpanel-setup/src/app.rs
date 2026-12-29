@@ -24,7 +24,7 @@ use crate::choices::{Choices, Refused, is_panel_name, one_line};
 use crate::job;
 use crate::pairing::{COOKIE, Pairing, token_of};
 use crate::progress::{Kind, Run, RunState};
-use crate::survey::{Survey, addresses_of, measure, three_names};
+use crate::survey::{Survey, addresses_of, measure};
 
 /// The longest log kept: a full install writes about two thousand lines.
 const LINES_KEPT: usize = 20_000;
@@ -451,7 +451,7 @@ async fn names(State(app): State<Shared>, Json(asked): Json<Name>) -> Result<Res
         let _ = std::process::Command::new("resolvectl")
             .arg("flush-caches")
             .output();
-        three_names(&asked.hostname).map(|name| {
+        xpanel_os::web::panel_names(&asked.hostname).map(|name| {
             let addresses = addresses_of(&name);
             let state = match addresses.iter().filter(|a| own.contains(a)).count() {
                 _ if addresses.is_empty() => "missing",

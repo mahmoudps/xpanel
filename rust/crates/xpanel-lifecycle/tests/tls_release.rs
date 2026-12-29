@@ -6,19 +6,21 @@ use std::path::{Path, PathBuf};
 use ed25519_dalek::SigningKey;
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use hmac::{Hmac, KeyInit, Mac};
 use nix::unistd::{getgid, getuid};
 use pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
 use rand::RngExt;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tar::{Builder as TarBuilder, EntryType as TarEntryType, Header as TarHeader};
 use uuid::Uuid;
 
 use xpanel_lifecycle::release::{
     APACHE_MODULE, DEFAULT_HMAC_KEY_ID, DEFAULT_PUBLISHER_KEY_ID, INSTALLER_SCRIPTS,
-    PackageReleaseOptions, PreparedFact, REQUIRED_RUST_BINARIES, RetentionFacts, RetentionHost,
-    SETUP_FILES, SITE_SENDMAIL, StagingFact, TransitionFact, extract_authenticated_release,
-    package_release, place_release, plan_release_retention, prune_releases_with_host,
-    verify_release_archive,
+    PHP_SOURCE_FILES, PackageReleaseOptions, PreparedFact, REQUIRED_RUST_BINARIES, ReleaseManifest,
+    RetentionFacts, RetentionHost, SETUP_FILES, SITE_SENDMAIL, StagingFact, TransitionFact,
+    extract_authenticated_release, package_release, place_release, plan_release_retention,
+    prune_releases_with_host, verify_release_archive,
 };
 use xpanel_lifecycle::tls::{
     ManagementAccess, ManagementAccessHosts, ManagementAccessPorts, ManagementTlsConfig,
@@ -505,7 +507,6 @@ fn nginx_http2_detection_and_management_rendering() {
             schema_version: 1,
             hostname: "panel.example.com".to_string(),
             addresses: vec!["198.51.100.10".to_string()],
-            acme_email: "ops@example.com".to_string(),
             accept_acme_terms: true,
         },
         access: Some(ManagementAccess {
@@ -529,9 +530,70 @@ fn nginx_http2_detection_and_management_rendering() {
         render_management_nginx("/opt/xpanel/current", &state).expect("render directive nginx");
     assert!(conf.contains("root /opt/xpanel/current/apps/ui/dist;"));
     assert!(conf.contains("listen 443 ssl;\n    http2 on;"));
-    assert!(conf.contains("listen 198.51.100.10:2083 ssl;"));
-    assert!(conf.contains("listen 198.51.100.10:2087 ssl;"));
-    assert!(conf.contains("listen 198.51.100.10:2096 ssl;"));
+    // Each port knows the main name and leads any other one, and plain HTTP, to it.
+    let servers: Vec<&str> = conf.split("\nserver {").skip(1).collect();
+    for port in [2083, 2087, 2096] {
+        let to = format!("307 https://panel.example.com:{port}$request_uri;");
+        let [any, main] = servers
+            .iter()
+            .filter(|s| s.contains(&format!("listen 198.51.100.10:{port} ssl")))
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("two servers on {port}");
+        };
+        assert!(any.contains("ssl default_server;\n    server_name _;"));
+        assert!(
+            any.contains(&format!("location / {{ return {to} }}")),
+            "{any}"
+        );
+        assert!(main.contains("ssl;\n    server_name panel.example.com;"));
+        assert!(main.contains(&format!(
+            "if ($called != \"panel.example.com:{port}\") {{ return {to} }}"
+        )));
+        for server in [any, main] {
+            assert!(
+                server.contains(&format!("error_page 497 ={to}")),
+                "{server}"
+            );
+        }
+        assert!(!any.contains("Strict-Transport-Security"));
+    }
+    // Without a port the name of each panel leads to its own, and so do the paths of the main one.
+    for (name, port) in [("", 2083), ("whm.", 2087), ("mail.", 2096)] {
+        let server = format!("server_name {name}panel.example.com;");
+        let web: Vec<_> = servers
+            .iter()
+            .filter(|s| s.contains(&server) && s.contains("listen 443"))
+            .collect();
+        assert_eq!(web.len(), 1, "{server}");
+        let to = format!("return 307 https://panel.example.com:{port}$request_uri;");
+        assert!(web[0].contains(&to), "{}", web[0]);
+        let paths = web[0].matches("location ~ ^/(?:").count();
+        assert_eq!(paths, if name.is_empty() { 3 } else { 0 });
+    }
+    assert!(
+        conf.contains(
+            "location ~ ^/(?:whm)(?:/|$) { return 307 https://panel.example.com:2087/; }"
+        )
+    );
+    // Whatever nginx answers itself is a page of the panel.
+    for server in &servers {
+        assert!(
+            server.contains("    error_page 400 401 403 404"),
+            "{server}"
+        );
+        assert!(server.contains("    location ^~ /_pages/ {\n        internal;"));
+    }
+    // nginx takes the pages of the server only where a location names none itself.
+    for location in conf
+        .split("\n    location ")
+        .filter(|l| l.contains("error_page 403 = @gate_proxy;"))
+    {
+        assert!(
+            location.contains("        error_page 400 401 403 404"),
+            "{location}"
+        );
+    }
     // Each panel port keeps its own body limit, so the http block's, the largest upload to a site,
     // never stops a panel upload.
     for block in conf
@@ -555,22 +617,18 @@ fn nginx_http2_detection_and_management_rendering() {
     // page for a closed panel, which has a location of its own without the gate.
     assert_eq!(
         conf.matches("auth_request /_xpanel_gate;").count(),
-        conf.matches("error_page 500 =503 /closed.html;").count()
-    );
-    assert_eq!(
-        conf.matches("location = /closed.html {\n        internal;")
-            .count(),
-        3
+        conf.matches("error_page 500 =503 /_pages/en/$status.html;")
+            .count()
     );
     assert!(conf.contains("location ^~ /assets/ {"));
     assert!(conf.contains("location ^~ /fonts/ {"));
     assert!(conf.contains("location /api/ {"));
     assert!(conf.contains("location = /login/handoff {"));
-    assert!(conf.contains("location ~ ^/(?:share|login/temporary|api/account/git/webhook)/ {"));
+    assert!(conf.contains("location ~ ^/(?:login/temporary|api/account/git/webhook)/ {"));
     // The public unsubscribe page skips the panel gate, reaches the API and leaves no token in
     // the access log.
     let unsubscribe = conf
-        .split("location = /mail/unsubscribe {")
+        .split("location ~ ^/(?:share/|mail/unsubscribe$) {")
         .nth(1)
         .and_then(|rest| rest.split("\n    }").next())
         .expect("the unsubscribe location");
@@ -583,7 +641,16 @@ fn nginx_http2_detection_and_management_rendering() {
     assert!(conf.contains("location = /nic/update {"));
     assert!(conf.contains("location ^~ /hook/ {"));
     assert!(conf.contains("location ^~ /branding/ {"));
-    assert!(conf.contains("Content-Security-Policy"));
+    // Every document and asset the panel serves itself carries the same set of headers.
+    let policies = conf.matches("add_header Content-Security-Policy").count();
+    assert!(policies > 0);
+    for header in [
+        r#"add_header Permissions-Policy "camera=(), geolocation=(), microphone=(), payment=(), usb=()" always;"#,
+        r#"add_header Cross-Origin-Opener-Policy "same-origin" always;"#,
+        r#"add_header Cross-Origin-Resource-Policy "same-origin" always;"#,
+    ] {
+        assert_eq!(conf.matches(header).count(), policies, "{header}");
+    }
     // Each listener falls back to its own shell; a path with a dot is a file or a 404, and only
     // after the API and the credential links took theirs.
     for shell in [
@@ -595,7 +662,36 @@ fn nginx_http2_detection_and_management_rendering() {
     }
     let files = r"location ~ ^/(?!api/).*\. {";
     assert_eq!(conf.matches(files).count(), 3);
-    assert!(conf.find("location ~ ^/(?:share|") < conf.find(files));
+    assert!(conf.find("location ~ ^/(?:share/|") < conf.find(files));
+
+    // A panel with a name of its own answers under no other, and nothing tells that name.
+    let mut own = state.clone();
+    own.access.as_mut().unwrap().hosts.xwhm = Some("admin.example.net".to_string());
+    let own = render_management_nginx("/opt/xpanel/current", &own).unwrap();
+    let any = own
+        .split("\nserver {")
+        .find(|s| s.contains(":2087 ssl default_server;"))
+        .unwrap();
+    assert!(any.contains("location / { return 403; }"), "{any}");
+    assert!(!any.contains("admin.example.net"), "{any}");
+    assert!(own.contains(r#"if ($called != "admin.example.net:2087") { return 403; }"#));
+    assert!(!own.contains("(?:whm)"));
+
+    // The agent's servers for the names of the sites are read from this text.
+    let tls = xpanel_os::mail::MailTls {
+        cert_file: "/s/fullchain.pem".into(),
+        key_file: "/s/privkey.pem".into(),
+    };
+    let sites = std::collections::BTreeMap::from([("shop.example".to_owned(), tls)]);
+    for (conf, ports) in [(&conf, &[2083, 2087, 2096][..]), (&own, &[2083, 2096])] {
+        let names = xpanel_os::panel_names::render(conf, &sites).unwrap();
+        for port in [2083, 2087, 2096] {
+            let line = format!("    listen 198.51.100.10:{port} ssl;\n");
+            assert_eq!(names.contains(&line), ports.contains(&port), "{names}");
+        }
+        assert!(names.contains("https://panel.example.com:$server_port$request_uri"));
+        assert!(!xpanel_os::panel_names::left_behind(&names, conf));
+    }
 
     let listen_http2 = ManagementTlsState {
         http2: NginxHttp2Style::Listen,
@@ -608,15 +704,21 @@ fn nginx_http2_detection_and_management_rendering() {
 
     let challenge = render_management_challenge(&state).expect("render challenge");
     assert!(challenge.contains(r#"location ~ "^/\.well-known/acme-challenge/"#));
-    assert!(challenge.contains("whm.panel.example.com:2087"));
-    assert!(challenge.contains("mail.panel.example.com:2096"));
+    for (name, port) in [("", 2083), ("whm.", 2087), ("mail.", 2096)] {
+        let server = challenge
+            .split("server {")
+            .find(|s| s.contains(&format!("server_name {name}panel.example.com;")))
+            .unwrap();
+        assert!(server.contains(&format!(
+            "307 https://panel.example.com:{port}$request_uri;"
+        )));
+    }
 
     // Plan CLI subcommand validation
     let planned = run_tls_command(&[
         "plan".to_string(),
         "--management-hostname=panel.example.com".to_string(),
         "--management-address=198.51.100.10".to_string(),
-        "--acme-email=ops@example.com".to_string(),
         "--accept-acme-terms".to_string(),
         "--json".to_string(),
     ])
@@ -624,7 +726,7 @@ fn nginx_http2_detection_and_management_rendering() {
     assert_eq!(planned["ok"], Value::Bool(true));
     assert_eq!(
         planned["origins"]["XPANEL_WHM_PUBLIC_ORIGIN"],
-        Value::String("https://whm.panel.example.com:2087".to_string())
+        Value::String("https://panel.example.com:2087".to_string())
     );
 
     assert!(
@@ -632,7 +734,6 @@ fn nginx_http2_detection_and_management_rendering() {
             "plan".to_string(),
             "--management-hostname=panel.example.com".to_string(),
             "--management-address=127.0.0.1".to_string(),
-            "--acme-email=ops@example.com".to_string(),
             "--accept-acme-terms".to_string(),
         ])
         .is_err()
@@ -959,6 +1060,23 @@ fn the_release_carries_every_script_the_installer_sources_or_runs() {
     }
 }
 
+#[test]
+fn the_release_carries_everything_the_build_of_php_5_4_reads() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/php-source");
+    let mut found: Vec<String> = fs::read_dir(folder)
+        .expect("read the folder of the build")
+        .map(|entry| {
+            format!(
+                "scripts/php-source/{}",
+                entry.unwrap().file_name().display()
+            )
+        })
+        .filter(|path| !INSTALLER_SCRIPTS.contains(&path.as_str()))
+        .collect();
+    found.sort();
+    assert_eq!(found, PHP_SOURCE_FILES);
+}
+
 /// A server under `root` that runs the first of `versions` and holds all of them, its management
 /// pages served from the running release.
 fn server_with_releases(root: &Path, versions: &[&str]) -> LifecyclePaths {
@@ -1023,7 +1141,6 @@ fn server_with_releases(root: &Path, versions: &[&str]) -> LifecyclePaths {
         "schemaVersion": 1,
         "hostname": "panel.example.com",
         "addresses": ["198.51.100.10"],
-        "acmeEmail": "ops@example.com",
         "acceptAcmeTerms": true,
     });
     write_file(
@@ -1094,6 +1211,30 @@ fn server_with_releases(root: &Path, versions: &[&str]) -> LifecyclePaths {
     paths
 }
 
+/// Makes an installed release one that knows only `names`, its inventory signed again.
+fn know_only(paths: &LifecyclePaths, version: &str, names: &str) {
+    let root = paths.releases_dir().join(version);
+    let path = root.join("release-manifest.json");
+    let mut manifest: ReleaseManifest = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut files = manifest.files.iter_mut();
+    let list = files.find(|f| f.path == "rust/state-keys.txt").unwrap();
+    fs::write(root.join(&list.path), names).unwrap();
+    let bytes = names.len() as u64;
+    manifest.total_unpacked_bytes = manifest.total_unpacked_bytes - list.bytes + bytes;
+    list.bytes = bytes;
+    list.sha256 = hex::encode(Sha256::digest(names));
+    // What is signed is the manifest without its last two fields.
+    let whole = serde_json::to_string(&manifest).unwrap();
+    let core = format!("{}}}", whole.split_once(r#","payloadSha256":"#).unwrap().0);
+    let key = fs::read(paths.release_hmac_key_path()).unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key).unwrap();
+    mac.update(core.as_bytes());
+    manifest.signature.mac = hex::encode(mac.finalize().into_bytes());
+    manifest.payload_sha256 = hex::encode(Sha256::digest(&core));
+    manifest.signature.payload_sha256 = manifest.payload_sha256.clone();
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
 fn management_site(paths: &LifecyclePaths) -> PathBuf {
     paths.nginx_conf_dir.join("xpanel-management.conf")
 }
@@ -1147,6 +1288,101 @@ fn a_rollback_serves_the_pages_of_the_release_it_returns_to() {
     assert_runs(&paths, "0.1.9");
     upgrade(&paths, None, Some("0.1.10"), None, true).unwrap();
     assert_runs(&paths, "0.1.10");
+}
+
+/// The renewal of a release that wants an email address in the certificate settings goes on after a
+/// return to it, and the newer release still reads them.
+#[test]
+fn a_rollback_puts_the_email_back_for_a_release_that_wants_one() {
+    let tmp = TempDir::new("xpanel-release-rollback-email");
+    let paths = server_with_releases(tmp.path(), &["0.1.10", "0.1.9"]);
+    let file = paths.management_tls_path();
+    let save = |settings: &Value| write_file(&file, settings.to_string().as_bytes(), 0o600);
+    let settings = || -> Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+    let there_and_back = || {
+        rollback(&paths, "0.1.9", true).unwrap();
+        let left = settings();
+        upgrade(&paths, None, Some("0.1.10"), None, true).unwrap();
+        assert_runs(&paths, "0.1.10");
+        left
+    };
+    let saved = settings();
+    assert_eq!(
+        there_and_back(),
+        saved,
+        "both releases read them as they are"
+    );
+
+    let known: String = xpanel_state::state_keys::STATE_KEYS
+        .lines()
+        .filter(|line| !line.starts_with("value:certificate-without-email"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    know_only(&paths, "0.1.9", &known);
+    // That release takes no address under a top domain in punycode.
+    for (hostname, address) in [
+        ("panel.example.com", "root@panel.example.com"),
+        ("panel.example.xn--p1ai", "root@localhost.localdomain"),
+    ] {
+        let mut wanted = saved.clone();
+        wanted["hostname"] = json!(hostname);
+        save(&wanted);
+        wanted["acmeEmail"] = json!(address);
+        assert_eq!(there_and_back(), wanted);
+    }
+    // One it saved itself stays as it is.
+    let mut own = saved;
+    own["acmeEmail"] = json!("ops@example.com");
+    save(&own);
+    assert_eq!(there_and_back(), own);
+}
+
+/// The API of a release that wants three names does not start with one, and its own site has three.
+#[test]
+fn a_rollback_gives_the_panels_their_three_names_back_for_a_release_that_wants_them() {
+    let tmp = TempDir::new("xpanel-release-rollback-names");
+    let paths = server_with_releases(tmp.path(), &["0.1.10", "0.1.9"]);
+    let env = paths.etc_dir.join("api.env");
+    write_file(&env, b"XPANEL_HOST=127.0.0.1\n", 0o640);
+    assert!(settle_host_files(&paths).unwrap(), "the API starts again");
+    let hosts = || {
+        let saved = fs::read_to_string(&env).unwrap();
+        assert!(saved.starts_with("XPANEL_HOST=127.0.0.1\n"));
+        let origins = saved.lines().filter_map(|l| l.split_once("=https://"));
+        let site = fs::read_to_string(management_site(&paths)).unwrap();
+        let hosts: Vec<String> = origins.map(|(_, address)| address.to_owned()).collect();
+        for address in &hosts {
+            assert!(
+                site.contains(&format!("if ($called != \"{address}\")")),
+                "{address}"
+            );
+        }
+        hosts
+    };
+    let one = [
+        "panel.example.com:2083",
+        "panel.example.com:2087",
+        "panel.example.com:2096",
+    ];
+    assert_eq!(hosts(), one);
+
+    let known: String = xpanel_state::state_keys::STATE_KEYS
+        .lines()
+        .filter(|line| !line.starts_with("value:panels-on-one-name"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    know_only(&paths, "0.1.9", &known);
+    rollback(&paths, "0.1.9", true).unwrap();
+    assert_eq!(
+        hosts(),
+        [
+            "panel.example.com:2083",
+            "whm.panel.example.com:2087",
+            "mail.panel.example.com:2096"
+        ]
+    );
+    upgrade(&paths, None, Some("0.1.10"), None, true).unwrap();
+    assert_eq!(hosts(), one);
 }
 
 #[test]

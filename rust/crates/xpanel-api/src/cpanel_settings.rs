@@ -241,6 +241,10 @@ fn server_items(
             Some(_) if observed["state"] != "read" => {
                 blocked(row, msgid("this server's PHP versions could not be read"))
             }
+            Some(v) if v == xpanel_os::validate::PHP_FROM_SOURCE => blocked(
+                row,
+                msgid("the makers of that PHP version ended all fixes for it, so it cannot be a server's default; the default here stays"),
+            ),
             Some(v) if row["state"] == "change" && !crate::server_php::fpm_installed(observed, &v) => {
                 blocked(
                     row,

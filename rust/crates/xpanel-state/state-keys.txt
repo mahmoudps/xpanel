@@ -37,9 +37,7 @@ allocatedAt
 allocatedReferences
 allowCritical
 allowInclude
-allowUsers
 allowed
-allowedHosts
 anonymous
 anonymousUploads
 apache
@@ -92,7 +90,6 @@ bin
 blackoutHours
 blockPing
 blocking
-body
 bootstrapPackages
 bounced
 branding
@@ -117,7 +114,6 @@ certificates
 chainPath
 chained
 challenge
-changetype
 chatId
 checkedAt
 checksum
@@ -144,7 +140,6 @@ contactEmail
 content
 contentBase64
 contentType
-controllers
 count
 counters
 countries
@@ -174,7 +169,6 @@ databaseUsers
 databases
 day
 days
-db
 deadline
 dedicatedIp
 default
@@ -201,18 +195,14 @@ dependentUnits
 description
 destinationIds
 developerMode
-device
 digest
 dir
 directory
 directoryIndex
-directoryUrl
 disabled
+disabledFunctions +
 disk
 diskMb
-dkimPublicKeyB64
-dkimSelector
-dmarcPolicy
 dnf
 dns-01
 dnsServer
@@ -221,7 +211,6 @@ docRootSlash +
 domain
 domainCustomConfigs
 domainDaily
-domainForwarderCount
 domainForwarders
 domainHourly
 domainId
@@ -234,10 +223,8 @@ durationMin
 effectsChecksum
 email
 enabled
-encoding
 end
 enforceBandwidth
-enforced
 engine
 engineConf
 engines
@@ -283,7 +270,6 @@ folder +
 footerText
 forceHttps
 forwardTo
-forwarderCount
 forwarders
 fpm
 frequency
@@ -293,9 +279,9 @@ fromName
 ftp
 ftpAccounts
 ftpDir
+ftpLogin +
 ftpServer
 fullWeekday
-fullchain
 functions
 generationId
 gid
@@ -349,7 +335,6 @@ interfaceName
 intervalHours
 ioReadBps
 ioReadIops
-ioWeight
 ioWriteBps
 ioWriteIops
 ip
@@ -358,7 +343,6 @@ ipBlocker
 ipConnections
 ipDeny
 ipPool
-ips
 ipv4
 ipv6
 ipv6Ranges
@@ -374,7 +358,6 @@ keepaliveTimeoutSec
 key
 keyHash
 keyPath
-keyType
 kind
 label
 language
@@ -401,7 +384,7 @@ logs
 mail
 mailIpConfig
 mailRouting
-mailboxCount
+mailSignIns +
 mailboxDaily
 mailboxHourly
 mailboxQuotaMb
@@ -428,12 +411,10 @@ maxSpareServers
 members
 memoryMb
 message
-method
 min
 minSeverity
 minSpareServers
 minute
-missingControllers
 mode
 modsecurity
 month
@@ -452,7 +433,6 @@ newConnectionsPerSecond
 nextUid
 nftablesConf
 nginx
-nginxConfPath
 nginxHttp
 nginxLogDir
 nginxModuleIncludes
@@ -504,7 +484,6 @@ pendingIp
 per
 perService
 permission
-permitRootLogin
 phase
 php
 phpFpmSocketDir
@@ -560,11 +539,9 @@ publicAddress
 queued +
 quiet
 quotaInitialized
-ranges
 rateKbPerConnection
 rateLimit
 ratePerMinute
-readOnly
 realIpHeader
 reason
 recordId
@@ -582,11 +559,11 @@ region
 relPath
 releasing
 remark
+removeFtpLogin +
 removePreviousMonthArchive
 renewedAt
 replacingRevision
 replica
-request
 requestFingerprint
 requests
 requestsPerSecond
@@ -620,7 +597,6 @@ role
 roles
 rolled_back
 rootLogin
-rrsets
 ruleEngine
 rules
 rulesVersion
@@ -667,7 +643,6 @@ somaxconn
 source
 spamPolicies
 spfExtra
-spfPolicy
 sql.defaultCollation +
 sql.defaultMode +
 squashRoot
@@ -717,10 +692,8 @@ targetId
 taskId
 taskType
 tasks
-template
 templateId
 templates
-tenantMxPrefix
 testResults
 testedConfigChecksum
 text
@@ -749,7 +722,6 @@ udpPacketsPerSecond
 uid
 uidAllocator
 unapplied
-unifiedCgroupV2
 unique
 unit
 unitName
@@ -762,18 +734,18 @@ upstream
 url
 urls
 usedAt
-user
 username
 users
 vacations
 value
+value:certificate-without-email +
 value:database-name-with-hyphen-or-dot +
 value:default-charset-empty +
+value:panels-on-one-name +
 value:punycode-with-hyphen +
 vendor
 vendorFiles
 verb
-verificationToken
 verifiedAt
 version
 versionCodename

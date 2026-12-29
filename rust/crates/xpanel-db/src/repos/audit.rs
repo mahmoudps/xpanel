@@ -126,15 +126,6 @@ pub struct AuditSearch {
     pub named_actions: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PruneOperationalResult {
-    pub metrics_deleted: usize,
-    pub login_attempts_deleted: usize,
-    pub jobs_deleted: usize,
-    pub audit_deleted: usize,
-}
-
 pub fn strip_internal_audit_meta(
     detail: &BTreeMap<String, serde_json::Value>,
 ) -> BTreeMap<String, serde_json::Value> {

@@ -5,7 +5,8 @@
 //! `backup/home.tar.gz` the rest of the home, with the account's own inbox in `Maildir`.
 //! `backup/server/` is no part of DirectAdmin's backup: the export script and the in-place read
 //! put there what the server knows and the backup leaves out: the account's `passwd` line, the
-//! configuration its web servers run, the PHP versions of `options.conf` and the DKIM selector.
+//! configuration its web servers run, the PHP versions of `options.conf`, the DKIM selector and
+//! the administrators (`admin.list`).
 
 mod sites;
 
@@ -90,6 +91,8 @@ struct Da {
     private: BTreeSet<String>,
     /// `phpN_release` and `phpN_mode` of the server.
     options: Record,
+    /// The account's PHP-FPM pool of each PHP version (`83`).
+    pools: BTreeMap<String, String>,
     /// The PHP settings a domain has of its own.
     php_ini: BTreeMap<String, Record>,
     /// The mail filters of each domain, as `email.conf` lists them.
@@ -99,8 +102,12 @@ struct Da {
     dkim_public: BTreeMap<String, String>,
     /// The selector the server signs under.
     selector: Option<String>,
+    /// The names of the server's administrators, one on each line.
+    admins: Option<String>,
     /// The addresses the account's domains answer at.
     addresses: Vec<String>,
+    /// What the webmail holds, as the backup has it for each mail domain.
+    webmail: Option<super::webmail::Webmail>,
 }
 
 /// `<user>/Maildir/<rest>` below a mail folder of `domain` as `mail/<domain>/<user>/<rest>`.
@@ -297,6 +304,9 @@ fn on_entry(h: &mut Da, w: &mut Walk<'_>, e: &Entry, body: &mut dyn Read) -> Res
                         h.passwd.insert(d, t);
                     }
                 }
+                "email/data/roundcube.xml" => {
+                    super::webmail::read_directadmin(h.webmail.get_or_insert_default(), body)?;
+                }
                 "email/aliases" => {
                     if let Some(t) = text(w, body)? {
                         h.aliases.insert(d, t);
@@ -431,7 +441,12 @@ pub(super) fn read(
         w.hold_htaccess(root);
     }
     w.walk(src, &mut |w, e, body| on_entry(&mut h, w, e, body))?;
-    finish(h, w, now_iso)
+    let webmail = h.webmail.take();
+    let mut read = finish(h, w, now_iso)?;
+    if let Some(webmail) = webmail {
+        read.plan[super::webmail::IN_PLAN] = json!(webmail);
+    }
+    Ok(read)
 }
 
 /// The files of `reply/` that make an answer: its text, headers, subject and pause.
@@ -968,6 +983,13 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             ("mysql", Some("databases")),
             ("ftp", Some("ftpAccounts")),
             ("inode", None),
+            ("CPUQuota", Some("cpuPercent")),
+            ("MemoryHigh", Some("memoryMb")),
+            ("TasksMax", Some("maxProcesses")),
+            ("IOReadBandwidthMax", None),
+            ("IOWriteBandwidthMax", None),
+            ("IOReadIOPSMax", None),
+            ("IOWriteIOPSMax", None),
         ],
     );
     note_features(
@@ -998,8 +1020,14 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
         Some(if on { "/bin/bash" } else { "/bin/false" }.to_owned())
     };
     s.shell = s.shell.take().or_else(allowed);
-    s.source_owner = u.get("creator").map(|c| clip(c.trim(), 64));
-    let account = account_json(
+    // An administrator there is root here, not a reseller; every DirectAdmin has the first one.
+    let admins = h.admins.as_deref().unwrap_or("admin");
+    s.source_owner = u
+        .get("creator")
+        .map(|c| c.trim())
+        .filter(|c| !admins.lines().any(|a| a.trim() == *c))
+        .map(|c| clip(c, 64));
+    let mut account = account_json(
         s,
         &primary,
         AccountFacts {
@@ -1016,6 +1044,9 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             caps: caps_of(u, CAPS),
         },
     );
+    let slice = |key: &str| u.get(key).map(String::as_str);
+    account["resources"] =
+        super::formats::slice_limits(slice("CPUQuota"), slice("MemoryHigh"), slice("TasksMax"));
 
     let (databases, db_map) = build_databases(s);
     let mut remote = super::formats::RemoteHosts::new();
@@ -1067,6 +1098,7 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     // message is no mailbox here.
     let inbox = format!("{source}@{primary}");
     if h.inbox_used {
+        s.note_inbox_sign_in(&inbox);
         s.mail_passwd
             .entry(primary.clone())
             .or_default()
@@ -1111,21 +1143,26 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let mut mailboxes = build_mailboxes(s, &own);
 
     // `<login>@<domain>=passwd=<crypt>&path=<folder>&…`; a login without a domain is the
-    // account itself.
+    // account itself, which each of its domains can name.
     let mut ftp_accounts = Vec::new();
+    let mut account_login = None;
     for text in h.ftp.values() {
         for line in text.lines() {
             let Some((login, rest)) = line.trim().split_once('=') else {
                 continue;
             };
-            let login = login.to_ascii_lowercase();
-            if !login.contains('@') {
-                continue;
-            }
             let fields: BTreeMap<String, String> = url::form_urlencoded::parse(rest.as_bytes())
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                 .collect();
             let rel = fields.get("path").and_then(|p| home_rel(p, &old_home));
+            if login == source {
+                account_login = Some((rel, fields.get("passwd").cloned().unwrap_or_default()));
+                continue;
+            }
+            let login = login.to_ascii_lowercase();
+            if !login.contains('@') {
+                continue;
+            }
             let hash = fields.get("passwd").and_then(|h| crypt_hash(h));
             super::add_ftp(
                 s,
@@ -1140,6 +1177,10 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
                 hash,
             );
         }
+    }
+    if let Some((rel, password)) = account_login {
+        let to = &mut ftp_accounts;
+        super::add_own_ftp(s, &own, &mut mailboxes, to, &primary, rel, &password);
     }
     password_notices(s, &db_users, &mailboxes, &ftp_accounts);
 
@@ -1265,11 +1306,18 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             let set = php_ini.get(&d.name);
             site.php_values
                 .retain(|(name, _)| set.is_none_or(|s| !s.contains_key(name)));
+            let version = d.php_version.as_deref().unwrap_or_default();
+            let pool = h.pools.get(&version.replace('.', "")).filter(|_| pooled);
+            for line in pool.iter().flat_map(|text| text.lines()) {
+                let (name, value) = line.split_once('=').unwrap_or_default();
+                site.php_pool.set(name.trim(), value.trim());
+            }
             web_config::carry(&mut w, &d.name, &d.doc_root, &site, &places, &|file| {
                 h.passwords.get(&home_rel(file, &old_home)?).cloned()
             })?;
         }
     }
+    w.own_php(&domains, |name| php_ini.get(name));
     w.release_htaccess()?;
     let open: Vec<&str> = h
         .domains
@@ -1335,9 +1383,8 @@ fn finish(mut h: Da, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     };
     let mut read = w.finish(planned, now_iso)?;
     for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
-        if let Some(values) = d["name"].as_str().and_then(|n| php_ini.get(n)) {
-            d["phpIni"] = json!(values);
-        }
+        let values = d["name"].as_str().and_then(|n| php_ini.get(n));
+        super::own_php_ini(d, values.into_iter().flatten());
     }
     read.plan["mailChoices"] = Value::Object(routes);
     mail_route::settle(&mut read, &Value::Null);
@@ -1381,7 +1428,7 @@ mod tests {
         // The owner's own login, one login into a folder of the site, one with an old hash and
         // one whose folder is not the account's.
         let ftp = format!(
-            "fred=passwd={hash}&path=/home/fred&type=system\ndeploy@fred.example=passwd={hash}&path=/home/fred/domains/fred.example/public_html/dev&type=custom\nold@fred.example=passwd=$1$abc$def&path=/home/fred/domains/fred.example/public_html&type=user\nout@fred.example=passwd={hash}&path=/etc&type=custom\n"
+            "fred=passwd=!{hash}&path=/home/fred&type=system\ndeploy@fred.example=passwd={hash}&path=/home/fred/domains/fred.example/public_html/dev&type=custom\nold@fred.example=passwd=$1$abc$def&path=/home/fred/domains/fred.example/public_html&type=user\nout@fred.example=passwd={hash}&path=/etc&type=custom\n"
         );
         let home = gz(&tar_of(&[
             Item::File(".bashrc", b"x"),
@@ -1394,7 +1441,7 @@ mod tests {
         let account_hash = format!("!{hash}\n");
         let zone = b"$TTL 14400\n@ IN SOA ns1.fred.example. root.fred.example. 1 7200 3600 1209600 3600\n@ IN NS ns1.fred.example.\n@ IN A 192.0.2.20\nlocalhost IN A 127.0.0.1\nx._domainkey IN TXT \"v=DKIM1; k=rsa; p=MIIB\"\n";
         let archive = gz(&tar_of(&[
-            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\nemail=fred@fred.example\npackage=bronze\nquota=1000\nbandwidth=unlimited\nip=192.0.2.20\nnemails=20\nmysql=3\nsuspended=yes\n"),
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\nemail=fred@fred.example\npackage=bronze\nquota=1000\nbandwidth=unlimited\nip=192.0.2.20\nnemails=20\nmysql=3\nCPUQuota=150%\nMemoryHigh=2G\nTasksMax=\nIOReadBandwidthMax=5M\nsuspended=yes\ncreator=admin\n"),
             Item::File("backup/.shadow", account_hash.as_bytes()),
             Item::File("backup/fred.example/domain.conf", b"domain=fred.example\ndefaultdomain=yes\nsuspended=yes\n"),
             Item::File("backup/fred.example/subdomain.list", b"blog\nshop\n"),
@@ -1443,6 +1490,11 @@ mod tests {
         assert_eq!(acc["diskQuotaMb"], 1000);
         assert_eq!(acc["bandwidthMbMonth"], "unlimited");
         assert_eq!(acc["caps"]["databases"], 3);
+        // An empty limit is none there; this account gets the one of this server.
+        assert_eq!(
+            acc["resources"],
+            json!({ "cpuPercent": 150, "memoryMb": 2048 })
+        );
         let d = plan["domains"].as_array().unwrap();
         assert_eq!(d[0]["docRoot"], "domains/fred.example/public_html");
         assert_eq!(d[0]["phpVersion"], "8.2");
@@ -1457,6 +1509,7 @@ mod tests {
         assert_eq!(own["docRoot"], "domains/shop.fred.example/public_html");
         assert_eq!(own["phpVersion"], serde_json::Value::Null);
         assert_eq!(acc["suspended"], true);
+        assert!(acc["owner"].is_null(), "an administrator is root here");
         assert_eq!(
             d[0]["suspended"], false,
             "the account's own suspension holds its sites"
@@ -1503,6 +1556,15 @@ mod tests {
         let ftp = plan["ftpAccounts"].as_array().unwrap();
         assert_eq!(ftp.len(), 1, "{ftp:?}");
         assert_eq!(ftp[0]["login"], "deploy@fred.example");
+        assert!(ftp[0]["ftpLogin"].is_null());
+        // The account's own login is on its inbox, which has the same password: its own name, the
+        // password without the lock of the suspension and the whole home.
+        let main = m.iter().find(|x| x["ftpLogin"] == "fred").unwrap();
+        assert_eq!(
+            [&main["address"], &main["ftpDir"]],
+            ["fred@fred.example", ""]
+        );
+        assert_eq!(main["authString"], format!("{{SHA512-CRYPT}}{hash}"));
         assert_eq!(ftp[0]["ftpDir"], "domains/fred.example/public_html/dev");
         assert_eq!(ftp[0]["passwordResetRequired"], false);
         assert_eq!(
@@ -1748,7 +1810,7 @@ mod tests {
         let script = b"require \"fileinto\";\nif header :contains \"subject\" \"news\" { fileinto \"News\"; }\n";
         let dump = gz(b"CREATE TABLE t (id int);\n");
         let backup = tar_of(&[
-            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\nip=192.0.2.20\nssh=OFF\n"),
+            Item::File("backup/user.conf", b"username=fred\ndomain=fred.example\nip=192.0.2.20\nssh=OFF\ncreator=boss\n"),
             Item::File("backup/fred.example/domain.conf", b"domain=fred.example\ndefaultdomain=yes\nopen_basedir=OFF\nphp1_select=2\nlocal_domain=1\n"),
             Item::File("backup/fred.example/domain.php.ini", b"memory_limit=\"512M\"\nupload_max_filesize=64M\n"),
             Item::File("backup/fred.example/domain.pointers", b"fred.net=type=alias\nfred.org=type=pointer\n"),
@@ -1782,7 +1844,12 @@ mod tests {
                 "backup/server/options.conf",
                 b"php1_release=8.3\nphp1_mode=php-fpm\nphp2_release=8.1\nphp3_release=no\n",
             ),
+            Item::File(
+                "backup/server/php-fpm81.conf",
+                b"[fred]\npm = ondemand\npm.max_children = 25\nrequest_terminate_timeout = 300s\n",
+            ),
             Item::File("backup/server/dkim_selector", b"x\n"),
+            Item::File("backup/server/admin.list", b"admin\nboss\n"),
         ]);
         reads_in_any_order(&[gz(&backup), gz(&server)].concat(), &["domains", "imap"]);
         for packed in [
@@ -1796,10 +1863,12 @@ mod tests {
                 let all = plan["domains"].as_array().unwrap();
                 all.iter().find(|d| d["name"] == name).unwrap().clone()
             };
+            assert!(plan["account"]["owner"].is_null());
             let main = site("fred.example");
             let root = "domains/fred.example/app/public";
             assert_eq!(main["docRoot"], root);
             assert_eq!(main["phpVersion"], "8.1");
+            assert_eq!(main["phpWorkers"], 25);
             assert_eq!(
                 main["phpIni"],
                 json!({ "memory_limit": "512M", "upload_max_filesize": "64M" })
@@ -1811,6 +1880,7 @@ mod tests {
                 "a place that is off runs the first"
             );
             assert_eq!(shop["phpIni"], main["phpIni"], "one pool serves both sites");
+            assert!(shop["phpWorkers"].is_null(), "its version has no pool file");
             assert_eq!(shop["wildcard"], true);
             let any = "domains/shop.example/public_html/any";
             assert_eq!(shop["wildcardDocRoot"], any);

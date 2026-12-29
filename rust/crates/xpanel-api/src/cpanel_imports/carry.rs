@@ -711,6 +711,12 @@ pub(super) fn php_ini(php: &mut PhpSettings, domain: &Value, upload_mb: u64, rep
     for (key, raw) in domain["phpIni"].as_object().into_iter().flatten() {
         let subject = format!("{name} {key}");
         let value = raw.as_str().unwrap_or_default();
+        // What the source kept from the site stays off beside this server's own list.
+        if key == "disable_functions" {
+            php.disabled_functions = xpanel_os::validate::site_disabled_functions(value);
+            report.same("php-setting", &subject, Some(value), value);
+            continue;
+        }
         if php.ini.len() >= xpanel_os::validate::MAX_INI_ENTRIES && !php.ini.contains_key(key) {
             report.not_carried(
                 "php-setting",
@@ -1224,87 +1230,171 @@ async fn set_error_pages(
     Ok(())
 }
 
-/// The source's webmail data (`webmail[]`: `mailbox`, `contacts` as vCard text, `identities`,
-/// `settings`) into each mailbox's address book and identities, through the host.
-pub(super) async fn webmail(state: &crate::AppState, plan: &Value, report: &mut Report) {
-    for w in plan["webmail"].as_array().into_iter().flatten() {
+/// The contacts and identities of the source's webmail into each mailbox. The host holds them and brings them page by
+/// page; what is said of them here is counts only. A mailbox whose contacts did not come is a `webmail` row; a part that
+/// has no place here, or a file that cannot be read through a fault of its own, is one of `webmail-details`.
+pub(super) async fn webmail(state: &crate::AppState, rec: &Value, report: &mut Report) {
+    for c in rec["plan"]["webmailCalendars"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let (subject, note) = match c["left"].as_str() {
+            Some("attachments") => (
+                "attachments of calendar entries".to_owned(),
+                "webmail-calendars-not-imported: the files attached to calendar entries are not carried; the entries came, and the files stay in the home",
+            ),
+            Some(_) => (
+                "shared calendars".to_owned(),
+                "webmail-calendars-not-imported: the calendars that users of the old server share with each other are not shared here; each owner shares them again",
+            ),
+            None => (
+                format!("{} calendars", c["user"].as_str().unwrap_or_default()),
+                "webmail-calendars-not-imported: this user of the old panel's calendar server has no mailbox here; the calendar entries, tasks and contacts stay in the home",
+            ),
+        };
+        let entries = c["entries"].as_u64().map(|n| n.to_string());
+        report.not_carried("webmail-details", &subject, entries.as_deref(), note);
+    }
+    let from = &rec["plan"]["webmailFrom"];
+    // A source that was not asked, such as a backup without its webmail.
+    if !from.is_object() {
+        return;
+    }
+    let ask = |op: &'static str, mailbox: &str, after: u64| {
+        let body = json!({ "import": rec["id"], "from": from, "after": after });
+        let asked =
+            json!({ "accountId": rec["createdAccountId"], "mailbox": mailbox, "body": body });
+        state.mailbox_op(None, op, asked)
+    };
+    let missed = |why: &str| format!("webmail-contacts-not-imported: {why}");
+    let held = match ask("webmail.carry.list", "", 0).await {
+        Ok(v) => {
+            if v["short"] == true {
+                let note = "webmail-contacts-not-imported: the old webmail did not give all its contacts; compare the address books";
+                report.not_carried("webmail", "contacts", None, note);
+            }
+            v["mailboxes"].as_array().cloned().unwrap_or_default()
+        }
+        Err(e) => {
+            report.not_carried("webmail", "contacts", None, &missed(&e.message));
+            return;
+        }
+    };
+    for w in &held {
         let Some(mailbox) = w["mailbox"].as_str() else {
             continue;
         };
-        if let Some(vcard) = w["contacts"].as_str().filter(|t| !t.trim().is_empty()) {
-            let count = w["contactCount"].as_u64().map(|n| n.to_string());
-            let subject = format!("{mailbox} contacts");
-            let sent = state
-                .mailbox_op(
-                    None,
-                    "webmail.contacts.import",
-                    json!({ "mailbox": mailbox, "body": { "vcard": vcard } }),
-                )
-                .await;
-            match sent {
-                Ok(v) => report.converted(
-                    "webmail",
-                    &subject,
-                    count.as_deref(),
-                    &v["importedCount"].as_u64().unwrap_or(0).to_string(),
-                    "webmail-contacts: vCards in the mailbox's address book",
-                ),
-                Err(e) => report.not_carried(
-                    "webmail",
-                    &subject,
-                    count.as_deref(),
-                    &format!("webmail-contacts-not-imported: {}", e.message),
-                ),
-            }
-        }
-        for identity in w["identities"].as_array().into_iter().flatten() {
-            let email = identity["email"].as_str().unwrap_or(mailbox);
-            let subject = format!("{mailbox} identity {email}");
-            if !email.eq_ignore_ascii_case(mailbox) {
-                report.not_carried(
-                    "webmail",
-                    &subject,
-                    Some(email),
-                    "webmail-identity-other-address: an identity here sends as its own mailbox only",
-                );
-                continue;
-            }
-            let mut body = json!({ "email": mailbox });
-            for key in [
-                "displayName",
-                "replyTo",
-                "textSignature",
-                "htmlSignature",
-                "isDefault",
-            ] {
-                if let Some(v) = identity.get(key).filter(|v| !v.is_null()) {
-                    body[key] = v.clone();
+        let mut sums = serde_json::Map::new();
+        let mut after = 0;
+        let failed = loop {
+            match ask("webmail.carry", mailbox, after).await {
+                Ok(page) => {
+                    for (key, n) in page.as_object().into_iter().flatten() {
+                        let sum = sums.get(key).and_then(Value::as_u64).unwrap_or(0);
+                        sums.insert(key.clone(), json!(sum + n.as_u64().unwrap_or(0)));
+                    }
+                    match page["next"].as_u64().filter(|next| *next > after) {
+                        Some(next) => after = next,
+                        None => break None,
+                    }
                 }
+                Err(e) => break Some(e.message),
             }
-            let sent = state
-                .mailbox_op(
-                    None,
-                    "webmail.identities.create",
-                    json!({ "mailbox": mailbox, "body": body }),
-                )
-                .await;
-            match sent {
-                Ok(_) => report.same("webmail", &subject, Some(email), email),
-                Err(e) => report.not_carried(
-                    "webmail",
-                    &subject,
-                    Some(email),
-                    &format!("webmail-identity-not-imported: {}", e.message),
-                ),
-            }
-        }
-        if w["settings"].as_object().is_some_and(|s| !s.is_empty()) {
-            report.not_carried(
+        };
+        let of = |key: &str| sums.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let subject = format!("{mailbox} contacts");
+        let here = of("contacts") + of("before");
+        let held = w["contacts"]
+            .as_u64()
+            .or_else(|| sums.get("held").and_then(Value::as_u64));
+        let short = held.is_some_and(|held| here < held);
+        let source = held.map(|n| n.to_string());
+        if let Some(why) = failed {
+            report.not_carried("webmail", &subject, source.as_deref(), &missed(&why));
+        } else if short {
+            let note = "webmail-contacts-not-imported: fewer contacts came than the old webmail holds; compare the two address books";
+            report.not_carried("webmail", &subject, source.as_deref(), note);
+        } else if here > 0 {
+            report.converted(
                 "webmail",
-                &format!("{mailbox} settings"),
-                None,
-                "webmail-settings-not-carried: this webmail keeps its own settings; each user sets them once",
+                &subject,
+                source.as_deref(),
+                &here.to_string(),
+                "webmail-contacts: vCards in the mailbox's address book",
             );
+        }
+        let entries = of("entries") + of("entriesBefore");
+        let calendar = format!("{mailbox} calendar entries");
+        if entries < of("entriesHeld") {
+            let source = of("entriesHeld").to_string();
+            let note = "webmail-calendars-not-imported: fewer calendar entries came than the old calendar server holds; compare the calendars";
+            report.not_carried("webmail", &calendar, Some(&source), note);
+        } else if entries > 0 {
+            let n = entries.to_string();
+            report.same("webmail", &calendar, Some(&n), &n);
+        }
+        if of("identities") > 0 {
+            let n = of("identities").to_string();
+            report.same(
+                "webmail-details",
+                &format!("{mailbox} identities"),
+                Some(&n),
+                &n,
+            );
+        }
+        for (key, subject, note) in [
+            (
+                "unread",
+                "webmail files",
+                "webmail-contacts-not-imported: a webmail file that is damaged, too large, in use or no plain file is not read; its contacts are not carried, and it stays in the home",
+            ),
+            (
+                "entriesUnread",
+                "calendar files",
+                "webmail-calendars-not-imported: a file or an entry of the old calendar server that is damaged, too large or no plain file is not read; it stays in the home",
+            ),
+            (
+                "entriesPlain",
+                "damaged calendar entries",
+                "webmail-calendars-not-imported: these entries were damaged; their title, time, place and text came, and not their repeats and reminders",
+            ),
+            (
+                "plain",
+                "vCards",
+                "webmail-contacts-not-imported: these vCards were too large or damaged; the names, addresses and groups of their contacts came",
+            ),
+            (
+                "groupsLeft",
+                "contact groups",
+                "webmail-contacts-not-imported: these groups found no place; a mailbox takes 256 of them and a contact is in 32 at most",
+            ),
+            (
+                "groupsChanged",
+                "contact group names",
+                "webmail-contacts-not-imported: these names were cut to 64 characters or lost a character that a name here may not have",
+            ),
+            (
+                "identitiesOther",
+                "identities of other addresses",
+                "webmail-identity-other-address: an identity here sends as its own mailbox only",
+            ),
+            (
+                "identitiesLeft",
+                "identities",
+                "webmail-identity-not-imported: the mailbox did not take these identities; its user adds them once",
+            ),
+            (
+                "identityParts",
+                "identity details",
+                "webmail-identity-not-imported: the organization, the Bcc address or a signature over 20,000 bytes of these identities has no place here; the rest came",
+            ),
+        ] {
+            if of(key) > 0 {
+                let n = of(key).to_string();
+                let subject = format!("{mailbox} {subject}");
+                report.not_carried("webmail-details", &subject, Some(&n), note);
+            }
         }
     }
 }
@@ -1488,6 +1578,7 @@ mod tests {
             handler: xpanel_core::PhpHandler::Fpm,
             fpm: crate::default_fpm_settings(),
             ini: BTreeMap::new(),
+            disabled_functions: Vec::new(),
         };
         let site = json!({ "name": "a.test",
             "phpIni": { "upload_max_filesize": "512M", "post_max_size": "64M" } });
@@ -1516,6 +1607,7 @@ mod tests {
                 handler: xpanel_core::PhpHandler::Fpm,
                 fpm: crate::default_fpm_settings(),
                 ini: BTreeMap::new(),
+                disabled_functions: Vec::new(),
             };
             let mut report = Report::new("bob");
             let site = json!({ "name": "a.test", "phpWorkers": there });

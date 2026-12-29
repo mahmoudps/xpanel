@@ -405,14 +405,14 @@ mod tests {
                 "[6/6] Finalizing",
                 "[6b/6] Getting",
                 "COMMAND_FAILED: certbot exited with code 1",
-                "  Detail: DNS problem: NXDOMAIN looking up A for whm.panel.example.com",
+                "  Detail: DNS problem: NXDOMAIN looking up A for panel.example.com",
             ],
         );
         run.end(Some(4), at(50));
         assert!(run.certificate_missing);
         assert_eq!(
             run.error.as_deref(),
-            Some("DNS problem: NXDOMAIN looking up A for whm.panel.example.com")
+            Some("DNS problem: NXDOMAIN looking up A for panel.example.com")
         );
         let again = Run::new(2, Kind::Certificate, true, 0);
         assert_eq!(again.percent, 95.0);

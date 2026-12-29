@@ -46,7 +46,9 @@ export const isStatShown = (id: string, disabledPages: readonly string[] | undef
 
 function buildStats(data: AccountHomePayload | null, t: (key: string) => string, bytes: (n: number) => string, count: (n: number) => string): StatRow[] {
   const domainsOf = (kind: string) => data?.domains.filter(domain => domain.kind === kind).length ?? null
-  const usersOf = (service: 'email' | 'ftp') => data?.serviceUsers?.filter(user => user.services[service]).length ?? null
+  // The plan does not count the account's own FTP login, which has the account's name.
+  const counted = (service: 'email' | 'ftp', name?: string) => service !== 'ftp' || name !== data?.account.username
+  const usersOf = (service: 'email' | 'ftp') => data?.serviceUsers?.filter(user => user.services[service] && counted(service, user.ftpLogin)).length ?? null
   const usage = data?.usage
   const caps = data?.plan.caps
   const resources = data?.plan.resources

@@ -192,15 +192,23 @@ pub(super) fn read(
     }
     let sites = configured(&d);
     let main = main_site(&d, &sites);
-    // In place the folder itself becomes the home, where the served one lies inside it.
-    let inside = w.s.recorder.is_some() && root_of(&d, &main).is_some_and(|r| !r.is_empty());
+    // In place the folder itself becomes the home, where the served one lies inside it, and that of
+    // a mail domain without a site becomes the folder of its mail.
+    let in_place = w.s.recorder.is_some();
+    let inside = in_place && root_of(&d, &main).is_some_and(|r| !r.is_empty());
     let place = match &d.app {
+        None if in_place && d.mail_only => format!("mail/{}", d.name),
         None if inside => String::new(),
         None => "public_html".to_owned(),
         Some(_) => "application".to_owned(),
     };
     w.s.old_home_place = place.clone();
-    let root = join(&place, &root_of(&d, &main).unwrap_or_default());
+    let new_home = w.s.new_home();
+    w.s.recorded(|r| r.put_home_at(new_home, &place));
+    let root = match d.mail_only {
+        true => "public_html".to_owned(),
+        false => join(&place, &root_of(&d, &main).unwrap_or_default()),
+    };
     if d.app.is_none() {
         w.hold_htaccess(&root);
         for b in &d.bindings {
@@ -483,7 +491,18 @@ fn finish(
         None,
     );
     s.postgresql.extend(d.postgresql.iter().cloned());
-    s.grants = Some(d.grants.clone());
+    let mut grants = d.grants.clone();
+    if s.recorder.is_some() {
+        // Two accounts cannot hold one database where it lies.
+        for db in &d.shared_databases {
+            s.sql.remove(db);
+            let of_it = format!("`{db}`.");
+            grants = (grants.split_inclusive('\n'))
+                .filter(|line| !line.replace('\\', "").contains(&of_it))
+                .collect();
+        }
+    }
+    s.grants = Some(grants);
     s.db_auth = Some(d.auth.to_string());
     s.shared_databases.extend(d.shared_databases.clone());
     let (databases, db_map) = build_databases(s);
@@ -746,7 +765,15 @@ fn name_the_rest(s: &mut ReadState, d: &Described) {
             None,
         );
     }
-    super::name_shared_databases(s, &d.shared_databases);
+    if s.recorder.is_none() {
+        super::name_shared_databases(s, &d.shared_databases);
+    } else if let Some(names) = named(&d.shared_databases) {
+        s.warn(
+            "database-shared",
+            format!("the settings of this site sign in to databases that aaPanel records with another site: each belongs to the account of that site here, and this site goes on using it: {names}"),
+            None,
+        );
+    }
     if let Some(names) = named(&d.odd_databases) {
         s.warn(
             "database-skipped",
@@ -762,11 +789,15 @@ fn name_the_rest(s: &mut ReadState, d: &Described) {
         );
     }
     if let Some(names) = named(&d.loose_databases) {
-        s.warn(
-            "databases-unassigned",
-            format!("aaPanel does not say which site these databases of the old server belong to; when one is this site's, give it to the site there and transfer the site again: {names}"),
-            None,
-        );
+        let message = match s.recorder {
+            None => format!(
+                "aaPanel does not say which site these databases of the old server belong to; when one is this site's, give it to the site there and transfer the site again: {names}"
+            ),
+            Some(_) => format!(
+                "aaPanel does not say which site these databases belong to: they stay in the database server with their users, and no account has them here; give one to its site in aaPanel first if an account should have it: {names}"
+            ),
+        };
+        s.warn("databases-unassigned", message, None);
     }
     if d.loose_unread {
         s.warn(
@@ -1053,6 +1084,7 @@ pub(super) mod tests {
         let ftp = plan["ftpAccounts"].as_array().unwrap();
         assert_eq!(ftp.len(), 1);
         assert!(ftp[0].to_string().contains("public_html/public/up"));
+        assert_eq!(ftp[0]["ftpLogin"], "uploads");
 
         let boxes = plan["mailboxes"].as_array().unwrap();
         let info = boxes
@@ -1223,21 +1255,34 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_new_signing_key_is_named_only_where_a_mail_server_runs() {
+    fn a_new_signing_key_is_named_only_for_a_domain_whose_mail_or_key_the_source_has() {
         let mut described = site();
         described["dkim"] = json!({});
-        let mut named = |mail_server: Value| {
-            described["mail_server"] = mail_server;
-            let (read, _) = staged(&stream(&described, &[Item::Dir("home")]));
+        let named = |described: &Value| {
+            let (read, _) = staged(&stream(described, &[Item::Dir("home")]));
             let held = read.plan["services"][3]["held"]
                 .as_str()
                 .unwrap()
                 .to_owned();
-            let named = codes(&read.plan).contains(&"dkim-keys-not-imported".to_owned());
-            (held, named)
+            let said = read.plan["warnings"].as_array().unwrap().clone();
+            let said = said.iter().find(|w| w["code"] == "dkim-keys-not-imported");
+            let said = said.map(|w| w["message"].as_str().unwrap().to_owned());
+            (held, said)
         };
-        assert_eq!(named(json!(true)), ("read".to_owned(), true));
-        assert_eq!(named(json!(false)), ("never".to_owned(), false));
+        let of = |names: &str| {
+            let said = format!("{names} get a new DKIM key; publish its DKIM TXT record");
+            ("read".to_owned(), Some(said))
+        };
+        assert_eq!(named(&described), of("bob.example"));
+        described["zones"]["shop.example"] = json!(
+            "$TTL 600\nshop.example. IN SOA ns1.host.example. admin.shop.example. ( 1 3600 1800 1209600 1800 )\ndefault._domainkey IN TXT \"v=DKIM1; k=rsa; p=MIIB\"\n"
+        );
+        assert_eq!(named(&described), of("bob.example, shop.example"));
+        described["mailboxes"] = json!([]);
+        described["forwards"] = json!([]);
+        assert_eq!(named(&described), of("shop.example"));
+        described["mail_server"] = json!(false);
+        assert_eq!(named(&described), ("never".to_owned(), None));
     }
 
     #[test]

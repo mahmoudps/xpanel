@@ -280,23 +280,113 @@ fn rehearse_in(root: &Path, requests: &[Value]) -> Result<Vec<Value>> {
     Ok(refused)
 }
 
-/// The host steps of an adopted account's import once the host applied it: its leech
-/// protection; with `fresh` (a resumed import leaves them, as they may be there already) the
-/// certificates the old panel served, from `pairs`, and its webmail data; its suspension, and the
-/// record's completion with the mapping. Its files, mail and databases are where the adoption
-/// left them: nothing is restored. Returns the record.
+/// An account the run saved, as the host's answer to its apply names it.
+pub(crate) struct Saved {
+    pub(crate) id: String,
+    username: String,
+    home: String,
+}
+
+/// The accounts `users` that the run `run` saved in state.
+pub(crate) fn accounts(store: &StateStore, run: &str, users: &[String]) -> Result<Vec<Saved>> {
+    let _guard = DOC_LOCK.lock().map_err(|_| busy())?;
+    let imports = read_all(store)?;
+    let saved = |user: &String| {
+        let aid = position(&imports, run, user)
+            .and_then(|at| imports[at]["createdAccountId"].as_str())
+            .map(|aid| store.get_account_by_id(aid))
+            .transpose()?
+            .flatten()
+            .ok_or_else(|| {
+                unchanged(
+                    ErrorCode::NotFound,
+                    format!("the run put no account {user} into state"),
+                )
+            })?;
+        Ok(Saved {
+            id: aid.id,
+            username: aid.username,
+            home: aid.home,
+        })
+    };
+    users.iter().map(saved).collect()
+}
+
+/// What the host did not take of `accounts` in the apply that answered `applied`, each with its
+/// account. The marks on a home (labels, the web server's access) follow its folders and are the
+/// health pages' to show.
+pub(crate) fn not_served(accounts: &[Saved], applied: &Value) -> Vec<String> {
+    list_ref(&applied["accountUnitFailures"])
+        .filter_map(|f| {
+            let owner = accounts.iter().find(|a| f["username"] == a.username)?;
+            let unit = f["unit"].as_str().filter(|u| *u != owner.home)?;
+            let message = f["message"].as_str().unwrap_or_default();
+            Some(format!("{}: {unit}: {message}", owner.username))
+        })
+        .collect()
+}
+
+/// The import record `id` with all it holds.
+fn whole(store: &StateStore, id: &str) -> std::result::Result<Value, ApiError> {
+    read_all(store)
+        .map_err(ApiError::from_xpanel)?
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))
+}
+
+/// Installs the certificates the old panel served, from `pairs`, and binds them in the saved
+/// account, once: as the SSL page installs one, but an expired one too, and bound as a restore's
+/// are. One the host refuses (a key not its own) is named not carried, and the account goes on.
+/// Returns the record.
+pub(crate) async fn certificates(
+    state: &AppState,
+    caller: &CallerContext,
+    id: &str,
+    pairs: &[Value],
+) -> std::result::Result<Value, ApiError> {
+    let rec = whole(&state.store, id)?;
+    let plan = &rec["plan"];
+    if list_ref(&plan["certificates"]).next().is_none() || !rec["result"]["certificates"].is_null()
+    {
+        return Ok(project(&rec));
+    }
+    let username = plan["account"]["username"].as_str().unwrap_or_default();
+    let mut installed = Vec::new();
+    for pair in pairs {
+        let body = json!({
+            "domain": pair["domain"],
+            "fullchainPem": pair["fullchainPem"],
+            "privateKeyPem": pair["privateKeyPem"],
+        });
+        let path = format!("/accounts/{username}/certificates/install?carried=true");
+        if let Ok(prepared) = state
+            .forward_agent_json(Some(caller), Method::POST, &path, Some(body))
+            .await
+        {
+            installed
+                .push(json!({ "domain": pair["domain"], "certificate": prepared["certificate"] }));
+        }
+    }
+    let done = state
+        .store_mutate(
+            caller,
+            "transfers.inplace_imports.certificates",
+            json!({ "id": id, "certificates": installed }),
+        )
+        .await?;
+    Ok(done["cpanelImport"].clone())
+}
+
+/// The end of an adopted account's import once the host serves it: its leech protection, its
+/// webmail data, its suspension in state and the record's completion with the mapping. Its files,
+/// mail and databases are where the adoption left them: nothing is restored. Returns the record.
 pub(crate) async fn finish(
     state: &AppState,
     caller: &CallerContext,
     id: &str,
-    fresh: bool,
-    pairs: &[Value],
 ) -> std::result::Result<Value, ApiError> {
-    let rec = read_all(&state.store)
-        .map_err(ApiError::from_xpanel)?
-        .into_iter()
-        .find(|r| r["id"] == id)
-        .ok_or_else(|| ApiError::unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    let rec = whole(&state.store, id)?;
     let plan = &rec["plan"];
     let username = plan["account"]["username"].as_str().unwrap_or_default();
     let mut applied = 0;
@@ -311,76 +401,50 @@ pub(crate) async fn finish(
             .await?;
         applied += 1;
     }
-    if fresh && list_ref(&plan["certificates"]).next().is_some() {
-        // Installed as the SSL page installs one, but an expired one too, and bound as a
-        // restore's are. One the host refuses (a key not its own) is named not carried, and the
-        // account goes on.
-        let mut installed = Vec::new();
-        for pair in pairs {
-            let body = json!({
-                "domain": pair["domain"],
-                "fullchainPem": pair["fullchainPem"],
-                "privateKeyPem": pair["privateKeyPem"],
-            });
-            let path = format!("/accounts/{username}/certificates/install?carried=true");
-            if let Ok(prepared) = state
-                .forward_agent_json(Some(caller), Method::POST, &path, Some(body))
-                .await
-            {
-                installed.push(
-                    json!({ "domain": pair["domain"], "certificate": prepared["certificate"] }),
-                );
-            }
-        }
-        state
-            .store_mutate(
-                caller,
-                "transfers.cpanel_imports.certificates",
-                json!({ "id": id, "certificates": installed }),
-            )
-            .await?;
-    }
     let mut report = carry::Report::new(username);
-    if fresh {
-        carry::webmail(state, plan, &mut report).await;
-    }
+    // Whole each time: the host knows what it brought before.
+    carry::webmail(state, &rec, &mut report).await;
     let mut mapping = json!({});
     report.append_to(&mut mapping);
-    let suspended = match rec["createdAccountId"].as_str() {
-        Some(aid) => state
-            .store
-            .get_account_by_id(aid)
-            .map_err(ApiError::from_xpanel)?
-            .is_some_and(|a| a.status == xpanel_core::AccountStatus::Suspended),
-        None => false,
-    };
-    if plan["account"]["suspended"] == true && !suspended {
-        state
-            .store_mutate(
-                caller,
-                "accounts.suspend",
-                json!({
-                    "caller": caller,
-                    "accountId": rec["createdAccountId"],
-                    "body": { "reason": "suspended at the source server" },
-                    "moved": true,
-                }),
-            )
-            .await?;
-    }
     let done = state
         .store_mutate(
             caller,
-            "transfers.cpanel_imports.complete",
+            "transfers.inplace_imports.settle",
             json!({ "id": id, "restore": {}, "leechApplied": applied, "mapping": mapping["mapping"] }),
         )
         .await?;
+    if plan["account"]["suspended"] == true
+        && let Err(e) = crate::live_transfer::end_account_processes(state, username).await
+    {
+        tracing::warn!(
+            username,
+            error = e.message,
+            "what runs as the account was not ended"
+        );
+    }
     Ok(done["cpanelImport"].clone())
 }
 
+/// `transfers.inplace_imports.settle`: suspends the account when its panel did and completes its
+/// import record.
+pub(crate) fn settle(store: &StateStore, params: &Value) -> Result<Value> {
+    let id = params["id"].as_str().unwrap_or_default();
+    let rec = read_all(store)?
+        .into_iter()
+        .find(|r| r["id"] == id)
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "cPanel import not found"))?;
+    if rec["plan"]["account"]["suspended"] == true
+        && let Some(aid) = rec["createdAccountId"].as_str()
+    {
+        let opts = MutationOptions::by_administrator();
+        store.suspend_account(aid, "suspended at the source server", &opts)?;
+    }
+    super::complete(store, params)
+}
+
 /// `transfers.inplace_imports.forget`: takes the account the run put into state out of it again,
-/// with its record. Its files, mail and databases stay where they are: the host stops serving the
-/// account as xPanel's and nothing else. Without a record of this run nothing changes.
+/// with its record. Its files, mail and databases stay where they are: with the next apply the host
+/// stops serving the account as xPanel's and nothing else. Without a record of this run nothing changes.
 pub(crate) fn forget(store: &StateStore, params: &Value) -> Result<Value> {
     let (run, user) = names(params)?;
     let _guard = DOC_LOCK.lock().map_err(|_| busy())?;
@@ -660,6 +724,53 @@ mod tests {
         let domains = store.list_domains(Some(&account.id)).unwrap();
         assert_eq!(domains[0].php.fpm.max_children, 100);
         assert_eq!(store.list_databases(Some(&account.id)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_moved_login_keeps_its_ftp_name_unless_another_login_here_has_it() {
+        let dir = crate::test_dir::TestDir::new("xpanel-import-ftp-names");
+        let store = store(&dir);
+        let moved = |user: &str, uid: u64| {
+            let domain = format!("{user}.example.test");
+            let mut read = read();
+            let plan = &mut read["plan"];
+            plan["sourceUsername"] = json!(user);
+            plan["account"]["username"] = json!(user);
+            plan["account"]["primaryDomain"] = json!(domain);
+            plan["domains"][0]["name"] = json!(domain);
+            plan["databases"] = json!([]);
+            plan["ftpAccounts"] = [user, "site_up"]
+                .map(|name| json!({ "login": format!("{name}@{domain}"), "sourceLogin": name, "ftpLogin": name, "ftpDir": "" }))
+                .into();
+            let mut params =
+                request(json!({ "uid": uid, "home": format!("/home/{user}"), "read": read }));
+            params["user"] = json!(user);
+            let made = import(&store, "root", &params).unwrap();
+            let mapping = made["cpanelImport"]["result"]["mapping"].clone();
+            [user, "site_up"].map(|name| {
+                let login = format!("{name}@{domain}");
+                let held = store.get_service_user_by_login(&login).unwrap().unwrap();
+                let row = list_ref(&mapping)
+                    .find(|m| m["kind"] == "ftp" && m["subject"] == name)
+                    .unwrap();
+                (held.ftp_login, row["xpanel"].clone(), row["note"].clone())
+            })
+        };
+        let kept = |name: &str| (Some(name.to_owned()), json!(name), Value::Null);
+        assert_eq!(moved("ann", UID + 1), [kept("ann"), kept("site_up")]);
+        assert_eq!(
+            moved("bob", UID),
+            [
+                kept("bob"),
+                (
+                    None,
+                    json!("site_up@bob.example.test"),
+                    json!(
+                        "ftp-account-renamed: the FTP name \"site_up\" belongs to another login here"
+                    )
+                )
+            ]
+        );
     }
 
     /// The plan here of `user`, fetched from another server with `account` over what the reader says.

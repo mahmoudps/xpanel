@@ -654,13 +654,19 @@ async fn preflight_account_cgroup(uid: u32, cgroup_path: &str) -> Result<()> {
             "the unified cgroup v2 hierarchy is required",
         ));
     }
-    let ctrls_raw =
-        fs::read_to_string(format!("{cgroup_path}/cgroup.controllers")).map_err(|_| {
-            xpanel_err(
-                ErrorCode::PreconditionFailed,
-                "account cgroup controllers unreadable",
-            )
-        })?;
+    assert_controllers(Path::new(CGROUP_ROOT))
+}
+
+/// Whether the kernel offers the controllers the file worker's limits need. The account's own slice
+/// does not say: systemd gives it `cpu` only while something in it has a CPU limit, as the worker
+/// has, and the helper checks both once it runs.
+fn assert_controllers(cgroup_root: &Path) -> Result<()> {
+    let ctrls_raw = fs::read_to_string(cgroup_root.join("cgroup.controllers")).map_err(|_| {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            "account cgroup controllers unreadable",
+        )
+    })?;
     let ctrls: BTreeSet<&str> = ctrls_raw.split_whitespace().collect();
     if !["cpu", "memory", "pids", "io"]
         .iter()
@@ -921,6 +927,30 @@ mod tests {
     fn request(op: &str) -> AccountFileRequest {
         let body: RawFileBody = serde_json::from_value(serde_json::json!({ "op": op })).unwrap();
         parse_file_request(body).unwrap().0
+    }
+
+    #[test]
+    fn an_account_without_a_cpu_limit_keeps_its_files_and_a_kernel_without_the_controller_does_not()
+    {
+        let root = std::env::temp_dir().join(format!("xpanel-cgroup-{}", uuid::Uuid::new_v4()));
+        let slice = root.join("xpanel.slice/xpanel-2001.slice");
+        fs::create_dir_all(&slice).unwrap();
+        // As systemd leaves it while no account has a CPU limit.
+        fs::write(slice.join("cgroup.controllers"), "io memory pids\n").unwrap();
+        fs::write(
+            root.join("cgroup.controllers"),
+            "cpuset cpu io memory hugetlb pids rdma misc\n",
+        )
+        .unwrap();
+        let offered = assert_controllers(&root);
+        fs::write(root.join("cgroup.controllers"), "cpuset io memory pids\n").unwrap();
+        let missing = assert_controllers(&root);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(offered.is_ok(), "{offered:?}");
+        assert_eq!(
+            missing.unwrap_err().message,
+            "account CPU, memory, process and I/O controllers must be enabled"
+        );
     }
 
     #[test]

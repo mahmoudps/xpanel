@@ -66,8 +66,18 @@ impl ReadState {
         }
     }
 
+    /// The old server took the account's name alone for its own inbox; here only the address signs in.
+    pub(super) fn note_inbox_sign_in(&mut self, address: &str) {
+        let name = self.source_user.clone();
+        self.warn(
+            "mail-sign-in-address",
+            format!("a mail program that signs in as {name} alone needs the whole address here: {address}"),
+            None,
+        );
+    }
+
     pub(super) fn add_inbox(
-        &self,
+        &mut self,
         primary: &str,
         mailboxes: &mut Vec<Value>,
         ftp: &[Value],
@@ -106,7 +116,7 @@ impl ReadState {
             .account_shadow
             .as_deref()
             .and_then(service_password::kept_for_mail);
-        let base = &self.source_user;
+        let base = self.source_user.clone();
         for i in 0..=occupied.len() {
             let local = match i {
                 0 => base.clone(),
@@ -120,6 +130,7 @@ impl ReadState {
                     "hasMaildir":true, "messageCount":(!self.inbox_store).then_some(self.inbox_messages), "mailboxBytes":self.inbox_bytes,
                     "passwordResetRequired":kept.is_none(), "authString":kept,
                 }));
+                self.note_inbox_sign_in(&address);
                 return Ok(());
             }
         }

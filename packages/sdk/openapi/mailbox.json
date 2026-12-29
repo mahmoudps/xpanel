@@ -3126,6 +3126,30 @@
                       ],
                       "type": "string"
                     },
+                    "sending": {
+                      "properties": {
+                        "missingName": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "state": {
+                          "examples": [
+                            "closed",
+                            "open",
+                            "unknown",
+                            "untrusted"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "missingName",
+                        "state"
+                      ],
+                      "type": "object"
+                    },
                     "username": {
                       "type": "string"
                     }
@@ -3139,6 +3163,7 @@
                     "outgoing",
                     "passwordIncluded",
                     "pop3",
+                    "sending",
                     "username"
                   ],
                   "type": "object"

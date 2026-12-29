@@ -25,7 +25,7 @@ describe('the words of an AutoSSL run', () => {
 
   it('says where a domain points and where it must point', () => {
     const text = rowText('en', row({ code: 'dns-not-pointing-here', found: ['198.51.100.9'], expected: ['192.0.2.10'] }))
-    expect(plain(text)).toBe('The domain points to 198.51.100.9. Point it to 192.0.2.10; the next run requests the certificate.')
+    expect(plain(text)).toBe('The domain points to 198.51.100.9, which does not pass requests on to this server. Point it to 192.0.2.10; the next run requests the certificate.')
   })
 
   it('warns when a run left domains without a certificate, and names them', () => {

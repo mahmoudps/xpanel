@@ -6,8 +6,8 @@ import { PhpDomainAssignments, phpVersionOptions, type PhpDomainAssignmentsProps
 
 const props: PhpDomainAssignmentsProps = {
   domains: [
-    { name: 'alice.example.test', account: 'alice', version: '8.3', handler: 'fpm', inherited: true },
-    { name: 'old.example.test', account: 'bob', version: '8.1', handler: 'fpm', inherited: false },
+    { name: 'alice.example.test', account: 'alice', version: '8.3', handler: 'fpm', inherited: true, disabledFunctions: [] },
+    { name: 'old.example.test', account: 'bob', version: '8.1', handler: 'fpm', inherited: false, disabledFunctions: [] },
   ],
   versions: [
     { version: '8.1', fpmInstalled: false },
