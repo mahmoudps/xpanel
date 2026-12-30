@@ -224,7 +224,7 @@ ${Object.keys(messages.before).filter((key) => typeof messages.before[key] === '
 <div class="foot">
 <div>
 <p class="brand"><img src="${base}site/mark.svg" alt="" width="40" height="40" loading="lazy"><bdi lang="en" dir="ltr">xPanel</bdi></p>
-<p>${t('footer.createdBy', { creator: link('https://www.linkedin.com/in/mahmoudps', t('footer.creator')) })}</p>
+<p class="credit">${t('footer.createdBy', { creator: link('https://www.linkedin.com/in/mahmoudps', t('footer.creator')) })}</p>
 </div>
 <nav aria-labelledby="foot-project">
 <h2 id="foot-project">${t('footer.project')}</h2>
@@ -245,7 +245,7 @@ ${link(file('TRADEMARKS.md'), t('footer.name'))}
 <p>${t('footer.copyright')}</p>
 <p>${t('footer.marks')}</p>
 </div>
-<p class="company"><img src="${base}site/atyaf-mark.svg" alt="" width="32" height="32" loading="lazy"><span>${t('footer.technologyBy', { company: link('https://atyaf.co', t('footer.company')) })}</span></p>
+<p class="credit"><img src="${base}site/atyaf-mark.svg" alt="" width="32" height="32" loading="lazy"><span>${t('footer.technologyBy', { company: link('https://atyaf.co', t('footer.company')) })}</span></p>
 </div>
 </footer>
 <script>

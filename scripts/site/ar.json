@@ -89,11 +89,11 @@
     "guide": "دليل التثبيت"
   },
   "footer": {
-    "createdBy": "تأسيس وتصميم وهندسة {creator}",
+    "createdBy": "ابتكار {creator}",
     "creator": "محمود مطر",
     "project": "المشروع",
     "legal": "الحقوق والرخص",
-    "technologyBy": "تقنية من {company}",
+    "technologyBy": "تقنية {company}",
     "company": "أطياف",
     "copyright": "© 2026 محمود مطر. منشور برخصة AGPL-3.0.",
     "guide": "دليل التشغيل",
