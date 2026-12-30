@@ -2,7 +2,7 @@
 
 The code of xPanel is free software under the [AGPL-3.0](LICENSE). The name and the logo are not part of that license: they tell people which software comes from this project. This page says what you may do with them.
 
-The name **xPanel** and the xPanel logo belong to **Mahmoud Matar**, who founded xPanel and maintains it in collaboration with **Atyaf for Technology**. They stand for the software published at [github.com/mahmoudps/xpanel](https://github.com/mahmoudps/xpanel) and [xpanel.atyaf.co](https://xpanel.atyaf.co).
+The name **xPanel** and the xPanel logo belong to **Mahmoud Matar**, who created and maintains xPanel, and who founded **Atyaf for Technology**. They stand for the software published at [github.com/mahmoudps/xpanel](https://github.com/mahmoudps/xpanel) and [xpanel.atyaf.co](https://xpanel.atyaf.co).
 
 ## 1. What you may do without asking
 

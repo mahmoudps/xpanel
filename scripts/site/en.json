@@ -89,7 +89,7 @@
     "guide": "Installation guide"
   },
   "footer": {
-    "about": "xPanel was founded and engineered by {founder}, with {company}.",
+    "about": "xPanel is designed, engineered and maintained by {founder}, founder of {company}.",
     "founder": "Mahmoud Matar",
     "company": "Atyaf for Technology",
     "links": "Project links",
