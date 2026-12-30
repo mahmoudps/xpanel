@@ -231,7 +231,7 @@ export function choicesFromArgs(model, args) {
   return choices
 }
 
-function tokenCss() {
+export function tokenCss() {
   const tokens = JSON.parse(readFileSync(join(ROOT, 'apps/ui/src/tokens/tokens.json'), 'utf8'))
   const kebab = (name) => name.replace(/[A-Z0-9]+/g, (m) => `-${m.toLowerCase()}`)
   const block = (colors) => Object.entries(colors).map(([name, value]) => `  --${kebab(name)}: ${value};`).join('\n')

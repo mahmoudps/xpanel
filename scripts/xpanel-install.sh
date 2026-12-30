@@ -49,7 +49,7 @@ Every other option goes to the release's scripts/install.sh, for example --dry-r
 --php=8.3, --with-mail, --with-dns --dns-address=IP, --with-ftp, --with-mariadb, --with-modsecurity and
 --management-hostname=NAME --management-address=IP --accept-acme-terms.
 This script supplies the release inputs (--new-install, --artifact, --artifact-sha256, --release-keys-file,
---signing-key, --key-id) itself. Build a command at https://mahmoudps.github.io/xpanel/install/.
+--signing-key, --key-id) itself. Build a command at https://xpanel.atyaf.co/install/.
 USAGE
 }
 

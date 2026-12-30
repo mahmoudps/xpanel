@@ -14,6 +14,8 @@ function withRepo(files, check) {
     const base = {
       'scripts/install-command/en.json': json({}),
       'scripts/install-command/ar.json': json({}),
+      'scripts/site/en.json': json({}),
+      'scripts/site/ar.json': json({}),
       'apps/ui/src/lib/locales/en.json': json({ common: { save: 'Save' } }),
       'apps/ui/src/lib/locales/ar.json': json({ common: { save: 'حفظ' } }),
       'apps/ui/src/lib/locales/demoPages/en.json': json({ list: { title: 'Items', count: '{count, plural, one {# item} other {# items}}' }, tweaks: { cache: { label: 'Cache' } } }),

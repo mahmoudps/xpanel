@@ -31,8 +31,17 @@ following attribution is an "Appropriate Legal Notice" of xPanel:
 
 Anyone who conveys xPanel, or a modified version of it, must preserve this notice
 in the Appropriate Legal Notices displayed by any work that displays such
-notices, as section 7(b) requires. Removing it, or offering xPanel under another
-brand, requires a commercial license (see COMMERCIAL-LICENSE.md).
+notices, as section 7(b) requires. Removing it requires a commercial license (see
+COMMERCIAL-LICENSE.md).
+
+Name and logo (AGPL-3.0 section 7)
+----------------------------------
+
+Under section 7(c), a modified version of xPanel must be marked as different from
+the original version, and its origin must not be misrepresented. Under section
+7(e), no right is granted to use the name "xPanel" or the xPanel logo as a trade
+name, trademark or service mark. TRADEMARKS.md says which uses are allowed and how
+to ask for permission.
 
 Third-party components
 ----------------------

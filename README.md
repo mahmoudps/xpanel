@@ -141,7 +141,7 @@ The table lists features; it does not rank them.
 
 xPanel is **free and open-source software** under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only). You can run it, study it, modify it and share it under that license. If you modify xPanel and let users interact with your modified version over a network, the AGPL requires you to offer those users its source code.
 
-Some organizations need terms other than the AGPL, for example to offer xPanel under their own brand or to keep their modifications private. For them, a **commercial license from Atyaf for Technology** is available, covering white-label use, proprietary modifications and commercial support. This dual-license model keeps xPanel open source while allowing commercial use under separate terms. See [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
+Some organizations need terms other than the AGPL, for example to remove the xPanel attribution or to keep their modifications private. For them, a **commercial license from Atyaf for Technology** is available, covering white-label use, proprietary modifications and commercial support. This dual-license model keeps xPanel open source while allowing commercial use under separate terms. See [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md).
 
 ## Architecture
 
@@ -220,7 +220,7 @@ On a fresh, dedicated server, as root:
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash
 ```
 
-The command downloads the latest release, checks it against the release signing key, and installs xPanel. When it finishes, it prints the address of the setup page, where you check the server, set its name and certificate, choose services and PHP, review, and watch the installation. The [install command generator](https://mahmoudps.github.io/xpanel/install/) builds the same command with options, such as `--dry-run` to see the planned changes first, or `--with-mail`, `--with-dns`, `--with-ftp`, `--with-mariadb` and `--with-modsecurity`.
+The command downloads the latest release, checks it against the release signing key, and installs xPanel. When it finishes, it prints the address of the setup page, where you check the server, set its name and certificate, choose services and PHP, review, and watch the installation. The [install command generator](https://xpanel.atyaf.co/install/) builds the same command with options, such as `--dry-run` to see the planned changes first, or `--with-mail`, `--with-dns`, `--with-ftp`, `--with-mariadb` and `--with-modsecurity`.
 
 | Item | Requirement |
 |---|---|
@@ -268,11 +268,14 @@ xPanel is licensed under the [GNU Affero General Public License v3.0 only](LICEN
 | [LICENSE](LICENSE) | The AGPL-3.0 license text |
 | [NOTICE](NOTICE) | Copyright, the "xPanel · Technology by Atyaf" attribution notice, and pointers to the other license files |
 | [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) | Dual licensing: the free AGPL community edition and the commercial license |
+| [TRADEMARKS.md](TRADEMARKS.md) | The xPanel name and logo: what is allowed, and what needs permission |
 | [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) | Licenses and notices of third-party components, including MPL-2.0 source availability |
 | [CLA.md](CLA.md) | The Contributor License Agreement |
 | [README.ar.md](README.ar.md) | This README in Arabic |
 
 ### Trademarks
+
+The AGPL covers the code, not the name. A modified version may be published under a name and a logo of its own; using the name xPanel or its logo for it needs written permission. See [TRADEMARKS.md](TRADEMARKS.md).
 
 cPanel® and WHM® are registered trademarks of WebPros International L.L.C. DirectAdmin, Plesk, HestiaCP, CyberPanel and other product names are trademarks of their respective owners. xPanel is an independent project and is not affiliated with, endorsed by or sponsored by any of them; these names are used only to describe compatibility and migration paths.
 

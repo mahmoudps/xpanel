@@ -1,0 +1,104 @@
+{
+  "page": {
+    "title": "xPanel: open-source web hosting control panel",
+    "description": "xPanel runs the websites, mail, databases and domains of a Linux server you own. Free and open source, with migration from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel.",
+    "skip": "Skip to the content",
+    "home": "xPanel home page",
+    "nav": "Sections",
+    "otherLanguage": "العربية"
+  },
+  "nav": { "features": "Features", "systems": "Systems", "moving": "Moving", "install": "Install", "source": "GitHub" },
+  "opening": {
+    "heading": "Your whole hosting server in one open-source panel",
+    "lead": "xPanel runs the websites, mail, databases and domains of a Linux server you own. It is free under the AGPL-3.0 license, released, and running in production.",
+    "install": "Install xPanel",
+    "source": "See the source code"
+  },
+  "portals": {
+    "legend": "Portal shown in the picture",
+    "account": { "who": "For account owners", "what": "The websites, files, databases, mail and statistics of one account.", "alt": "The xPanel home page of a hosting account, with its tools grouped by task" },
+    "server": { "who": "For the server's administrator and resellers", "what": "The accounts, plans, services, security and backups of the whole server.", "alt": "The accounts page of xWHM, with the domain, plan and disk use of each account" },
+    "mail": { "who": "For mailbox users", "what": "Mail, calendar and contacts in the browser.", "alt": "The inbox of a mailbox in xMail" }
+  },
+  "firewall": {
+    "heading": "A firewall of its own for each website",
+    "text": "It first watches how visitors use the website, and only then stops what does not fit. You see every request it stopped, and allow a harmless one with a click.",
+    "more": "Flood limits, protection of sign-in cookies and the OWASP rules are part of it.",
+    "alt": "The website firewall page of xWHM, with a protection level for each website"
+  },
+  "repair": {
+    "heading": "Find and repair faults from one page",
+    "text": "The repair center looks at databases, packages, files, DNS, disk space, websites and mail. It says what is wrong, how pressing it is and what the repair will change.",
+    "more": "Repairs that can be taken back have an undo for 30 days.",
+    "alt": "The repair center of xWHM, with the findings of each area"
+  },
+  "features": {
+    "heading": "What else is in it",
+    "cleaner": { "name": "Website cleaner", "text": "Finds harmful code, compares WordPress with its publisher's files and puts the clean ones back. The originals stay for 30 days." },
+    "isolation": { "name": "Isolated accounts", "text": "Each account has a system user, PHP processes, and memory, processor and disk limits of its own." },
+    "databases": { "name": "Fair database use", "text": "Limits what one account can take from MariaDB, and shows the slow queries." },
+    "backups": { "name": "Backups", "text": "Full and incremental, on the server or on S3 storage. A lost server can be brought back from them on a new one." },
+    "updates": { "name": "Safe updates", "text": "Every release is signed. A new one is installed beside the old, which comes back by itself when a check fails." },
+    "mail": { "name": "Mail that arrives", "text": "DKIM signatures, checks of SPF and DMARC, spam filters, and a look at the block lists." },
+    "php": { "name": "PHP per website", "text": "Several PHP versions side by side, with the version and settings chosen for each website." },
+    "automation": { "name": "Automation", "text": "More than 1,300 commands, an HTTP API for each portal, and SDKs for TypeScript and Python." },
+    "language": { "name": "Arabic and English", "text": "Both languages in all three portals, with a true right-to-left layout, in light and dark." }
+  },
+  "systems": {
+    "heading": "Supported systems",
+    "text": "xPanel was installed and updated on each of these 13 systems, with SELinux enforcing on the last three families.",
+    "family": "System",
+    "versions": "Versions"
+  },
+  "moving": {
+    "heading": "Bring your accounts with you",
+    "text": "In labs that reproduce real servers, ten websites of different kinds were moved from each panel. Each one was then compared with its source: pages, files, database rows, mail and DNS.",
+    "source": "From",
+    "transfer": "To a new server",
+    "inPlace": "Converted in place",
+    "yes": "Yes",
+    "live": "Yes, live",
+    "planOnly": "Plan only",
+    "none": "Not needed",
+    "plain": "A server without a panel",
+    "sibling": "Another xPanel server",
+    "note": "A conversion in place keeps the old panel until you remove it, and one command brings it back. The {guide} lists the versions that were tried.",
+    "guide": "conversion guide"
+  },
+  "before": {
+    "heading": "Before you move a server",
+    "text": "xPanel is open source, so you can check it before you trust it. Every server is different: the plan is yours to write.",
+    "study": { "name": "Study the project", "text": "The code, the guides and the {status} of each trial are public.", "status": "state" },
+    "plan": { "name": "Write a plan that fits your server", "text": "List the accounts, sizes, PHP versions, mail and DNS, and choose the hour of the switch." },
+    "backup": { "name": "Take full backups", "text": "Keep them outside the server, and try to restore one." },
+    "small": { "name": "Start with one small website", "text": "Install xPanel on a new server, move the website and compare it with its source." },
+    "rest": { "name": "Move the rest", "text": "Adopt the release once the first website runs as it did before." }
+  },
+  "install": {
+    "heading": "Install",
+    "text": "Run this as root on a new server dedicated to xPanel. It checks the signature of the release, then opens a setup page in your browser.",
+    "terminal": "Terminal",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Select the command and copy it",
+    "needs": "What the server needs",
+    "needServer": "One of the 13 systems above, on x86_64, with root access",
+    "needSize": "The panel itself aims for 1 processor core and 1 GB of memory; websites and mail need more",
+    "needPorts": "Ports {ports} open",
+    "options": "Choose options and build the command",
+    "guide": "Installation guide"
+  },
+  "footer": {
+    "about": "xPanel was founded and engineered by {founder}, with {company}.",
+    "founder": "Mahmoud Matar",
+    "company": "Atyaf for Technology",
+    "links": "Project links",
+    "guide": "Operations guide",
+    "releases": "Releases",
+    "security": "Report a security problem",
+    "license": "AGPL-3.0 license",
+    "commercial": "Commercial license",
+    "name": "Name and logo",
+    "marks": "cPanel, Plesk, DirectAdmin and the other names belong to their owners. xPanel is not affiliated with them."
+  }
+}

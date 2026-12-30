@@ -9,7 +9,7 @@
     "fresh": "A new server",
     "freshHint": "A fresh server dedicated to xPanel.",
     "convert": "Plan the conversion of this server",
-    "convertHint": "For a server running cPanel, Plesk, HestiaCP, CyberPanel or no panel. Shows what a conversion in place would do and changes nothing. A real conversion is not open yet: it has to pass on real servers first.",
+    "convertHint": "For a server running cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel or no panel. Shows what a conversion in place would do and changes nothing. The conversion guide lists the servers it can then convert.",
     "dryRun": "Dry run",
     "dryRunHint": "Shows the plan and changes nothing."
   },

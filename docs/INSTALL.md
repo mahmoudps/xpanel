@@ -12,7 +12,7 @@ Check the host first ([step 1](#1-check-the-host)) and point the DNS names at it
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash
 ```
 
-It opens the [setup page](#the-setup-page). To install in the terminal instead, give options after `| sudo bash -s --`: `--dry-run` shows the plan, `--management-hostname=NAME` installs. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://mahmoudps.github.io/xpanel/install/)**; it offers exactly the options of `scripts/install.sh`. `--migrate-in-place --dry-run` plans the conversion of a server that runs another panel, or none, and changes nothing. [CONVERT.md](CONVERT.md#1-what-is-open) names the panels and systems this release converts.
+It opens the [setup page](#the-setup-page). To install in the terminal instead, give options after `| sudo bash -s --`: `--dry-run` shows the plan, `--management-hostname=NAME` installs. Add the options of [step 5](#5-install), or build the whole command with the **[install command generator](https://xpanel.atyaf.co/install/)**; it offers exactly the options of `scripts/install.sh`. `--migrate-in-place --dry-run` plans the conversion of a server that runs another panel, or none, and changes nothing. [CONVERT.md](CONVERT.md#1-what-is-open) names the panels and systems this release converts.
 
 `xpanel-install.sh` stops at the first problem. It:
 

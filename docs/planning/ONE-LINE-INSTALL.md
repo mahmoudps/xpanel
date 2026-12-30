@@ -118,9 +118,13 @@ and without either it stops with "publishes no archive key; pass --archive-key=F
 ### 3.5 Where the page lives
 
 **Recommended: GitHub Pages from the `docs` folder of `main`.** It is one setting, needs no workflow, and serves the
-page at `https://mahmoudps.github.io/xpanel/install/`, the address the bootstrap's `--help` names. `docs/.nojekyll`
+page at `https://xpanel.atyaf.co/install/`, the address the bootstrap's `--help` names. `docs/.nojekyll`
 serves the folder as files, so the Markdown guides are not rendered by Jekyll. The page also works opened from a
 checkout. Building it into the SPA was rejected: the generator is needed before any xPanel exists.
+
+The website at `https://xpanel.atyaf.co` lives in the same folder: `node scripts/site.mjs page` writes `docs/index.html`
+and `docs/ar/index.html` from `scripts/site/`, `docs/CNAME` holds the name, and `scripts/test-site.test.mjs` keeps the
+pages equal to their source, the supported systems and `docs/CONVERT.md`.
 
 ## 4. Failure modes
 

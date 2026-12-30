@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xPanel: لوحة تحكم مفتوحة المصدر لاستضافة المواقع</title>
+<meta name="description" content="تدير xPanel المواقع والبريد وقواعد البيانات والنطاقات على خادم Linux تملكه. مجانية ومفتوحة المصدر، وتنقل الحسابات من cPanel وPlesk وDirectAdmin وHestiaCP وCyberPanel وaaPanel.">
+<link rel="canonical" href="https://xpanel.atyaf.co/ar/">
+<link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/">
+<link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/">
+<link rel="alternate" hreflang="x-default" href="https://xpanel.atyaf.co/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="xPanel">
+<meta property="og:title" content="xPanel: لوحة تحكم مفتوحة المصدر لاستضافة المواقع">
+<meta property="og:description" content="تدير xPanel المواقع والبريد وقواعد البيانات والنطاقات على خادم Linux تملكه. مجانية ومفتوحة المصدر، وتنقل الحسابات من cPanel وPlesk وDirectAdmin وHestiaCP وCyberPanel وaaPanel.">
+<meta property="og:url" content="https://xpanel.atyaf.co/ar/">
+<meta property="og:image" content="https://xpanel.atyaf.co/site/share.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="../site/mark.svg">
+<style>
+@font-face { font-family: 'IBM Plex Sans'; font-weight: 400; font-display: swap; src: url('../site/fonts/IBMPlexSans-Regular.woff2') format('woff2'); }
+@font-face { font-family: 'IBM Plex Sans'; font-weight: 600; font-display: swap; src: url('../site/fonts/IBMPlexSans-SemiBold.woff2') format('woff2'); }
+@font-face { font-family: 'IBM Plex Sans Arabic'; font-weight: 400; font-display: swap; src: url('../site/fonts/IBMPlexSansArabic-Regular.woff2') format('woff2'); }
+@font-face { font-family: 'IBM Plex Sans Arabic'; font-weight: 600; font-display: swap; src: url('../site/fonts/IBMPlexSansArabic-SemiBold.woff2') format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-weight: 400; font-display: swap; src: url('../site/fonts/IBMPlexMono-Regular.woff2') format('woff2'); }
+:root {
+  color-scheme: light dark;
+  --bg: #F4F6FA;
+  --surface: #FFFFFF;
+  --subtle: #F8FAFC;
+  --sunken: #EEF2F6;
+  --text: #0B1220;
+  --text-2: #334155;
+  --muted: #526074;
+  --line: #E2E8F0;
+  --line-strong: #64748B;
+  --focus: #0A6A5F;
+  --accent: #0A6A5F;
+  --accent-fill: #0A6A5F;
+  --accent-fill-hover: #075249;
+  --accent-soft: #E1F2EE;
+  --accent-line: #9BD2C6;
+  --on-accent: #FFFFFF;
+  --ok: #047857;
+  --ok-soft: #ECFDF5;
+  --ok-line: #A7F3D0;
+  --warn: #9A4506;
+  --warn-soft: #FFFBEB;
+  --warn-line: #FDE68A;
+  --bad: #B91C1C;
+  --bad-fill: #B91C1C;
+  --bad-soft: #FEF2F2;
+  --bad-line: #FECACA;
+  --info: #1A51C2;
+  --info-soft: #EFF5FF;
+  --info-line: #BFDBFE;
+  --code: #0B1220;
+  --code-text: #E2E8F0;
+  --code-muted: #94A3B8;
+  --font-en: 'IBM Plex Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-ar: 'IBM Plex Sans Arabic', 'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'IBM Plex Sans Arabic', ui-monospace, Consolas, 'Liberation Mono', sans-serif;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --target: 44px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #090D16;
+    --surface: #111827;
+    --subtle: #161F31;
+    --sunken: #0D1321;
+    --text: #F1F5F9;
+    --text-2: #CBD5E1;
+    --muted: #94A3B8;
+    --line: #1E293B;
+    --line-strong: #64748B;
+    --focus: #4FE0C2;
+    --accent: #4FE0C2;
+    --accent-fill: #0D7369;
+    --accent-fill-hover: #0A5D55;
+    --accent-soft: rgba(79, 224, 194, 0.14);
+    --accent-line: rgba(79, 224, 194, 0.34);
+    --on-accent: #FFFFFF;
+    --ok: #34D399;
+    --ok-soft: rgba(52, 211, 153, 0.14);
+    --ok-line: rgba(52, 211, 153, 0.34);
+    --warn: #FBBF24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --warn-line: rgba(251, 191, 36, 0.34);
+    --bad: #F87171;
+    --bad-fill: #B91C1C;
+    --bad-soft: rgba(248, 113, 113, 0.14);
+    --bad-line: rgba(248, 113, 113, 0.34);
+    --info: #7EB0FF;
+    --info-soft: rgba(126, 176, 255, 0.14);
+    --info-line: rgba(126, 176, 255, 0.32);
+    --code: #060A12;
+    --code-text: #E2E8F0;
+    --code-muted: #94A3B8;
+  }
+}
+:root { --field: #0A6A5F; --field-line: rgba(255, 255, 255, 0.38); --on-field: #FFFFFF; --gutter: 20px; }
+@media (prefers-color-scheme: dark) { :root { --field: #07423C; } }
+@media (min-width: 768px) { :root { --gutter: 32px; } }
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 17px/28px var(--font-en); }
+html[lang="ar"] body { font-family: var(--font-ar); line-height: 31px; }
+a { color: var(--accent); text-underline-offset: 4px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+h1, h2, h3, p, dl, dd, ol, ul, figure, fieldset, pre { margin: 0; padding: 0; }
+h1, h2 { font-weight: 600; text-wrap: balance; }
+h1 { font-size: clamp(34px, 5.2vw, 60px); line-height: 1.12; letter-spacing: -0.02em; }
+h2 { font-size: clamp(26px, 3.2vw, 36px); line-height: 1.22; letter-spacing: -0.01em; }
+h3 { font-size: 18px; line-height: 28px; font-weight: 600; }
+html[lang="ar"] :is(h1, h2) { letter-spacing: 0; }
+html[lang="ar"] h1 { line-height: 1.32; }
+html[lang="ar"] h2 { line-height: 1.42; }
+p { max-inline-size: 66ch; text-wrap: pretty; }
+img { display: block; max-inline-size: 100%; block-size: auto; }
+.wrap { max-inline-size: calc(1160px + 2 * var(--gutter)); margin-inline: auto; padding-inline: var(--gutter); }
+.sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip { position: absolute; inset-inline-start: 16px; inset-block-start: -64px; z-index: 1; padding: 8px 16px; background: var(--surface); }
+.skip:focus { inset-block-start: 8px; }
+
+.top, .cover { background: var(--field); color: var(--on-field); }
+:is(.top, .cover) :focus-visible { outline-color: var(--on-field); }
+.top .wrap { display: flex; flex-wrap: wrap; align-items: center; column-gap: 28px; padding-block: 12px; }
+.top a { display: inline-flex; align-items: center; min-block-size: 44px; color: inherit; text-decoration: none; }
+.top a:hover { text-decoration: underline; }
+.brand { gap: 12px; font-size: 21px; font-weight: 600; }
+.top nav { display: flex; flex-wrap: wrap; column-gap: 24px; }
+.language { margin-inline-start: auto; }
+@media (max-width: 640px) { .top nav { order: 1; inline-size: 100%; justify-content: space-between; column-gap: 12px; } }
+
+.opening { display: grid; gap: 24px; padding-block: 40px; }
+@media (min-width: 960px) { .opening { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: 64px; align-items: end; padding-block: 64px 56px; } }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; }
+.opening-side { display: grid; gap: 24px; }
+.actions a { display: inline-flex; align-items: center; min-block-size: 48px; font-weight: 600; }
+.button { padding-inline: 24px; border-radius: var(--radius-control); background: var(--accent-fill); color: var(--on-accent); text-decoration: none; }
+.button:hover { background: var(--accent-fill-hover); }
+.cover .button { background: #FFFFFF; color: #075249; }
+.cover .button:hover { background: #E1F2EE; }
+.cover .quiet { color: inherit; }
+
+.cover { background: linear-gradient(var(--field) calc(100% - 180px), var(--bg) calc(100% - 180px)); }
+.window { position: relative; }
+.window::before { content: ""; position: absolute; inset-block: 0; inset-inline: var(--gutter); border-radius: 16px; background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 24px 48px -24px rgba(5, 40, 36, 0.45); }
+.window > * { position: relative; }
+.address { display: flex; flex-wrap: wrap; direction: ltr; align-items: center; gap: 8px 4px; border: 0; padding: 16px 16px 12px; font: 400 clamp(17px, 2.3vw, 26px)/1.4 var(--font-mono); }
+.host { padding-inline-start: 4px; color: var(--muted); }
+.ports { display: flex; gap: 4px; }
+.ports label { position: relative; cursor: pointer; }
+.ports input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.ports label > span { display: grid; place-items: center; min-block-size: 44px; padding-inline: 12px; border-radius: var(--radius-control); color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 6px; }
+.ports label:hover > span { background: var(--accent-soft); }
+.ports input:checked + span { background: var(--accent-fill); color: var(--on-accent); text-decoration: none; }
+.ports input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 2px; }
+.portal { display: none; }
+.window:has([value="account"]:checked) .portal-account,
+.window:has([value="server"]:checked) .portal-server,
+.window:has([value="mail"]:checked) .portal-mail { display: block; }
+.portal figcaption { padding: 0 20px 16px; color: var(--text-2); }
+.portal figcaption strong { font-weight: 600; color: var(--text); }
+.portal figcaption strong + strong { margin-inline-end: 8px; }
+.portal img { inline-size: 100%; border-block-start: 1px solid var(--line); border-end-start-radius: 16px; border-end-end-radius: 16px; }
+
+section.wrap, .band > .wrap { padding-block: 56px; }
+@media (min-width: 960px) { section.wrap, .band > .wrap { padding-block: 88px; } }
+.band { background: var(--surface); border-block: 1px solid var(--line); }
+section h2 + p, section h2 + .features { margin-block-start: 16px; }
+.intro { color: var(--text-2); }
+
+.story { display: grid; gap: 32px; }
+.story img { inline-size: 100%; border: 1px solid var(--line); border-radius: 12px; }
+.story-text { display: grid; gap: 16px; }
+.story-text h2 + p { margin: 0; }
+.story-text p + p { color: var(--text-2); }
+.story + .story { padding-block-start: 0; }
+@media (min-width: 960px) {
+  .story { grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); column-gap: 64px; align-items: center; }
+  .story-turned { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); }
+  .story-turned .story-text { order: 1; }
+}
+.story-turned + section { padding-block-start: 0; }
+.features { display: grid; gap: 32px 48px; }
+section h2 + .features { margin-block-start: 32px; }
+@media (min-width: 600px) { .features { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 960px) { .features { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.features dt { font-size: 18px; font-weight: 600; }
+.features dd { margin-block-start: 4px; color: var(--text-2); }
+
+table { inline-size: 100%; border-collapse: collapse; }
+th, td { padding: 12px 0; border-block-end: 1px solid var(--line); text-align: start; vertical-align: top; font-weight: 400; }
+th + td, td + td, th + th { padding-inline-start: 24px; }
+thead th { color: var(--muted); font-size: 15px; }
+tbody th { font-weight: 600; }
+tbody tr:last-child > * { border-block-end: 0; }
+.split { display: grid; gap: 32px; }
+@media (min-width: 960px) { .split { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: 64px; } }
+.split p { color: var(--text-2); }
+td { font-variant-numeric: tabular-nums; }
+.moves { margin-block-start: 32px; }
+.moves .system { display: inline-block; margin-inline-end: 24px; }
+.moves th:first-child { inline-size: 26%; }
+.moves td:nth-child(2), .moves th:nth-child(2) { inline-size: 18%; }
+.note { margin-block-start: 24px; color: var(--text-2); }
+@media (max-width: 640px) {
+  .moves thead th:nth-child(2), .moves td:nth-child(2) { padding-inline-start: 12px; }
+  .moves th:first-child { inline-size: 34%; }
+  .moves td:nth-child(2), .moves th:nth-child(2) { inline-size: 22%; }
+  th + td, td + td, th + th { padding-inline-start: 12px; }
+}
+
+.before { display: grid; gap: 32px; }
+@media (min-width: 960px) { .before { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: 64px; } }
+.before ol { display: grid; gap: 24px; list-style: none; counter-reset: step; }
+.before li { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 16px; counter-increment: step; }
+.before li::before { content: counter(step); grid-row: 1 / 3; font-size: 32px; line-height: 40px; font-weight: 600; color: var(--accent); }
+.before li strong { font-size: 18px; font-weight: 600; }
+.before li span { grid-column: 2; color: var(--text-2); }
+
+.code { margin-block-start: 24px; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--code); color: var(--code-text); }
+.code-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 8px 8px 20px; border-block-end: 1px solid rgba(226, 232, 240, 0.2); color: var(--code-muted); font-size: 15px; }
+[dir="rtl"] .code-bar { padding: 8px 20px 8px 8px; }
+.code button { min-block-size: 44px; min-inline-size: 88px; padding-inline: 16px; border: 0; border-radius: var(--radius-control); background: #FFFFFF; color: #075249; font: inherit; font-weight: 600; cursor: pointer; }
+.code button:hover { background: #E1F2EE; }
+.code :focus-visible { outline-color: #FFFFFF; outline-offset: -4px; }
+pre { padding: 20px; font: 400 16px/28px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
+pre code { font: inherit; }
+.needs { margin-block-start: 32px; align-items: start; }
+.needs ul { margin-block-start: 8px; padding-inline-start: 20px; color: var(--text-2); }
+.needs li + li { margin-block-start: 8px; }
+@media (min-width: 960px) { .needs { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); } .needs .actions { justify-content: flex-end; } }
+
+footer { display: grid; gap: 16px; padding-block: 48px; color: var(--text-2); }
+footer nav { display: flex; flex-wrap: wrap; column-gap: 24px; }
+footer nav a { display: inline-flex; align-items: center; min-block-size: 44px; }
+.marks { font-size: 15px; line-height: 26px; color: var(--muted); }
+</style>
+</head>
+<body>
+<a class="skip" href="#content">انتقل إلى المحتوى</a>
+<header class="top">
+<div class="wrap">
+<a class="brand" href="./" aria-label="الصفحة الرئيسية لموقع xPanel"><img src="../site/mark-on-color.svg" alt="" width="32" height="32"><bdi lang="en" dir="ltr">xPanel</bdi></a>
+<nav aria-label="الأقسام">
+<a href="#features">المميزات</a>
+<a href="#systems">الأنظمة</a>
+<a href="#moving">النقل</a>
+<a href="#install">التثبيت</a>
+</nav>
+<a class="language" id="language" href="../" lang="en" hreflang="en" data-locale="en">English</a>
+</div>
+</header>
+<main id="content">
+<section class="cover">
+<div class="wrap opening">
+<h1>خادم الاستضافة كله في لوحة واحدة مفتوحة المصدر</h1>
+<div class="opening-side">
+<p>تدير xPanel المواقع والبريد وقواعد البيانات والنطاقات على خادم Linux تملكه. مجانية برخصة AGPL-3.0، ومنشورة، وتعمل على الإنتاج.</p>
+<p class="actions"><a class="button" href="#install">ثبّت xPanel</a> <a class="quiet" href="https://github.com/mahmoudps/xpanel">تصفّح الكود المصدري</a></p>
+</div>
+</div>
+<div class="wrap window">
+<fieldset class="address">
+<legend class="sr-only">البوابة المعروضة في الصورة</legend>
+<span class="host" dir="ltr">https://panel.example.com:</span>
+<span class="ports" dir="ltr">
+<label><input type="radio" name="portal" value="account"><span>2083<span class="sr-only"> xPanel</span></span></label>
+<label><input type="radio" name="portal" value="server" checked><span>2087<span class="sr-only"> xWHM</span></span></label>
+<label><input type="radio" name="portal" value="mail"><span>2096<span class="sr-only"> xMail</span></span></label>
+</span>
+</fieldset>
+<figure class="portal portal-account">
+<figcaption><strong><bdi dir="ltr">xPanel</bdi></strong> <strong>لأصحاب الحسابات</strong> <span>مواقع الحساب الواحد وملفاته وقواعد بياناته وبريده وإحصاءاته.</span></figcaption>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/account-ar-dark-phone.webp" width="390" height="640">
+<source media="(max-width: 640px)" srcset="../site/account-ar-light-phone.webp" width="390" height="640">
+<source media="(prefers-color-scheme: dark)" srcset="../site/account-ar-dark-wide.webp" width="1280" height="800">
+<img src="../site/account-ar-light-wide.webp" alt="الصفحة الرئيسية لحساب استضافة في xPanel، وأدواتها مجمّعة حسب المهمة" width="1280" height="800" loading="lazy">
+</picture>
+</figure>
+<figure class="portal portal-server">
+<figcaption><strong><bdi dir="ltr">xWHM</bdi></strong> <strong>لمدير الخادم والموزّعين</strong> <span>حسابات الخادم كله وباقاته وخدماته وحمايته ونسخه الاحتياطية.</span></figcaption>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/server-ar-dark-phone.webp" width="390" height="640">
+<source media="(max-width: 640px)" srcset="../site/server-ar-light-phone.webp" width="390" height="640">
+<source media="(prefers-color-scheme: dark)" srcset="../site/server-ar-dark-wide.webp" width="1280" height="800">
+<img src="../site/server-ar-light-wide.webp" alt="صفحة الحسابات في xWHM، وفيها نطاق كل حساب وباقته ومساحته" width="1280" height="800" fetchpriority="high">
+</picture>
+</figure>
+<figure class="portal portal-mail">
+<figcaption><strong><bdi dir="ltr">xMail</bdi></strong> <strong>لمستخدمي صناديق البريد</strong> <span>البريد والتقويم وجهات الاتصال من المتصفح.</span></figcaption>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/mail-ar-dark-phone.webp" width="390" height="640">
+<source media="(max-width: 640px)" srcset="../site/mail-ar-light-phone.webp" width="390" height="640">
+<source media="(prefers-color-scheme: dark)" srcset="../site/mail-ar-dark-wide.webp" width="1280" height="800">
+<img src="../site/mail-ar-light-wide.webp" alt="البريد الوارد لصندوق بريد في xMail" width="1280" height="800" loading="lazy">
+</picture>
+</figure>
+</div>
+</section>
+<section class="wrap story" id="features">
+<div class="story-text">
+<h2>جدار حماية خاص بكل موقع</h2>
+<p>يراقب أولاً كيف يستخدم الزوار الموقع، ثم يوقف ما لا يشبه ذلك. وترى كل طلب أوقفه، وتسمح بالطلب السليم بنقرة.</p>
+<p>ومعه حدود للإغراق، وحماية لملفات تعريف الارتباط الخاصة بالدخول، وقواعد OWASP.</p>
+</div>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/firewall-ar-dark-phone.webp" width="390" height="640">
+<source media="(max-width: 640px)" srcset="../site/firewall-ar-light-phone.webp" width="390" height="640">
+<source media="(prefers-color-scheme: dark)" srcset="../site/firewall-ar-dark-wide.webp" width="1000" height="700">
+<img src="../site/firewall-ar-light-wide.webp" alt="صفحة جدار حماية المواقع في xWHM، ولكل موقع مستوى حماية" width="1000" height="700" loading="lazy">
+</picture>
+</section>
+<section class="wrap story story-turned">
+<div class="story-text">
+<h2>اكتشف الأعطال وأصلحها من صفحة واحدة</h2>
+<p>يفحص مركز الإصلاح قواعد البيانات والحزم والملفات وDNS ومساحة القرص والمواقع والبريد، ويبيّن ما العطل، وما مدى استعجاله، وما الذي سيغيّره الإصلاح.</p>
+<p>وكل إصلاح يقبل الرجوع عنه يبقى زر التراجع عنه 30 يوماً.</p>
+</div>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/repair-ar-dark-phone.webp" width="390" height="640">
+<source media="(max-width: 640px)" srcset="../site/repair-ar-light-phone.webp" width="390" height="640">
+<source media="(prefers-color-scheme: dark)" srcset="../site/repair-ar-dark-wide.webp" width="1000" height="700">
+<img src="../site/repair-ar-light-wide.webp" alt="مركز الإصلاح في xWHM، وفيه نتائج فحص كل قسم" width="1000" height="700" loading="lazy">
+</picture>
+</section>
+<section class="wrap">
+<h2>وفيها أيضاً</h2>
+<dl class="features">
+<div><dt>منظّف المواقع</dt><dd>يكشف الأكواد الضارة، ويقارن WordPress بملفات ناشره، ويعيد الملفات السليمة. وتبقى الأصول محفوظة 30 يوماً.</dd></div>
+<div><dt>حسابات معزولة</dt><dd>لكل حساب مستخدم نظام وعمليات PHP خاصة به، وحدود للذاكرة والمعالج والقرص.</dd></div>
+<div><dt>استخدام عادل لقواعد البيانات</dt><dd>حدود لما يأخذه كل حساب من MariaDB، وعرض للاستعلامات البطيئة.</dd></div>
+<div><dt>نسخ احتياطي</dt><dd>كامل وتزايدي، على الخادم أو على تخزين S3. ويمكن استعادة خادم ضائع منه على خادم جديد.</dd></div>
+<div><dt>تحديثات آمنة</dt><dd>كل إصدار موقّع رقمياً. يُثبَّت الجديد بجانب القديم، ويعود القديم وحده إذا فشل أي فحص.</dd></div>
+<div><dt>بريد يصل</dt><dd>توقيع DKIM، وفحص SPF وDMARC، ومرشّحات للبريد المزعج، ومراقبة قوائم الحظر.</dd></div>
+<div><dt>إصدار PHP لكل موقع</dt><dd>عدة إصدارات PHP معاً، ولكل موقع إصداره وإعداداته.</dd></div>
+<div><dt>أتمتة</dt><dd>أكثر من 1,300 أمر، وواجهة HTTP برمجية لكل بوابة، وحزمتا SDK للغتي TypeScript وPython.</dd></div>
+<div><dt>بالعربية والإنجليزية</dt><dd>اللغتان في البوابات الثلاث، بتخطيط صحيح من اليمين إلى اليسار، وبالوضعين الفاتح والداكن.</dd></div>
+</dl>
+</section>
+<section class="band" id="systems">
+<div class="wrap split">
+<div>
+<h2>الأنظمة المدعومة</h2>
+<p>ثُبّتت xPanel وحُدّثت على هذه الأنظمة كلها وعددها 13، مع بقاء SELinux مفعّلاً على العائلات الثلاث الأخيرة.</p>
+</div>
+<table>
+<thead><tr><th scope="col">النظام</th><th scope="col">الإصدارات</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi dir="ltr">Ubuntu</bdi></th><td><bdi dir="ltr">22.04, 24.04, 26.04</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Debian</bdi></th><td><bdi dir="ltr">12, 13</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">AlmaLinux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Rocky Linux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">CentOS Stream</bdi></th><td><bdi dir="ltr">9, 10</bdi></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+<section class="wrap" id="moving">
+<h2>انقل حساباتك معك</h2>
+<p class="intro">في مختبرات تحاكي الخوادم الحقيقية نُقلت من كل لوحة عشرة مواقع من أنواع مختلفة، ثم قورن كل موقع بمصدره: الصفحات والملفات وصفوف قواعد البيانات والبريد وDNS.</p>
+<table class="moves">
+<thead><tr><th scope="col">من</th><th scope="col">إلى خادم جديد</th><th scope="col">تحويل في المكان نفسه</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi dir="ltr">cPanel</bdi></th><td>نعم</td><td>خطة فقط</td></tr>
+<tr><th scope="row"><bdi dir="ltr">Plesk</bdi></th><td>نعم</td><td>خطة فقط</td></tr>
+<tr><th scope="row"><bdi dir="ltr">DirectAdmin</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">AlmaLinux 9</bdi></span></td></tr>
+<tr><th scope="row"><bdi dir="ltr">HestiaCP</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12, 13</bdi></span></td></tr>
+<tr><th scope="row"><bdi dir="ltr">CyberPanel</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">AlmaLinux 8, 9, 10</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 8</bdi></span></td></tr>
+<tr><th scope="row"><bdi dir="ltr">aaPanel</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 9</bdi></span></td></tr>
+<tr><th scope="row">خادم بلا لوحة</th><td>نعم</td><td>خطة فقط</td></tr>
+<tr><th scope="row">خادم xPanel آخر</th><td>نعم، نقل حيّ</td><td>لا حاجة إليه</td></tr>
+</tbody>
+</table>
+<p class="note">التحويل في المكان نفسه يُبقي اللوحة القديمة إلى أن تزيلها أنت، وأمر واحد يعيدها. والإصدارات التي جُرّبت مذكورة في <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/CONVERT.md">دليل التحويل</a>.</p>
+</section>
+<section class="wrap before">
+<div>
+<h2>قبل أن تنقل خادمك</h2>
+<p>المشروع مفتوح المصدر، فافحصه قبل أن تعتمد عليه. ولكل خادم وضعه، لذلك اكتب خطة النقل بنفسك.</p>
+</div>
+<ol>
+<li><strong>ادرس المشروع</strong><span>الكود والأدلة و<a href="https://github.com/mahmoudps/xpanel/blob/main/docs/STATUS.md">نتائج التجارب</a> كلها منشورة.</span></li>
+<li><strong>اكتب خطة تناسب خادمك</strong><span>اكتب الحسابات وأحجامها وإصدارات PHP والبريد وDNS، واختر ساعة التحويل.</span></li>
+<li><strong>خذ نسخاً احتياطية كاملة</strong><span>احفظها خارج الخادم، وجرّب استعادة واحدة منها.</span></li>
+<li><strong>ابدأ بموقع صغير</strong><span>ثبّت xPanel على خادم جديد، وانقل الموقع، وقارنه بمصدره.</span></li>
+<li><strong>انقل الباقي</strong><span>اعتمد الإصدار بعد أن يعمل الموقع الأول كما كان.</span></li>
+</ol>
+</section>
+<section class="band" id="install">
+<div class="wrap">
+<h2>التثبيت</h2>
+<p class="intro">نفّذ هذا الأمر بصلاحية root على خادم جديد مخصّص لـxPanel. يتحقق الأمر من توقيع الإصدار، ثم يفتح صفحة إعداد في متصفحك.</p>
+<div class="code">
+<div class="code-bar"><span id="code-title">الطرفية</span><button type="button" id="copy" data-copied="نُسخ" data-failed="حدّد الأمر وانسخه">نسخ</button></div>
+<pre id="command" dir="ltr" tabindex="0" aria-labelledby="code-title"><code>curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash</code></pre>
+</div>
+<p class="sr-only" id="copy-state" role="status"></p>
+<div class="split needs">
+<div>
+<h3>ما يحتاجه الخادم</h3>
+<ul>
+<li>أحد الأنظمة الـ13 المذكورة أعلاه، بمعمارية x86_64، مع صلاحية root</li>
+<li>اللوحة نفسها مصمّمة لتكتفي بنواة معالج واحدة و1 غيغابايت من الذاكرة، والمواقع والبريد تحتاج أكثر</li>
+<li>المنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة</li>
+</ul>
+</div>
+<p class="actions"><a class="button" href="../install/?lang=ar">اختر الخيارات وابنِ الأمر</a> <a class="quiet" href="https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md">دليل التثبيت</a></p>
+</div>
+</div>
+</section>
+</main>
+<footer class="wrap">
+<p>أسّس xPanel وهندسها <a href="https://www.linkedin.com/in/mahmoudps">محمود مطر</a>، بالتعاون مع <a href="https://atyaf.co">أطياف للتكنولوجيا</a>.</p>
+<nav aria-label="روابط المشروع">
+<a href="https://github.com/mahmoudps/xpanel">GitHub</a>
+<a href="https://github.com/mahmoudps/xpanel/releases">الإصدارات</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/docs/OPERATIONS.md">دليل التشغيل</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">أبلغ عن مشكلة أمنية</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">رخصة AGPL-3.0</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">الرخصة التجارية</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/TRADEMARKS.md">الاسم والشعار</a>
+</nav>
+<p class="marks">أسماء cPanel وPlesk وDirectAdmin وغيرها ملك لأصحابها، ولا تتبع لها xPanel.</p>
+</footer>
+<script>
+// The browser half of the website. The page is complete without it; this copies the command and remembers the language.
+const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
+const store = {
+  get() { try { return localStorage.getItem(LOCALE_STORAGE_KEY) } catch { return null } },
+  set(locale) { try { localStorage.setItem(LOCALE_STORAGE_KEY, locale) } catch { /* storage refused */ } },
+}
+const language = document.getElementById('language')
+const wanted = store.get() ?? (navigator.language || '').split('-')[0]
+// The address without a language opens in the visitor's own; the link in the header changes it for good.
+if (document.documentElement.lang === 'en' && wanted === 'ar') location.replace(language.href + location.hash)
+language.addEventListener('click', () => store.set(language.dataset.locale))
+
+const copy = document.getElementById('copy')
+const label = copy.textContent
+let timer = 0
+copy.addEventListener('click', async () => {
+  let said = copy.dataset.copied
+  try { await navigator.clipboard.writeText(document.getElementById('command').textContent) } catch { said = copy.dataset.failed }
+  copy.textContent = said
+  document.getElementById('copy-state').textContent = said
+  clearTimeout(timer)
+  timer = setTimeout(() => { copy.textContent = label; document.getElementById('copy-state').textContent = '' }, 2500)
+})
+</script>
+</body>
+</html>

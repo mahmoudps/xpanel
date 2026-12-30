@@ -19,7 +19,7 @@ export const UI_LOCALES_DIR = join(ROOT, 'apps/ui/src/lib/locales')
 export const UI_SOURCE_DIR = join(ROOT, 'apps/ui/src')
 
 // Catalog pairs outside the SPA, checked the same way: the install command page.
-const OTHER_CATALOG_DIRS = ['scripts/install-command']
+const OTHER_CATALOG_DIRS = ['scripts/install-command', 'scripts/site']
 const NON_ASCII_DIGIT_RE = /[\u0660-\u0669\u06F0-\u06F9]/
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g
 // A count before an English plural, `{count} plans` or `{count} plan(s)`: one of them reads "1 plans".
