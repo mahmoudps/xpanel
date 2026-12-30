@@ -532,12 +532,24 @@ body {
   letter-spacing: 0.06em;
 }
 
+.ds-footer__license {
+  min-block-size: 24px;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.ds-footer__license:hover {
+  color: var(--accent);
+}
+
 @media (max-width: 959px) {
   .ds-footer {
     padding-block: var(--ds-space-8);
   }
 
-  .ds-footer a {
+  .ds-footer a,
+  .ds-footer__license {
     justify-content: center;
     min-block-size: 44px;
     min-inline-size: 44px;

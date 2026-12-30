@@ -31,11 +31,14 @@ Under section 7(b) of the GNU Affero General Public License version 3, the
 following attribution is an "Appropriate Legal Notice" of xPanel:
 
     xPanel · Technology by Atyaf
+    © 2026 Mahmoud Matar
 
-Anyone who conveys xPanel, or a modified version of it, must preserve this notice
-in the Appropriate Legal Notices displayed by any work that displays such
-notices, as section 7(b) requires. Removing it requires a commercial license (see
-COMMERCIAL-LICENSE.md).
+xPanel displays it in the footer of every page, the sign-in page included, and in
+the window "License and rights" that the footer opens. Anyone who conveys
+xPanel, or a modified version of it, must preserve this notice in the Appropriate
+Legal Notices displayed by any work that displays such notices, as section 7(b)
+requires. No setting of xPanel hides it. Removing the first line requires a
+commercial license (see COMMERCIAL-LICENSE.md).
 
 Name and logo (AGPL-3.0 section 7)
 ----------------------------------

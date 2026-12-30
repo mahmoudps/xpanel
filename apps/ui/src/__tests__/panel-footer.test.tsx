@@ -3,10 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PanelFooter } from '../components/PanelFooter.tsx'
 import { I18nProvider } from '../lib/i18n.tsx'
 
-const auth: { me: { release?: string | null } | null; context: { branding: { hidePoweredBy: boolean } } } = {
-  me: null,
-  context: { branding: { hidePoweredBy: false } },
-}
+const auth: { me: { release?: string | null } | null } = { me: null }
 vi.mock('../lib/auth-context.tsx', () => ({ useAuth: () => auth }))
 
 const render = () => renderToStaticMarkup(<I18nProvider><PanelFooter /></I18nProvider>)
@@ -14,7 +11,6 @@ const render = () => renderToStaticMarkup(<I18nProvider><PanelFooter /></I18nPro
 describe('panel footer', () => {
   beforeEach(() => {
     auth.me = null
-    auth.context.branding.hidePoweredBy = false
   })
 
   it('names the running release and links to the repository and the maker', () => {
@@ -33,8 +29,10 @@ describe('panel footer', () => {
     expect(render()).not.toContain('ds-footer__release')
   })
 
-  it('leaves with the branding that hides the maker', () => {
-    auth.context.branding.hidePoweredBy = true
-    expect(render()).toBe('')
+  it('always offers the license, before and after sign-in', () => {
+    for (const me of [null, { release: '1.2.3' }]) {
+      auth.me = me
+      expect(render()).toMatch(/<button[^>]*aria-haspopup="dialog"[^>]*>License and rights<\/button>/)
+    }
   })
 })

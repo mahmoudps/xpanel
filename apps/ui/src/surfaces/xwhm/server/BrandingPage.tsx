@@ -18,7 +18,6 @@ import {
   Select,
   Skeleton,
   StatusBadge,
-  Switch,
   useToast,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPut } from '../../../lib/api-client.ts'
@@ -51,7 +50,6 @@ interface BrandingPayload {
   readonly companyName: string
   readonly productName: string
   readonly footerText: string
-  readonly hidePoweredBy: boolean
   readonly supportUrl: string
   readonly supportEmail: string
   readonly defaultTheme: 'light' | 'dark'
@@ -84,7 +82,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
             companyName: data.branding.companyName,
             productName: data.branding.productName,
             footerText: data.branding.footerText,
-            hidePoweredBy: data.branding.hidePoweredBy,
             supportUrl: data.branding.supportUrl,
             supportEmail: data.branding.supportEmail,
             defaultTheme: data.branding.defaultTheme,
@@ -98,7 +95,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
     companyName: '',
     productName: '',
     footerText: '',
-    hidePoweredBy: false,
     supportUrl: '',
     supportEmail: '',
     defaultTheme: 'light' as 'light' | 'dark',
@@ -109,7 +105,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
     companyName,
     productName,
     footerText,
-    hidePoweredBy,
     supportUrl,
     supportEmail,
     defaultTheme,
@@ -118,7 +113,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
   const setCompanyName = (value: string) => form.set('companyName', value)
   const setProductName = (value: string) => form.set('productName', value)
   const setFooterText = (value: string) => form.set('footerText', value)
-  const setHidePoweredBy = (value: boolean) => form.set('hidePoweredBy', value)
   const setSupportUrl = (value: string) => form.set('supportUrl', value)
   const setSupportEmail = (value: string) => form.set('supportEmail', value)
   const setDefaultTheme = (value: 'light' | 'dark') => form.set('defaultTheme', value)
@@ -139,7 +133,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
         companyName: companyName.trim(),
         productName: productName.trim(),
         footerText: footerText.trim(),
-        hidePoweredBy,
         supportUrl: supportUrl.trim(),
         supportEmail: supportEmail.trim(),
         defaultTheme,
@@ -348,12 +341,6 @@ export default function BrandingPage(props: WorkspacePageProps) {
                   )}
                 </Field>
               </div>
-
-              <Switch
-                checked={hidePoweredBy}
-                onCheckedChange={setHidePoweredBy}
-                label={translate(locale, 'xwhmServer.branding.hideDefaultPoweredbyFooterBadge')}
-              />
             </CardBody>
             <CardFooter>
               <Button

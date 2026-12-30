@@ -39,7 +39,6 @@ export interface BrandingConfig {
   readonly companyName: string
   readonly productName: string
   readonly footerText: string
-  readonly hidePoweredBy: boolean
   readonly defaultTheme: ThemeMode
   readonly defaultDensity: DensityMode
   readonly logoUrl: string | null

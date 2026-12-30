@@ -66946,9 +66946,6 @@
                         "footerText": {
                           "type": "string"
                         },
-                        "hidePoweredBy": {
-                          "type": "boolean"
-                        },
                         "logo": {
                           "properties": {
                             "bytes": {
@@ -66999,7 +66996,6 @@
                         "defaultTheme",
                         "favicon",
                         "footerText",
-                        "hidePoweredBy",
                         "logo",
                         "productName",
                         "supportEmail",
@@ -67124,9 +67120,6 @@
                         "footerText": {
                           "type": "string"
                         },
-                        "hidePoweredBy": {
-                          "type": "boolean"
-                        },
                         "logo": {
                           "properties": {
                             "bytes": {
@@ -67177,7 +67170,6 @@
                         "defaultTheme",
                         "favicon",
                         "footerText",
-                        "hidePoweredBy",
                         "logo",
                         "productName",
                         "supportEmail",
@@ -67268,9 +67260,6 @@
                   "footerText": {
                     "type": "string"
                   },
-                  "hidePoweredBy": {
-                    "type": "boolean"
-                  },
                   "productName": {
                     "type": "string"
                   },
@@ -67288,7 +67277,6 @@
                   "defaultTheme",
                   "expectedRevision",
                   "footerText",
-                  "hidePoweredBy",
                   "productName",
                   "supportEmail",
                   "supportUrl"
@@ -67360,9 +67348,6 @@
                         "footerText": {
                           "type": "string"
                         },
-                        "hidePoweredBy": {
-                          "type": "boolean"
-                        },
                         "logo": {
                           "properties": {
                             "bytes": {
@@ -67413,7 +67398,6 @@
                         "defaultTheme",
                         "favicon",
                         "footerText",
-                        "hidePoweredBy",
                         "logo",
                         "productName",
                         "supportEmail",

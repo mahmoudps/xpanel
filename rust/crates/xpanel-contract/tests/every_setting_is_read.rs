@@ -59,7 +59,6 @@ const READ_BY_THE_API: &[(&str, &[&str])] = &[
             "defaultTheme",
             "endsAt",
             "footerText",
-            "hidePoweredBy",
             "icon",
             "offered",
             "offlineMessage",

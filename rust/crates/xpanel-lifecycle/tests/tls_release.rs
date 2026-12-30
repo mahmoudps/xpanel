@@ -16,7 +16,7 @@ use tar::{Builder as TarBuilder, EntryType as TarEntryType, Header as TarHeader}
 use uuid::Uuid;
 
 use xpanel_lifecycle::release::{
-    APACHE_MODULE, DEFAULT_HMAC_KEY_ID, DEFAULT_PUBLISHER_KEY_ID, INSTALLER_SCRIPTS,
+    APACHE_MODULE, DEFAULT_HMAC_KEY_ID, DEFAULT_PUBLISHER_KEY_ID, INSTALLER_SCRIPTS, LICENSE_FILES,
     PHP_SOURCE_FILES, PackageReleaseOptions, PreparedFact, REQUIRED_RUST_BINARIES, ReleaseManifest,
     RetentionFacts, RetentionHost, SETUP_FILES, SITE_SENDMAIL, StagingFact, TransitionFact,
     extract_authenticated_release, package_release, place_release, plan_release_retention,
@@ -166,6 +166,9 @@ fn populate_clean_rust_source(root: &Path) {
         0o644,
     );
 
+    for rel in LICENSE_FILES {
+        write_file(&root.join(rel), rel.as_bytes(), 0o644);
+    }
     for (name, sql) in xpanel_db::EMBEDDED_MIGRATION_SQLS {
         write_file(
             &root.join("rust/crates/xpanel-db/src/migrations").join(name),
@@ -243,6 +246,9 @@ fn package_verify_and_extract_rust_native_release() {
     assert!(dest.join("rust/bin/xpanel-api").is_file());
     assert!(dest.join("apps/ui/dist/index.html").is_file());
     assert!(dest.join("release-manifest.json").is_file());
+    for rel in LICENSE_FILES {
+        assert!(dest.join(rel).is_file(), "{rel}");
+    }
     let api_mode = fs::metadata(dest.join("rust/bin/xpanel-api"))
         .unwrap()
         .permissions()
@@ -1102,6 +1108,31 @@ fn the_release_carries_every_script_the_installer_sources_or_runs() {
                 "{packaged} names {path}, which the release does not carry"
             );
         }
+    }
+}
+
+#[test]
+fn a_release_without_one_of_the_license_files_is_refused() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let tmp = TempDir::new("xpanel-release-license");
+    let (hmac_key, _, _) = make_keys(&tmp.path().join("keys"));
+    for (at, missing) in LICENSE_FILES.iter().enumerate() {
+        assert!(repository.join(missing).is_file(), "{missing}");
+        let src = tmp.path().join(format!("src-{at}"));
+        populate_clean_rust_source(&src);
+        fs::remove_file(src.join(missing)).expect("take the file away");
+        let refused = package_release(&PackageReleaseOptions {
+            source_root: src,
+            output_dir: tmp.path().join(format!("out-{at}")),
+            version: "0.1.83".to_string(),
+            hmac_key_file: hmac_key.clone(),
+            hmac_key_id: DEFAULT_HMAC_KEY_ID.to_string(),
+            ed25519_key_file: None,
+            ed25519_key_id: None,
+            allow_dirty: true,
+        })
+        .expect_err(missing);
+        assert_eq!(refused.code(), "LICENSE_FILE_MISSING");
     }
 }
 

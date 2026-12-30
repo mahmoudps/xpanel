@@ -44,7 +44,6 @@ function buildContextPayload(surface) {
       companyName: 'xPanel QA',
       productName: surface === 'xwhm' ? 'xWHM' : surface === 'xmail' ? 'xMail' : 'xPanel',
       footerText: '',
-      hidePoweredBy: false,
       defaultTheme: 'light',
       defaultDensity: 'comfortable',
       logoUrl: null,
