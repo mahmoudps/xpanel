@@ -12,6 +12,7 @@ import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { LocaleCode } from '../../../lib/types.ts'
 import type { FileEntry, FolderView } from './FileManagerPage.tsx'
 import { DIR_MAX_MODE, formatApiError, joinAccountPath, leafName, normalizeAccountPath, parentAccountPath } from './shared.tsx'
+import { readableName } from '../../../lib/file-names.ts'
 import './messages.ts'
 
 const MAX_ROWS = 100
@@ -434,7 +435,7 @@ export function FolderPathField({
                           {fileRows.has(option)
                             ? <File className="size-4 shrink-0 text-text-2" aria-hidden="true" />
                             : <Folder className="size-4 shrink-0 text-accent" aria-hidden="true" />}
-                          <Bdi className="min-w-0 font-mono wrap-anywhere">{scopedValue(option, scope) || option}</Bdi>
+                          <Bdi className="min-w-0 font-mono wrap-anywhere">{readableName(scopedValue(option, scope) || option)}</Bdi>
                         </>
                       )}
                     </button>

@@ -26,6 +26,7 @@ hmac.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 idna.workspace = true
+ipnet.workspace = true
 libc.workspace = true
 mail-builder.workspace = true
 mail-parser.workspace = true

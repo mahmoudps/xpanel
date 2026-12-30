@@ -3,16 +3,17 @@ use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
-use nix::dir::Dir;
+use nix::dir::{Dir, Entry};
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, OpenHow, RenameFlags, ResolveFlag, open, openat2, renameat2};
-use nix::sys::stat::{FileStat, Mode, fstat, fstatat, lstat, umask};
+use nix::sys::stat::{self, FileStat, Mode, fstat, lstat, umask};
 use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, fstatfs};
 use nix::unistd::{
-    Gid, Uid, fchdir, getegid, geteuid, getpid, getresgid, getresuid, setgroups, setresgid,
-    setresuid,
+    self, Gid, Uid, UnlinkatFlags, fchdir, getegid, geteuid, getpid, getresgid, getresuid,
+    setgroups, setresgid, setresuid,
 };
 use xpanel_core::ErrorCode;
+use xpanel_core::file_names::{on_disk, text};
 use xpanel_core::protocol::HelperWorkerTelemetry;
 
 use crate::error::{HelperError, HelperResult};
@@ -59,6 +60,25 @@ pub fn close_extra_fds() {
     }
 }
 
+// The operations work on names as text (`xpanel_core::file_names`). A name read from a folder becomes
+// text in `entry_name`; a name given to the kernel becomes its bytes in the calls below, and only there.
+
+pub fn entry_name(entry: &Entry) -> String {
+    text(entry.file_name().to_bytes())
+}
+
+pub fn fstatat<Fd: AsFd>(dirfd: Fd, path: &str, flags: AtFlags) -> nix::Result<FileStat> {
+    stat::fstatat(dirfd, &on_disk(path), flags)
+}
+
+pub fn unlinkat<Fd: AsFd>(dirfd: Fd, path: &str, flag: UnlinkatFlags) -> nix::Result<()> {
+    unistd::unlinkat(dirfd, &on_disk(path), flag)
+}
+
+pub fn mkdirat<Fd: AsFd>(dirfd: Fd, path: &str, mode: Mode) -> nix::Result<()> {
+    stat::mkdirat(dirfd, &on_disk(path), mode)
+}
+
 pub fn xp_openat2<Fd: AsFd>(
     dirfd: Fd,
     path: &str,
@@ -75,9 +95,10 @@ pub fn xp_openat2<Fd: AsFd>(
         .flags(resolved_flags)
         .mode(create_mode)
         .resolve(resolve_confined_flags());
+    let path = on_disk(path);
 
     for _ in 0..4 {
-        match openat2(dirfd.as_fd(), path, how) {
+        match openat2(dirfd.as_fd(), &path, how) {
             Ok(fd) => return Ok(fd),
             Err(Errno::EAGAIN) => continue,
             Err(e) => return Err(e),
@@ -93,7 +114,13 @@ pub fn xp_renameat2<Fd1: AsFd, Fd2: AsFd>(
     new_path: &str,
     flags: RenameFlags,
 ) -> std::result::Result<(), Errno> {
-    renameat2(old_dirfd, old_path, new_dirfd, new_path, flags)
+    renameat2(
+        old_dirfd,
+        &on_disk(old_path),
+        new_dirfd,
+        &on_disk(new_path),
+        flags,
+    )
 }
 
 pub fn canonical_cgroup_path(path: &str) -> bool {
@@ -423,14 +450,15 @@ fn verify_controller_contract(
         if name == b"." || name == b".." {
             continue;
         }
-        let st =
-            fstatat(leaf_fd, entry.file_name(), AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| {
+        let st = stat::fstatat(leaf_fd, entry.file_name(), AtFlags::AT_SYMLINK_NOFOLLOW).map_err(
+            |_| {
                 HelperError::new(
                     ErrorCode::PreconditionFailed,
                     libc::EINVAL,
                     "file worker must occupy a nondelegated leaf without child cgroups",
                 )
-            })?;
+            },
+        )?;
         if is_dir_mode(st.st_mode) || is_lnk_mode(st.st_mode) {
             return Err(HelperError::new(
                 ErrorCode::PreconditionFailed,

@@ -1,4 +1,4 @@
-import { Download, RefreshCw, Square, Trash2, Upload } from 'lucide-react'
+import { ArrowLeftRight, Download, RefreshCw, Square, Trash2, Upload } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import {
@@ -52,6 +52,7 @@ import { TRANSFER_FINAL_STATES, TransferRunPanel, sessionStateTone } from './Tra
 import { TransferCleanup, cleanupIndices, type CleanupRow } from './TransferCleanup.tsx'
 import { TransferMailRouting, type DomainMail } from './TransferMailRouting.tsx'
 import { TransferInbox } from './TransferInbox.tsx'
+import { ImportSwitch } from './ImportSwitch.tsx'
 import { AccountSignInDialog, TransferAccountSource, type AccountFetch, type SignIn } from './TransferAccountSource.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
@@ -97,6 +98,10 @@ interface CpanelImportRecord {
   readonly lastSync?: { readonly at: string } | null
   readonly syncError?: string | null
   readonly syncReviewRequired?: boolean
+  /** The last sync stopped: it would have replaced what was written here since the copy before it. */
+  readonly syncReplaces?: { readonly files: number | null; readonly tables: number | null } | null
+  /** The account runs on this server since then, and is not synced any more. */
+  readonly switched?: { readonly at: string } | null
   readonly bytes: number | null
   readonly sha256: string | null
   readonly conflicts: readonly ImportConflict[]
@@ -250,6 +255,20 @@ export function ArchiveState({ locale, state }: { locale: LocaleCode; state: Cpa
   return <StatusBadge tone={importStateTone(state)} label={stateLabel(locale, state)} />
 }
 
+/** What the next sync of `item` takes the place of, and what a retry can do twice. */
+function syncWarning(item: CpanelImportRecord | null | undefined, locale: LocaleCode): string {
+  const { files, tables } = item?.syncReplaces ?? {}
+  return [
+    item?.syncReplaces && (typeof files === 'number' && typeof tables === 'number'
+      ? translate(locale, 'xwhmServer.transferTool.replaceWrittenHereHelp', {
+        files: formatCount(files, locale),
+        tables: formatCount(tables, locale),
+      })
+      : translate(locale, 'xwhmServer.transferTool.replaceUnknownHelp')),
+    item?.syncReviewRequired && translate(locale, 'xwhmServer.transferTool.retryingLastSuccessfulCopyDuplicate'),
+  ].filter(Boolean).join(' ')
+}
+
 export default function TransferToolPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
@@ -284,6 +303,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
   })
   const [upload, setUpload] = useState<UploadProgress | null>(null)
   const [syncPending, setSyncPending] = useState('')
+  const [switching, setSwitching] = useState<string | null>(null)
   const [reviewRevision, setReviewRevision] = useState<string | null>(null)
   const syncReview = !stale && reviewRevision ? workspace?.cpanelImports.find(
     item => item.revision === reviewRevision && item.state === 'imported'
@@ -467,6 +487,8 @@ export default function TransferToolPage(props: WorkspacePageProps) {
         expectedRevision: item.revision,
         action: 'sync',
         ...(reviewedPartial ? { reviewedPartial: true } : {}),
+        // A dialog named what goes before this is sent.
+        ...(item.syncReplaces ? { replaceChanges: true } : {}),
         ...signIn,
       })
       checkArchiveReply(reply, item.id, 'syncing')
@@ -895,6 +917,7 @@ export default function TransferToolPage(props: WorkspacePageProps) {
           {row.state === 'imported' && row.syncReviewRequired && (
             <StatusBadge tone="warn" label={translate(locale, 'xwhmServer.transferTool.syncOutcomeUnconfirmed')} />
           )}
+          {row.switched && <StatusBadge tone="ok" label={translate(locale, 'xwhmServer.importSwitch.runsHere')} />}
           {row.syncError ? (
             <p className="wrap-anywhere text-[12px] text-bad">{row.syncError}</p>
           ) : row.lastSync ? (
@@ -926,15 +949,23 @@ export default function TransferToolPage(props: WorkspacePageProps) {
       ),
     },
     {
-      id: 'sync',
+      id: 'switch',
       action: row => row.sourceFetchedAt && row.state === 'imported' && (
+        <Button variant="ghost" size="sm" leadingIcon={<ArrowLeftRight className="size-4" />} onClick={() => setSwitching(row.id)}>
+          {translate(locale, 'xwhmServer.importSwitch.open')}
+        </Button>
+      ),
+    },
+    {
+      id: 'sync',
+      action: row => row.sourceFetchedAt && row.state === 'imported' && !row.switched && (
         <Button
           variant="secondary"
           size="sm"
           leadingIcon={<RefreshCw className="size-4" />}
           loading={syncPending === row.id}
           disabled={stale || Boolean(syncPending)}
-          onClick={() => row.syncReviewRequired ? setReviewRevision(row.revision)
+          onClick={() => row.syncReviewRequired || row.syncReplaces ? setReviewRevision(row.revision)
             : row.origin === 'account' ? setSignInFor({ revision: row.revision, reviewed: false })
               : void handleSyncImport(row)}
         >
@@ -1019,14 +1050,23 @@ export default function TransferToolPage(props: WorkspacePageProps) {
                     reversible={false}
                     open={Boolean(syncReview)}
                     onOpenChange={open => { if (!open) setReviewRevision(null) }}
-                    title={translate(locale, 'xwhmServer.transferTool.reviewInterruptedSync')}
-                    description={translate(locale, 'xwhmServer.transferTool.retryingLastSuccessfulCopyDuplicate')}
+                    title={translate(locale, syncReview?.syncReviewRequired
+                      ? 'xwhmServer.transferTool.reviewInterruptedSync'
+                      : 'xwhmServer.transferTool.replaceWrittenHere')}
+                    description={syncWarning(syncReview, locale)}
                     targetLabel={syncReview?.targetUsername || (syncReview?.filename ?? '')}
-                    confirmLabel={translate(locale, 'xwhmServer.transferTool.retrySync')}
+                    confirmLabel={translate(locale, syncReview?.syncReviewRequired
+                      ? 'xwhmServer.transferTool.retrySync'
+                      : 'xwhmServer.transferTool.syncAndReplace')}
                     destructive
                     onConfirm={() => syncReview && (syncReview.origin === 'account'
-                      ? setSignInFor({ revision: syncReview.revision, reviewed: true })
-                      : handleSyncImport(syncReview, true))}
+                      ? setSignInFor({ revision: syncReview.revision, reviewed: Boolean(syncReview.syncReviewRequired) })
+                      : handleSyncImport(syncReview, Boolean(syncReview.syncReviewRequired)))}
+                  />
+                  <ImportSwitch
+                    item={workspace?.cpanelImports.find(row => row.id === switching) ?? null}
+                    onClose={() => setSwitching(null)}
+                    onChanged={loadAll}
                   />
                   <AccountSignInDialog
                     account={syncAccount?.account ?? null}

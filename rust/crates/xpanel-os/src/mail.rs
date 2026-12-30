@@ -104,7 +104,13 @@ pub fn waiting_domain_transport(domain: &str) -> String {
 
 /// `old_hashes`: a mailbox of this server still holds an MD5-crypt hash. Dovecot 2.4 checks one
 /// only with `auth_allow_weak_schemes`, which concerns stored hashes and no way of signing in.
-pub fn render_dovecot_auth_conf(os: &XpanelOsProfile, old_hashes: bool) -> Result<RenderedFile> {
+/// `fronts` are the servers that pass mail programs on to this one, such as the old server of a moved
+/// account: Dovecot takes the program's own address from them.
+pub fn render_dovecot_auth_conf(
+    os: &XpanelOsProfile,
+    old_hashes: bool,
+    fronts: &[String],
+) -> Result<RenderedFile> {
     let syntax = os.dovecot_syntax();
     let cleartext = match syntax {
         DovecotSyntax::Unnamed => "disable_plaintext_auth = yes",
@@ -115,6 +121,11 @@ pub fn render_dovecot_auth_conf(os: &XpanelOsProfile, old_hashes: bool) -> Resul
     } else {
         ""
     };
+    let fronts = if fronts.is_empty() {
+        String::new()
+    } else {
+        format!("login_trusted_networks = {}\n", fronts.join(" "))
+    };
     let [user, _, _] = login_variables(syntax);
     Ok(root_conf(
         format!("{}/10-auth.conf", dovecot_conf_d(os)?),
@@ -122,7 +133,7 @@ pub fn render_dovecot_auth_conf(os: &XpanelOsProfile, old_hashes: bool) -> Resul
             "# managed by xPanel: disable the distribution PAM passdb
 # Mailbox passdb and userdb are owned by conf.d/11-xpanel-mailboxes.conf.
 {cleartext}
-{weak}auth_mechanisms = plain login
+{weak}{fronts}auth_mechanisms = plain login
 auth_username_format = {user}
 auth_username_chars = abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890.-_@\n"
         ),
@@ -1125,12 +1136,18 @@ mod tests {
     #[test]
     fn dovecot_conf_files_take_over_the_distribution_paths() {
         let os = sample_os();
-        let auth = render_dovecot_auth_conf(&os, true).unwrap();
+        let auth =
+            render_dovecot_auth_conf(&os, true, &["192.0.2.4".into(), "2001:db8::/64".into()])
+                .unwrap();
         assert!(
             !auth.content.contains("weak"),
             "Dovecot 2.3 has no such setting"
         );
         assert_eq!(auth.path, "/etc/dovecot/conf.d/10-auth.conf");
+        assert!(
+            auth.content
+                .contains("\nlogin_trusted_networks = 192.0.2.4 2001:db8::/64\n")
+        );
         assert!(auth.content.contains("auth_username_format = %Lu\n"));
         assert!(!auth.content.contains("auth-system.conf.ext"));
         let special = render_dovecot_special_use_conf(&os).unwrap();
@@ -1201,9 +1218,9 @@ mod tests {
             cert_file: "/etc/xpanel/ssl/c/fullchain.pem".to_string(),
             key_file: "/etc/xpanel/ssl/c/privkey.pem".to_string(),
         };
-        let old = render_dovecot_auth_conf(&os, true).unwrap();
+        let old = render_dovecot_auth_conf(&os, true, &[]).unwrap();
         assert!(old.content.contains("auth_allow_weak_schemes = yes\n"));
-        let auth = render_dovecot_auth_conf(&os, false).unwrap();
+        let auth = render_dovecot_auth_conf(&os, false, &[]).unwrap();
         assert!(!auth.content.contains("weak"));
         assert!(auth.content.contains("auth_allow_cleartext = no\n"));
         assert!(

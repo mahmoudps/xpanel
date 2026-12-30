@@ -45,8 +45,8 @@ const ARCHIVE: &str = "account.tar.gz";
 pub(crate) const ARTIFACTS: [&str; 2] = [ARCHIVE, "certificates.json"];
 const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 const POLL: Duration = Duration::from_secs(3);
-/// Packaging a large home and copying it can take long; each wait has its own bound.
-const STEP_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long the source may take to package a large home.
+const PACKAGE_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 /// A program installs in minutes; past this the move goes on without it.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(150 * 60);
 
@@ -494,12 +494,36 @@ fn keep_mail(
     Ok(())
 }
 
-/// The manifest of a finished package task (`task` as the host answered it).
+/// The owner's panel sign-in as this server stores it: the hash of the password, the one an earlier
+/// move left beside it, and whether a new one is due. The secret of a second step stays here.
+pub(crate) fn source_login(
+    store: &StateStore,
+    db: &xpanel_db::Db,
+    username: &str,
+) -> Result<Value> {
+    use xpanel_db::repos::principals;
+    let account = store
+        .get_account(username)?
+        .ok_or_else(|| fail(ErrorCode::NotFound, "account not found"))?;
+    let Some(owner) = principals::find_principal_by_account_id(db, &account.id)? else {
+        return Ok(Value::Null);
+    };
+    Ok(json!({
+        "passwordHash": owner.password_hash,
+        "movedPasswordHash": principals::moved_password_hash(db, &owner.id)?,
+        "forcePasswordChange": owner.force_password_change,
+        "twoFactor": owner.totp_enabled,
+    }))
+}
+
+/// The manifest of a finished package task (`task` as the host answered it) and the owner's sign-in
+/// ([`source_login`]).
 pub(crate) fn source_manifest(
     store: &StateStore,
     username: &str,
     package: &str,
     task: &Value,
+    login: Value,
 ) -> Result<Value> {
     let source = store
         .get_server_settings()?
@@ -508,13 +532,15 @@ pub(crate) fn source_manifest(
         .ok_or_else(|| {
             precondition("this server has no saved hostname; finish server setup first")
         })?;
+    let mut bundle = source_bundle(store, username)?;
+    bundle["account"]["login"] = login;
     Ok(json!({
         "source": source,
         "username": username,
         "package": package,
         "createdAt": task["updatedAt"],
         "artifacts": task["result"]["artifacts"],
-        "bundle": source_bundle(store, username)?,
+        "bundle": bundle,
     }))
 }
 
@@ -748,12 +774,51 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
             return Err(e);
         }
     };
+    // The owner signs in here with the password of the source. A source before 0.1.281 sends none.
+    let login = &b["account"]["login"];
+    let kept = login["passwordHash"]
+        .as_str()
+        .filter(|h| crate::auth::is_panel_password_hash(h));
+    let moved = login["movedPasswordHash"]
+        .as_str()
+        .filter(|h| kept.is_some() && xpanel_db::validation::assert_moved_password_hash(h).is_ok());
+    let mut summary = summary;
+    summary["passwordResetRequired"] = json!(kept.is_none());
+    summary["twoFactorLeft"] = json!(login["twoFactor"] == true);
     Ok(json!({
         "account": Account::from(&account),
         "result": summary,
-        "_initialPasswordHash": params["_initialPasswordHash"],
-        "_forcePasswordChange": true,
+        "_initialPasswordHash": kept.map_or_else(|| params["_initialPasswordHash"].clone(), |h| json!(h)),
+        "_forcePasswordChange": kept.is_none() || login["forcePasswordChange"] == true,
+        "_movedPasswordHash": moved,
     }))
+}
+
+/// The password the owner set on the source while the account was copied is the one that opens it
+/// here. One set here since the import stays.
+fn follow_password(
+    db: &xpanel_db::Db,
+    account_id: &str,
+    first: &Value,
+    last: &Value,
+) -> Result<()> {
+    use xpanel_db::repos::principals;
+    let (Some(before), Some(now)) = (
+        first["passwordHash"].as_str(),
+        last["passwordHash"].as_str(),
+    ) else {
+        return Ok(());
+    };
+    if before == now {
+        return Ok(());
+    }
+    match principals::find_principal_by_account_id(db, account_id)? {
+        Some(owner) if owner.password_hash == before => {
+            let due = last["forcePasswordChange"] == true;
+            principals::set_password_hash(db, &owner.id, now, due, false, None)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `transfers.accounts.certificates`: each site serves the certificate it served on its source,
@@ -1134,7 +1199,6 @@ fn build(
         "cronWaiting": waiting,
         "ftpNamesLeft": names_left,
         "php": versions,
-        "passwordResetRequired": true,
     }))
 }
 
@@ -1556,7 +1620,6 @@ async fn host_task_watched(
         .as_str()
         .ok_or_else(|| api(precondition("the host did not return a task")))?
         .to_owned();
-    let deadline = tokio::time::Instant::now() + STEP_TIMEOUT;
     loop {
         let read = state
             .forward_agent_json(
@@ -1577,9 +1640,7 @@ async fn host_task_watched(
                         .to_owned(),
                 )));
             }
-            _ if tokio::time::Instant::now() > deadline => {
-                return Err(api(precondition("the host task did not finish in time")));
-            }
+            // The host ends a step that stands still; a large home may take many hours.
             _ => {
                 watch(task);
                 tokio::time::sleep(POLL).await;
@@ -1831,7 +1892,7 @@ async fn package_on_source(
         .ok_or_else(|| api(precondition("the source did not start a package")))?
         .to_owned();
     *started = Some(id.clone());
-    let deadline = tokio::time::Instant::now() + STEP_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + PACKAGE_TIMEOUT;
     loop {
         let (_, polled) = source_call(
             state,
@@ -2247,7 +2308,20 @@ async fn run_account(
         let waiting = result.as_object_mut().and_then(|r| r.remove("cronWaiting"));
         let names = result.as_object_mut().and_then(|r| r.remove("ftpNamesLeft"));
         let left = list(&restored["certificatesLeft"]);
+        let two_factor = result.as_object_mut().and_then(|r| r.remove("twoFactorLeft"));
         let _ = change(store, id, |s| {
+            if result["passwordResetRequired"] == true {
+                log(s, "login", format!(
+                    "The panel password of {source} did not move; set a new one with: \
+                     xwhmapi account set-password {} password=@-",
+                    account.target
+                ));
+            }
+            if two_factor == Some(json!(true)) {
+                log(s, "login", format!(
+                    "Two-factor sign-in of {source} did not move; its owner turns it on again here"
+                ));
+            }
             for n in names.as_ref().and_then(Value::as_array).into_iter().flatten() {
                 log(s, "ftp", format!(
                     "FTP account {} signs in as {} here",
@@ -2334,6 +2408,14 @@ async fn run_account(
         result["initialVerification"] = result["verification"].take();
         result["verification"] = checks;
         result["syncedHome"] = synced["home"].clone();
+        if let Some(db) = state.db.clone() {
+            let login = |m: &Value| m["bundle"]["account"]["login"].clone();
+            let (aid, first, last) = (acc.id.clone(), login(&manifest), login(&last));
+            tokio::task::spawn_blocking(move || follow_password(&db, &aid, &first, &last))
+                .await
+                .map_err(|_| api(precondition("the account's panel login was not saved")))?
+                .map_err(api)?;
+        }
         let serials: serde_json::Map<String, Value> = store
             .list_zones(Some(&acc.id))
             .map_err(api)?
@@ -2892,6 +2974,82 @@ mod tests {
         let site = store.list_domains(Some(aid)).unwrap().remove(0);
         assert_eq!(site.certificate_id.as_deref(), Some(id.as_str()));
         assert!(store.get_certificate(&id).unwrap().unwrap().auto_renew);
+    }
+
+    #[test]
+    fn the_owners_panel_password_moves_with_the_account() {
+        let hash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0c2FsdA$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";
+        let earlier = format!("{{SHA512-CRYPT}}$6$salt${}", "a".repeat(86));
+        let import = |login: Value| {
+            let (_dir, new, _db) = scratch();
+            ready_for_accounts(&new);
+            let out = import_account(
+                &new,
+                &json!({ "source": "shop", "target": "shop", "plan": "moved", "createPlan": true,
+                         "dedicatedIpv4": false, "_initialPasswordHash": "unknown",
+                         "bundle": { "account": { "primaryDomain": "shop.example.test", "login": login },
+                                     "plan": source_plan() } }),
+            )
+            .unwrap();
+            (
+                out["_initialPasswordHash"].clone(),
+                out["_forcePasswordChange"].clone(),
+                out["_movedPasswordHash"].clone(),
+                out["result"]["passwordResetRequired"].clone(),
+            )
+        };
+        let login = |hash: &str, due: bool| json!({ "passwordHash": hash, "movedPasswordHash": earlier, "forcePasswordChange": due, "twoFactor": false });
+        assert_eq!(
+            import(login(hash, false)),
+            (json!(hash), json!(false), json!(earlier), json!(false))
+        );
+        // A change that was due at the source is due here.
+        assert_eq!(import(login(hash, true)).1, json!(true));
+        // A hash sign-in does not check here, and a source before this version: a new one is set.
+        let unknown = (json!("unknown"), json!(true), Value::Null, json!(true));
+        assert_eq!(
+            import(login("$argon2id$v=19$m=8,t=1,p=1$c2FsdA$aGFzaA", false)),
+            unknown
+        );
+        assert_eq!(import(Value::Null), unknown);
+    }
+
+    #[test]
+    fn a_password_changed_during_the_copy_signs_in_here_and_one_set_here_stays() {
+        use xpanel_db::repos::principals;
+        let hash = |salt: &str| {
+            format!(
+                "$argon2id$v=19$m=65536,t=3,p=4${salt}$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g"
+            )
+        };
+        let (first, changed, own) = (
+            hash("Zmlyc3RmaXJzdA"),
+            hash("Y2hhbmdlZGNoYW5n"),
+            hash("b3dub3dub3dub3du"),
+        );
+        let (_dir, _store, db) = scratch();
+        let aid = "6f1f0c0e-5b7a-4c1e-9a55-3d2f8b0a7c11";
+        let id =
+            principals::create_user_principal(&db, None, "shop", &first, aid, Some(false), false)
+                .unwrap()
+                .id;
+        let stored = || principals::get_principal(&db, &id).unwrap().unwrap();
+        let login = |h: &str| json!({ "passwordHash": h, "forcePasswordChange": true });
+        follow_password(&db, aid, &login(&first), &login(&first)).unwrap();
+        assert_eq!(
+            (stored().password_hash, stored().force_password_change),
+            (first.clone(), false)
+        );
+        follow_password(&db, aid, &login(&first), &login(&changed)).unwrap();
+        assert_eq!(
+            (stored().password_hash, stored().force_password_change),
+            (changed.clone(), true)
+        );
+        principals::set_password_hash(&db, &id, &own, false, false, None).unwrap();
+        follow_password(&db, aid, &login(&first), &login(&changed)).unwrap();
+        assert_eq!(stored().password_hash, own);
+        // A source before this version sends no sign-in.
+        follow_password(&db, aid, &Value::Null, &Value::Null).unwrap();
     }
 
     #[test]

@@ -952,6 +952,23 @@ fn strs(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Has rspamd look past `fronts`, servers that pass mail on to this one: it asks who gave the message
+/// to them, so SPF and the block lists judge its sender and not the server in between.
+pub fn passed_on_mail(fronts: &[String]) -> PolicyFile {
+    let list: Vec<String> = fronts.iter().map(|f| format!("\"{f}\"")).collect();
+    let rule = format!(
+        "rules {{ XPANEL_PASSED_ON {{ strategy = \"ip_map\"; ip_map = [{}]; }} }}",
+        list.join(", ")
+    );
+    let lines = if fronts.is_empty() {
+        vec!["enabled = false;".to_owned()]
+    } else {
+        vec!["enabled = true;".to_owned(), rule]
+    };
+    let path = format!("{RSPAMD_LOCAL}/external_relay.conf");
+    policy_file("fronts", path, &lines, 0o644, "root")
+}
+
 /// Port 25 clients: trusted and authenticated clients first, then the country table (`country`
 /// is its path), then one reject_rbl_client per zone.
 pub fn rbl_restrictions(zones: &[String], country: Option<&str>) -> String {
@@ -1613,6 +1630,21 @@ mod tests {
     use super::*;
     use crate::{SupportedOs, SupportedOsId, profiles::profile_for_supported_os};
     use xpanel_core::OsFamily;
+
+    #[test]
+    fn only_a_server_in_front_is_looked_past() {
+        let conf = |fronts: &[&str]| {
+            let fronts: Vec<String> = fronts.iter().map(|f| (*f).to_owned()).collect();
+            passed_on_mail(&fronts).file.content
+        };
+        let some = conf(&["192.0.2.4", "2001:db8::/64"]);
+        assert!(some.contains("enabled = true;\n"), "{some}");
+        assert!(
+            some.contains(r#"ip_map = ["192.0.2.4", "2001:db8::/64"];"#),
+            "{some}"
+        );
+        assert!(conf(&[]).ends_with("\nenabled = false;\n"));
+    }
 
     fn os(id: SupportedOsId, version_id: &str, major: u16, codename: &str) -> XpanelOsProfile {
         profile_for_supported_os(&SupportedOs {

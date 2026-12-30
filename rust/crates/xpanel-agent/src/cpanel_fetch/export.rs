@@ -861,12 +861,12 @@ main "$@" </dev/null
 });
 
 /// What one run of tar over a home is for.
-pub(crate) enum Part<'a> {
-    Whole,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
     /// The names of its files, as the readers of a list take them.
     List,
-    /// Of its files those that the file at this path on the source names.
-    Named(&'a str),
+    /// The files its standard input names.
+    Named,
 }
 
 /// The folder tar starts in, and the one below it that it packs.
@@ -884,7 +884,7 @@ pub(crate) fn home_command(
     known_hosts: &Path,
     home: &str,
     user: &str,
-    part: &Part<'_>,
+    part: Part,
 ) -> Vec<String> {
     let mut remote = Vec::new();
     // tar pads what it packs with zeros where its user may not look into the folder it starts in,
@@ -907,7 +907,7 @@ pub(crate) fn home_command(
             // Each file by its name in the archive and by its own, `<one>//<other>`.
             remote.extend(["--show-transformed-names", "'--transform=s,^.*$,&//&,rhS'"]);
         }
-        Part::Whole | Part::Named(_) => remote.extend([
+        Part::Named => remote.extend([
             TAR,
             "--create",
             "--gzip",
@@ -922,15 +922,10 @@ pub(crate) fn home_command(
     let directory = format!("--directory={parent}");
     remote.extend([directory.as_str(), transform.as_str()]);
     match part {
-        Part::Named(names) => remote.extend([
-            "--no-recursion",
-            "--null",
-            "--no-unquote",
-            "--files-from=-",
-            "<",
-            names,
-        ]),
-        Part::Whole | Part::List => remote.extend(["--", base]),
+        Part::Named => {
+            remote.extend(["--no-recursion", "--null", "--no-unquote", "--files-from=-"])
+        }
+        Part::List => remote.extend(["--", base]),
     }
     ssh_argv(source, known_hosts, &remote)
 }
@@ -2195,19 +2190,19 @@ module('websiteFunctions.models', Websites=table(shop, second))
             databases: vec![],
         };
         let words = |method: &Method<'_>, part| {
-            let argv = home_command(method, &source, known, "/home/bob", "bob", &part);
+            let argv = home_command(method, &source, known, "/home/bob", "bob", part);
             assert!(argv.contains(&"StrictHostKeyChecking=yes".to_owned()));
             argv.join(" ")
         };
         for sync in [false, true] {
             let tar = Method::parse("bob", &body, sync).unwrap();
-            assert!(words(&tar, Part::Whole).ends_with(" -- ."));
-            assert!(words(&tar, Part::Named("/root/x/names")).ends_with("< /root/x/names"));
+            assert!(words(&tar, Part::List).ends_with(" -- ."));
+            assert!(words(&tar, Part::Named).ends_with(" --files-from=-"));
         }
         // A plain site is read as its own user.
-        for part in [Part::Whole, Part::List, Part::Named("/root/x/names")] {
+        for part in [Part::List, Part::Named] {
             assert!(words(&site, part).contains("/usr/sbin/runuser -u bob -- /usr/bin/"));
         }
-        assert!(words(&site, Part::Whole).ends_with(" -- public_html"));
+        assert!(words(&site, Part::List).ends_with(" -- public_html"));
     }
 }

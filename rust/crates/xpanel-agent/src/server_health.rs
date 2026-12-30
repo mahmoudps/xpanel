@@ -1295,19 +1295,8 @@ async fn df(st: &crate::routes::AgentAppState, args: &[&str]) -> Option<String> 
         .map(|r| r.stdout)
 }
 
-/// Reads the host and grades every check, in the panel's order.
-pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
-    let observed = OffsetDateTime::now_utc();
-    let read = |p: &str| std::fs::read_to_string(p).ok();
-    let (loadavg, cpuinfo, meminfo) = (
-        read("/proc/loadavg"),
-        read("/proc/cpuinfo"),
-        read("/proc/meminfo"),
-    );
-    let (space, inodes) = (
-        df(st, &["-B1", "-P", "-T"]).await,
-        df(st, &["-i", "-P"]).await,
-    );
+/// Reads the services of the host and grades them.
+pub async fn services(st: &crate::routes::AgentAppState) -> HealthCheck {
     let services = crate::host_info::read_host_services(&st.executor)
         .await
         .ok();
@@ -1322,6 +1311,32 @@ pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
     .await;
     let waiting = st.reconciler.waiting.get();
     let socketless = crate::host_watch::pools_without_socket(st, &waiting.pools).await;
+    services_check(
+        services.as_deref(),
+        &ServiceFindings {
+            stopped,
+            unanswered,
+            held,
+            socketless,
+            untaken: waiting.databases.as_ref().map(|w| w.message.as_str()),
+        },
+    )
+}
+
+/// Reads the host and grades every check, in the panel's order.
+pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
+    let observed = OffsetDateTime::now_utc();
+    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let (loadavg, cpuinfo, meminfo) = (
+        read("/proc/loadavg"),
+        read("/proc/cpuinfo"),
+        read("/proc/meminfo"),
+    );
+    let (space, inodes) = (
+        df(st, &["-B1", "-P", "-T"]).await,
+        df(st, &["-i", "-P"]).await,
+    );
+    let services = services(st).await;
     let drift = st.reconciler.settled_drift().await.ok();
     let snapshot = st.store.live().read_snapshot().ok();
     let server_names = crate::compiler::server_names(
@@ -1359,16 +1374,7 @@ pub async fn evaluate(st: &crate::routes::AgentAppState) -> HealthReport {
             swap,
             disk,
             inode,
-            services_check(
-                services.as_deref(),
-                &ServiceFindings {
-                    stopped,
-                    unanswered,
-                    held,
-                    socketless,
-                    untaken: waiting.databases.as_ref().map(|w| w.message.as_str()),
-                },
-            ),
+            services,
             drift_check(drift.as_ref()),
             certs,
             reboot_check(reboot),

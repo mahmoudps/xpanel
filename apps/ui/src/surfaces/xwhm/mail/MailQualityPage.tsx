@@ -74,6 +74,10 @@ interface CombinedDomainRow extends QualityDomainRow {
   check?: QualityDomainResult;
 }
 
+const SEVERITY = ['pass', 'unknown', 'warn', 'fail'];
+const worse = (a: QualityCheckOutcome, b: QualityCheckOutcome) =>
+  SEVERITY.indexOf(b.state) > SEVERITY.indexOf(a.state) ? b : a;
+
 export function MailQualityPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
@@ -257,10 +261,21 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
       cell: (r) => stateBadge(r.check?.dmarc),
     },
     {
-      id: 'ptr',
-      header: 'PTR',
-      sortValue: (r) => r.check?.ptr.state ?? 'unknown',
-      cell: (r) => stateBadge(r.check?.ptr),
+      id: 'address',
+      header: translate(locale, 'xwhmMail.mailQuality.sendingAddress'),
+      sortValue: (r) => (r.check ? worse(r.check.ptr, r.check.blockLists).state : 'unknown'),
+      cell: (r) => (
+        <div className="flex min-w-0 flex-col items-start gap-1">
+          {stateBadge(r.check && worse(r.check.ptr, r.check.blockLists))}
+          {r.check && r.check.ptr.state !== 'pass' && <span className="text-muted text-[12px]">PTR</span>}
+          {r.check && r.check.blockLists.state !== 'pass' && (
+            <span className="text-muted text-[12px]">
+              {translate(locale, 'xwhmMail.mailQuality.blockLists')}
+              {r.check.blockLists.detail && <Bdi className="block">{r.check.blockLists.detail}</Bdi>}
+            </span>
+          )}
+        </div>
+      ),
     },
   ];
 

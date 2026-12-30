@@ -146,6 +146,12 @@ fn decode_unpadded_b64(raw: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Whether sign-in here can check a password against `encoded`, a hash another xPanel server stored.
+pub(crate) fn is_panel_password_hash(encoded: &str) -> bool {
+    parse_argon2id_phc(encoded).is_some()
+        && xpanel_db::validation::assert_argon2_hash(encoded).is_ok()
+}
+
 fn parse_argon2id_phc(encoded: &str) -> Option<ParsedArgon2Phc> {
     if encoded.len() > 512 {
         return None;

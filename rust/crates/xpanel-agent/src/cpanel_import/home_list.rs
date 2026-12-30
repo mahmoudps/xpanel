@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{BufRead as _, Cursor};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::MetadataExt as _;
 
 use super::formats::{self, Source, Walk};
 use super::*;
@@ -131,6 +132,37 @@ impl Listed {
             origin: origin.strip_suffix(b"/").unwrap_or(origin).to_vec(),
             link,
         }))
+    }
+
+    /// The name the source packs a device or a pipe by, from the line [`Self::parse`] gives no entry
+    /// for: the import takes none, and its report names each.
+    pub(crate) fn special(line: &str) -> Option<Vec<u8>> {
+        let (names, _) = quoted(&line[line.find('"')?..])?;
+        let cut = names.windows(2).position(|w| w == b"//")?;
+        Some(names[cut + 2..].to_vec())
+    }
+
+    /// Its name in the archive.
+    pub(crate) fn name(&self) -> &[u8] {
+        &self.name
+    }
+
+    /// The name the source packs it by.
+    pub(crate) fn origin(&self) -> &[u8] {
+        &self.origin
+    }
+
+    pub(crate) fn size(&self) -> u64 {
+        self.size.unwrap_or_default()
+    }
+
+    /// For one more name of a file listed before, the name of that file in the archive.
+    pub(crate) fn another_name_of(&self) -> Option<&[u8]> {
+        self.size.is_none().then(|| bare(&self.link))
+    }
+
+    pub(crate) fn is_dir(&self) -> bool {
+        self.kind == Kind::Dir
     }
 
     /// The entry of an archive on its way.
@@ -313,8 +345,9 @@ pub(crate) struct Home {
     made: HashSet<String>,
     /// Messages whose flags changed at the source: from, to.
     renamed: Vec<(String, String)>,
-    /// Files changed here since the last copy that the source's take the place of, and the first
-    /// of their names.
+    /// The files here whose place a file of the source takes.
+    replacing: Vec<String>,
+    /// Those of them written here since the last copy, and the first of their names.
     replaced: u64,
     replaced_names: Vec<String>,
     /// The `.htaccess` and `.user.ini` files written here since the last copy, and of those the
@@ -426,6 +459,7 @@ impl Home {
             source: 0,
             made: HashSet::new(),
             renamed: Vec::new(),
+            replacing: Vec::new(),
             replaced: 0,
             replaced_names: Vec::new(),
             written: HashSet::new(),
@@ -487,6 +521,7 @@ impl Home {
         let first = *expected == 1;
         self.source += 1;
         let Some(local) = self.here.get_mut(&key).and_then(Vec::pop) else {
+            self.replaces(dest);
             return Ok(true);
         };
         if local.kind == Kind::Dir {
@@ -512,12 +547,8 @@ impl Home {
                             .is_some_and(|(there, here)| there != here)
                 }
             };
-        // Written here since the last copy, and the source's takes its place. A file the import
-        // writes again itself is told from its text, and one of a store Dovecot read here is no
-        // one's work.
-        let ours = rewritten(dest) || mail_store::mailbox_of(dest).is_some();
-        if differs && local.mtime > self.since && local.path.is_none() && !ours {
-            self.name_replaced(dest);
+        if differs {
+            self.replaces(dest);
         }
         if let (Some(path), Some((folder, name))) = (local.path, message(dest)) {
             let alone = first && self.here.get(&key).is_none_or(Vec::is_empty);
@@ -536,6 +567,35 @@ impl Home {
             }
         }
         Ok(differs)
+    }
+
+    /// A file the import writes again itself is told from its text once it is here, no message
+    /// takes the place of another, and one of a store Dovecot read here is no one's work.
+    fn replaces(&mut self, path: &str) {
+        if !rewritten(path) && message(path).is_none() && mail_store::mailbox_of(path).is_none() {
+            self.replacing.push(path.to_owned());
+        }
+    }
+
+    /// How many files that the source's would take the place of were written here after `copied`,
+    /// and the first names. The system sets the time of a change by this server's clock, where a
+    /// file unpacked here has the date it had elsewhere. Asked right before the restore, it knows
+    /// what was written during the fetch too.
+    pub(super) fn written_here(&mut self, copied: u64) -> (u64, &[String]) {
+        for path in std::mem::take(&mut self.replacing) {
+            let at = Path::new(&self.path).join(names::on_disk(&path));
+            let written = match std::fs::symlink_metadata(at) {
+                Ok(file) => u64::try_from(file.ctime()).is_ok_and(|time| time > copied),
+                Err(e) => !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ),
+            };
+            if written {
+                self.name_replaced(&path);
+            }
+        }
+        (self.replaced, &self.replaced_names)
     }
 
     fn name_replaced(&mut self, path: &str) {
@@ -849,8 +909,36 @@ mod tests {
         words.replace("/usr/sbin/runuser -u bob -- ", "")
     }
 
-    fn remote(argv: &[String]) -> Vec<u8> {
-        output(std::process::Command::new("sh").args(["-c", &words(argv)]))
+    /// What the shell of the source writes for `argv`, with `input` on its standard input.
+    fn remote(argv: &[String], input: &[u8]) -> Vec<u8> {
+        let given = tempfile(input);
+        output(
+            std::process::Command::new("sh")
+                .args(["-c", &words(argv)])
+                .stdin(given),
+        )
+    }
+
+    fn tempfile(bytes: &[u8]) -> std::fs::File {
+        use std::io::{Seek as _, Write as _};
+        let dir = TestDir::new("xpanel-names");
+        let mut file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.join("names"))
+            .expect("file");
+        file.write_all(bytes).expect("names");
+        file.rewind().expect("start");
+        file
+    }
+
+    /// The names of all that is listed, as the first copy sends them.
+    fn every(listed: &[u8]) -> Vec<u8> {
+        let list = lines(listed);
+        list.iter()
+            .flat_map(|item| [&item.origin[..], b"\0"].concat())
+            .collect()
     }
 
     fn lines(listed: &[u8]) -> Vec<Listed> {
@@ -966,18 +1054,12 @@ mod tests {
             // Its target begins as the names tar maps do, and is no such name.
             let aside = "public_html/aside";
             std::os::unix::fs::symlink("bobby/public_html", there.join(aside)).expect("link");
-            let names = dir.join("names");
-            let run = |part| {
+            let send = |part, names: &[u8]| {
                 let there = there.to_str().expect("path");
-                remote(&home_command(
-                    &method,
-                    &server,
-                    Path::new("/x"),
-                    there,
-                    "bob",
-                    &part,
-                ))
+                let argv = home_command(&method, &server, Path::new("/x"), there, "bob", part);
+                remote(&argv, names)
             };
+            let run = |part| send(part, b"");
             let restore = |archive: &[u8]| {
                 std::fs::write(dir.join("part"), archive).expect("archive");
                 output(
@@ -988,7 +1070,7 @@ mod tests {
                         .arg(dir.join("part")),
                 );
             };
-            restore(&run(Part::Whole));
+            restore(&send(Part::Named, &every(&run(Part::List))));
             // The owner of a site may not look into the folder the source's shell starts in, and
             // tar would pad what it packs there.
             if !whole {
@@ -1000,12 +1082,13 @@ mod tests {
                     Path::new("/x"),
                     there.to_str().expect("path"),
                     "bob",
-                    &Part::Whole,
+                    Part::Named,
                 );
                 let packed = output(
                     std::process::Command::new("sh")
                         .current_dir(&shut)
-                        .args(["-c", &format!("chmod 600 . && {}", words(&argv))]),
+                        .args(["-c", &format!("chmod 600 . && {}", words(&argv))])
+                        .stdin(tempfile(&every(&run(Part::List)))),
                 );
                 std::io::copy(
                     &mut flate2::read::MultiGzDecoder::new(packed.as_slice()),
@@ -1060,9 +1143,15 @@ mod tests {
             assert!(said.contains("public_html/gallery/a.jpg"), "{said}");
             assert!(missing["here"].as_u64() < missing["source"].as_u64());
 
-            std::fs::write(&names, &wanted).expect("names");
+            // Everything here was written just now, whatever date it has. A list has the order of its
+            // disk.
+            let (count, written) = home_here.written_here(0);
+            let mut written = written.to_vec();
+            written.sort();
+            let changed = ["grown.php", "swapped.php"].map(|n| format!("public_html/{n}"));
+            assert_eq!((count, written), (2, changed.to_vec()));
             rename(&mut home_here);
-            restore(&run(Part::Named(names.to_str().expect("path"))));
+            restore(&send(Part::Named, &wanted));
             assert_eq!(
                 std::fs::read(here.join("public_html/swapped.php")).expect("file"),
                 b"other"
@@ -1087,9 +1176,11 @@ mod tests {
                 panic!("{told:?}")
             };
             // What was changed here and is the source's again is named too.
-            assert_eq!(
-                replaced,
-                "1 files changed here since the last copy have the source's content now: public_html/grown.php"
+            assert!(
+                replaced.starts_with(
+                    "2 files changed here since the last copy have the source's content now: "
+                ) && changed.iter().all(|name| replaced.contains(name)),
+                "{replaced}"
             );
             assert!(extra.starts_with("2 files here"), "{extra}");
             assert!(
@@ -1374,6 +1465,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_put_here_after_the_copy_counts_with_an_old_date_and_one_of_the_copy_does_not() {
+        let dir = TestDir::new("xpanel-sync-written");
+        put(&dir, "public_html/unzipped.php", "from an old archive", OLD);
+        put(&dir, "public_html/.htaccess", "Require all denied\n", OLD);
+        let list = ["unzipped.php", ".htaccess", "only-there.php"].map(|name| Listed {
+            kind: Kind::File,
+            size: Some(1),
+            mtime: SINCE + 5,
+            name: format!("cpmove-bob/homedir/public_html/{name}").into_bytes(),
+            origin: name.as_bytes().to_vec(),
+            link: Vec::new(),
+        });
+        let now = u64::try_from(std::fs::metadata(&dir).expect("folder").ctime()).expect("time");
+        for (copied, names) in [
+            (now - 60, &["public_html/unzipped.php".to_owned()][..]),
+            (now + 60, &[]),
+        ] {
+            let mut here = home(&dir, "", None).await;
+            here.choose(None, &list).expect("names");
+            let written = here.written_here(copied);
+            assert_eq!(written, (names.len() as u64, names));
+        }
+        // Written while the source sent its own.
+        let mut here = home(&dir, "", None).await;
+        here.choose(None, &list).expect("names");
+        put(&dir, "public_html/only-there.php", "made here", OLD);
+        assert_eq!(here.written_here(now - 60).0, 2);
+    }
+
+    #[tokio::test]
     async fn a_file_of_a_pair_that_was_changed_here_is_named_when_the_source_s_replaces_it() {
         let dir = TestDir::new("xpanel-sync-pairs");
         let block = "# BEGIN xPanel indexes\nOptions -Indexes\n# END xPanel indexes\n";
@@ -1480,10 +1601,9 @@ mod tests {
             (read.kind, read.size, &read.link[..]),
             (Kind::File, None, &b"h/a"[..])
         );
-        assert_eq!(
-            Listed::parse(r#"prw-r--r-- 0/0 0 2001-09-09 01:46:40 "h/p//s/p""#).expect("line"),
-            None
-        );
+        let pipe = r#"prw-r--r-- 0/0 0 2001-09-09 01:46:40 "h/p//s/p""#;
+        assert_eq!(Listed::parse(pipe).expect("line"), None);
+        assert_eq!(Listed::special(pipe).as_deref(), Some(&b"s/p"[..]));
         assert!(Listed::parse("tar: something else").is_err());
     }
 }

@@ -104,13 +104,14 @@ A call that starts a job (a backup, a restore, a scheduled run started by hand) 
 | `transfer list`, `transfer check`, `transfer stop`, `transfer retry`, `transfer cancel`, `transfer delete` | The transfers with their conflicts and results; check both servers; end, go on with or remove one |
 | `import key`, `import accounts <host>`, `import server <host> --all`, `import stop <host>`, `import fetch <account> host=<host>` | Bring accounts from a server of another panel over SSH: show the key to add there, list its accounts, move them all or some of them with the settings of the server, or fetch one (below) |
 | `import start <import>`, `import sync <import>`, `import discard <import>`, `import list`, `import report` | Import a fetched or added backup, bring over what changed since, remove one, list them, and show what needs work by hand |
+| `import switch-plan <import>`, `import switch <import>`, `import switch-back <import>` | The steps, commands and checks that move an imported account over from its cPanel server and back; record that it runs here, or there again (below) |
 | `xuapi cron-job list`, `xuapi cron-job enable <id>`, `xuapi cron-job disable <id>`, `xuapi cron-job run <id>` | An account's scheduled tasks; let one run, pause it, or run it once now. An import leaves every task paused, except in an account that arrives suspended: there the tasks that ran run again once it is unsuspended; an in-place conversion switches those that ran on again once it was verified |
 | `xuapi database-snapshot list <database>`, `xuapi database-snapshot create <database> label=<name>`, `xuapi database-snapshot restore <id> database=<database>`, `xuapi database-snapshot delete <id> database=<database>` | The snapshots of one database; take, restore and delete one. A PostgreSQL database is given by its id, `databaseId=` |
 | `xuapi database-snapshot schedule <database> every=<off\|daily\|weekly> keep:=7` | Take snapshots of a database by itself and keep the newest 1 to 10 of them |
 | `xuapi database import <database> path=<file>` | Load a `.sql` or `.sql.gz` file of the home directory; a snapshot is taken first unless `snapshot:=false` |
 | `xuapi backup list`, `xuapi backup preview <file>`, `xuapi backup restore <file>` | An account's backups; what a restore adds and replaces; restore the files (mail stays; the replaced files are backed up first) |
 
-A transfer between two xPanel servers, on the server that receives the accounts. First, on both servers: set root's own password, at the first sign-in to xWHM or with `xwhmapi root set-password`, and give the panel a trusted certificate for its management name; without them the servers refuse to link. Then `node invite` on one and `node link` on the other. A linked server answers to its label, its own name (`new.example`) or the name of its panel (`whm.new.example`).
+A transfer between two xPanel servers, on the server that receives the accounts. First, on both servers: set root's own password, at the first sign-in to xWHM or with `xwhmapi root set-password`, and give the panel a trusted certificate for its management name; without them the servers refuse to link. Then `node invite` on one and `node link` on the other. A linked server answers to its label, its own name (`new.example`) or the name of its panel (`whm.new.example`). A moved account keeps its panel password: the source sends the stored hash over the pinned connection. Two-factor sign-in stays behind, and the log of the transfer names each account whose owner turns it on again. From a source before 0.1.281 no password comes; set one with `xwhmapi account set-password`.
 
 ```bash
 xwhmapi node allow new.example hours:=24          # on the source
@@ -238,9 +239,123 @@ An account has one list of addresses its databases can be reached from (**Remote
 lets in every database user of the account. An import puts an address there only when the source let all of them in from
 it; any other one is named in the report with the users that had it.
 
-Sites, databases, mailboxes and FTP logins keep their passwords where this server can check them; the report names every other login with the command that sets a new one. The panel password of an account does not leave its server: set a new one for each moved account before its owner signs in to xPanel.
+Sites, databases, mailboxes and FTP logins keep their passwords where this server can check them; the report names every other login with the command that sets a new one. The owner of a moved account signs in to xPanel with the password of the old panel when its hash is one that sign-in checks here: SHA-512-crypt, as cPanel writes it, or bcrypt. The report says so for each account; one with another hash needs a new password before its owner signs in.
 
 Sign-in links, link codes and API tokens are issued only by a signed-in session or by root on the server's own command line, which the kernel proves over the local socket; an API token or a borrowed session never issues them. Treat a printed link or token as a password: it is shown once and the server keeps only its hash. `root set-password` works in the same place only. It follows the rules of the sign-in page (at least 8 characters, not the password already set) and leaves the same audit entry, `auth.password_changed`.
+
+### Switch an account over from its cPanel server
+
+An imported account runs on both servers until its visitors and its mail are sent here. `import switch-plan` prints the
+way, one step after another, with the commands for this account:
+
+```bash
+xwhmapi import switch-plan alice
+```
+
+Each step names its server: `old` or `here`. This server changes nothing on the old one by itself: root runs those
+commands there. **Transfers > Transfer tool** has the same plan under **Switch** in the row of the account.
+
+1. `mail`: the old server passes new mail on to this one.
+2. `close`: the scheduled tasks are put aside in `/root/xpanel-switch/` on the old server and the account is suspended
+   there, so that nothing changes during the last copy. Its sites show the page of a suspended account from here to step 4.
+3. `sync`: `import sync` brings over what changed since the last copy.
+4. `hand-on`: the old server passes web visitors and mail programs on to this one, and the account is opened there again,
+   so that programs which send mail through the old server go on. `retain-service-proxies=1` is needed: cPanel stops
+   passing them on when it opens an account without it.
+5. `switch`: `import switch` starts the scheduled tasks here that ran there, and refuses every later sync.
+6. `dns`: the zones of the old server get the address of this one. A domain whose DNS is elsewhere is changed there.
+7. `check`: the plan again, whose checks now open the sites.
+8. `renew`, for as long as a name stays on the old address: copies the certificate of this server to the old one. Its
+   visitors get the certificate of the old server, which may not be able to renew it once the site is served here. The
+   *certificate* alert of the account comes 14 days before the one there ends.
+
+The plan begins with its checks. `attention` stands in the way: something of the last copy did not arrive; a name has no
+valid certificate here, and the old server passes visitors on over HTTPS only to a certificate it accepts; or the old
+server is no trusted proxy here, so all visitors it passes on would share one address and could be blocked together.
+
+**What is written here before the switch.** A sync puts the source's version in the place of a file that was changed here,
+and loads each database anew. It therefore stops before it restores anything when a file that it would replace or a table
+of an imported database was written here since the last copy, and names them. For the tables it has MariaDB write their
+rows to the disk and reads the time of their files, so a restart of MariaDB hides nothing; visitors of the copy wait for a
+moment. It also stops when it is not known when the last copy ended. New mail and new files here are no reason to stop: a
+sync keeps them. `xwhmapi import sync alice replaceChanges:=true` takes the source's versions. An `.htaccess` or
+`.user.ini` changed here is only named after the sync, so do not work on the copy before the switch. To open the copy of
+a site is already work on it: WordPress and most shops write into their database at a visit, and the next sync stops.
+When the tables it names are of such a visit, `replaceChanges` is the answer. The checks of the plan open no site before
+the switch.
+
+**The way back** stands in the same plan: `carry`, `open` (the old server serves the account again and its tasks run
+there), `dns-back` and `switch-back`. After that the account can be synced and switched again. `carry` takes what was
+written here to the old server: files changed since the last copy, every message this server took in, and every database as
+a whole. Leave it out only when the account took no mail and nobody wrote anything here. The plan counts the files,
+messages and tables written since the last copy; mail that was passed on before that copy ended is not in the count, but
+`carry` takes it along. Suspend the account here before, so that nothing changes meanwhile. A changed `.htaccess` or
+`.user.ini`, calendars, address books, new mailboxes, new passwords and what was deleted here are not carried. The
+commands need the SSH key of the import on the old server, so remove that key only when no way back is needed any more.
+They stop when that server shows another host key than the import saw.
+
+These commands follow the documentation of cPanel and the programs of an installed cPanel 11.138. Try them with an account
+of your own first.
+
+### What a trusted server in front changes
+
+An address or network in the list of **Trusted proxies** in xWHM is believed when it names the address of a
+visitor, and is not counted in the limits for new connections of one address. For mail, only an entry that is one address
+counts, as the old server of moved accounts is; a network is one of a CDN, which passes on no mail. For such an address
+this server also
+
+- gives Dovecot the visitor's address when the old server's Dovecot sends it, so sign-in limits count people, not the
+  old server;
+- lets rspamd read the sender's address from the header of the old server, so SPF and block lists judge the real sender;
+- never bans it for failed sign-ins over mail or SSH, and lifts a ban it already had. A ban of a visitor closes the ports
+  of mail and SSH to the address that visitor connects from, so it does not reach one who comes through the old server;
+- reads the certificate the old server shows for each name of an account that still points there, for the *certificate*
+  alert.
+
+Take the address out of the list when no name points at the old server any more.
+
+### Check the mail of a domain from outside
+
+Before mail leaves this server for a domain, ask what other servers will find:
+
+```bash
+xwhmapi server mail_quality_check_create 'domains:=["alice.example"]'
+```
+
+It reads the MX, SPF, DKIM and DMARC records, the reverse name of each sending address and three block lists: Spamhaus
+ZEN, SpamCop and PSBL (IPv6 addresses in ZEN only). Each answer is `pass`, `warn`, `fail` or `unknown` with its cause.
+`unknown` with `block_list_refused` means that the list does not answer this server's DNS resolver, as Spamhaus does not
+answer the large public ones, or that the resolver changes the answer; use a resolver of your own for it. **Mail quality** in xWHM shows the same results for all
+domains. It does not replace a message to an inbox at Gmail, Outlook and Yahoo.
+
+### Large accounts
+
+A fetch over SSH reads the list of the home first and then its files in portions of up to 4 GiB or 50,000 entries, each
+over a connection of its own. A connection that breaks costs that portion only: it is asked for again after 5 seconds,
+then after longer waits, for about half an hour in all. Packing and unpacking have no limit for the whole; they fail when
+nothing moves for a long time. The page shows the file it is at. What still starts again from the beginning: a fetch
+during which the agent itself is restarted, and the settings and databases that `pkgacct` packs on the old server.
+
+### Limits of a CloudLinux server
+
+The limits CloudLinux keeps for an account come with it: CPU, memory, processes, disk speed, disk operations and entry
+processes, which become its PHP workers. A disk speed under 1 MiB/s becomes 1 MiB/s, the least this server sets. A limit
+that is off there stays open here. The review shows each one before the import starts.
+
+### PostgreSQL beside the old panel
+
+A cPanel server can run a PostgreSQL that cPanel does not manage. No backup of an account holds its databases. The review
+names the settings files of the account that use it. Bring each database before the site opens here:
+
+1. Make the database and its user in **Databases > PostgreSQL**, with the name and password you put into the settings file.
+2. Load it from the old server. The line `SET transaction_timeout` of a newer PostgreSQL is left out, because an older one
+   refuses it:
+
+```bash
+ssh root@old.example "runuser -u postgres -- pg_dump --no-owner --no-privileges shop" | grep -v '^SET transaction_timeout' | psql -v ON_ERROR_STOP=1 "host=127.0.0.1 user=alice_shop dbname=alice_shop"
+```
+
+3. Put the new name, user and password into the settings file the review names, and open the site.
 
 ## Upgrades
 
@@ -477,9 +592,18 @@ do not sort. From the command line the same reading is `{"op":"browse","path":"m
 for `xuapi accounts files`: `total` counts the entries that match and `paged` says that `entries` is one page of them.
 `{"op":"list"}` is for programs: it answers every entry or refuses.
 
-A name that is not UTF-8, as old sites wrote Arabic names in Windows-1256, cannot be named in a request. Such an entry stays on
-disk and the website still serves it, but neither answer holds it: the page says how many are not shown, and `browse` counts them
-in `unlisted`. A folder that holds one is not copied or compressed, so nothing is lost without a word. Rename the entry over SSH.
+### File names in an old encoding
+
+A name that is not UTF-8 (old sites wrote Windows-1256) or holds a line break works as every other name does in the File
+Manager: open, download, rename, copy, move, compress, trash, restore and delete. The page shows it as people read it, with the
+label "Old encoding" or "Hidden character"; Rename offers that reading, and Apply saves it as UTF-8. Links in a site that point to
+the old name need the same change. The bytes on the disk stay as they are until then. In the API and in
+`xuapi accounts files` each such byte stands as one character, U+10FF00 plus the byte: `{"op":"list"}` gives the name in this
+form, and every operation takes it back as it came. A tar archive holds the bytes themselves. A zip holds this form, because zip
+names are UTF-8: Extract here gives the old bytes back, another program shows characters it cannot draw.
+
+A backup holds the bytes too. Every restore gives them back: the whole home, a differential on its full archive, and single files,
+which the restore pages list in the readable form.
 
 ## Backups
 
@@ -685,13 +809,85 @@ take any name nobody else holds.
 
 ### WHMCS connection
 
-xWHM → *WHMCS* holds the token, the switch, the allowed addresses and the package map. `POST
-/api/integrations/whmcs/provision` takes the token in `X-xPanel-WHMCS-Token` and an `action`: `TestConnection`,
-`CreateAccount`, `SuspendAccount`, `UnsuspendAccount`, `TerminateAccount`, `ChangePackage` or `ChangePassword`. Each runs
-the panel's own account operation and answers `ok` only after it did; any other action is refused. A call is refused while
-the switch is off, and from an address outside a list that is not empty. A package without a mapped plan uses the plan of
-the same name. A domain on, above or below a name of another holder is refused, because the customer chose it. Every call
-is in the audit log.
+xWHM → *WHMCS* holds the token, the switch, the allowed addresses and the package map, and its *Installation* tab gives
+the module of WHMCS as a download with the steps. The module makes, suspends, unsuspends and ends accounts, changes their
+package and password, tests the connection, signs the customer and the staff in to xPanel, saves the usage of each account
+and lists the accounts for Sync Accounts. Its customer page is in English and Arabic. It needs WHMCS 8.13 or later on a
+server of your own: WHMCS Cloud takes no modules of others. It is tested against a stand-in for WHMCS and a real panel; it
+has not run inside a licensed WHMCS yet, so try it on a test installation before you give it customers.
+
+**Install.**
+
+1. Download the module, copy it to the WHMCS server and unpack it in the folder of WHMCS:
+
+   ```bash
+   tar -xzf xpanel-whmcs-module.tar.gz -C /path/to/whmcs
+   ```
+
+2. In xWHM → *WHMCS*, issue a token, allow the address of the WHMCS server, switch the connection on and save. Where
+   *Panel access* limits who reaches xWHM, add that address there too.
+3. In WHMCS, *System Settings → Servers*, add a server: module *xPanel*, the hostname of the panel, port 2087, and the
+   token in *Access Hash*. The hostname must be the name on the panel's certificate: the module checks it and sends nothing
+   to a server whose certificate is not trusted. Then test the connection.
+4. In each hosting product, *Module Settings*: module *xPanel*, the server group, and the package, chosen from the plans of
+   the server.
+
+A later version is unpacked over the first; the settings stay in WHMCS.
+
+**What the panel answers.** `POST /api/integrations/whmcs/provision` takes the token in `X-xPanel-WHMCS-Token` and an
+`action`: `TestConnection`, `CreateAccount`, `SuspendAccount`, `UnsuspendAccount`, `TerminateAccount`, `ChangePackage`,
+`ChangePassword`, `SignIn`, `ListAccounts` or `ListPackages`; any other is refused. Each runs the panel's own account
+operation and answers `ok` only after it did. A call is refused while the switch is off, and from an address outside a list
+that is not empty. The token reaches every account of the server, so allow the address of WHMCS and no other. Every call is
+in the audit log.
+
+- **The same call again.** When the answer of a call is lost, run it again. `CreateAccount` answers `ok` for an account that
+  exists with the same name, domain, plan and password, and refuses any other order for the name; `TerminateAccount`
+  answers `ok` when this connection ended the account before.
+- **Package.** One without a mapped plan uses the plan of the same name. `ChangePackage` also clears the limits an account
+  has of its own, as a moved account may have, so those of the new package apply.
+- **Domain.** One on, above or below a name of another holder is refused, because the customer chose it.
+- **Sign-in.** `SignIn` answers with a link that opens the account once, within a minute, in a session of one hour. The
+  token stands after the `#`, so no server and no log sees it. A suspended account, and one whose owner must set a password
+  first, does not open. The link never opens xWHM: staff sign in there themselves.
+- **Usage.** What nobody measured is `null`. The module then leaves the number WHMCS has.
+
+WHMCS's *Sync Accounts* marks a service as terminated when the server's list misses its account. The module therefore
+answers with a failure when it has no whole list.
+
+**Hand the services of a moved server over.** WHMCS fixes the module in the product, so moved services go to a product of
+the xPanel module, one by one, as their accounts move. Back up the database of WHMCS first.
+
+1. Add the xPanel server as above, in a server group of its own. For each cPanel product, make a hidden product of the
+   *xPanel* module with its package, the same prices, custom fields of the same names and the same configurable option
+   groups. New orders keep going to the cPanel product until you change that.
+2. In *Utilities → Module Queue*, settle what is left for these services: an old failed action retried later would reach
+   the new server.
+3. After an account has moved and is switched, look at what would change. The numbers are the ids in the addresses of the
+   servers, products and services in WHMCS:
+
+   ```bash
+   php modules/servers/xpanel/move-services.php --from=2 --to=7 --map=3:8,4:9 --service=31
+   ```
+
+   A service is held, with the reason, when its account is not on the xPanel server, has another domain or another state
+   there, or when the new product lacks one of its custom fields or options.
+4. Do it, with a file for the way back:
+
+   ```bash
+   php modules/servers/xpanel/move-services.php --from=2 --to=7 --map=3:8,4:9 --service=31 --apply --record=/root/moved-services.jsonl
+   ```
+
+   It changes the product and the server of the service in one call and reads back that the username, password, domain,
+   price, dates and state stayed. It stops at the first surprise. No account is made, suspended or ended.
+5. Bring services back with the same file; without `--apply` it only says which:
+
+   ```bash
+   php modules/servers/xpanel/move-services.php --undo=/root/moved-services.jsonl --service=31 --apply
+   ```
+
+Until its service is handed over, WHMCS still suspends and ends the account on the **old** server: hand it over on the day
+its account is switched, and do not end the old accounts before all of them are.
 
 ### Shared cache service
 
@@ -849,8 +1045,8 @@ jobs and upgrades, mail waiting to go out, account disk and bandwidth). The desi
 - **Where.** xWHM → Monitoring → Alerts for root (every alert) and resellers (their accounts' alerts); xPanel →
   General → Alerts for account owners (their own account). Each page has Inbox, Rules, Channels, Delivery log and
   Quiet hours, and updates live through the `alert.changed` event.
-- **Pipeline.** The agent runs one pass every 60 seconds: event sources every pass, condition checks every 5 minutes
-  (Evaluate now runs them at once). A repeat of an open alert raises its count instead of a new notice; a condition
+- **Pipeline.** The agent runs one pass every 60 seconds: event sources and services every pass, the other condition
+  checks every 5 minutes (Evaluate now runs them at once). A repeat of an open alert raises its count instead of a new notice; a condition
   must pass twice in a row before its alert resolves, so a flapping check does not page twice. Acknowledge stops the
   escalation of an alert; Resolve closes it, and the next failure opens it again as *Firing again*.
 - **Rules.** Root saves which rules run, their limits and severities in `server/alerting/rules.json`. Resellers and

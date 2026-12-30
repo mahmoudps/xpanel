@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use xpanel_core::authz::{ResellerAcl, team_route_allowed};
 use xpanel_core::i18n::msgid;
-use xpanel_core::{AccountStatus, AuditOutcome, EntryPoint, ErrorCode, Principal};
+use xpanel_core::{Account, AccountStatus, AuditOutcome, EntryPoint, ErrorCode, Principal};
 use xpanel_db::NewAuditEntry;
 use xpanel_db::repos::{
     mailbox_sessions::save_handoff_mailbox_session,
@@ -159,6 +159,38 @@ pub async fn issue_xpanel_handoff(
     let account = state
         .assert_can_access_account(&caller, account_id, "handoff.issue", false)
         .await?;
+    let grant = issue_owner_handoff(
+        state,
+        account,
+        caller.principal_id(),
+        caller.username(),
+        state.extract_client_ip(headers),
+    )
+    .await?;
+    Ok(handoff_grant_response(
+        &grant.origin,
+        "xpanel",
+        &grant.token,
+        &grant.expires_at,
+    ))
+}
+
+/// A single-use sign-in of an account's owner, for the page that sends the browser on with it.
+pub(crate) struct OwnerHandoff {
+    pub origin: String,
+    pub token: String,
+    pub expires_at: String,
+}
+
+/// Issues the sign-in of the account's owner in the name of `issuer_login`, a root administrator
+/// or the reseller of the account.
+pub(crate) async fn issue_owner_handoff(
+    state: &AppState,
+    account: Account,
+    issuer_id: &str,
+    issuer_login: &str,
+    ip: Option<String>,
+) -> Result<OwnerHandoff, ApiError> {
     if account.status != AccountStatus::Active {
         let mut detail = BTreeMap::new();
         detail.insert("stateChanged".to_owned(), Value::Bool(false));
@@ -213,8 +245,8 @@ pub async fn issue_xpanel_handoff(
         let th = handoff_token_hash(&token);
         let aid = account.id.clone();
         let pid = owner.id.clone();
-        let issuer_pid = caller.principal_id().to_owned();
-        let issuer_login = caller.username().to_owned();
+        let issuer_pid = issuer_id.to_owned();
+        let issuer_login = issuer_login.to_owned();
         move || {
             issue_panel_handoff(
                 &db,
@@ -244,7 +276,7 @@ pub async fn issue_xpanel_handoff(
     let _ = state
         .emit_audit(
             NewAuditEntry {
-                actor: caller.username().to_owned(),
+                actor: issuer_login.to_owned(),
                 action: "handoff.issued".to_owned(),
                 target: format!("account:{}", account.username),
                 detail: BTreeMap::from([
@@ -261,8 +293,8 @@ pub async fn issue_xpanel_handoff(
                     ),
                 ]),
                 outcome: AuditOutcome::Ok,
-                principal_id: Some(caller.principal_id().to_owned()),
-                ip: state.extract_client_ip(headers),
+                principal_id: Some(issuer_id.to_owned()),
+                ip,
             },
             Some(AuditScope {
                 account_id: Some(account.id),
@@ -271,12 +303,11 @@ pub async fn issue_xpanel_handoff(
         )
         .await;
 
-    Ok(handoff_grant_response(
-        target_origin,
-        "xpanel",
-        &token,
-        &record.expires_at,
-    ))
+    Ok(OwnerHandoff {
+        origin: target_origin.to_owned(),
+        token,
+        expires_at: record.expires_at,
+    })
 }
 
 pub async fn issue_xmail_handoff(
@@ -531,7 +562,10 @@ pub async fn consume_panel_handoff_login(
         .get("origin")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if state.issuer_origin() != Some(origin) {
+    // The page `/login/open` of xPanel posts the token a billing program's link carried.
+    let own_page =
+        audience == PanelHandoffAudience::Xpanel && state.public_origin() == Some(origin);
+    if state.issuer_origin() != Some(origin) && !own_page {
         return refuse("origin", None).await;
     }
     let ct = headers.get("content-type").and_then(|v| v.to_str().ok());
@@ -762,6 +796,14 @@ pub async fn consume_panel_handoff_login(
     Ok(resp)
 }
 
+/// Whether whoever issued a sign-in still may. The billing program signs in with a token of its own,
+/// in the name of the administrator: a password the administrator has yet to change does not close
+/// the customers' links.
+fn may_open_accounts(issuer: &PrincipalRecord, login: &str) -> bool {
+    let billing = issuer.kind == PrincipalKind::Root && login == crate::whmcs::ACTOR;
+    !issuer.disabled && (billing || !issuer.force_password_change)
+}
+
 async fn verify_handoff_record_authority(
     state: &AppState,
     db: &xpanel_db::client::Db,
@@ -776,7 +818,7 @@ async fn verify_handoff_record_authority(
     else {
         return false;
     };
-    if issuer.disabled || issuer.force_password_change {
+    if !may_open_accounts(&issuer, &record.issuer.login) {
         return false;
     }
     match &record.target {
@@ -855,7 +897,7 @@ pub async fn verify_live_impersonation_authority(
     else {
         return false;
     };
-    if issuer.disabled || issuer.force_password_change {
+    if !may_open_accounts(&issuer, &impersonator.login) {
         return false;
     }
     let Some(aid) = target_principal.account_id.as_deref() else {

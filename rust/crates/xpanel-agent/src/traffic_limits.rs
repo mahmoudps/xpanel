@@ -12,7 +12,13 @@ pub(crate) struct TrafficLimits {
 }
 
 impl TrafficLimits {
-    pub fn render(policy: &SecFloodPolicy, management: &BTreeSet<u16>, ping_blocked: bool) -> Self {
+    /// `fronts` pass the visitors of many addresses on, and no limit of one address fits them.
+    pub fn render(
+        policy: &SecFloodPolicy,
+        management: &BTreeSet<u16>,
+        ping_blocked: bool,
+        fronts: &[String],
+    ) -> Self {
         let mut out = Self::default();
         if !policy.enabled || !policy.network_reviewed {
             return out;
@@ -67,8 +73,19 @@ impl TrafficLimits {
             if ports.is_empty() {
                 continue;
             }
-            let tcp =
-                format!("tcp dport {{ {ports} }} ct state new tcp flags & (syn | ack) == syn");
+            let own: Vec<&str> = fronts
+                .iter()
+                .map(String::as_str)
+                .filter(|f| f.contains(':') == (family == "ip6"))
+                .collect();
+            let besides = if own.is_empty() {
+                String::new()
+            } else {
+                format!("{source} != {{ {} }} ", own.join(", "))
+            };
+            let tcp = format!(
+                "tcp dport {{ {ports} }} {besides}ct state new tcp flags & (syn | ack) == syn"
+            );
             if let Some(n) = policy.new_connections_per_second {
                 rate(
                     &mut out.connections,
@@ -103,7 +120,7 @@ mod tests {
             r#"{"enabled":true,"pingPerSecond":5,"connectionsPerAddress":20,"webConnectionsPerAddress":30}"#,
         ).unwrap();
         for policy in [&saved, &saved.effective()] {
-            let limits = TrafficLimits::render(policy, &BTreeSet::new(), false);
+            let limits = TrafficLimits::render(policy, &BTreeSet::new(), false, &[]);
             assert!(
                 limits.sets.is_empty()
                     && limits.connections.is_empty()
@@ -122,7 +139,7 @@ mod tests {
             ..Default::default()
         }
         .effective();
-        let limits = TrafficLimits::render(&policy, &BTreeSet::from([22, 443, 2087]), false);
+        let limits = TrafficLimits::render(&policy, &BTreeSet::from([22, 443, 2087]), false, &[]);
         assert_eq!(limits.sets.matches("timeout 20s;").count(), 6);
         for family in ["ip", "ip6"] {
             assert!(
@@ -173,13 +190,16 @@ mod tests {
             new_connections_burst: Some(0),
             ..Default::default()
         };
-        let limits = TrafficLimits::render(&policy, &BTreeSet::new(), true);
+        let limits = TrafficLimits::render(&policy, &BTreeSet::new(), true, &["192.0.2.4".into()]);
         assert!(limits.packets.is_empty());
         assert_eq!(limits.connections.len(), 2);
+        // The old server of a moved account passes the visitors of many addresses on.
+        assert!(limits.connections[0].contains(" ip saddr != { 192.0.2.4 } ct state new "));
+        assert!(!limits.connections[1].contains("!="));
         assert!(limits.connections[0].contains("over 12/second burst 1 packets"));
         assert!(!limits.sets.contains("quiet"));
         assert!(
-            TrafficLimits::render(&SecFloodPolicy::default(), &BTreeSet::new(), false)
+            TrafficLimits::render(&SecFloodPolicy::default(), &BTreeSet::new(), false, &[])
                 .sets
                 .is_empty()
         );

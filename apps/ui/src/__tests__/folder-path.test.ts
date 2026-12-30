@@ -28,7 +28,7 @@ describe('account folder path', () => {
     const all = Array.from({ length: 30_000 }, (_, i) => entry(`new/letter-${i}`, 'file')).concat(entry('new/zebra'))
     const browse = async (search: string) => {
       const found = all.filter(item => item.name.includes(search))
-      return { entries: found.slice(0, 100), total: found.length, paged: true, unlisted: 0 }
+      return { entries: found.slice(0, 100), total: found.length, paged: true }
     }
     const read = (path: string, name?: string) => path === 'new' ? readFolder(browse, name) : Promise.resolve([entry('new')])
     expect((await checkFolder('new/zebra', read)).state).toBe('folder')

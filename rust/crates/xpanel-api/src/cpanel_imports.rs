@@ -10,6 +10,7 @@ mod carry;
 mod cleanup;
 mod mail;
 mod report;
+mod switch;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
@@ -37,6 +38,7 @@ use xpanel_state::{
 };
 
 pub(crate) use report::{has_mailboxes, report};
+pub(crate) use switch::{plan as switch_plan, switch};
 
 use crate::routes::{ApiError, CallerContext};
 use crate::{AppState, default_php_settings, parse_mail_auth_options, provision_default_zone};
@@ -49,6 +51,7 @@ const MAX_IMPORTS: usize = 500;
 /// The most accounts one SSH fetch queues: as many as there is a record for.
 const MAX_BATCH: usize = MAX_IMPORTS;
 const SYNC_REVIEW: &str = "the sync may have changed the account; verify it stopped and undo any partial changes before retrying";
+const SWITCHED: &str = "the account runs on this server now: a sync would put the old server's files and databases in place of what was written here; switch it back first";
 const JOB_INTERRUPTED: &str = "the panel restarted before this import ended; its import record says what was left and what to do";
 const UNSAVED: &str = "the import record could not be saved; review the account before you go on";
 const CRON_COMMENT: &str = "Imported from the old server; review before enabling";
@@ -902,8 +905,9 @@ fn record_archive(rec: &mut Value, got: &Value) {
     rec["sourceLeftover"] = got.get("sourceLeftover").cloned().unwrap_or(Value::Null);
 }
 
-/// How long one of the host's jobs on an archive may run: as long as the archive is large.
-const HOST_LIMIT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// How long one of the host's jobs on an archive may run. The host itself ends a step that stands
+/// still; to give up here while a large account still arrives would remove it under the restore.
+const HOST_LIMIT: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// Asks the host to run `step` of an import: `fetch`, `inspect`, `restore` or `sync`. What the
 /// host can refuse it refuses at once; the step runs as a job, which the reply names.
@@ -3165,6 +3169,7 @@ pub(crate) fn complete(store: &StateStore, params: &Value) -> xpanel_core::Resul
         rec["state"] = json!("imported");
         // Without a source clock there is no sync: an upload has none.
         rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
+        rec["copiedAt"] = params["copiedAt"].clone();
         if rec["result"]["certificates"].is_null() {
             rec["result"]["certificates"] = json!(0);
         }
@@ -3390,10 +3395,29 @@ async fn restore_steps(
         .store_mutate(
             caller,
             "transfers.cpanel_imports.complete",
-            json!({ "id": id, "restore": restored, "leechApplied": applied, "mapping": mapping["mapping"] }),
+            json!({
+                "id": id,
+                "restore": restored,
+                "leechApplied": applied,
+                "mapping": mapping["mapping"],
+                "copiedAt": copy_ended(state, caller, &rec).await,
+            }),
         )
         .await?;
     Ok(())
+}
+
+/// The time up to which what was written into the account came from the source: what is written
+/// later is its own. `None` when the host cannot tell, and then a sync asks before it replaces.
+async fn copy_ended(state: &AppState, caller: &CallerContext, rec: &Value) -> Option<u64> {
+    rec["archiveSourceStartedAt"].as_u64()?; // without a source clock there is no sync
+    let asked = json!({
+        "kind": "database-changes",
+        "username": rec["plan"]["account"]["username"],
+        "since": OffsetDateTime::now_utc().unix_timestamp(),
+    });
+    let read = crate::transfer_runs::host_task(state, caller, asked).await;
+    read.ok()?.1["at"].as_u64()
 }
 
 /// Adds the check of the account's sites to what the restore checked.
@@ -3412,7 +3436,12 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
     let id = params["id"].as_str().unwrap_or_default().to_owned();
     only_keys(
         &params["body"],
-        &["expectedRevision", "action", "reviewedPartial"],
+        &[
+            "expectedRevision",
+            "action",
+            "reviewedPartial",
+            "replaceChanges",
+        ],
     )?;
     let _guard = DOC_LOCK.lock().map_err(|_| {
         XpanelError::new(ErrorCode::ServiceUnavailable, "the import records are busy")
@@ -3429,6 +3458,9 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
             ErrorCode::Conflict,
             "only an imported account that is not running can be synced",
         ));
+    }
+    if rec["switched"].is_object() {
+        return Err(unchanged(ErrorCode::Conflict, SWITCHED));
     }
     if !rec["sourceFetchedAt"].is_u64() {
         return Err(unchanged(
@@ -3448,8 +3480,10 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
         ));
     }
     rec["state"] = json!("syncing");
+    rec["syncReviewBefore"] = json!(rec["syncReviewRequired"] == true);
     rec["syncReviewRequired"] = json!(true);
     rec["syncError"] = Value::Null;
+    rec["syncReplaces"] = Value::Null;
     rec["updatedAt"] = json!(crate::session::now_iso_utc());
     let out = project(rec);
     write_all(store, &imports)?;
@@ -3458,12 +3492,14 @@ pub(crate) fn sync_start(store: &StateStore, params: &Value) -> xpanel_core::Res
 }
 
 /// Has the host fetch what changed on the source of `rec` and restore it over the account, as one
-/// job; [`synced`] records its end.
+/// job; [`synced`] records its end. What was written here since the last copy stops it, unless root
+/// said that the source's may `replace` it.
 pub(crate) async fn start_sync(
     state: &AppState,
     caller: &CallerContext,
     id: &str,
     sign_in: &Value,
+    replace: bool,
 ) -> std::result::Result<Value, ApiError> {
     let started = async {
         let rec = saved_record(state, id)?;
@@ -3475,7 +3511,7 @@ pub(crate) async fn start_sync(
         source["changedSince"] = rec["sourceFetchedAt"].clone();
         let plan = &rec["plan"];
         // Certificates were placed by the import; a sync moves only files and data.
-        let restore = restore_request(
+        let mut restore = restore_request(
             &rec,
             json!({
                 "username": plan["account"]["username"],
@@ -3484,6 +3520,8 @@ pub(crate) async fn start_sync(
             }),
             true,
         );
+        restore["copiedAt"] = rec["copiedAt"].clone();
+        restore["replaceChanges"] = json!(replace);
         let request = json!({ "source": source, "restore": restore });
         host_start(state, caller, id, "sync", request).await
     }
@@ -3518,6 +3556,7 @@ pub(crate) async fn synced(state: AppState, caller: CallerContext, id: String, s
         applications::synced(&state, &caller, &rec, &mut report).await;
         report.append_to(&mut done);
         add_sites(&state, &caller, &rec, &mut done).await;
+        done["copiedAt"] = json!(copy_ended(&state, &caller, &rec).await);
         Ok(done)
     }
     .await;
@@ -3589,12 +3628,15 @@ async fn settle_sync(state: &AppState, id: &str, outcome: std::result::Result<Va
                         rows.extend_from_slice(new);
                     }
                     rec["sourceFetchedAt"] = rec["archiveSourceStartedAt"].clone();
+                    rec["copiedAt"] = done["copiedAt"].clone();
                     rec["syncReviewRequired"] = json!(false);
                 }
                 Err(e) => {
+                    // Nothing was restored: the account is as whole or as partial as before.
                     if e.detail.get("restoreStarted") == Some(&Value::Bool(false)) {
-                        rec["syncReviewRequired"] = json!(false);
+                        rec["syncReviewRequired"] = json!(rec["syncReviewBefore"] == true);
                     }
+                    rec["syncReplaces"] = json!(e.detail.get("replaces"));
                     rec["syncError"] = json!(e.message.chars().take(500).collect::<String>());
                 }
             }

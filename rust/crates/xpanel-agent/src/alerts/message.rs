@@ -396,6 +396,7 @@ pub(crate) mod tests {
             resolved_by: None,
             reopened: 0,
             reopen_noticed_at: None,
+            untold: false,
             escalated: vec![],
         }
     }

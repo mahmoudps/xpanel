@@ -1,25 +1,32 @@
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
 
 use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag};
-use nix::sys::stat::{Mode, fchmod, fstat, fstatat};
-use nix::unistd::{UnlinkatFlags, unlinkat};
+use nix::sys::stat::{Mode, fchmod, fstat};
+use nix::unistd::UnlinkatFlags;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use xpanel_core::ErrorCode;
+use xpanel_core::file_names::{on_disk, text};
 use xpanel_core::protocol::{FileEntry, FileEntryKind};
 
 use crate::error::{HelperError, HelperResult};
-use crate::syscall::{is_dir_mode, is_lnk_mode, xp_openat2};
+use crate::syscall::{entry_name, fstatat, is_dir_mode, is_lnk_mode, unlinkat, xp_openat2};
 
 pub const XP_MAX_PATH_BYTES: usize = 4096;
 pub const XP_MAX_TREE_DEPTH: usize = 32;
 pub const XP_NAME_MAX: usize = 255;
 pub const XP_STALE_STAGING_SECONDS: i64 = 3600;
 
+/// The length of a name or path on the disk, where the kernel's limits apply.
+pub fn disk_len(path: &str) -> usize {
+    on_disk(path).as_os_str().len()
+}
+
 pub fn assert_safe_rel_path(path: &str, allow_empty: bool) -> HelperResult<()> {
-    if path.len() > XP_MAX_PATH_BYTES {
+    if disk_len(path) > XP_MAX_PATH_BYTES {
         return Err(HelperError::new(
             ErrorCode::Validation,
             libc::EINVAL,
@@ -50,9 +57,21 @@ pub fn assert_safe_rel_path(path: &str, allow_empty: bool) -> HelperResult<()> {
             return Err(HelperError::new(
                 ErrorCode::Forbidden,
                 libc::EACCES,
-                "path must be relative to the account home",
+                if b == b'\\' {
+                    "a file whose name has a backslash is changed over SFTP or in the terminal"
+                } else {
+                    "path must be relative to the account home"
+                },
             ));
         }
+    }
+    // A second spelling of a name would pass the checks that compare two paths.
+    if text(on_disk(path).as_os_str().as_bytes()) != path {
+        return Err(HelperError::new(
+            ErrorCode::Validation,
+            libc::EINVAL,
+            "invalid account-relative path",
+        ));
     }
     for seg in path.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." {
@@ -76,7 +95,7 @@ pub fn assert_safe_rel_path(path: &str, allow_empty: bool) -> HelperResult<()> {
 pub fn split_rel_path(path: &str) -> HelperResult<(&str, &str)> {
     match path.rfind('/') {
         None => {
-            if path.len() > XP_NAME_MAX {
+            if disk_len(path) > XP_NAME_MAX {
                 return Err(HelperError::new(
                     ErrorCode::Validation,
                     libc::ENAMETOOLONG,
@@ -89,9 +108,9 @@ pub fn split_rel_path(path: &str) -> HelperResult<(&str, &str)> {
             let parent = &path[..idx];
             let name = &path[idx + 1..];
             if parent.is_empty()
-                || parent.len() > XP_MAX_PATH_BYTES
+                || disk_len(parent) > XP_MAX_PATH_BYTES
                 || name.is_empty()
-                || name.len() > XP_NAME_MAX
+                || disk_len(name) > XP_NAME_MAX
             {
                 return Err(HelperError::new(
                     ErrorCode::Validation,
@@ -278,12 +297,9 @@ pub fn discard_tree_at(parent_fd: BorrowedFd<'_>, name: &str, depth: usize) {
         let Ok(entry) = entry_res else {
             break;
         };
-        let bytes = entry.file_name().to_bytes();
-        if bytes == b"." || bytes == b".." {
-            continue;
-        }
-        if let Ok(child) = std::str::from_utf8(bytes) {
-            discard_tree_at(fd.as_fd(), child, depth + 1);
+        let child = entry_name(&entry);
+        if child != "." && child != ".." {
+            discard_tree_at(fd.as_fd(), &child, depth + 1);
         }
     }
     drop(dir);

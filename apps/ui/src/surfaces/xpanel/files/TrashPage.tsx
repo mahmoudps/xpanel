@@ -24,6 +24,7 @@ import {
   useFilePageMeta,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { readableName } from '../../../lib/file-names.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
@@ -117,7 +118,7 @@ export function TrashPage(props: WorkspacePageProps) {
     pushToast({
       title: translate(locale, 'xpanelFiles.trash.permanentlyDeleted'),
       description: purgeTarget.length === 1
-        ? purgeTarget[0]!.name
+        ? readableName(purgeTarget[0]!.name)
         : translate(locale, 'xpanelFiles.trash.purgetargetcountItems', { purgeTargetCount: formatNumber(purgeTarget.length, locale) }),
       tone: 'ok',
     })
@@ -160,10 +161,10 @@ export function TrashPage(props: WorkspacePageProps) {
       cell: row => (
         <div className="min-w-0 space-y-0.5">
           <div className="font-mono text-[13px] leading-[20px] font-semibold text-text truncate">
-            <Bdi>{row.name}</Bdi>
+            <Bdi>{readableName(row.name)}</Bdi>
           </div>
           <div className="font-mono text-[12px] leading-[18px] text-muted truncate">
-            <Bdi>{row.originalPath}</Bdi>
+            <Bdi>{readableName(row.originalPath)}</Bdi>
           </div>
         </div>
       ),
@@ -291,12 +292,12 @@ export function TrashPage(props: WorkspacePageProps) {
           columns={columns}
           rowActions={rowActions}
           getRowId={row => row.id}
-          getRowLabel={row => row.originalPath}
+          getRowLabel={row => readableName(row.originalPath)}
           selectable
           bulkActions={bulkActions}
           searchable
           searchPlaceholder={translate(locale, 'xpanelFiles.trash.filterTrashedItems')}
-          searchMatcher={(row, q) => row.originalPath.toLowerCase().includes(q) || row.name.toLowerCase().includes(q)}
+          searchMatcher={(row, q) => readableName(row.originalPath).toLowerCase().includes(q)}
           pageSize={25}
           emptyTitle={translate(locale, 'xpanelFiles.trash.trashEmpty')}
           emptyDescription={translate(locale, 'xpanelFiles.trash.filesMovedTrashFileManager')}
@@ -327,7 +328,7 @@ export function TrashPage(props: WorkspacePageProps) {
         }}
         title={translate(locale, 'xpanelFiles.trash.deletePermanentlyTitle')}
         description={translate(locale, 'xpanelFiles.trash.actionPermanentlyDeletesSelectedItem')}
-        targetLabel={purgeTarget?.map(item => item.originalPath).join(', ') ?? ''}
+        targetLabel={purgeTarget?.map(item => readableName(item.originalPath)).join(', ') ?? ''}
         confirmLabel={translate(locale, 'xpanelFiles.trash.deletePermanently')}
         destructive
         onConfirm={handleConfirmPurge}
@@ -341,7 +342,7 @@ export function TrashPage(props: WorkspacePageProps) {
         }}
         title={translate(locale, 'xpanelFiles.trash.replaceCurrentFiles')}
         description={translate(locale, 'xpanelFiles.trash.fileNowOriginalPlaceReplaced')}
-        targetLabel={overwriteTarget?.map(item => item.originalPath).join(', ') ?? ''}
+        targetLabel={overwriteTarget?.map(item => readableName(item.originalPath)).join(', ') ?? ''}
         confirmLabel={translate(locale, 'xpanelFiles.trash.restoreReplace')}
         destructive
         onConfirm={() => handleRestore(overwriteTarget ?? [], true)}

@@ -146,6 +146,8 @@ const SYSTEMD_DIRS: [&str; 5] = [
 ];
 
 /// Whether systemd has a unit file named `unit` on this host.
+pub(crate) const RSPAMADM: &str = "/usr/bin/rspamadm";
+
 pub(crate) fn unit_installed(unit: &str) -> bool {
     unit_under(Path::new("/"), unit)
 }
@@ -161,9 +163,10 @@ fn unit_under(root: &Path, unit: &str) -> bool {
         .any(|d| root.join(d).join(unit).exists())
 }
 
-/// rspamd when its configuration is installed; otherwise SpamAssassin with its site directory.
+/// rspamd when it is installed; otherwise SpamAssassin with its site directory. The configuration
+/// of a removed rspamd stays behind, and nothing is left to check or to load it.
 pub fn spam_engine() -> Option<SpamEngine> {
-    if Path::new("/etc/rspamd/rspamd.conf").is_file() {
+    if Path::new("/etc/rspamd/rspamd.conf").is_file() && Path::new(RSPAMADM).is_file() {
         return Some(SpamEngine::Rspamd);
     }
     let dir = ["/etc/spamassassin", "/etc/mail/spamassassin"]

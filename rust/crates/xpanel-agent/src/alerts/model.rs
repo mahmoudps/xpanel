@@ -113,6 +113,9 @@ pub struct Alert {
     pub resolved_by: Option<String>,
     pub reopened: u32,
     pub reopen_noticed_at: Option<String>,
+    /// It fires again so soon after the last notice of it that nobody was told yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untold: bool,
     /// Owners whose escalation channels were told.
     pub escalated: Vec<String>,
 }

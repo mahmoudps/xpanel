@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -47,8 +48,20 @@ const HOME_STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const RELABEL_WAIT: Duration = Duration::from_secs(20);
 /// How long a reload waits for nginx to serve the new configuration, which it first reads whole.
 const NGINX_TAKES_OVER: Duration = Duration::from_secs(10);
-/// The names of about two million files.
-pub const MAX_FILE_LISTING_BYTES: usize = 256 * 1024 * 1024;
+/// The longest list of an account's files a command may answer with.
+pub static MAX_FILE_LISTING_BYTES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    let memory = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| crate::host_info::parse_meminfo_kb(&text, "MemTotal"));
+    file_listing_bytes(memory.unwrap_or(0))
+});
+
+/// The names of about two million files, or a sixteenth of the server's memory when that is more: a
+/// large server holds accounts of several million files, and an import takes up to ten million.
+fn file_listing_bytes(memory: u64) -> usize {
+    (memory / 16).max(256 << 20) as usize
+}
+
 pub const MAX_READ_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// The file `/etc/os-release` links to on every supported system; `read_file` follows no link.
 pub(crate) const OS_RELEASE: &str = "/usr/lib/os-release";
@@ -238,6 +251,7 @@ pub const TIMED_OUT: &str = "command timed out";
 pub struct LinuxHostExecutor {
     pub timeout: Duration,
     pub max_output_bytes: usize,
+    pub(crate) names: bool,
 }
 
 /// Keep both descriptors until the configuration tests finish. The name alone
@@ -387,6 +401,7 @@ impl Default for LinuxHostExecutor {
         Self {
             timeout: Duration::from_millis(DEFAULT_COMMAND_TIMEOUT_MS),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            names: false,
         }
     }
 }
@@ -424,7 +439,7 @@ impl LinuxHostExecutor {
     /// long as reading a whole archive takes. A home of 100 000 files answers with about 14 MiB.
     pub fn for_file_listing(&self) -> Self {
         Self {
-            max_output_bytes: MAX_FILE_LISTING_BYTES,
+            max_output_bytes: *MAX_FILE_LISTING_BYTES,
             ..self.for_account_data()
         }
     }
@@ -433,6 +448,17 @@ impl LinuxHostExecutor {
         Self {
             timeout: Duration::from_millis(timeout_ms),
             max_output_bytes,
+            names: false,
+        }
+    }
+
+    /// This executor for commands that read or print names of an account's files, which may hold
+    /// any byte: written files and printed output are in the spelling of
+    /// [`xpanel_core::file_names`], and the command sees the bytes of the disk.
+    pub fn for_file_names(&self) -> Self {
+        Self {
+            names: true,
+            ..self.clone()
         }
     }
 
@@ -631,10 +657,9 @@ impl LinuxHostExecutor {
     ) -> Result<(String, String)> {
         let reader_argv = Self::user_argv(reader, reader_user)?;
         let writer = &Self::user_argv(writer, writer_user)?;
-        let command = Self::piped;
         let spawn_err =
             |e: std::io::Error| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string());
-        let mut first = command(&reader_argv)
+        let mut first = Self::piped(&reader_argv)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
@@ -645,7 +670,7 @@ impl LinuxHostExecutor {
             .ok_or_else(|| xpanel_err(ErrorCode::ServiceUnavailable, "reader has no output"))?
             .into_owned_fd()
             .map_err(spawn_err)?;
-        let mut second = command(writer)
+        let mut second = Self::piped(writer)
             .stdin(Stdio::from(pipe))
             .stdout(if last.is_some() {
                 Stdio::piped()
@@ -656,7 +681,7 @@ impl LinuxHostExecutor {
             .map_err(spawn_err)?;
         let third = match (last, second.stdout.take()) {
             (Some(argv), Some(out)) => Some(
-                command(argv)
+                Self::piped(argv)
                     .stdin(Stdio::from(out.into_owned_fd().map_err(spawn_err)?))
                     .stdout(Stdio::piped())
                     .spawn()
@@ -841,7 +866,8 @@ impl LinuxHostExecutor {
     /// `run_command_as` for a command that prints as much as the data it reads, such as a
     /// comparison that names every file. Each line of its standard output goes to `line` as it
     /// is printed and none is kept. Kept output stops at the bound and its pipe closes there,
-    /// which ends a command that still prints by a signal, whatever it had found.
+    /// which ends a command that still prints by a signal, whatever it had found. The time limit is
+    /// that of its silence: a home of any size may be unpacked while its files are named.
     pub async fn run_command_lines_as(
         &self,
         argv: &[String],
@@ -862,7 +888,11 @@ impl LinuxHostExecutor {
         Ok(CommandResult {
             ok: ended.ok,
             code: ended.code,
-            stdout: String::from_utf8_lossy(&ended.stdout).into_owned(),
+            stdout: if self.names {
+                xpanel_core::file_names::printed(&ended.stdout)
+            } else {
+                String::from_utf8_lossy(&ended.stdout).into_owned()
+            },
             stderr: ended.stderr,
         })
     }
@@ -945,6 +975,9 @@ impl LinuxHostExecutor {
             }
         };
         let max_bytes = self.max_output_bytes;
+        // One that names what it works on may take as long as there is something to name.
+        let heard = std::sync::Mutex::new(tokio::time::Instant::now());
+        let heard = &heard;
 
         let read_bounded = |pipe: Option<tokio::process::ChildStdout>| async move {
             let Some(mut p) = pipe else {
@@ -963,6 +996,7 @@ impl LinuxHostExecutor {
                         break;
                     }
                     line(String::from_utf8_lossy(&out).trim_end_matches('\n'));
+                    *heard.lock().expect("time of a line") = tokio::time::Instant::now();
                     out.clear();
                 }
                 return out;
@@ -1008,7 +1042,20 @@ impl LinuxHostExecutor {
             (out_bytes, err_bytes, status)
         };
 
-        match tokio::time::timeout(self.timeout, fut).await {
+        let silent = async {
+            loop {
+                let until = *heard.lock().expect("time of a line") + self.timeout;
+                if until <= tokio::time::Instant::now() {
+                    break;
+                }
+                tokio::time::sleep_until(until).await;
+            }
+        };
+        let ended = tokio::select! {
+            ended = fut => Ok(ended),
+            () = silent => Err(()),
+        };
+        match ended {
             Ok((out_bytes, err_bytes, Ok(status))) => {
                 let code = status.code().unwrap_or(-1);
                 Ok(Ended {
@@ -1087,16 +1134,22 @@ impl LinuxHostExecutor {
             ));
         }
         let path_owned = path.to_string();
-        let content_owned = content.to_string();
+        let content_owned = if self.names {
+            xpanel_core::file_names::on_disk(content)
+                .into_os_string()
+                .into_vec()
+        } else {
+            content.as_bytes().to_vec()
+        };
         let owner_owned = owner.to_string();
         let group_owned = group.to_string();
         tokio::task::spawn_blocking(move || {
             let (uid, gid) = resolve_owner_group(&owner_owned, &group_owned)?;
             replace_file(Path::new(&path_owned), mode, uid, gid, |entry| {
-                if holds_already(entry, content_owned.as_bytes(), mode, uid, gid) {
+                if holds_already(entry, &content_owned, mode, uid, gid) {
                     return Ok(None);
                 }
-                Ok(Some(Box::new(content_owned.as_bytes())))
+                Ok(Some(Box::new(content_owned.as_slice())))
             })
         })
         .await
@@ -2467,6 +2520,30 @@ mod tests {
         assert_eq!(super::slice_usage("524288\n", "3"), Some((524288, 3)));
         assert_eq!(super::slice_usage("", "2"), None);
         assert_eq!(super::slice_usage("1024", "max"), None);
+    }
+
+    #[test]
+    fn a_large_server_reads_the_list_of_an_account_with_millions_of_files() {
+        assert_eq!(super::file_listing_bytes(1 << 30), 256 << 20);
+        assert_eq!(super::file_listing_bytes(64 << 30), 4 << 30);
+    }
+
+    #[tokio::test]
+    async fn a_command_that_names_its_work_is_bounded_by_its_silence() {
+        let executor = LinuxHostExecutor::with_limits(1500, 4096);
+        let run = async |script: &str| {
+            let argv = ["/bin/sh", "-c", script].map(str::to_owned);
+            executor
+                .run_command_lines_as(&argv, None, &mut |_| {})
+                .await
+                .unwrap()
+        };
+        let (busy, silent) = tokio::join!(
+            run("for i in 1 2 3 4 5; do echo file; sleep 0.4; done"),
+            run("echo file; exec sleep 5")
+        );
+        assert!(busy.ok, "{busy:?}");
+        assert_eq!(silent.stderr, super::TIMED_OUT);
     }
 
     #[tokio::test]

@@ -688,6 +688,23 @@ pub(crate) async fn trusted_view(
     }))
 }
 
+/// Whether nginx takes the visitor's address from the server at `ip`: `None` when the host did not
+/// say which rules it loaded.
+pub(crate) async fn trusts(state: &AppState, caller: &CallerContext, ip: &str) -> Option<bool> {
+    let view = trusted_view(state, caller).await.ok()?;
+    if view["observation"]["state"] != "read" {
+        return None;
+    }
+    let ip = ip.parse().ok()?;
+    let saved = view["policy"]["cidrs"].as_array().into_iter().flatten();
+    Some(
+        view["application"] == "applied"
+            && saved
+                .filter_map(Value::as_str)
+                .any(|cidr| crate::session::cidr_contains(cidr, ip)),
+    )
+}
+
 /// The current management client may never become a trusted proxy: its own requests would
 /// then be attributed to whatever address it claims.
 fn assert_client_outside(

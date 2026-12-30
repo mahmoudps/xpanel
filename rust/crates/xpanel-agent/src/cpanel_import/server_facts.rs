@@ -247,6 +247,70 @@ pub(super) fn unserved(read: &mut ReadResult, has: impl Fn(&str) -> bool) {
     }
 }
 
+/// The limits CloudLinux held the account to, as the account's own here. It counts what a site reads
+/// and writes together, and calls a limit that is off 0. A star marks a value of the account alone.
+pub(super) fn cloudlinux(read: &mut ReadResult, lve: &Value) {
+    let mut rows = lve["data"].as_array().into_iter().flatten();
+    let Some(row) = rows.rfind(|r| r["ID"] != "0") else {
+        return;
+    };
+    // Its name there, the limits it sets here, the size of its unit in theirs and the least and the
+    // most they take.
+    type Row<'a> = (&'a str, &'a [&'a str], f64, f64, f64);
+    let kept: [Row<'_>; 6] = [
+        ("SPEED", &["cpuPercent"], 1.0, 1.0, 409_600.0),
+        ("PMEM", &["memoryMb"], 1.0 / 1_048_576.0, 64.0, 1e9),
+        ("NPROC", &["maxProcesses"], 1.0, 10.0, 4_194_304.0),
+        (
+            "IO",
+            &["ioReadBps", "ioWriteBps"],
+            1024.0,
+            1_048_576.0,
+            1e15,
+        ),
+        ("IOPS", &["ioReadIops", "ioWriteIops"], 1.0, 10.0, 1e9),
+        (
+            "EP",
+            &["phpWorkers"],
+            1.0,
+            1.0,
+            xpanel_os::validate::FPM_MAX_CHILDREN as f64,
+        ),
+    ];
+    let account = &mut read.plan["account"];
+    for (name, here, unit, least, most) in kept {
+        let said = row[name].as_str().map(|v| v.trim_start_matches('*'));
+        let Some(n) = said.and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        let value = match n {
+            0 => json!("unlimited"),
+            n => json!((n as f64 * unit).ceil().clamp(least, most) as u64),
+        };
+        for key in here {
+            let group = if *key == "phpWorkers" {
+                "caps"
+            } else {
+                "resources"
+            };
+            account[group][*key] = value.clone();
+            let row = json!(Limit {
+                source_name: format!("LVE {name}"),
+                source_value: if n == 0 {
+                    "unlimited".to_owned()
+                } else {
+                    n.to_string()
+                },
+                xpanel_name: Some((*key).to_owned()),
+            });
+            match &mut account["limits"] {
+                Value::Array(rows) => rows.push(row),
+                none => *none = json!([row]),
+            }
+        }
+    }
+}
+
 /// Names the programs of the source that were not asked for their settings.
 pub(super) fn unstarted(read: &mut ReadResult, facts: &Value) {
     let programs = facts["unstarted"].as_array().into_iter().flatten();
@@ -321,6 +385,13 @@ pub(super) fn note(read: &mut ReadResult, facts: &Value, carried: &BTreeSet<Stri
             format!("the old server runs Redis or Memcached and these settings files use it; its data does not move, so set the same service up here before the sites open: {files}"),
         );
     }
+    if let Some(files) = named("postgresql", &|_| true) {
+        read.note(
+            "skipped",
+            "programs-not-carried",
+            format!("the old server runs PostgreSQL beside its panel and these settings files use it; its databases do not move with the account, so bring each one before the sites open, as the manual shows: {files}"),
+        );
+    }
     if let Some(names) = named("containers", &|_| true) {
         read.note(
             "skipped",
@@ -358,6 +429,38 @@ pub(super) fn note(read: &mut ReadResult, facts: &Value, carried: &BTreeSet<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limits_of_cloudlinux_become_those_of_the_account() {
+        let mut read = ReadResult {
+            plan: json!({ "account": { "caps": { "databases": 3 }, "limits": [] } }),
+            unmapped: Vec::new(),
+            certificates: Vec::new(),
+            dkim: BTreeMap::new(),
+            user_ini: Vec::new(),
+        };
+        cloudlinux(&mut read, &Value::Null);
+        assert_eq!(read.plan["account"]["resources"], Value::Null);
+        let of = |id: &str, ep: &str, io: &str| {
+            json!({ "ID": id, "SPEED": "400", "PMEM": "4294967296", "VMEM": "0", "EP": ep,
+                "NPROC": "*150", "IO": io, "IOPS": "4096" })
+        };
+        cloudlinux(
+            &mut read,
+            &json!({ "data": [of("0", "20", "1024"), of("1001", "*60", "0")] }),
+        );
+        let account = &read.plan["account"];
+        assert_eq!(
+            account["resources"],
+            json!({ "cpuPercent": 400, "memoryMb": 4096, "maxProcesses": 150,
+                "ioReadBps": "unlimited", "ioWriteBps": "unlimited",
+                "ioReadIops": 4096, "ioWriteIops": 4096 })
+        );
+        assert_eq!(account["caps"], json!({ "databases": 3, "phpWorkers": 60 }));
+        assert_eq!(account["limits"].as_array().unwrap().len(), 8);
+        cloudlinux(&mut read, &json!({ "data": [of("7", "60", "512")] }));
+        assert_eq!(read.plan["account"]["resources"]["ioReadBps"], 1_048_576);
+    }
 
     #[test]
     fn a_database_user_made_beside_cpanel_moves_with_its_rights_and_password() {
@@ -563,10 +666,11 @@ mod tests {
         note(
             &mut read,
             &json!({ "programs": programs(&["lsphp", "ruby", "node", "redis-server", "shiny-server", "imapsync"]), "cron": [], "disks": ["/home/bob/media"],
-                "caches": ["public_html/wp-config.php"], "containers": ["bob-shop"] }),
+                "caches": ["public_html/wp-config.php"], "postgresql": ["shop/.env"], "containers": ["bob-shop"] }),
         );
         let said = read.plan["warnings"].to_string();
-        assert_eq!(read.unmapped.len(), 4);
+        assert_eq!(read.unmapped.len(), 5);
+        assert!(said.contains("PostgreSQL") && said.contains("shop/.env"));
         assert!(said.contains("public_html/wp-config.php") && said.contains("bob-shop"));
         assert!(
             said.contains("imapsync, node, redis-server, shiny-server")

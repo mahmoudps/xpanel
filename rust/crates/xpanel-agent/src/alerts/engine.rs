@@ -129,6 +129,21 @@ fn close(alert: &mut Alert, by: &str, now: &str) {
     alert.resolved_by = Some(by.to_owned());
 }
 
+/// Whether a notice that `alert` fires again is due: one an hour, however often it comes and goes.
+/// One that is not due is sent later if the alert still fires then.
+fn tell_again(alert: &mut Alert, now: OffsetDateTime) -> bool {
+    let due = older_than(
+        alert.reopen_noticed_at.as_deref(),
+        now,
+        REOPEN_NOTICE_MINUTES,
+    );
+    if due {
+        alert.reopen_noticed_at = Some(iso_millis(now));
+    }
+    alert.untold = !due;
+    due
+}
+
 /// Applies one pass of readings. `accounts` lists the saved account ids when they could be read;
 /// alerts about an account no longer saved then close without a notice.
 pub fn merge(
@@ -165,6 +180,13 @@ pub fn merge(
                 {
                     refresh(a, &f, &at);
                     a.count = a.count.saturating_add(1);
+                    if a.untold && tell_again(a, now) {
+                        changes.push(Change {
+                            kind: NoticeKind::Reopened,
+                            alert: a.clone(),
+                            only: None,
+                        });
+                    }
                     if severity > a.severity {
                         a.severity = severity;
                         changes.push(Change {
@@ -190,8 +212,7 @@ pub fn merge(
                     a.resolved_at = None;
                     a.resolved_by = None;
                     a.escalated.clear();
-                    if older_than(a.reopen_noticed_at.as_deref(), now, REOPEN_NOTICE_MINUTES) {
-                        a.reopen_noticed_at = Some(at.clone());
+                    if tell_again(a, now) {
                         changes.push(Change {
                             kind: NoticeKind::Reopened,
                             alert: a.clone(),
@@ -223,6 +244,7 @@ pub fn merge(
                     resolved_by: None,
                     reopened: 0,
                     reopen_noticed_at: None,
+                    untold: false,
                     escalated: vec![],
                 };
                 changes.push(Change {
@@ -242,11 +264,14 @@ pub fn merge(
                     a.clear_count = a.clear_count.saturating_add(1);
                     if a.clear_count >= CLEAR_EVALUATIONS {
                         close(a, "auto", &at);
-                        changes.push(Change {
-                            kind: NoticeKind::Resolved,
-                            alert: a.clone(),
-                            only: None,
-                        });
+                        // Who was not told that it fires again has nothing to be told now.
+                        if !a.untold {
+                            changes.push(Change {
+                                kind: NoticeKind::Resolved,
+                                alert: a.clone(),
+                                only: None,
+                            });
+                        }
                     }
                 }
             }
@@ -428,27 +453,31 @@ mod tests {
         let mut notices = Vec::new();
         for cycle in 0..4 {
             let base = t0 + Duration::minutes(15 * cycle + 5);
-            merge(&mut file, clear.clone(), &book(&rules), None, base);
-            merge(
-                &mut file,
-                clear.clone(),
-                &book(&rules),
-                None,
-                base + Duration::minutes(5),
-            );
-            notices.extend(
-                merge(
-                    &mut file,
-                    fire.clone(),
-                    &book(&rules),
-                    None,
-                    base + Duration::minutes(10),
-                )
-                .into_iter()
-                .map(|c| c.kind),
-            );
+            for (minutes, readings) in [(0, &clear), (5, &clear), (10, &fire)] {
+                let now = base + Duration::minutes(minutes);
+                let changes = merge(&mut file, readings.clone(), &book(&rules), None, now);
+                notices.extend(changes.into_iter().map(|c| c.kind));
+            }
         }
-        assert_eq!(notices, [NoticeKind::Reopened]);
+        // It came back three times more within the hour: nobody hears of that, nor of its ends.
+        let told = [
+            NoticeKind::Resolved,
+            NoticeKind::Reopened,
+            NoticeKind::Resolved,
+        ];
+        assert_eq!(notices, told);
+        let still = |file: &mut AlertsFile, minutes| {
+            let now = t0 + Duration::minutes(minutes);
+            let changes = merge(file, fire.clone(), &book(&rules), None, now);
+            changes.into_iter().map(|c| c.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(still(&mut file, 70), []);
+        assert_eq!(
+            still(&mut file, 76),
+            [NoticeKind::Reopened],
+            "it stays down"
+        );
+        assert_eq!(still(&mut file, 77), []);
         assert_eq!(file.alerts.len(), 1, "one alert across the flaps");
         assert_eq!(file.alerts[0].reopened, 4);
     }

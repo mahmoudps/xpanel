@@ -85,6 +85,7 @@ import {
   type AccountContextPayload,
   type WorkspacePageProps,
 } from './shared.tsx'
+import { nameProblem, readableName } from '../../../lib/file-names.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
@@ -98,7 +99,7 @@ export function relocateProblem(
   if (mode === 'move' && entries.some(item => item.kind === 'directory' && `${check.path}/`.startsWith(`${item.path}/`))) {
     return translate(locale, 'xpanelFiles.fileManager.folderCannotMoveItself')
   }
-  const taken = entries.filter(item => check.children.some(child => child.name === item.name)).map(item => item.name)
+  const taken = entries.filter(item => check.children.some(child => child.name === item.name)).map(item => readableName(item.name))
   if (taken.length === 0) return null
   const names = taken.slice(0, 3).join(', ') + (taken.length > 3 ? ` +${taken.length - 3}` : '')
   return translate(locale, 'xpanelFiles.fileManager.alreadyFolderNames', { names })
@@ -118,8 +119,6 @@ export interface FolderView {
   readonly entries: readonly FileEntry[]
   readonly total: number
   readonly paged: boolean
-  /** Entries left out: their names are not UTF-8. */
-  readonly unlisted: number
 }
 
 interface TrashResult {
@@ -540,7 +539,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       setEditorDraft(verified.content)
       pushToast({
         title: translate(locale, 'xpanelFiles.fileManager.fileSaved'),
-        description: leafName(editorBaseline.path),
+        description: readableName(leafName(editorBaseline.path)),
         tone: 'ok',
       })
       void loadDirectory()
@@ -583,7 +582,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       const bytes = base64ToBytes(res.contentBase64)
       const copyBuffer = new Uint8Array(bytes.byteLength)
       copyBuffer.set(bytes)
-      downloadBlob(new Blob([copyBuffer], { type: 'application/octet-stream' }), entry.name)
+      downloadBlob(new Blob([copyBuffer], { type: 'application/octet-stream' }), readableName(entry.name))
     } catch (err) {
       pushToast({
         title: translate(locale, 'xpanelFiles.fileManager.downloadFailed'),
@@ -635,7 +634,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     } else if (next.kind === 'go-path') {
       setInputValue(currentDir)
     } else if (next.kind === 'rename') {
-      setInputValue(next.entry.name)
+      setInputValue(readableName(next.entry.name).trim())
     } else if (next.kind === 'relocate') {
       setInputValue(currentDir)
     } else if (next.kind === 'chmod') {
@@ -644,7 +643,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
       setChmodCeiling(ceiling)
       setChmodMode((next.entries[0]?.mode ?? (hasDir ? DIR_MAX_MODE : FILE_MAX_MODE)) & ceiling)
     } else if (next.kind === 'compress') {
-      const baseName = next.entries.length === 1 ? next.entries[0]!.name : 'archive'
+      const baseName = next.entries.length === 1 ? readableName(next.entries[0]!.name).trim() : 'archive'
       setInputValue(baseName)
       setArchiveFormat('.tar.gz')
     } else if (next.kind === 'extract') {
@@ -873,7 +872,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     } catch (err) {
       pushToast({
         title: translate(locale, 'xpanelFiles.fileManager.couldNotMoveTrash'),
-        description: `${entries[trashedIds.length]!.name}: ${formatApiError(err, locale).message}`,
+        description: `${readableName(entries[trashedIds.length]!.name)}: ${formatApiError(err, locale).message}`,
         tone: 'bad',
       })
     }
@@ -882,7 +881,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     pushToast({
       title: translate(locale, 'xpanelFiles.fileManager.movedTrash'),
       description: trashedIds.length === 1
-        ? entries[0]!.name
+        ? readableName(entries[0]!.name)
         : translate(locale, 'xpanelFiles.fileManager.trashedidscountItems', { trashedIdsCount: formatNumber(trashedIds.length, locale) }),
       tone: 'ok',
       onUndo: async () => {
@@ -1002,27 +1001,38 @@ export function FileManagerPage(props: WorkspacePageProps) {
       cell: row => (
         <div className="flex items-center gap-2.5 min-w-0">
           <FileKindIcon name={row.name} kind={row.kind} />
-          {row.kind === 'directory' ? (
-            <button
-              type="button"
-              onClick={() => navigateTo(row.path)}
-              className="font-mono text-[13px] leading-[20px] font-semibold text-accent hover:underline text-start truncate cursor-pointer min-h-[44px] sm:min-h-0 flex items-center"
-            >
-              <Bdi>{row.name}</Bdi>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                if (row.kind === 'file' && row.sizeBytes <= FILE_MAX_EDIT_BYTES) {
-                  void openCodeEditor(row)
-                }
-              }}
-              className="font-mono text-[13px] leading-[20px] font-medium text-text hover:text-accent text-start truncate cursor-pointer min-h-[44px] sm:min-h-0 flex items-center"
-            >
-              <Bdi>{row.name}</Bdi>
-            </button>
-          )}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            {row.kind === 'directory' ? (
+              <button
+                type="button"
+                onClick={() => navigateTo(row.path)}
+                className="font-mono text-[13px] leading-[20px] font-semibold text-accent hover:underline text-start truncate cursor-pointer min-h-[44px] sm:min-h-0 flex items-center"
+              >
+                <Bdi>{readableName(row.name)}</Bdi>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (row.kind === 'file' && row.sizeBytes <= FILE_MAX_EDIT_BYTES) {
+                    void openCodeEditor(row)
+                  }
+                }}
+                className="font-mono text-[13px] leading-[20px] font-medium text-text hover:text-accent text-start truncate cursor-pointer min-h-[44px] sm:min-h-0 flex items-center"
+              >
+                <Bdi>{readableName(row.name)}</Bdi>
+              </button>
+            )}
+            {nameProblem(row.name) && (
+              <StatusBadge
+                tone="info"
+                className="shrink-0"
+                label={nameProblem(row.name) === 'oldEncoding'
+                  ? translate(locale, 'xpanelFiles.fileManager.oldEncoding')
+                  : translate(locale, 'xpanelFiles.fileManager.hiddenCharacter')}
+              />
+            )}
+          </div>
         </div>
       ),
     },
@@ -1083,7 +1093,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
     {
       id: 'menu',
       action: row => (
-        <ActionMenu items={rowMenuItems(row)} label={`${t('common.actions')}: ${row.name}`} />
+        <ActionMenu items={rowMenuItems(row)} label={`${t('common.actions')}: ${readableName(row.name)}`} />
       ),
     },
   ], [t, openCodeEditor, rowMenuItems])
@@ -1146,8 +1156,8 @@ export function FileManagerPage(props: WorkspacePageProps) {
                     void toggleTreeExpand(child.path)
                   }}
                   aria-label={isExpanded
-                    ? translate(locale, 'xpanelFiles.fileManager.collapseName', { name: child.name })
-                    : translate(locale, 'xpanelFiles.fileManager.expandName', { name: child.name })}
+                    ? translate(locale, 'xpanelFiles.fileManager.collapseName', { name: readableName(child.name) })
+                    : translate(locale, 'xpanelFiles.fileManager.expandName', { name: readableName(child.name) })}
                   className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] sm:min-w-[24px] sm:min-h-[24px] rounded-control text-muted hover:text-text cursor-pointer shrink-0"
                 >
                   {isExpanded ? <ChevronDown className="size-3.5" aria-hidden="true" /> : <ChevronRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />}
@@ -1163,7 +1173,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                   }`}
                 >
                   {isCurrent ? <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" /> : <Folder className="size-3.5 shrink-0" aria-hidden="true" />}
-                  <Bdi className="font-mono truncate">{child.name}</Bdi>
+                  <Bdi className="font-mono truncate">{readableName(child.name)}</Bdi>
                 </button>
               </div>
               {depth < 5 && renderTreeBranch(child.path, depth + 1)}
@@ -1300,7 +1310,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
                       isLeaf ? 'bg-accent-soft text-accent font-semibold' : 'text-text-2 hover:bg-subtle'
                     }`}
                   >
-                    <Bdi>{seg}</Bdi>
+                    <Bdi>{readableName(seg)}</Bdi>
                   </button>
                 </span>
               )
@@ -1443,24 +1453,19 @@ export function FileManagerPage(props: WorkspacePageProps) {
               columns={columns}
               rowActions={rowActions}
               getRowId={row => row.path}
-              getRowLabel={row => row.name}
+              getRowLabel={row => readableName(row.name)}
               selectable
               bulkActions={bulkActions}
               searchable
               searchPlaceholder={translate(locale, 'xpanelFiles.fileManager.filterFilesFolder')}
-              searchMatcher={(row, q) => row.name.toLowerCase().includes(q)}
+              searchMatcher={(row, q) => readableName(row.name).toLowerCase().includes(q)}
               pageSize={25}
               emptyTitle={translate(locale, 'xpanelFiles.fileManager.directoryEmpty')}
               emptyDescription={translate(locale, 'xpanelFiles.fileManager.uploadFilesCreateNewFile')}
               toolbarExtra={
-                <>
-                  <span className="text-[12px] leading-[18px] text-muted tabular-nums">
-                    {translate(locale, 'xpanelFiles.fileManager.entriescountItems', { entriesCount: formatNumber(listing?.total ?? 0, locale) })}
-                  </span>
-                  {Boolean(listing?.unlisted) && (
-                    <StatusBadge tone="warn" label={translate(locale, 'xpanelFiles.fileManager.unlistedItems', { count: formatNumber(listing?.unlisted ?? 0, locale) })} />
-                  )}
-                </>
+                <span className="text-[12px] leading-[18px] text-muted tabular-nums">
+                  {translate(locale, 'xpanelFiles.fileManager.entriescountItems', { entriesCount: formatNumber(listing?.total ?? 0, locale) })}
+                </span>
               }
             />
           )}
@@ -1526,7 +1531,9 @@ export function FileManagerPage(props: WorkspacePageProps) {
                     : translate(locale, 'xpanelFiles.fileManager.newName')
               }
               required
-              hint={translate(locale, 'xpanelFiles.fileManager.insideCurrentdir', { currentDir: currentDir || '/' })}
+              hint={modal.kind === 'rename' && nameProblem(modal.entry.name)
+                ? translate(locale, 'xpanelFiles.fileManager.renameAsShown')
+                : translate(locale, 'xpanelFiles.fileManager.insideCurrentdir', { currentDir: readableName(currentDir) || '/' })}
             >
               {({ id, invalid, describedBy }) => (
                 <Input
@@ -1747,7 +1754,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
           {modal.kind === 'share' && (
             <div className="space-y-4">
               <div className="rounded-control bg-subtle border border-line px-3 py-2 text-[13px] leading-[20px] font-mono text-text">
-                <Bdi>{modal.entry.path}</Bdi>
+                <Bdi>{readableName(modal.entry.path)}</Bdi>
               </div>
               {shareResultUrl ? (
                 <div className="space-y-3">
@@ -1807,7 +1814,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <DialogPrimitive.Title className="text-[18px] leading-[24px] font-semibold text-text min-w-0 wrap-anywhere">
-                    <Bdi className="font-mono">{editorEntry?.path ?? ''}</Bdi>
+                    <Bdi className="font-mono">{readableName(editorEntry?.path ?? '')}</Bdi>
                   </DialogPrimitive.Title>
                   <StatusBadge tone="info" label={editorLang} />
                   {editorDirty && <StatusBadge tone="warn" label={translate(locale, 'xpanelFiles.fileManager.unsaved')} />}
@@ -2041,7 +2048,7 @@ export function FileManagerPage(props: WorkspacePageProps) {
         onOpenChange={open => { if (!open) setDiscardChange(null) }}
         title={t('states.discardEdits')}
         description={translate(locale, 'xpanelFiles.fileManager.changesFileLostCannotUndone')}
-        targetLabel={editorEntry?.path ?? ''}
+        targetLabel={readableName(editorEntry?.path ?? '')}
         confirmLabel={t('common.discard')}
         destructive
         onConfirm={() => { if (discardChange) return changeEditor(discardChange, true) }}

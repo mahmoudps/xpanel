@@ -30374,9 +30374,6 @@
                     },
                     "total": {
                       "type": "number"
-                    },
-                    "unlisted": {
-                      "type": "number"
                     }
                   },
                   "type": "object"

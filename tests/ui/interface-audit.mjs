@@ -38,7 +38,7 @@ const rules = !args.includes('--geometry')
 const jobs = Number(option('jobs', 2))
 if (![1, 2, 3, 4].includes(jobs)) throw new Error('Use 1 to 4 browser contexts')
 const results = []
-const publicPages = ['/login', '/login/handoff', '/login/team-password', '/team-password']
+const publicPages = ['/login', '/login/open', '/login/team-password', '/team-password']
 const requested = paths => paths.filter(route => !select.size || select.has(route))
 for (const [options, valid] of [
   [surfaces, ['xpanel', 'xwhm', 'xmail']], [layouts, ['standard', 'tools-grid']],

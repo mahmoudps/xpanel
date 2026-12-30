@@ -311,6 +311,7 @@ const READS: &[(&str, &[&str])] = &[
             "convert_addon",
             "cpanel_imports_inbox_get",
             "cpanel_imports_report_get",
+            "cpanel_imports_switch_get",
             "server_settings_get",
             "sessions_list",
         ],

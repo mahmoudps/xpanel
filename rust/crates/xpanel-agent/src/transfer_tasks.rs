@@ -17,19 +17,20 @@
 //! taken while the source account is frozen) archives what changed since, with the names that
 //! remain, so its `incremental` restore deletes what the source deleted. Databases are dumped
 //! again and replace the copy's tables. `home-changes` counts what the home gained since a time,
-//! which a revert of the cutover would drop.
+//! which a revert of the cutover would drop, and `database-changes` the tables written since.
 //!
 //! The API orchestrates the desired state; these tasks move and restore the bytes. A task that was
 //! queued or running when the agent stopped reads back as interrupted.
 
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Result, file_names};
 use xpanel_lifecycle::account_calendars::is_entry;
 use xpanel_state::{CertificateSource, StateStore};
 
@@ -592,7 +593,6 @@ async fn clear_replaced(
     home: &str,
     user: Option<&str>,
 ) -> Result<()> {
-    use std::os::unix::ffi::OsStringExt;
     let records = crate::backup_restore::read_dumpdirs(executor, archive, ARCHIVE).await?;
     let mut paths = Vec::new();
     for place in &records.replaced {
@@ -608,7 +608,7 @@ async fn clear_replaced(
         }
         paths.extend_from_slice(home.as_bytes());
         paths.push(b'/');
-        paths.extend(crate::cpanel_import::tar_unquote(place).into_vec());
+        paths.extend_from_slice(file_names::on_disk(place).as_os_str().as_bytes());
         paths.push(0);
     }
     if paths.is_empty() {
@@ -750,7 +750,7 @@ pub fn compare_problems(
         .filter(|line| {
             line.strip_suffix(": Contents differ").is_none_or(|name| {
                 let name = crate::cpanel_import::tar_unquote(name);
-                !folders.contains(&&*name.to_string_lossy())
+                !folders.contains(&&*file_names::text(name.as_bytes()))
             })
         })
         .take(20)
@@ -1213,6 +1213,23 @@ pub async fn home_changes(
     Ok(count_home_changes(&out.stdout))
 }
 
+/// How many tables of the account's MariaDB `databases` were written since `since`, and `at`, the
+/// time up to which that is so: every write until then is in the file of its table.
+pub async fn database_changes(
+    executor: &LinuxHostExecutor,
+    databases: &[DatabaseRecord],
+    since: u64,
+) -> Result<Value> {
+    let names: Vec<String> = databases
+        .iter()
+        .filter(|db| crate::backup_restore::dump_engine(&db.engine) == Some("mariadb"))
+        .map(|db| db.name.clone())
+        .collect();
+    let tables = crate::table_files::written_since(executor, &names, since).await?;
+    let at = time::OffsetDateTime::now_utc().unix_timestamp();
+    Ok(json!({ "tables": tables.len(), "at": at }))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1500,6 +1517,7 @@ mod tests {
         let members = [
             ("./", false),
             ("./public_html/", false),
+            (&file_names::text(b"./\xe3\xe1\xdd\t/"), false),
             ("./public_html/index.php", true),
         ]
         .map(|(path, regular)| crate::backup_restore::ArchiveMember {
@@ -1509,7 +1527,7 @@ mod tests {
             link: None,
         });
         // A directory that holds files the archive does not list is not a difference.
-        let out = ".: Contents differ\n./public_html: Contents differ\n".repeat(12)
+        let out = ".: Contents differ\n./\\343\\341\\335\\t: Contents differ\n".repeat(12)
             + "./public_html/index.php: Contents differ\n";
         assert_eq!(
             compare_problems(&out, &members),
@@ -1531,12 +1549,14 @@ mod tests {
         };
         sh(
             "mkdir -p src/{new,old,'ملف قديم',next,left,right,etc,shut} src/top/{sub,gone} home
+            mkdir src/$'\\xe3\\xe1\\xdd\\t' src/third; echo 5 >src/$'\\xe3\\xe1\\xdd\\t'/k; echo 6 >src/third/l
             echo 9 >src/shut/i; chmod 555 src/shut
             echo 1 >src/new/a; echo 2 >src/old/b; echo 3 >'src/ملف قديم/c'; echo 4 >src/next/d
             echo 5 >src/left/e; echo 6 >src/right/f; echo 7 >src/top/sub/g; echo 8 >src/top/gone/h
             tar -czf first.tar.gz --listed-incremental=level -C src .
             tar -xpzf first.tar.gz --incremental -C home
             cd src; rm -r old 'ملف قديم'; mv new old; mv next 'ملف قديم'
+            rm -r $'\\xe3\\xe1\\xdd\\t'; mv third $'\\xe3\\xe1\\xdd\\t'
             mv left x; mv right left; mv x right
             mv top moved; rm -r moved/gone; mv moved/sub moved/gone
             chmod 755 shut; echo nine >shut/i; echo 10 >shut/j; chmod 555 shut

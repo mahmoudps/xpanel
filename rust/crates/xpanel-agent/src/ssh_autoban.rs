@@ -370,6 +370,18 @@ pub fn plan(
             ledger: next,
         };
     }
+    let allowed = |address: &str| {
+        parse_ip(address).is_some_and(|ip| allowlist.iter().any(|c| cidr_contains(*c, ip)))
+    };
+    // An address that is allowed by now is let in again.
+    let mut remove: Vec<String> = Vec::new();
+    next.bans.retain(|ban| {
+        let keep = !allowed(&ban.address);
+        if !keep && live.contains(&ban.address) {
+            remove.push(ban.address.clone());
+        }
+        keep
+    });
     // A generation swap empties the sets: put back every panel ban still running.
     let mut add: Vec<(String, i64)> = next
         .bans
@@ -377,7 +389,6 @@ pub fn plan(
         .filter(|b| !live.contains(&b.address))
         .map(|b| (b.address.clone(), b.until - now))
         .collect();
-    let mut remove = Vec::new();
     let ban_secs = i64::from(policy.ban_min) * 60;
     let mut over: Vec<(&String, &Refused)> = refusals
         .iter()
@@ -389,9 +400,8 @@ pub fn plan(
                     .cutoffs
                     .get(*address)
                     .is_none_or(|at| *at <= window_start)
-                && parse_ip(address).is_some_and(|ip| {
-                    !is_loopback(ip) && !allowlist.iter().any(|c| cidr_contains(*c, ip))
-                })
+                && parse_ip(address).is_some_and(|ip| !is_loopback(ip))
+                && !allowed(address)
         })
         .collect();
     over.sort_by_key(|(_, refused)| std::cmp::Reverse(refused.last));
@@ -813,6 +823,21 @@ imap-login: Disconnected: Connection closed (no auth attempts in 0 secs): user=<
             "{pass:?}"
         );
         assert!(allowlist_from_panel_access(None).is_empty());
+        // One that was banned before it was allowed is let in at once.
+        let ban = |address: &str| Ban {
+            address: address.to_owned(),
+            since: 999_000,
+            until: 1_009_000,
+            failures: 9,
+        };
+        let banned = Ledger {
+            bans: vec![ban("203.0.113.7"), ban("192.0.2.9")],
+            ..Ledger::default()
+        };
+        let live = ["203.0.113.7", "192.0.2.9"].map(str::to_owned).into();
+        let pass = plan(&p, &Refusals::new(), &live, &banned, &allow, 1_000_000);
+        assert_eq!(pass.remove, ["203.0.113.7"]);
+        assert_eq!(pass.ledger.bans.len(), 1);
     }
 
     #[test]

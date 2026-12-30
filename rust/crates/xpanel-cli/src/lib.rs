@@ -876,7 +876,16 @@ where
                 };
                 let answer = read(CliApiMethod::Get, from, &params).await?;
                 let rows = answer.pointer(list).unwrap_or(&Value::Null);
-                let entry = find_entry(rows, given, &name, by)?;
+                // An account that was deleted and imported again has a record of each import.
+                let made: Value = rows
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| command.imported_account && row["createdAccountId"].is_string())
+                    .cloned()
+                    .collect();
+                let entry = find_entry(&made, given, &name, by)
+                    .or_else(|_| find_entry(rows, given, &name, by))?;
                 match sent.split_once('.') {
                     Some((outer, inner)) => {
                         let mut object = params.take(outer).unwrap_or_else(|| json!({}));
@@ -2020,6 +2029,35 @@ pub(crate) mod tests {
         let (_, _, sent) = run(&["import", "discard", "bob"], None, vec![reading, ok()]).await;
         assert_eq!(sent[1].0, "PATCH /api/transfers/cpanel-imports/i2");
 
+        // An account that was deleted and imported again: the commands about it take the import
+        // whose account is here, the others ask which one.
+        let again = || {
+            let row = |id: &str, made: Value| json!({ "id": id, "revision": id, "targetUsername": "alice", "createdAccountId": made });
+            let rows = [
+                row("new", Value::Null),
+                row("here", json!("a1")),
+                row("gone", Value::Null),
+            ];
+            (200, json!({ "cpanelImports": rows }))
+        };
+        for verb in ["sync", "switch", "switch-back"] {
+            let (_, _, sent) = run(&["import", verb, "alice"], None, vec![again(), ok()]).await;
+            assert_eq!(sent[1].0, "PATCH /api/transfers/cpanel-imports/here");
+            let body = sent[1].1.as_ref().expect("a body");
+            assert_eq!(body["expectedRevision"], "here");
+        }
+        let argv = ["import", "switch-plan", "alice"];
+        let (_, _, sent) = run(&argv, None, vec![again(), ok()]).await;
+        assert_eq!(sent[1].0, "GET /api/transfers/cpanel-imports/switch/here");
+        let argv = ["import", "discard", "alice"];
+        let (exit, io, sent) = run(&argv, None, vec![again()]).await;
+        assert_eq!((exit, sent.len()), (EXIT_USAGE, 1));
+        assert!(
+            io.stderr.contains("3 entries are named alice"),
+            "{}",
+            io.stderr
+        );
+
         let nodes = (
             200,
             json!({ "config": { "nodes": [{ "id": "n1", "label": "old", "hostname": "whm.old.example" }] } }),
@@ -2198,7 +2236,7 @@ pub(crate) mod tests {
     #[test]
     fn catalog_has_complete_unique_entries() {
         assert_eq!(XUAPI_FUNCTIONS.len(), 335);
-        assert_eq!(XWHMAPI_FUNCTIONS.len(), 861);
+        assert_eq!(XWHMAPI_FUNCTIONS.len(), 862);
         for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
             let list = functions_for(cmd);
             let mut names = HashSet::new();

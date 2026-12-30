@@ -270,7 +270,7 @@ async fn missing_files(
         .for_file_listing()
         .run_command_input(&look, user, Some(&paths))
         .await?;
-    if !looked.ok || looked.stdout.len() >= MAX_FILE_LISTING_BYTES {
+    if !looked.ok || looked.stdout.len() >= *MAX_FILE_LISTING_BYTES {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
             "the restored files could not be checked",

@@ -186,16 +186,25 @@ for f in /etc/crontab /etc/cron.d/*; do
         (w == "" && u != "root" && ($6 == u || ($1 ~ /^@/ && $2 == u))) || index($0, h) || (w != "" && index($0, w "/")) { print "cron\t" f ": " $0 }' "$f"
 done
 awk -v h="$home/" 'index($2, h) == 1 { print "disk\t" $2 }' /proc/self/mounts
-# A cache server is no part of an account: the settings of its sites say that they use one.
-if ps -A -o comm= | grep -qE '^(redis-server|valkey-server|memcached)$'; then
+# A cache server is no part of an account, nor is a PostgreSQL the panel does not manage: the settings
+# of its sites say that they use one.
+runs() { ps -A -o comm= | grep -qE "^($1)\$"; }
+caches='' postgres=''
+! runs 'redis-server|valkey-server|memcached' || caches=1
+! runs 'postgres|postmaster' || postgres=1
+if [ -n "$caches$postgres" ]; then
     timeout 120 find "$home" -maxdepth 6 -type f -size -512k \( -name .env -o -name wp-config.php \
-        -o -name object-cache.php -o -name env.php -o -name settings.php -o -name configuration.php \) \
+        -o -name database.yml -o -name object-cache.php -o -name env.php -o -name settings.php -o -name configuration.php \) \
         -print 2>/dev/null | while IFS= read -r f; do
         case $f in
-            */.env) chosen='^[A-Z_]+=["'"'"']?(redis|memcached)["'"'"']?[[:space:]]*$' ;;
-            *) chosen='redis|memcache' ;;
+            */.env)
+                cache='^[A-Z_]+=["'"'"']?(redis|memcached)["'"'"']?[[:space:]]*$'
+                database='^[A-Z_]+=["'"'"']?(pgsql|postgres)'
+                ;;
+            *) cache='redis|memcache' database='pgsql|postgres' ;;
         esac
-        ! grep -qiE "$chosen" "$f" || printf 'cache\t%s\n' "${f#"$home"/}"
+        [ -z "$caches" ] || ! grep -qiE "$cache" "$f" || printf 'cache\t%s\n' "${f#"$home"/}"
+        [ -z "$postgres" ] || ! grep -qiE "$database" "$f" || printf 'postgresql\t%s\n' "${f#"$home"/}"
     done
     [ "${PIPESTATUS[0]}" != 124 ] || printf 'left\t%s\n' "$home (.env, wp-config.php)"
 fi
@@ -282,6 +291,9 @@ if [ "$panel" = cpanel ]; then
             FNR == NR { split($0, a, /: */); if (a[2] == u) own[a[1]] = 1; next }
             $1 in own { print kind "\t" $1 }' /etc/userdomains "/etc/$list"
     done
+    # What CloudLinux lets the account use.
+    ! command -v lvectl >/dev/null ||
+        printf 'lve\t%s\n' "$(timeout 30 lvectl paneluserlimits "$(id -u -- "$account")" --json --bytes 2>/dev/null | tr -d '\t\n')"
     # The administrator's own lines for the sites of the account. WP Toolkit writes the same ones for
     # every site.
     room=$((24 << 20))
@@ -512,7 +524,7 @@ pub(crate) fn listeners(said: &str) -> Value {
     json!(out)
 }
 
-/// The answer of [`SCRIPT`]: `programs`, `listens`, `cron`, `disks`, `caches`, `containers`, `php`, `phpModules`,
+/// The answer of [`SCRIPT`]: `programs`, `listens`, `cron`, `disks`, `caches`, `postgresql`, `containers`, `php`, `phpModules`,
 /// `loaders`, `phpCommands`, `databaseCharset`, `databaseMode`, `unstarted` (the programs that were
 /// not asked), `left` (the settings that were not read), `mail`, `webFiles` and
 /// `databaseUsers` (their grants and, as cPanel's own `mysql.sql-auth.json` has them, stored
@@ -535,6 +547,7 @@ pub(crate) fn parse(said: &str) -> Value {
         "cron": of("cron"),
         "disks": of("disk"),
         "caches": of("cache"),
+        "postgresql": of("postgresql"),
         "containers": of("container"),
         "php": php_values(&of("php")),
         "phpModules": php_modules(&of("php"), &of("modules")),
@@ -547,6 +560,7 @@ pub(crate) fn parse(said: &str) -> Value {
         "left": of("left"),
         "mail": mail_route::routes(&of("remotedomains"), &of("secondarymx")),
         "webFiles": web_files(&of("web")),
+        "lve": of("lve").first().and_then(|l| serde_json::from_str::<Value>(l).ok()),
         "databaseUsers": database_users(&of("dbuser"), &of("grant"), &[of("host"), of("address")].concat()),
     })
 }
@@ -700,7 +714,7 @@ mod tests {
         // A site that chose the cache server, and one whose framework only names its address.
         file(
             "home/shop/.env",
-            "REDIS_HOST=127.0.0.1\nCACHE_STORE=redis\n",
+            "REDIS_HOST=127.0.0.1\nCACHE_STORE=redis\nDB_CONNECTION=pgsql\n",
         );
         file("home/blog/.env", "REDIS_HOST=127.0.0.1\nCACHE_STORE=file\n");
         file(
@@ -735,6 +749,10 @@ esac
                 dir.display()
             ),
         );
+        file(
+            "lvectl",
+            "#!/bin/sh\n[ \"$1 $2\" = \"paneluserlimits $(id -u)\" ] && printf '{\"data\":[{\"ID\":\"0\"},\\n{\"ID\":\"%s\",\"EP\":\"*60\"}]}\\n' \"$2\"\n",
+        );
         // The first program that says a version speaks for it; the CGI program answers with a page.
         file(
             "php-cgi",
@@ -766,6 +784,7 @@ esac
             "php53",
             "plain",
             "mysql",
+            "lvectl",
             "old/sbin/php-fpm",
             "old/bin/php",
         ] {
@@ -789,10 +808,12 @@ esac
                 "getent passwd -- \"$account\"",
                 &format!("echo :::::{etc}home"),
             )
-            .replace("ps -A -o comm=", "echo redis-server")
+            .replace("ps -A -o comm=", "printf 'redis-server\\npostgres\\n'")
             .replace("in docker podman", "in engine")
             .replace("\"$engine\"", &format!("bash {etc}engine"))
             .replace("command -v bash", "true")
+            .replace("command -v lvectl", "true")
+            .replace("30 lvectl ", &format!("30 {etc}lvectl "))
             .replace("command -v mysql", "true")
             .replace("60 mysql ", &format!("60 {etc}mysql "))
             .replace("hostname -f", "echo old.example")
@@ -837,6 +858,7 @@ esac
                 "auth": { "report": { "localhost": { "auth_plugin": "mysql_native_password", "pass_hash": "*AB" } } },
             })
         );
+        assert_eq!(facts["lve"]["data"][1]["EP"], "*60");
         assert_eq!(facts["containers"], json!(["shop"]));
         assert_eq!(facts["php"]["5.5"], json!({ "max_execution_time": "300" }));
         assert_eq!(facts["php"]["5.3"], json!({ "memory_limit": "1G" }));
@@ -862,6 +884,7 @@ esac
             .collect();
         caches.sort_unstable();
         assert_eq!(caches, ["public_html/wp-config.php", "shop/.env"]);
+        assert_eq!(facts["postgresql"], json!(["shop/.env"]));
         // This test runs under the account it asks for.
         assert!(!facts["programs"].as_object().unwrap().is_empty());
         assert_eq!(read("linux")["mail"], json!({}));

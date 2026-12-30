@@ -24,7 +24,9 @@ use xpanel_os::pages::{PERMISSIONS_POLICY, nginx_error_pages, nginx_page_server}
 use xpanel_os::web::{DEFAULT_TLS_CERT, DEFAULT_TLS_KEY, pair_intact};
 
 use crate::error::{LifecycleError, Result};
-use crate::trust::{Pin, verify_trusted_dir, verify_trusted_file, write_atomic_file};
+use crate::trust::{
+    Pin, remove_atomic_if_exists, verify_trusted_dir, verify_trusted_file, write_atomic_file,
+};
 
 pub const ACME_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
 pub const MANAGED_MARKER: &str = xpanel_os::web::MANAGEMENT_MANAGED_MARKER;
@@ -1976,6 +1978,33 @@ pub fn verify_tls_readiness(verify_application: bool) -> Result<Value> {
     }))
 }
 
+/// One file as a run found it: its mode and its bytes, or `None` when it was not there.
+type FileBefore = (PathBuf, Option<(u32, Vec<u8>)>);
+
+fn files_before(paths: &[&Path]) -> Result<Vec<FileBefore>> {
+    let read = |path: &&Path| {
+        let found = fs::read(path).and_then(|bytes| Ok((fs::metadata(path)?.mode(), bytes)));
+        match found {
+            Ok((mode, bytes)) => Ok((path.to_path_buf(), Some((mode & 0o777, bytes)))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((path.to_path_buf(), None)),
+            Err(e) => Err(LifecycleError::io(format!("read {}", path.display()), e)),
+        }
+    };
+    paths.iter().map(read).collect()
+}
+
+fn put_back(files: &[FileBefore]) -> Result<()> {
+    for (path, found) in files {
+        match found {
+            Some((mode, bytes)) => write_atomic_file(path, bytes, *mode)?,
+            None => {
+                remove_atomic_if_exists(path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn execute_apply_or_renew(
     is_renew: bool,
     override_cfg: Option<ManagementTlsConfig>,
@@ -2017,6 +2046,17 @@ fn execute_apply_or_renew(
     }
 
     assert_no_certbot_hooks()?;
+
+    // What this run writes before nginx has taken it. A name nginx refuses leaves none of it: the
+    // renewal would ask for that name again, and the next reload would take its site.
+    let before = files_before(&[
+        Path::new(PATH_CONFIG),
+        Path::new(PATH_ACCESS),
+        Path::new(PATH_ACCESS_NEXT),
+        Path::new(PATH_CHALLENGE_CONF),
+        Path::new(PATH_INGRESS_CONF),
+        &names_beside(Path::new(PATH_INGRESS_CONF)),
+    ])?;
 
     // The names and the certificate of the site that is served now.
     let served = load_host_tls_state().ok();
@@ -2104,13 +2144,19 @@ fn execute_apply_or_renew(
 
     // Reload or start nginx before certbot if needed.
     let nginx_before = read_nginx_service_state()?;
-    let (_, _, test_stderr) =
-        run_trusted_command(Path::new("/usr/sbin/nginx"), &["-t"], &[], &[0])?;
-    if nginx_refuses(&test_stderr) {
-        return Err(LifecycleError::prerequisite(
+    let taken = run_trusted_command(Path::new("/usr/sbin/nginx"), &["-t"], &[], &[0]);
+    let taken = taken.and_then(|(_, _, stderr)| match nginx_refuses(&stderr) {
+        true => Err(LifecycleError::prerequisite(
             "NGINX_CONFIG_CONFLICT",
-            nginx_refusal(&test_stderr),
-        ));
+            nginx_refusal(&stderr),
+        )),
+        false => Ok(()),
+    });
+    if let Err(refused) = taken {
+        if let Err(e) = put_back(&before) {
+            eprintln!("the files from before this run could not be put back: {e}");
+        }
+        return Err(refused);
     }
     if nginx_before.active_state == "active" {
         run_trusted_command(
@@ -2265,12 +2311,17 @@ fn install_generation(cert: &CertificateMaterial) -> Result<()> {
     Ok(())
 }
 
+/// The file of the agent's servers beside the panel's `site`.
+fn names_beside(site: &Path) -> PathBuf {
+    let names = Path::new(xpanel_os::panel_names::SITE_FILE).file_name();
+    site.with_file_name(names.unwrap_or_default())
+}
+
 /// Writes the panel's site. The agent's servers beside it that hold an address or a port the panel
 /// leaves go first: nginx takes no settings with an address the server no longer has. The agent
 /// writes them again for the new one.
 pub(crate) fn write_site(site: &Path, text: &str) -> Result<()> {
-    let names = Path::new(xpanel_os::panel_names::SITE_FILE).file_name();
-    let names = site.with_file_name(names.unwrap_or_default());
+    let names = names_beside(site);
     if fs::read_to_string(&names)
         .is_ok_and(|servers| xpanel_os::panel_names::left_behind(&servers, text))
     {
@@ -2746,7 +2797,8 @@ mod tests {
 
     #[test]
     fn the_api_learns_the_addresses_of_the_panels_and_keeps_its_other_settings() {
-        let file = std::env::temp_dir().join(format!("xpanel-origins-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir::new("xpanel-origins");
+        let file = dir.join("api.env");
         let points = panels(ManagementAccess::default());
         assert!(!write_api_origins(&file, &points).unwrap(), "no API here");
         fs::write(
@@ -2767,7 +2819,6 @@ mod tests {
         );
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
         assert!(!write_api_origins(&file, &points).unwrap(), "nothing new");
-        fs::remove_file(&file).unwrap();
     }
 
     #[test]
@@ -2858,6 +2909,27 @@ mod tests {
         assert_eq!(
             mended_site("server {}\n", |_, _| false, lost).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn a_refused_name_leaves_the_files_as_they_were() {
+        let dir = crate::test_dir::TestDir::new("xpanel-refused-name");
+        let (config, challenge) = (dir.join("config.json"), dir.join("challenge.conf"));
+        write_atomic_file(&config, b"the name served", 0o600).unwrap();
+        let before = files_before(&[&config, &challenge]).unwrap();
+        write_atomic_file(&config, b"the name refused", 0o644).unwrap();
+        write_atomic_file(&challenge, b"the name refused", 0o644).unwrap();
+        put_back(&before).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), b"the name served");
+        assert_eq!(fs::metadata(&config).unwrap().mode() & 0o777, 0o600);
+        assert!(!challenge.exists());
+        put_back(&before).unwrap();
+        // The first thing a run does: a file written before it would not be known.
+        let run = include_str!("tls.rs");
+        let run = &run[run.find("fn execute_apply_or_renew(").unwrap()..];
+        assert!(
+            run.find("files_before(").unwrap() < run.find("Path::new(PATH_CONFIG), &out").unwrap()
         );
     }
 

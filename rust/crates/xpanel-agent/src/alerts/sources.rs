@@ -12,8 +12,9 @@ use xpanel_state::monitoring_alerts::{Severity, alert_bound};
 use super::engine::{Finding, Reading, RuleBook};
 use super::model::AlertAccount;
 use crate::account_runtime::UnitState;
+use crate::front_certificates::Shown;
 use crate::ports::{AccountRecord, DurableJobRecord, StateSnapshot};
-use crate::server_health::{HealthCheck, HealthReport, HealthState};
+use crate::server_health::{HealthCheck, HealthState};
 
 /// Affected items an alert lists at most.
 pub const MAX_MATCHES: usize = 25;
@@ -115,11 +116,11 @@ fn probe(check: &HealthCheck, threshold: Option<f64>) -> (Option<bool>, Option<f
     (fired, value, matches)
 }
 
-/// The health rules applied to one report: a problem check is critical, a warning one warning.
-pub fn health_readings(report: &HealthReport, book: &RuleBook<'_>) -> Vec<Reading> {
+/// The health rules applied to the checks of one report: a problem check is critical, a warning one warning.
+pub fn health_readings(checks: &[HealthCheck], book: &RuleBook<'_>) -> Vec<Reading> {
     let mut out = Vec::new();
     for id in xpanel_state::monitoring_alerts::HEALTH_RULE_IDS {
-        let Some(check) = report.checks.iter().find(|c| c.id == id) else {
+        let Some(check) = checks.iter().find(|c| c.id == id) else {
             continue;
         };
         let threshold = book.threshold(id);
@@ -583,34 +584,40 @@ pub fn app_readings(
     out
 }
 
-/// Certificates of each account that expire within the threshold; an unreadable date leaves
-/// that account unread.
+/// Certificates of each account that expire within the threshold, with those the server in `front`
+/// shows for its sites (`None` while they are not read); an unreadable date leaves that account
+/// unread.
 pub fn certificate_readings(
     snapshot: &StateSnapshot,
+    front: Option<&[Shown]>,
     threshold: Option<f64>,
     now: OffsetDateTime,
 ) -> Vec<Reading> {
     let Some(days) = threshold else {
         return vec![];
     };
+    let own = snapshot.certificates.iter().filter_map(|cert| {
+        let id = cert.account_id.as_deref()?;
+        let name = cert.names.first().cloned().unwrap_or_default();
+        Some((id, name, &cert.not_after))
+    });
+    let in_front = front.unwrap_or_default().iter().map(|shown| {
+        // The renewed one is here already: it is that server that needs it.
+        let name = format!("{} (on the server in front)", shown.name);
+        (shown.account_id.as_str(), name, &shown.not_after)
+    });
     let mut by_account: BTreeMap<&str, (Vec<String>, Option<f64>, bool)> = BTreeMap::new();
-    for cert in &snapshot.certificates {
-        let Some(id) = cert.account_id.as_deref() else {
-            continue;
-        };
+    for (id, name, not_after) in own.chain(in_front) {
         let entry = by_account.entry(id).or_default();
-        let Ok(not_after) = OffsetDateTime::parse(
-            &cert.not_after,
-            &time::format_description::well_known::Rfc3339,
-        ) else {
+        let Ok(not_after) =
+            OffsetDateTime::parse(not_after, &time::format_description::well_known::Rfc3339)
+        else {
             entry.2 = true;
             continue;
         };
         let left = ((not_after - now).as_seconds_f64() / 86_400.0 * 10.0).round() / 10.0;
         if left < days {
-            entry
-                .0
-                .push(cert.names.first().cloned().unwrap_or_default());
+            entry.0.push(name);
             entry.1 = Some(entry.1.map_or(left, |v: f64| v.min(left)));
         }
     }
@@ -630,6 +637,7 @@ pub fn certificate_readings(
                 }));
             }
             Some((_, _, true)) => {}
+            _ if front.is_none() => {}
             _ => out.push(Reading::Clear {
                 rule: "account-certificate",
                 account: Some(account.id),
@@ -659,7 +667,7 @@ pub fn account_ids(snapshot: &StateSnapshot) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server_health::HealthItem;
+    use crate::server_health::{HealthItem, HealthReport};
     use serde_json::json;
     use xpanel_state::monitoring_alerts::default_rules;
 
@@ -770,6 +778,39 @@ mod tests {
     }
 
     #[test]
+    fn the_certificate_a_server_in_front_shows_counts_as_the_accounts_own() {
+        let snapshot: StateSnapshot = serde_json::from_value(json!({
+            "accounts": [{
+                "id": "a1", "username": "alice", "uid": 1001, "gid": 1001, "home": "/home/alice",
+                "primaryDomain": "alice.test", "planId": "p1", "ownerId": null,
+                "status": "active", "suspendReason": null, "contactEmail": "a@alice.test",
+                "ipv4": "192.0.2.1", "shell": "none", "createdAt": "2026-01-01T00:00:00Z"
+            }],
+            "certificates": [{
+                "id": "c1", "accountId": "a1", "names": ["alice.test"], "notAfter": "2026-12-31T00:00:00Z"
+            }],
+        }))
+        .unwrap();
+        let now = time::macros::datetime!(2026-10-01 0:00 UTC);
+        let shown = Shown {
+            account_id: "a1".into(),
+            name: "alice.test".into(),
+            not_after: "2026-10-11T00:00:00Z".into(),
+        };
+        let read =
+            |front: Option<&[Shown]>| certificate_readings(&snapshot, front, Some(14.0), now);
+        let fired = read(Some(std::slice::from_ref(&shown)));
+        assert_eq!(
+            firing(&fired)[0].matches,
+            ["alice.test (on the server in front)"]
+        );
+        assert_eq!(firing(&fired)[0].value, Some(10.0));
+        assert!(matches!(read(Some(&[]))[..], [Reading::Clear { .. }]));
+        // Not read yet: an alert that is open stays open.
+        assert!(read(None).is_empty());
+    }
+
+    #[test]
     fn health_checks_fire_on_their_threshold_and_unread_checks_give_nothing() {
         let rules = default_rules();
         let book = RuleBook {
@@ -811,7 +852,7 @@ mod tests {
                 services,
             ],
         };
-        let readings = health_readings(&report, &book);
+        let readings = health_readings(&report.checks, &book);
         let fired = firing(&readings);
         assert_eq!(fired.len(), 2);
         assert_eq!(

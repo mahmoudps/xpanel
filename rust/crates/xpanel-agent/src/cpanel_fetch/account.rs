@@ -241,7 +241,7 @@ async fn api2(
 pub async fn certificate(body: &Value) -> Result<Value> {
     let (host, port) = host_port(body)?;
     let executor = LinuxHostExecutor::with_limits(30_000, 256 * 1024);
-    let leaf = transfer_source::presented_leaf(&host, port).await?;
+    let leaf = transfer_source::presented_leaf(&host, &host, port).await?;
     let pem = format!(
         "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
         base64_encode(&leaf)

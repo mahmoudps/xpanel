@@ -273,8 +273,14 @@ pub fn parse_reply(stdout: &str) -> Option<(u16, String, String)> {
     Some((code.parse().ok()?, ctype.trim().to_owned(), body.to_owned()))
 }
 
-/// The DER of the leaf certificate a server presents; nothing is sent to it.
-pub(crate) async fn presented_leaf(host: &str, port: u16) -> Result<Vec<u8>> {
+/// The DER of the leaf certificate the server at `address` presents for `name`; nothing is sent to
+/// it.
+pub(crate) async fn presented_leaf(address: &str, name: &str, port: u16) -> Result<Vec<u8>> {
+    let address = if address.contains(':') {
+        format!("[{address}]")
+    } else {
+        address.to_owned()
+    };
     // `s_client` has no limit of its own: a server out of reach held the caller for minutes.
     let shown = LinuxHostExecutor::with_limits(20_000, 256 * 1024)
         .run_command_input(
@@ -282,9 +288,9 @@ pub(crate) async fn presented_leaf(host: &str, port: u16) -> Result<Vec<u8>> {
                 OPENSSL,
                 "s_client",
                 "-connect",
-                &format!("{host}:{port}"),
+                &format!("{address}:{port}"),
                 "-servername",
-                host,
+                name,
                 "-showcerts",
             ]
             .map(str::to_owned),
@@ -306,7 +312,7 @@ pub(crate) async fn spki_pin(
     port: u16,
     pin: &str,
 ) -> Result<String> {
-    let leaf = presented_leaf(host, port).await?;
+    let leaf = presented_leaf(host, host, port).await?;
     if cert_fingerprint(&leaf) != pin {
         return Err(xpanel_err(
             ErrorCode::Forbidden,
@@ -712,7 +718,7 @@ pub async fn observe(body: &Value) -> Result<Value> {
             .as_str()
             .ok_or_else(|| invalid("the node url is required"))?,
     )?;
-    let fingerprint = presented_leaf(&host, port)
+    let fingerprint = presented_leaf(&host, &host, port)
         .await
         .ok()
         .map(|der| hex_fingerprint(&der));

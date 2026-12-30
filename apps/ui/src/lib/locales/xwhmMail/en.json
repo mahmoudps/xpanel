@@ -749,7 +749,7 @@
     "runCheck": "Run check",
     "provisionSpfDkimDmarc": "Provision SPF/DKIM/DMARC",
     "noHostedDomains": "No hosted domains",
-    "domainsAddedAccountsAppearHere": "Domains added to accounts will appear here for MX, SPF, DKIM, DMARC, and PTR diagnostics.",
+    "domainsAddedAccountsAppearHere": "Domains added to accounts will appear here for MX, SPF, DKIM, DMARC, PTR and block list diagnostics.",
     "outboundIpHeloPolicy": "Outbound IP & HELO policy",
     "outboundMailIpBindingPolicy": "Outbound mail IP binding policy",
     "configuredDirectlyViaJsonOutbound": "Configured directly via JSON outbound IP policy.",
@@ -764,7 +764,9 @@
     "defaultOutboundIpv4": "Default outbound IPv4",
     "defaultOutboundIpv6": "Default outbound IPv6",
     "defaultHeloHostname": "Default HELO hostname",
-    "domainOverridesDomainoverridescountEditFull": "Domain overrides ({domainOverridesCount}) — edit full per-domain overrides in Raw JSON editor if needed."
+    "domainOverridesDomainoverridescountEditFull": "Domain overrides ({domainOverridesCount}) — edit full per-domain overrides in Raw JSON editor if needed.",
+    "blockLists": "Block lists",
+    "sendingAddress": "Sending address"
   },
   "sslCertificates": {
     "autosslUnavailable": "AutoSSL unavailable",

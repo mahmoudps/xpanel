@@ -49,7 +49,7 @@ const S3_PART_BYTES: u64 = 128 * 1024 * 1024;
 /// How often one part is sent before the whole upload is given up.
 const S3_PART_TRIES: u32 = 3;
 /// One upload may take as long as a large archive needs on a slow link.
-const TRANSFER_TIMEOUT_SECS: u32 = 6 * 60 * 60;
+const TRANSFER_TIMEOUT_SECS: u32 = 12 * 60 * 60;
 const PROBE_TIMEOUT_SECS: u32 = 30;
 /// A transfer gives up when its connection stays silent this long, so a dead destination does not
 /// keep the backup lock for [`TRANSFER_TIMEOUT_SECS`]. ssh asks three times before it gives up.

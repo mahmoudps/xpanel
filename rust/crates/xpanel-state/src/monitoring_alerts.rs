@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
-/// Seconds between pipeline runs; condition rules are evaluated every `CONDITION_EVERY_MINUTES`.
+/// Seconds between pipeline runs; condition rules are evaluated every `CONDITION_EVERY_MINUTES`,
+/// but for the services, which are read at each run.
 pub const PIPELINE_EVERY_SECS: u64 = 60;
 pub const CONDITION_EVERY_MINUTES: u64 = 5;
 /// At most this many channels per owner.

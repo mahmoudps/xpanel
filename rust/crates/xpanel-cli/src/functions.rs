@@ -5405,6 +5405,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "transfers",
+        "cpanel_imports_switch_get",
+        GET,
+        "/api/transfers/cpanel-imports/switch/{id}",
+    ),
+    f(
+        "transfers",
         "cpanel_imports_account_create",
         POST,
         "/api/transfers/cpanel-imports/account",

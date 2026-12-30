@@ -6468,7 +6468,8 @@ async fn whmcs_actions_change_the_account_they_name() {
         body["expectedRevision"] = now["revision"].clone();
         root(Method::PUT, page, Some(body)).await
     };
-    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    // As the running program has it: one state, and the listener names the panel for each call.
+    let router = build_router(fix.base_state.clone());
     let call = async |token: &str, body: Value| {
         let origin = origin_for(EntryPoint::Xwhm);
         let req = Request::builder()
@@ -6482,7 +6483,11 @@ async fn whmcs_actions_change_the_account_they_name() {
             .header("x-xpanel-whmcs-token", token)
             .body(Body::from(body.to_string()))
             .unwrap();
-        let resp = router.clone().oneshot(req).await.unwrap();
+        let asked = router.clone().oneshot(req);
+        let resp = xpanel_api::LISTENER_ENTRY_POINT
+            .scope(EntryPoint::Xwhm, asked)
+            .await
+            .unwrap();
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await;
         let reply: Value = serde_json::from_slice(&bytes.unwrap()).unwrap_or(Value::Null);
@@ -6524,23 +6529,79 @@ async fn whmcs_actions_change_the_account_they_name() {
     let (st, body) = call(&secret, create("gold")).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(account().unwrap().primary_domain, "billco.example.test");
+    // The same order again, after a lost answer, is done already; another order for the name is not.
+    let made = account().unwrap().id;
+    let (st, body) = call(&secret, create("gold")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(account().unwrap().id, made);
+    for (key, other) in [
+        ("password", "Some-Other-Pass-2030!"),
+        ("domain", "bill.example.test"),
+    ] {
+        let mut order = create("gold");
+        order[key] = json!(other);
+        let (st, body) = call(&secret, order).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{key}: {body}");
+    }
     let act = |action: &str, more: Value| {
         let mut body = more;
         body["action"] = json!(action);
         body["username"] = json!("billco");
+        body["domain"] = json!("billco.example.test");
         body
     };
+    // A refused order leaves its username at the service, here the one of another customer.
+    let mut anothers = act("TerminateAccount", json!({}));
+    anothers["username"] = json!("alice");
+    let (st, body) = call(&secret, anothers.clone()).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert!(test_store(&fix).get_account("alice").unwrap().is_some());
     let suspend = act("SuspendAccount", json!({ "reason": "invoice 7" }));
     assert_eq!(call(&secret, suspend).await.0, StatusCode::OK);
     let held = account().unwrap();
     assert_eq!(held.status, xpanel_core::AccountStatus::Suspended);
     assert_eq!(held.suspend_reason.as_deref(), Some("invoice 7"));
-    let (st, _) = call(&secret, act("UnsuspendAccount", json!({}))).await;
-    assert_eq!(st, StatusCode::OK);
+    let (st, list) = call(&secret, json!({ "action": "ListAccounts" })).await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    let rows = list["accounts"].as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        test_store(&fix)
+            .live()
+            .list_stored_accounts(None)
+            .unwrap()
+            .len(),
+        "WHMCS ends the services a short list misses"
+    );
+    let row = rows.iter().find(|r| r["username"] == "billco").unwrap();
+    assert_eq!(row["domain"], "billco.example.test");
+    assert_eq!(row["status"], "suspended");
+    assert_eq!(row["package"], "StandardPlan");
+    assert!(row["diskLimitMb"].is_number(), "{row}");
+    assert_eq!(row["diskBytes"], Value::Null, "nobody measured it: {row}");
+    let (st, _) = call(&secret, act("SignIn", json!({}))).await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "a suspended account does not open"
+    );
+    // The administrator's own lock is not the billing's to lift.
+    for (lock, answered) in [(true, StatusCode::FORBIDDEN), (false, StatusCode::OK)] {
+        let body = json!({ "reason": "abuse", "lock": lock });
+        let (st, body) = root(Method::POST, "/api/accounts/billco/suspend", Some(body)).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let (st, _) = call(&secret, act("UnsuspendAccount", json!({}))).await;
+        assert_eq!(st, answered);
+    }
     assert_eq!(
         account().unwrap().status,
         xpanel_core::AccountStatus::Active
     );
+    // A limit of the account's own, as a moved account has.
+    let own = json!({ "resources": { "diskMb": 77 }, "caps": { "mailboxes": 3 } });
+    let (st, body) = root(Method::PATCH, "/api/accounts/billco/limits", Some(own)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(account().unwrap().limits.is_some());
 
     let mut other = test_store(&fix).get_plan(&held.plan_id).unwrap().unwrap();
     other.id = Uuid::new_v4().to_string();
@@ -6557,6 +6618,19 @@ async fn whmcs_actions_change_the_account_they_name() {
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(account().unwrap().plan_id, other.id);
+    assert_eq!(
+        account().unwrap().limits,
+        None,
+        "the package's limits apply"
+    );
+    let (_, plans) = call(&secret, json!({ "action": "ListPackages" })).await;
+    assert!(
+        plans["packages"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Larger")),
+        "{plans}"
+    );
 
     let password = "Another-Strong-Pass-2029!";
     let (st, _) = call(
@@ -6569,11 +6643,65 @@ async fn whmcs_actions_change_the_account_they_name() {
     let (st, ..) = login_portal(&portal, EntryPoint::Xpanel, "billco", password).await;
     assert_eq!(st, StatusCode::OK);
 
+    // The link holds the token where only the browser sees it; xPanel's own page posts it once.
+    let home = origin_for(EntryPoint::Xpanel);
+    let open = async |token: &str, origin: &str| {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/login/handoff")
+            .header(header::HOST, home.strip_prefix("https://").unwrap())
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+            .header("x-forwarded-proto", "https")
+            .body(Body::from(format!("token={token}")))
+            .unwrap();
+        let resp = portal.clone().oneshot(req).await.unwrap();
+        let cookie = resp.headers().get(header::SET_COOKIE);
+        cookie.map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned())
+    };
+    let (st, link) = call(&secret, act("SignIn", json!({}))).await;
+    assert_eq!(st, StatusCode::OK, "{link}");
+    let (page_of_link, token) = link["url"].as_str().unwrap().split_once('#').unwrap();
+    assert_eq!(page_of_link, format!("{home}/login/open"));
+    assert_eq!(open(token, "https://elsewhere.example.test").await, None);
+    // A server run from the command line keeps the first password of its administrator.
+    let db = fix.base_state.db.as_ref().unwrap();
+    let due = |due: bool| {
+        db.with_conn(|c| {
+            let set = "UPDATE principals SET force_password_change = ?1 WHERE kind = 'root'";
+            assert_eq!(c.execute(set, [due]).unwrap(), 1);
+            Ok(())
+        })
+        .unwrap();
+    };
+    due(true);
+    let cookie = open(token, home).await.expect("the link signs in");
+    assert_eq!(open(token, home).await, None, "once");
+    let me = "/api/auth/me";
+    let (st, body) = authed_request(
+        &portal,
+        EntryPoint::Xpanel,
+        Method::GET,
+        me,
+        &cookie,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.to_string().contains("billco"), "{body}");
+    due(false);
+
     let (st, body) = call(&secret, act("RenameAccount", json!({}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
-    let (st, body) = call(&secret, act("TerminateAccount", json!({}))).await;
-    assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(account().is_none());
+    for _ in ["first", "again, after a lost answer"] {
+        let (st, body) = call(&secret, act("TerminateAccount", json!({}))).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert!(account().is_none());
+    }
+    let never = json!({ "action": "TerminateAccount", "username": "neverhere" });
+    assert_eq!(call(&secret, never).await.0, StatusCode::NOT_FOUND);
     let (st, _) = call(&secret, act("SuspendAccount", json!({}))).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
@@ -6581,9 +6709,77 @@ async fn whmcs_actions_change_the_account_they_name() {
     let entries = log["entries"].as_array().unwrap();
     assert_eq!(entries[0]["action"], "SuspendAccount");
     assert_eq!(entries[0]["result"], "failed");
-    assert_eq!(entries[1]["action"], "TerminateAccount");
-    assert_eq!(entries[1]["result"], "ok");
-    assert_eq!(entries[1]["ip"], "198.51.100.7");
+    assert_eq!(entries[2]["action"], "TerminateAccount");
+    assert_eq!(entries[2]["result"], "ok");
+    assert_eq!(entries[2]["ip"], "198.51.100.7");
+    let kept = log.to_string();
+    assert!(!kept.contains(token) && !kept.contains(password), "{kept}");
+
+    // The host does not answer the cleanup of this one. The same call again fails the same way, so
+    // it asked once more: what is gone from the list alone is no success, nor an unknown account.
+    anothers["domain"] = json!(alice.primary_domain);
+    for _ in ["first", "again"] {
+        let (st, body) = call(&secret, anothers.clone()).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(
+            body.to_string()
+                .contains("removing it from the server failed"),
+            "{body}"
+        );
+        assert!(test_store(&fix).get_account("alice").unwrap().is_none());
+    }
+}
+
+/// The download is the module as it lies in the repository, at its place below WHMCS.
+#[tokio::test]
+async fn the_whmcs_module_downloads_as_an_archive() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let (st, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    assert_eq!(st, StatusCode::OK);
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let origin = origin_for(EntryPoint::Xwhm);
+    let req = Request::builder()
+        .uri("/api/server/panel/whmcs/module")
+        .header(header::HOST, origin.strip_prefix("https://").unwrap())
+        .header(header::COOKIE, cookie.unwrap())
+        .header("x-csrf-token", csrf.unwrap())
+        .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+        .header("x-forwarded-proto", "https")
+        .body(Body::empty())
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/gzip");
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut packed = Vec::new();
+    for entry in archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let path = entry.path().unwrap().into_owned();
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut text).unwrap();
+        assert_eq!(text, fs::read(repository.join(&path)).unwrap(), "{path:?}");
+        packed.push(path.to_str().unwrap().to_owned());
+    }
+    let mut lying = Vec::new();
+    let mut folders = vec![repository.join("modules/servers/xpanel")];
+    while let Some(folder) = folders.pop() {
+        for item in fs::read_dir(folder).unwrap() {
+            let path = item.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let below = path.strip_prefix(&repository).unwrap();
+                lying.push(below.to_str().unwrap().to_owned());
+            }
+        }
+    }
+    packed.sort();
+    lying.sort();
+    assert_eq!(packed, lying, "every file of the module is packed");
 }
 
 /// Without `allow-unlimited-plans` a reseller leaves no limit off: not on a plan, not through a
@@ -30396,6 +30592,96 @@ async fn cpanel_ssh_fetch_shows_host_keys_first_then_hands_the_archive_to_the_im
     assert_eq!(kept["syncError"], "account not found");
     assert_eq!(kept["syncReviewRequired"], false);
     assert_eq!(kept["lastSync"], recovered["lastSync"]);
+
+    // The host is told when the last copy ended, by its own clock, and refuses to replace what was
+    // written here since, unless root said that the source's may.
+    assert_eq!(recovered["copiedAt"], 1_766_150_000);
+    assert!(agent_log(&fix).contains(r#""copiedAt":1766150000"#));
+    let written = json!({ "code": "PRECONDITION_FAILED", "detail": "nothing was synced",
+        "details": { "restoreStarted": false, "replaces": { "files": 2, "tables": 1 } } });
+    fs::write(&refusal, written.to_string()).unwrap();
+    let path = format!("/api/transfers/cpanel-imports/{id}");
+    let (st, _) = root(Method::PATCH, path.clone(), Some(sync(&kept))).await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let stopped = settle("imported").await;
+    assert_eq!(stopped["syncReplaces"], json!({ "files": 2, "tables": 1 }));
+    // What the stopped sync did not bring would be left behind.
+    let early = json!({ "action": "switch", "expectedRevision": stopped["revision"] });
+    let (st, _) = root(Method::PATCH, path.clone(), Some(early)).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+    fs::write(&refusal, "").unwrap();
+    let mut replace = sync(&stopped);
+    replace["replaceChanges"] = json!(true);
+    assert!(!agent_log(&fix).contains(r#""replaceChanges":true"#));
+    let (st, _) = root(Method::PATCH, path.clone(), Some(replace)).await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let replaced = settle("imported").await;
+    assert!(replaced["syncError"].is_null() && replaced["syncReplaces"].is_null());
+    assert!(agent_log(&fix).contains(r#""replaceChanges":true"#));
+
+    // The switch: the plan names both servers and prints the old one's commands, the task that ran
+    // there starts here, and a sync is refused from then on.
+    let store = test_store(&fix);
+    let account = store.get_account("bobimp").unwrap().unwrap();
+    let running = || {
+        let jobs = store.list_cron_jobs(Some(&account.id)).unwrap();
+        jobs.iter().filter(|job| job.enabled).count()
+    };
+    let plan_path = format!("/api/transfers/cpanel-imports/switch/{id}");
+    let (st, plan) = root(Method::GET, plan_path.clone(), None).await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    assert_eq!(plan["account"], "bobimp");
+    assert_eq!(plan["switchedAt"], Value::Null);
+    let ids = |of: &str| -> Vec<String> {
+        let steps = plan[of].as_array().unwrap().iter();
+        steps
+            .map(|s| s["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        ids("steps"),
+        ["mail", "close", "sync", "hand-on", "switch", "dns", "check"]
+    );
+    assert_eq!(ids("back"), ["carry", "open", "dns-back", "switch-back"]);
+    let state_of = |plan: &Value, id: &str| {
+        let checks = plan["checks"].as_array().unwrap();
+        checks.iter().find(|c| c["id"] == id).unwrap()["state"].clone()
+    };
+    assert_eq!(state_of(&plan, "certificates"), "attention");
+    let act = |action: &str, rec: &Value| json!({ "action": action, "expectedRevision": rec["revision"] });
+    assert_eq!(running(), 0);
+    let (st, _) = root(
+        Method::PATCH,
+        path.clone(),
+        Some(act("switch-back", &replaced)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, done) = root(Method::PATCH, path.clone(), Some(act("switch", &replaced))).await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    assert_eq!(done["tasks"], plan["tasks"], "{done}");
+    assert_eq!(json!(running()), done["tasks"]);
+    let switched = settle("imported").await;
+    let (st, refused) = root(Method::PATCH, path.clone(), Some(sync(&switched))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{refused}");
+    let (st, plan) = root(Method::GET, plan_path, None).await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    assert!(plan["switchedAt"].is_string());
+    let (st, _) = root(Method::PATCH, path.clone(), Some(act("switch", &switched))).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, back) = root(
+        Method::PATCH,
+        path.clone(),
+        Some(act("switch-back", &switched)),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{back}");
+    assert_eq!(running(), 0);
+    let again = settle("imported").await;
+    assert!(again["switched"].is_null());
+    let (st, _) = root(Method::PATCH, path, Some(sync(&again))).await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    settle("imported").await;
 }
 
 #[tokio::test]
@@ -32788,6 +33074,7 @@ fn transfer_task(state: &str) -> Value {
         "result": {
             "artifacts": [{ "name": "account.tar.gz", "bytes": 2048, "sha256": "a".repeat(64) }],
             "home": { "bytes": 2048, "compared": true },
+            "at": 1_766_150_000,
             "databases": [{ "name": "carol_shop" }],
             "databaseChecks": [{ "kind": "database", "subject": "carol_shop", "state": "passed", "source": 2, "here": 2 }],
             "mailboxChecks": [{ "kind": "mailbox", "subject": "info@carol.example.org", "state": "passed", "source": 3, "here": 3 }],
@@ -32804,6 +33091,9 @@ fn transfer_signature(token: &str, manifest: &Value) -> String {
     hex::encode(mac.finalize().into_bytes())
 }
 
+/// Carol's panel password as old.example.net stores it.
+const CAROL_PASSWORD_HASH: &str = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0c2FsdA$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";
+
 /// The account carol as old.example.net packages it.
 fn transfer_carol_bundle() -> Value {
     let domain = |name: &str, kind: &str, parent: Value, root: &str| {
@@ -32815,7 +33105,9 @@ fn transfer_carol_bundle() -> Value {
     };
     json!({
         "account": { "username": "carol", "home": "/home/carol", "primaryDomain": "carol.example.org",
-                     "contactEmail": "carol@carol.example.org", "ipv4": "203.0.113.9" },
+                     "contactEmail": "carol@carol.example.org", "ipv4": "203.0.113.9",
+                     "login": { "passwordHash": CAROL_PASSWORD_HASH, "movedPasswordHash": null,
+                                "forcePasswordChange": false, "twoFactor": true } },
         "plan": {},
         "domains": [
             domain("carol.example.org", "primary", Value::Null, "/home/carol/public_html"),
@@ -32977,6 +33269,15 @@ async fn transfer_source_packages_need_a_scoped_root_token_and_sign_their_manife
     assert_eq!(manifest["package"], json!(id));
     assert_eq!(manifest["artifacts"][0]["name"], json!("account.tar.gz"));
     assert_eq!(manifest["bundle"]["account"]["username"], json!("alice"));
+    // The owner's sign-in goes along as the stored hash, inside what the token signs.
+    let login = &manifest["bundle"]["account"]["login"];
+    assert!(
+        login["passwordHash"]
+            .as_str()
+            .is_some_and(|h| h.starts_with("$argon2id$")),
+        "{login}"
+    );
+    assert_eq!(login["twoFactor"], json!(false));
     assert!(
         manifest["bundle"]["domains"]
             .as_array()
@@ -33224,6 +33525,11 @@ async fn transfer_run_moves_a_reviewed_account_and_records_each_result() {
     let store = test_store(&fix);
     let carol = store.get_account("carol").unwrap().expect("carol moved");
     assert_eq!(result["createdAccountId"], json!(carol.id));
+    let owner = find_principal_by_username(fix.base_state.db.as_ref().unwrap(), "carol")
+        .unwrap()
+        .expect("carol's sign-in moved");
+    assert_eq!(owner.password_hash, CAROL_PASSWORD_HASH);
+    assert!(!owner.force_password_change && !owner.totp_enabled);
     let plan = store
         .list_plans(None)
         .unwrap()

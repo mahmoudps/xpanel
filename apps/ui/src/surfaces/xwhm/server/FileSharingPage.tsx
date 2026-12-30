@@ -27,6 +27,7 @@ import {
 import { FolderPathField } from '../../xpanel/files/FolderPathField.tsx'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { readableName } from '../../../lib/file-names.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
   extractErrorInfo,
@@ -186,7 +187,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
       cell: row => (
         <div className="space-y-0.5">
           <div className="font-mono text-[13px] font-medium text-text">
-            <Bdi>{row.file}</Bdi>
+            <Bdi>{readableName(row.file)}</Bdi>
           </div>
           <div className="text-[12px] text-muted font-mono">
             <Bdi>{row.username}</Bdi>
@@ -301,8 +302,8 @@ export default function FileSharingPage(props: WorkspacePageProps) {
                   columns={linkColumns}
                   rowActions={rowActions}
                   getRowId={r => r.id}
-                  getRowLabel={r => r.file}
-                  searchMatcher={(r, q) => r.file.toLowerCase().includes(q) || r.username.toLowerCase().includes(q)}
+                  getRowLabel={r => readableName(r.file)}
+                  searchMatcher={(r, q) => readableName(r.file).toLowerCase().includes(q) || r.username.toLowerCase().includes(q)}
                   emptyTitle={translate(locale, 'xwhmServer.fileSharing.noActiveShareLinks')}
                   emptyDescription={translate(locale, 'xwhmServer.fileSharing.createTimelimitedLinkRegularFile')}
                 />
@@ -460,7 +461,7 @@ export default function FileSharingPage(props: WorkspacePageProps) {
         }}
         title={translate(locale, 'xwhmServer.fileSharing.revokeShareLink')}
         description={translate(locale, 'xwhmServer.fileSharing.linkStopsWorkingOnceEveryone')}
-        targetLabel={revokeTarget?.file ?? ''}
+        targetLabel={revokeTarget ? readableName(revokeTarget.file) : ''}
         destructive
         confirmLabel={translate(locale, 'xwhmServer.fileSharing.revoke')}
         onConfirm={async () => {

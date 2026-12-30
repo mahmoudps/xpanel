@@ -70,10 +70,10 @@ async function check(browser, language, theme, width) {
             const found = messages.filter(name => name.toLowerCase().includes(body.search.toLowerCase()))
             const start = (body.page - 1) * body.pageSize
             const entries = found.slice(start, start + body.pageSize).map(name => ({ ...item(`new/${name}`), kind: 'file' }))
-            return route.fulfill({ json: { entries, total: found.length, paged: true, unlisted: 0 } })
+            return route.fulfill({ json: { entries, total: found.length, paged: true } })
           }
           const entries = [...kinds.keys()].filter(key => parent(key) === body.path && key).map(item)
-          return route.fulfill({ json: body.op === 'list' ? { entries } : { entries, total: entries.length, paged: false, unlisted: 0 } })
+          return route.fulfill({ json: body.op === 'list' ? { entries } : { entries, total: entries.length, paged: false } })
         }
         changes.push(body)
         if (body.op === 'mkdir') kinds.set(body.path, 'directory')

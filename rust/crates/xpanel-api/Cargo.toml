@@ -21,6 +21,7 @@ axum.workspace = true
 base64.workspace = true
 bcrypt.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 futures.workspace = true
 hex.workspace = true
 hmac.workspace = true
@@ -32,6 +33,7 @@ rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tar.workspace = true
 time.workspace = true
 tokio.workspace = true
 totp-rs.workspace = true
@@ -52,6 +54,4 @@ xpanel-peer-identity.workspace = true
 xpanel-state.workspace = true
 
 [dev-dependencies]
-flate2.workspace = true
-tar.workspace = true
 xpanel-agent.workspace = true

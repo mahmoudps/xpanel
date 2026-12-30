@@ -37,6 +37,7 @@ import { apiGet, apiPatch, apiPost } from '../../../lib/api-client.ts'
 import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { readableName } from '../../../lib/file-names.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { partialResult } from '../../../lib/partial-result.ts'
@@ -182,7 +183,7 @@ export function RestoreOutcome({ result, locale, onContinue }: {
               id: 'path',
               header: translate(locale, 'xpanelFiles.backupWizard.source'),
               mobileRole: 'primary',
-              cell: row => <Bdi className="font-mono text-[12px]">{row.path}</Bdi>,
+              cell: row => <Bdi className="font-mono text-[12px]">{readableName(row.path)}</Bdi>,
             },
             {
               id: 'reason',
@@ -454,7 +455,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
       pushToast(partialResult(locale, {
         title: translate(locale, 'xpanelFiles.backupWizard.partialRestoreCompleted'),
         description: translate(locale, 'xpanelFiles.backupWizard.restoredRestoredCountsSkipped', { restored: formatNumber(res.counts.restored, locale), counts: formatNumber(res.counts['skipped-exists'], locale) }),
-        failed: notRestored(res).map(({ path }) => path),
+        failed: notRestored(res).map(({ path }) => readableName(path)),
       }))
     } catch (err) {
       setWizardError(formatApiError(err, locale).message)
@@ -683,7 +684,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
               >
                 {translate(locale, 'xpanelFiles.common.up')}
               </Button>
-              <Bdi className="font-mono text-[13px] text-text-2">{`/${browseDir}`}</Bdi>
+              <Bdi className="font-mono text-[13px] text-text-2">{`/${readableName(browseDir)}`}</Bdi>
             </div>
             <span className="text-[12px] text-muted tabular-nums">
               {translate(locale, 'xpanelFiles.backupWizard.selectedpathscount500Selected', { selectedPathsCount: formatNumber(selectedPaths.size, locale) })}
@@ -704,7 +705,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     <input
                       type="checkbox"
                       checked={selectedPaths.has(item.path)}
-                      aria-label={item.path}
+                      aria-label={readableName(item.path)}
                       onChange={(e) => {
                         const picked = e.target.checked
                         setSelectedPaths((prev) => {
@@ -731,12 +732,12 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     className="inline-flex items-center gap-2 font-mono text-[13px] font-semibold text-accent hover:underline cursor-pointer min-h-[44px] sm:min-h-0"
                   >
                     <Folder className="size-4 shrink-0" aria-hidden="true" />
-                    <Bdi>{`${item.name}/`}</Bdi>
+                    <Bdi>{`${readableName(item.name)}/`}</Bdi>
                   </button>
                 ) : (
                   <span className="inline-flex items-center gap-2 font-mono text-[13px] text-text">
                     <File className="size-4 shrink-0 text-muted" aria-hidden="true" />
-                    <Bdi>{item.name}</Bdi>
+                    <Bdi>{readableName(item.name)}</Bdi>
                   </span>
                 ),
               },
@@ -812,7 +813,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                     id: 'source',
                     header: translate(locale, 'xpanelFiles.backupWizard.source'),
                     mobileRole: 'primary',
-                    cell: row => <Bdi className="font-mono text-[12px]">{row.path}</Bdi>,
+                    cell: row => <Bdi className="font-mono text-[12px]">{readableName(row.path)}</Bdi>,
                   },
                   {
                     id: 'destination',
@@ -1339,7 +1340,7 @@ export function BackupWizardPage(props: WorkspacePageProps) {
                   id: 'path',
                   header: translate(locale, 'xpanelFiles.backupWizard.path'),
                   mobileRole: 'primary',
-                  cell: row => <Bdi className="font-mono text-[12px]">{row.path}</Bdi>,
+                  cell: row => <Bdi className="font-mono text-[12px]">{readableName(row.path)}</Bdi>,
                 },
                 {
                   id: 'change',

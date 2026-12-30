@@ -15,15 +15,16 @@ vi.mock('../lib/auth-context.tsx', async original => ({
 }))
 
 const asked: unknown[] = []
-/** The text of the page for a folder whose answer is these 25 messages, `total`, `paged` and `unlisted`. */
-async function folder(total: number, paged: boolean, unlisted = 0) {
-  const entries = Array.from({ length: 25 }, (_, i) => ({
-    name: `message-${i + 10}`, path: `message-${i + 10}`, kind: 'file', sizeBytes: 900, mode: 0o600, mtime: '2026-12-29T08:00:00.000Z',
+const messages = Array.from({ length: 25 }, (_, i) => `message-${i + 10}`)
+/** The text of the page for a folder whose answer is these files, `total` and `paged`. */
+async function folder(total: number, paged: boolean, names: readonly string[] = messages) {
+  const entries = names.map(name => ({
+    name, path: name, kind: 'file', sizeBytes: 900, mode: 0o600, mtime: '2026-12-29T08:00:00.000Z',
   }))
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const files = String(input).endsWith('/api/accounts/alice/files')
     if (files) asked.push(JSON.parse(String(init?.body)))
-    return new Response(JSON.stringify(files ? { entries, total, paged, unlisted } : { code: 'NOT_FOUND' }), {
+    return new Response(JSON.stringify(files ? { entries, total, paged } : { code: 'NOT_FOUND' }), {
       status: files ? 200 : 404, headers: { 'Content-Type': 'application/json' },
     })
   })
@@ -56,10 +57,13 @@ describe('the file manager', () => {
     const text = await folder(25, false)
     expect(text).toContain('25 items')
     expect(text).not.toMatch(/1,214/)
-    expect(text).not.toContain('not shown')
   })
 
-  it('says how many items it cannot show', async () => {
-    expect(await folder(25, false, 3)).toContain('3 not shown: names not in UTF-8')
+  it('shows a name that is not UTF-8 as people read it, and says what is wrong with it', async () => {
+    const text = await folder(3, false, ['\u{10FFD5}\u{10FFE6}\u{10FFD1}\u{10FFC9}.jpg', 'Icon\u{10FF0D}', 'صورة.png'])
+    expect(text).toContain('صورة.jpg')
+    expect(text.match(/Old encoding/g)).toHaveLength(1)
+    expect(text.match(/Hidden character/g)).toHaveLength(1)
+    expect(text).not.toMatch(/[\u{10FF00}-\u{10FFFF}]/u)
   })
 })

@@ -1,0 +1,28 @@
+<?php
+
+return [
+    'signIn' => 'Sign in to xPanel',
+    'webmail' => 'Open webmail',
+    'username' => 'Username',
+    'domain' => 'Domain',
+    'server' => 'Server',
+    'disk' => 'Disk space',
+    'traffic' => 'Traffic this month',
+    'of' => 'of',
+    'unlimited' => 'no limit',
+    'measured' => 'Measured',
+    'notMeasured' => 'Not measured yet',
+    'notActive' => 'The control panel opens once the service is active.',
+    'package' => 'Package',
+    'packageHint' => 'The hosting plan of the xPanel server',
+    'errorNoHostname' => 'Enter the hostname of the xPanel server in its settings. The certificate is checked against this name, so an address alone is not enough.',
+    'errorNoToken' => 'Enter the token of the xPanel server in Access Hash. In xWHM, open WHMCS and issue one.',
+    'errorToken' => 'The xPanel server refused the token. In xWHM, open WHMCS, issue a new token and enter it in Access Hash.',
+    'errorCertificate' => 'The certificate of %1$s is not trusted: %2$s. Nothing was sent. In xWHM, give the panel a valid certificate for this name.',
+    'errorNotReached' => '%1$s cannot be reached: %2$s. Nothing was sent.',
+    'errorAnswerLost' => 'The answer of %1$s was lost: %2$s. The action may have been carried out. Run it again: the same action is not made twice.',
+    'errorAnswer' => 'The xPanel server answered with HTTP status %1$d and no reason.',
+    'errorReseller' => 'This module makes hosting accounts, not reseller accounts. Set the type of the product to Hosting Account.',
+    'errorNoPackage' => 'Choose the package of the product in its Module Settings.',
+    'errorList' => 'The xPanel server answered without a list of accounts.',
+];

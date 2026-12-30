@@ -2309,13 +2309,10 @@ pub(super) mod tests {
 
     /// The plan of an archive written to a temporary file, read the way inspect reads it.
     pub(crate) fn plan_of(archive: &[u8]) -> Result<ReadResult> {
-        let dir = std::env::temp_dir().join(format!("xp-import-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xp-import");
         let path = dir.join("a.tar");
         std::fs::write(&path, archive).unwrap();
-        let out = read_path(&path, None, Limits::default(), None, NOW);
-        std::fs::remove_dir_all(&dir).unwrap();
-        out
+        read_path(&path, None, Limits::default(), None, NOW)
     }
 
     /// pkgacct writes a hard link with its file's size and no data after the header; the `tar`
@@ -2510,7 +2507,7 @@ pub(super) mod tests {
     ) -> (ReadResult, BTreeMap<String, Vec<u8>>) {
         use nix::sys::memfd::{MFdFlags, memfd_create};
         use std::io::Seek;
-        let dir = std::env::temp_dir().join(format!("xp-import-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::test_dir::TestDir::new("xp-import");
         std::fs::create_dir_all(dir.join("sql")).unwrap();
         let path = dir.join("a.tar");
         std::fs::write(&path, archive).unwrap();
@@ -2518,9 +2515,7 @@ pub(super) mod tests {
             std::fs::File::from(memfd_create("import-test", MFdFlags::MFD_CLOEXEC).unwrap());
         let mut sink = super::super::Sink::new(file.try_clone().unwrap(), dir.join("sql"));
         set(&mut sink);
-        let read = read_path(&path, None, Limits::default(), Some(&mut sink), NOW);
-        std::fs::remove_dir_all(&dir).unwrap();
-        let mut read = read.unwrap();
+        let mut read = read_path(&path, None, Limits::default(), Some(&mut sink), NOW).unwrap();
         super::super::applications::settle(&mut read, &Value::Null);
         sink.finish().unwrap();
         file.rewind().unwrap();

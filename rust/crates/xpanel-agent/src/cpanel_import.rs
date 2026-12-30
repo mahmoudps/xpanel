@@ -17,7 +17,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tar::EntryType;
-use xpanel_core::{ErrorCode, Result};
+use xpanel_core::{ErrorCode, Result, file_names as names};
 use xpanel_lifecycle::inplace::model::{Feature, Limit};
 use xpanel_lifecycle::safe_path;
 use xpanel_os::service_password;
@@ -46,7 +46,6 @@ pub mod live;
 pub(crate) mod mail_route;
 mod mail_store;
 mod mailing_lists;
-mod names;
 pub(crate) mod php_directives;
 mod php_handlers;
 mod plesk;
@@ -5870,6 +5869,7 @@ pub fn inspect(
     host_lines::settle(&mut read, &facts["webFiles"]);
     let carried = applications::settle(&mut read, facts);
     server_facts::note(&mut read, facts, &carried);
+    server_facts::cloudlinux(&mut read, &facts["lve"]);
     server_facts::unserved(&mut read, |program| Path::new(program).is_file());
     note_empty_mailboxes(&mut read);
     webmail::settle(&mut read, state_root, id)?;
@@ -6388,6 +6388,14 @@ pub(crate) async fn sync(
     store: &crate::state_store::FileDesiredStateStore,
     files: Option<&crate::staging::ConfinedStagingFiles<'_>>,
 ) -> Result<Value> {
+    let mut take = |name: &str| request.as_object_mut().and_then(|r| r.remove(name));
+    let copied = take("copiedAt").and_then(|at| at.as_u64());
+    let replace = take("replaceChanges") == Some(Value::Bool(true));
+    let kept_from = match copied {
+        Some(copied) if !replace => Some(copied),
+        None if !replace => return Err(before_restore(unknown_copy())),
+        _ => None,
+    };
     let home = home_list::Home::read(executor, store, account, source, &request)
         .await
         .map_err(before_restore)?;
@@ -6401,6 +6409,22 @@ pub(crate) async fn sync(
                 ErrorCode::PreconditionFailed,
                 "the source clock is invalid or earlier than the last successful copy",
             )));
+        }
+        let written_files = match (&mut home, copied) {
+            (Some(home), Some(copied)) => home.written_here(copied),
+            _ => (0, &[][..]),
+        };
+        if let Some(copied) = kept_from {
+            let databases: Vec<String> = request["databases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|db| db["target"].as_str().map(str::to_owned))
+                .collect();
+            let tables = crate::table_files::written_since(executor, &databases, copied)
+                .await
+                .map_err(before_restore)?;
+            refuse_to_replace(written_files, &tables).map_err(before_restore)?;
         }
         request["sha256"] = fetched["sha256"].clone();
         let has_files = files.is_some();
@@ -6428,6 +6452,43 @@ pub(crate) async fn sync(
             Err(e)
         }
     }
+}
+
+/// Without the end of the last copy nothing tells what was written here since.
+fn unknown_copy() -> xpanel_core::XpanelError {
+    let mut e = xpanel_err(
+        ErrorCode::PreconditionFailed,
+        "nothing was synced: it is not known when the last copy ended, so what was written here since cannot be told from it; sync with replaceChanges to take the source's",
+    );
+    e.detail.insert(
+        "replaces".to_owned(),
+        json!({ "files": null, "tables": null }),
+    );
+    e
+}
+
+/// Stops a sync that would put the source's content in place of what was written here since the
+/// last copy: `files` are how many and the first names. New mail and new files are no part of it,
+/// as a sync keeps them.
+fn refuse_to_replace(files: (u64, &[String]), tables: &[String]) -> Result<()> {
+    let (count, names) = files;
+    if count == 0 && tables.is_empty() {
+        return Ok(());
+    }
+    let first = |all: &[String]| all[..all.len().min(5)].to_vec();
+    let named = [first(names), first(tables)].concat().join(", ");
+    let mut e = xpanel_err(
+        ErrorCode::PreconditionFailed,
+        format!(
+            "nothing was synced: the source's copy would take the place of what was written here since the last one, files {count}, database tables {}, such as {named}; sync with replaceChanges to take the source's",
+            tables.len()
+        ),
+    );
+    e.detail.insert(
+        "replaces".to_owned(),
+        json!({ "files": count, "tables": tables.len() }),
+    );
+    Err(e)
 }
 
 async fn stage_restore(
@@ -6783,8 +6844,7 @@ mod tests {
     #[tokio::test]
     async fn the_archive_check_of_a_restore_job_reports_the_bytes_it_has_read() {
         use crate::job_progress::{JobSpec, TrackedJobs, phase};
-        let dir = std::env::temp_dir().join(format!("xpanel-restore-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-restore");
         let db: std::sync::Arc<dyn crate::ports::AgentDbPort> = std::sync::Arc::new(
             crate::state_store::LocalAgentDb::new(Path::new(":memory:"), &dir),
         );
@@ -6817,7 +6877,6 @@ mod tests {
         let meter = &row.detail["meter"];
         assert_eq!(meter["phase"], "finishing");
         assert_eq!(meter["steps"][0]["state"], "done");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -7190,16 +7249,24 @@ mod tests {
         let account = crate::staging::tests::account();
         let executor = LinuxHostExecutor::default().for_account_data();
         let id = uuid::Uuid::new_v4().to_string();
-        let run = |source: Value| {
+        let source = json!({ "method": "inbox", "filename": "bob.tar", "changedSince": 100 });
+        let run = |request: Value| {
             let (executor, store, account, id) = (&executor, &store, &account, &id);
+            let source = &source;
             async move {
-                sync(executor, id, account, &[], &source, json!({}), store, None)
+                sync(executor, id, account, &[], source, request, store, None)
                     .await
                     .unwrap_err()
             }
         };
-        let source = json!({ "method": "inbox", "filename": "bob.tar", "changedSince": 100 });
-        let failed = run(source.clone()).await;
+        // Without the time of the last copy nothing tells what was written here since.
+        let failed = run(json!({})).await;
+        assert_eq!(failed.code, ErrorCode::PreconditionFailed);
+        assert_eq!(
+            failed.detail["replaces"],
+            json!({ "files": null, "tables": null })
+        );
+        let failed = run(json!({ "copiedAt": 100 })).await;
         assert_eq!(failed.code, ErrorCode::NotFound);
         assert_eq!(failed.detail["restoreStarted"], false);
         assert!(!failed.detail.contains_key("archive"));
@@ -7208,10 +7275,22 @@ mod tests {
         crate::cpanel_fetch::inbox::list(&dir).unwrap();
         let inbox = dir.join(crate::cpanel_fetch::inbox::INBOX_REL);
         std::fs::write(inbox.join("bob.tar"), b"archive").unwrap();
-        let failed = run(source).await;
+        let failed = run(json!({ "copiedAt": 100 })).await;
         assert_eq!(failed.code, ErrorCode::PreconditionFailed);
         assert_eq!(failed.detail["restoreStarted"], false);
         assert_eq!(failed.detail["archive"]["bytes"], 7);
+    }
+
+    #[test]
+    fn a_sync_stops_at_what_was_written_here_and_names_it() {
+        assert!(refuse_to_replace((0, &[]), &[]).is_ok());
+        let names = ["public_html/a.php".to_owned()];
+        let tables: Vec<String> = (0..7).map(|n| format!("bob_wp.t{n}")).collect();
+        let e = refuse_to_replace((1, &names), &tables).unwrap_err();
+        assert!(e.message.contains(
+            "files 1, database tables 7, such as public_html/a.php, bob_wp.t0, bob_wp.t1, bob_wp.t2, bob_wp.t3, bob_wp.t4;"
+        ), "{}", e.message);
+        assert_eq!(e.detail["replaces"], json!({ "files": 1, "tables": 7 }));
     }
 
     #[test]

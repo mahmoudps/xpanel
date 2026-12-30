@@ -135,6 +135,7 @@ export interface QualityDomainResult {
   readonly dkim: QualityCheckOutcome
   readonly dmarc: QualityCheckOutcome
   readonly ptr: QualityCheckOutcome
+  readonly blockLists: QualityCheckOutcome
 }
 
 interface QualityCheckReply {

@@ -8,8 +8,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nix::dir::{Dir, Type};
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, Flock, FlockArg, OFlag, RenameFlags};
-use nix::sys::stat::{FileStat, Mode, fchmod, fstat, fstatat, mkdirat};
-use nix::unistd::{UnlinkatFlags, fsync, getpid, syncfs, unlinkat};
+use nix::sys::stat::{FileStat, Mode, fchmod, fstat};
+use nix::unistd::{UnlinkatFlags, fsync, getpid, syncfs};
 use serde_json::Value;
 use xpanel_core::ErrorCode;
 use xpanel_core::protocol::{
@@ -21,7 +21,10 @@ use crate::path::{
     StagingGuard, XP_MAX_TREE_DEPTH, assert_safe_rel_path, file_entry_value, format_iso8601_utc,
     generate_random_hex, open_confined_dir, rel_path_within, split_rel_path, sweep_stale_staging,
 };
-use crate::syscall::{is_dir_mode, is_lnk_mode, is_reg_mode, xp_openat2, xp_renameat2};
+use crate::syscall::{
+    entry_name, fstatat, is_dir_mode, is_lnk_mode, is_reg_mode, mkdirat, unlinkat, xp_openat2,
+    xp_renameat2,
+};
 
 pub const XP_COPY_LIMIT_MESSAGE: &str = "copy exceeds the entry or 128 MiB size limit";
 
@@ -170,15 +173,9 @@ pub fn scan_copy_source(
     for entry_res in dir.iter() {
         let entry =
             entry_res.map_err(|e| HelperError::from_nix(e, "readdir copy source failed"))?;
-        let child_name = std::str::from_utf8(entry.file_name().to_bytes()).map_err(|_| {
-            HelperError::new(
-                ErrorCode::Validation,
-                libc::EINVAL,
-                "directory entry name is not valid UTF-8",
-            )
-        })?;
-        if !skipped_tree_name(child_name) {
-            scan_copy_source(fd.as_fd(), child_name, uid, depth + 1, budget)?;
+        let child_name = entry_name(&entry);
+        if !skipped_tree_name(&child_name) {
+            scan_copy_source(fd.as_fd(), &child_name, uid, depth + 1, budget)?;
         }
     }
     Ok(())
@@ -191,39 +188,33 @@ const BROWSE_HELD_BYTES: usize = 36 * 1024 * 1024;
 const BROWSE_MAX_PAGE_SIZE: u64 = 100;
 
 /// Calls `each` with every entry a listing shows and the type the folder holds for it, if any.
-/// Returns how many it left out because their names are not UTF-8.
 fn for_each_listed(
     dir_fd: BorrowedFd<'_>,
     path: &str,
     show_hidden: bool,
     mut each: impl FnMut(&str, Option<Type>) -> HelperResult<()>,
-) -> HelperResult<u64> {
+) -> HelperResult<()> {
     let scan_fd = dir_fd
         .try_clone_to_owned()
         .map_err(|e| HelperError::from_io(&e, "dup directory failed"))?;
     let mut dir =
         Dir::from_fd(scan_fd).map_err(|e| HelperError::from_nix(e, "fdopendir failed"))?;
-    let mut unlisted = 0;
     for entry_res in dir.iter() {
         let entry = entry_res.map_err(|e| HelperError::from_nix(e, "readdir failed"))?;
-        let bytes = entry.file_name().to_bytes();
-        let Ok(name) = std::str::from_utf8(bytes) else {
-            unlisted += u64::from(show_hidden || !bytes.starts_with(b"."));
-            continue;
-        };
+        let name = entry_name(&entry);
         if name == "." || name == ".." || (path.is_empty() && name == ".trash") {
             continue;
         }
         if name.starts_with(".xpanel-tmp-") {
-            sweep_stale_staging(dir_fd, name);
+            sweep_stale_staging(dir_fd, &name);
             continue;
         }
         if !show_hidden && name.starts_with('.') {
             continue;
         }
-        each(name, entry.file_type())?;
+        each(&name, entry.file_type())?;
     }
-    Ok(unlisted)
+    Ok(())
 }
 
 /// The entry as a listing shows it; `None` when it is gone or is no file, folder or link.
@@ -316,7 +307,6 @@ pub fn op_list(
 fn json_len(text: &str) -> usize {
     let one = |b: u8| match b {
         b'"' | b'\\' => 2,
-        0..0x20 => 6,
         _ => 1,
     };
     text.bytes().map(one).sum()
@@ -354,7 +344,7 @@ pub fn op_browse(
     // The first `keep` matches in the order shown. The greatest is on top, so it is the one that goes.
     let mut first: BinaryHeap<(bool, Box<str>)> = BinaryHeap::new();
     let (mut count, mut answer_bytes, mut total, mut held_bytes) = (0usize, 0usize, 0usize, 0usize);
-    let unlisted = for_each_listed(dir_fd.as_fd(), path, show_hidden, |name, kind| {
+    for_each_listed(dir_fd.as_fd(), path, show_hidden, |name, kind| {
         let folder = match kind {
             Some(Type::Directory) => true,
             Some(Type::File | Type::Symlink) => false,
@@ -405,7 +395,6 @@ pub fn op_browse(
         entries,
         total: total as u64,
         paged,
-        unlisted,
     })
 }
 
@@ -1307,19 +1296,13 @@ fn copy_directory_fd(
     for entry_res in dir.iter() {
         let entry =
             entry_res.map_err(|e| HelperError::from_nix(e, "readdir copy source failed"))?;
-        let child_name = std::str::from_utf8(entry.file_name().to_bytes()).map_err(|_| {
-            HelperError::new(
-                ErrorCode::Validation,
-                libc::EINVAL,
-                "directory entry name is not valid UTF-8",
-            )
-        })?;
-        if !skipped_tree_name(child_name) {
+        let child_name = entry_name(&entry);
+        if !skipped_tree_name(&child_name) {
             copy_entry_at(
                 src.as_fd(),
-                child_name,
+                &child_name,
                 dst.as_fd(),
-                child_name,
+                &child_name,
                 uid,
                 depth + 1,
                 max_file_mode,

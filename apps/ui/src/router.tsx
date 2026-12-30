@@ -87,6 +87,15 @@ export function AppRouter() {
   const { t, tPage } = useI18n()
   usePageTitle(pathname)
 
+  // A sign-in link opens for a signed-in browser too: it may be for another account.
+  if (pathname === '/login/open') {
+    return (
+      <Suspense fallback={<BootFallback />}>
+        <HandoffLanding />
+      </Suspense>
+    )
+  }
+
   if (loading) {
     return <BootFallback />
   }
@@ -104,7 +113,6 @@ export function AppRouter() {
       <Suspense fallback={<BootFallback />}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route path="/login/handoff" element={<HandoffLanding />} />
           <Route path="/login/team-password" element={<TeamPasswordForm />} />
           <Route path="/team-password" element={<TeamPasswordForm />} />
           <Route path="*" element={<Navigate to={`/login${search}`} replace />} />

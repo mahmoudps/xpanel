@@ -27,6 +27,7 @@ import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
+import { readableName } from '../../../lib/file-names.ts'
 import { formatBytes, isolate } from '../../../lib/formatters.ts'
 import {
   extractErrorInfo,
@@ -202,7 +203,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
           onCheckedChange={(checked) =>
             setSelectedPaths(prev => (checked ? [...prev, row.path] : prev.filter(p => p !== row.path)))
           }
-          label={row.path}
+          label={readableName(row.path)}
         />
       ),
       mobileRole: 'primary',
@@ -221,13 +222,13 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
     {
       id: 'path',
       header: translate(locale, 'xwhmServer.restoreFiles.sourcePath'),
-      cell: row => <span className="font-mono text-[13px]"><Bdi>{row.path}</Bdi></span>,
+      cell: row => <span className="font-mono text-[13px]"><Bdi>{readableName(row.path)}</Bdi></span>,
       mobileRole: 'primary',
     },
     {
       id: 'destination',
       header: translate(locale, 'xwhmServer.common.destination'),
-      cell: row => <span className="font-mono text-[12px] text-text-2"><Bdi>{row.destination}</Bdi></span>,
+      cell: row => <span className="font-mono text-[12px] text-text-2"><Bdi>{readableName(row.destination)}</Bdi></span>,
       mobileRole: 'secondary',
     },
     {
@@ -312,8 +313,8 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
           rows={entries}
           columns={entryColumns}
           getRowId={r => r.path}
-          getRowLabel={r => r.path}
-          searchMatcher={(row, q) => row.path.toLowerCase().includes(q)}
+          getRowLabel={r => readableName(r.path)}
+          searchMatcher={(row, q) => readableName(row.path).toLowerCase().includes(q)}
           emptyTitle={translate(locale, 'xwhmServer.restoreFiles.noFilesLoaded')}
           emptyDescription={translate(locale, 'xwhmServer.restoreFiles.clickBrowseArchiveFilesPrevious')}
         />
@@ -331,7 +332,7 @@ export default function RestoreFilesPage(props: WorkspacePageProps) {
             rows={previewRows}
             columns={previewColumns}
             getRowId={r => r.path}
-            getRowLabel={r => r.path}
+            getRowLabel={r => readableName(r.path)}
             searchable={false}
             emptyTitle={translate(locale, 'xwhmServer.restoreFiles.noCurrentPreview')}
             emptyDescription={translate(locale, 'xwhmServer.restoreFiles.reviewSelectedFilesBeforeRestoring')}

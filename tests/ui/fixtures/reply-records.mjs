@@ -180,7 +180,7 @@ function accountFiles(body, { mode, now }) {
     const name = directory ? (top ? FOLDERS[i] : ['assets', 'images', 'uploads'][i]) : n < FILES.length ? pick(FILES, n) : `photo-${n}.webp`
     return { name, path: `${base}/${name}`, kind: directory ? 'directory' : 'file', sizeBytes: directory ? 4096 : 700 + i * 5381, mode: directory ? 493 : 420, mtime: time(now, i * 7) }
   })
-  return body.op === 'list' ? { entries } : { entries, total: entries.length, paged: false, unlisted: 0 }
+  return body.op === 'list' ? { entries } : { entries, total: entries.length, paged: false }
 }
 
 const AUDIENCES = [{ kind: 'all' }, { kind: 'accounts', usernames: ['northwind', 'olivepress'] }]

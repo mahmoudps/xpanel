@@ -1,5 +1,5 @@
-//! One pass of the alert pipeline, every minute: the event sources after their cursors, the
-//! condition sources every five minutes, then merge, escalate, route and take the due deliveries
+//! One pass of the alert pipeline, every minute: the event sources after their cursors, the state of
+//! the services, the other condition sources every five minutes, then merge, escalate, route and take the due deliveries
 //! under the alerting lock; the sends run without it and their results are recorded under it
 //! again; then one live event per changed scope. Files are rewritten only when they changed.
 
@@ -94,8 +94,10 @@ async fn account_readings(
         }
         out.push(sources::bandwidth_reading(acc));
     }
+    let front = crate::front_certificates::shown(st.store.root_dir(), snapshot);
     out.extend(sources::certificate_readings(
         snapshot,
+        front.as_deref(),
         book.threshold("account-certificate"),
         now,
     ));
@@ -290,7 +292,7 @@ async fn read_sources(
     }
     if conditions {
         let report = crate::server_health::evaluate(st).await;
-        readings.extend(sources::health_readings(&report, book));
+        readings.extend(sources::health_readings(&report.checks, book));
         if book.enabled("mail-queue")
             && let Ok(queue) = crate::mail_queue::listing(&st.executor).await
         {
@@ -310,6 +312,9 @@ async fn read_sources(
             }
         }
         cursors.conditions_at = Some(at);
+    } else if book.enabled("services") {
+        let services = crate::server_health::services(st).await;
+        readings.extend(sources::health_readings(&[services], book));
     }
     (readings, ssh_cursor)
 }

@@ -783,7 +783,15 @@ pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
     let panel_access: Option<Value> =
         read_json_if_exists(&state.store.root_dir().join("server/sec-panel-access.json"))
             .unwrap_or(None);
-    let allowlist = crate::ssh_autoban::allowlist_from_panel_access(panel_access.as_ref());
+    let mut allowlist = crate::ssh_autoban::allowlist_from_panel_access(panel_access.as_ref());
+    // A server in front stands for everyone whose mail program it passes on, and a ban closes the
+    // mail ports with those of SSH.
+    let fronts = crate::compiler::mail_fronts(state.store.root_dir())?;
+    allowlist.extend(
+        fronts
+            .iter()
+            .filter_map(|f| xpanel_os::validate::parse_cidr(f)),
+    );
     let pass = crate::ssh_autoban::plan(&policy, &refusals, &live, &ledger, &allowlist, unix_now());
     let saved = ledger;
     let mut ledger = pass.ledger;

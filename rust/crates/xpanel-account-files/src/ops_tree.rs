@@ -11,7 +11,7 @@ use std::os::fd::BorrowedFd;
 use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag};
-use nix::sys::stat::{fstat, fstatat};
+use nix::sys::stat::fstat;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use xpanel_core::ErrorCode;
@@ -20,7 +20,7 @@ use xpanel_core::protocol::{MAX_BINARY_BYTES, MAX_COPY_BYTES, MAX_LIST_ENTRIES_C
 use crate::error::{HelperError, HelperResult};
 use crate::ops_basic::{require_managed_entry, skipped_tree_name};
 use crate::path::{XP_MAX_TREE_DEPTH, assert_safe_rel_path, open_confined_dir};
-use crate::syscall::{is_dir_mode, is_lnk_mode, is_reg_mode, xp_openat2};
+use crate::syscall::{entry_name, fstatat, is_dir_mode, is_lnk_mode, is_reg_mode, xp_openat2};
 
 fn bound(req: &Value, key: &str, ceiling: u64) -> HelperResult<u64> {
     req.get(key)
@@ -100,17 +100,11 @@ pub fn op_digest_tree(
             Dir::from_fd(scan_fd).map_err(|e| HelperError::from_nix(e, "fdopendir failed"))?;
         for entry_res in dir.iter() {
             let entry = entry_res.map_err(|e| HelperError::from_nix(e, "readdir failed"))?;
-            let name = std::str::from_utf8(entry.file_name().to_bytes()).map_err(|_| {
-                HelperError::new(
-                    ErrorCode::Validation,
-                    libc::EINVAL,
-                    "directory entry name is not valid UTF-8",
-                )
-            })?;
-            if skipped_tree_name(name) {
+            let name = entry_name(&entry);
+            if skipped_tree_name(&name) {
                 continue;
             }
-            let st = match fstatat(dir_fd.as_fd(), name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+            let st = match fstatat(dir_fd.as_fd(), &name, AtFlags::AT_SYMLINK_NOFOLLOW) {
                 Ok(st) => st,
                 Err(Errno::ENOENT) => continue,
                 Err(e) => return Err(HelperError::from_nix(e, "fstatat digest entry failed")),
@@ -121,7 +115,7 @@ pub fn op_digest_tree(
             }
             require_managed_entry(&st, uid)?;
             let rel = if dir_rel.is_empty() {
-                name.to_owned()
+                name
             } else {
                 format!("{dir_rel}/{name}")
             };

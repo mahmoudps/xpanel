@@ -9984,6 +9984,24 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/api/transfers/cpanel-imports/switch/:id",
+      "surface": "api",
+      "resource": "lifecycle",
+      "requiredScope": "lifecycle:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-core/src/authz.rs:policy_for_request + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/transfers/cpanel-imports/switch/example",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/transfers/cpanel-imports/account",
       "surface": "api",

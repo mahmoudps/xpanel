@@ -6146,9 +6146,6 @@
                     },
                     "total": {
                       "type": "number"
-                    },
-                    "unlisted": {
-                      "type": "number"
                     }
                   },
                   "type": "object"
@@ -52742,6 +52739,35 @@
                     "results": {
                       "items": {
                         "properties": {
+                          "blockLists": {
+                            "properties": {
+                              "cause": {
+                                "type": "string"
+                              },
+                              "detail": {
+                                "type": "string"
+                              },
+                              "fix": {
+                                "type": "string"
+                              },
+                              "state": {
+                                "examples": [
+                                  "fail",
+                                  "pass",
+                                  "unknown",
+                                  "warn"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "cause",
+                              "detail",
+                              "fix",
+                              "state"
+                            ],
+                            "type": "object"
+                          },
                           "dkim": {
                             "properties": {
                               "cause": {
@@ -52892,6 +52918,7 @@
                           }
                         },
                         "required": [
+                          "blockLists",
                           "dkim",
                           "dmarc",
                           "domain",
@@ -88553,9 +88580,47 @@
                           ],
                           "type": "string"
                         },
+                        "switched": {
+                          "properties": {
+                            "at": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "at"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
                         "syncError": {
                           "type": [
                             "string",
+                            "null"
+                          ]
+                        },
+                        "syncReplaces": {
+                          "properties": {
+                            "files": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "tables": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "files",
+                            "tables"
+                          ],
+                          "type": [
+                            "object",
                             "null"
                           ]
                         },
@@ -90313,6 +90378,230 @@
         "x-xpanel-scope": "lifecycle:write"
       }
     },
+    "/api/transfers/cpanel-imports/switch/{id}": {
+      "get": {
+        "operationId": "transfers_cpanel_imports_switch_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "account": {
+                      "type": "string"
+                    },
+                    "back": {
+                      "items": {
+                        "properties": {
+                          "commands": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "server": {
+                            "examples": [
+                              "here",
+                              "old"
+                            ],
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "commands",
+                          "id",
+                          "server",
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "checks": {
+                      "items": {
+                        "properties": {
+                          "detail": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "examples": [
+                              "attention",
+                              "passed",
+                              "unverified"
+                            ],
+                            "type": "string"
+                          },
+                          "subjects": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "detail",
+                          "id",
+                          "state",
+                          "subjects"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "here": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "steps": {
+                      "items": {
+                        "properties": {
+                          "commands": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "server": {
+                            "examples": [
+                              "here",
+                              "old"
+                            ],
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "commands",
+                          "id",
+                          "server",
+                          "text"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "switchedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "tasks": {
+                      "type": "number"
+                    },
+                    "written": {
+                      "properties": {
+                        "files": {
+                          "type": "number"
+                        },
+                        "mail": {
+                          "items": {
+                            "properties": {
+                              "mailbox": {
+                                "type": "string"
+                              },
+                              "messages": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "mailbox",
+                              "messages"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "tables": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "files",
+                        "mail",
+                        "tables"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "account",
+                    "back",
+                    "checks",
+                    "here",
+                    "source",
+                    "steps",
+                    "switchedAt",
+                    "tasks",
+                    "written"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "lifecycle:read"
+            ]
+          }
+        ],
+        "summary": "Show how an imported account moves over from its old server, step by step, what stands in the way, and the way back",
+        "tags": [
+          "transfers"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "cpanel_imports_switch_get",
+          "module": "transfers"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "lifecycle:read"
+      }
+    },
     "/api/transfers/cpanel-imports/{id}": {
       "patch": {
         "operationId": "transfers_cpanel_imports_update",
@@ -90333,7 +90622,18 @@
               "schema": {
                 "properties": {
                   "action": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "examples": [
+                          "switch",
+                          "switch-back"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
                   },
                   "cleanup": {
                     "items": {
@@ -90355,6 +90655,9 @@
                   },
                   "planId": {
                     "type": "string"
+                  },
+                  "replaceChanges": {
+                    "type": "boolean"
                   },
                   "reviewedPartial": {
                     "type": "boolean"
@@ -91563,9 +91866,47 @@
                             ],
                             "type": "string"
                           },
+                          "switched": {
+                            "properties": {
+                              "at": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "at"
+                            ],
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
                           "syncError": {
                             "type": [
                               "string",
+                              "null"
+                            ]
+                          },
+                          "syncReplaces": {
+                            "properties": {
+                              "files": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "tables": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "files",
+                              "tables"
+                            ],
+                            "type": [
+                              "object",
                               "null"
                             ]
                           },

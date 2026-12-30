@@ -1079,6 +1079,9 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "transfers.cpanel_imports.fetch" => Some("Requested account archives from another server"),
         "transfers.cpanel_imports.import" => Some("Imported an account archive"),
         "transfers.cpanel_imports.put" => Some("Changed the choices of an account import"),
+        "transfers.cpanel_imports.switch" => {
+            Some("Switched an imported account between its servers")
+        }
         "transfers.cpanel_imports.sync" => Some("Copied the latest changes of an imported account"),
         "transfers.cpanel_packages.import" => Some("Imported hosting plans"),
         "transfers.cpanel_settings.apply" => Some("Applied the settings of another server"),
@@ -1154,7 +1157,10 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "whmcs.provision.change_package" => Some("«WHMCS» changed an account package"),
         "whmcs.provision.change_password" => Some("«WHMCS» changed an account password"),
         "whmcs.provision.create" => Some("«WHMCS» created an account"),
+        "whmcs.provision.list" => Some("«WHMCS» read the list of accounts"),
+        "whmcs.provision.packages" => Some("«WHMCS» read the hosting plans"),
         "whmcs.provision.refused" => Some("Refused a «WHMCS» call"),
+        "whmcs.provision.sign_in" => Some("«WHMCS» opened an account for its owner"),
         "whmcs.provision.suspend" => Some("«WHMCS» suspended an account"),
         "whmcs.provision.terminate" => Some("«WHMCS» terminated an account"),
         "whmcs.provision.test" => Some("«WHMCS» tested the connection"),

@@ -749,7 +749,7 @@
     "runCheck": "تشغيل الفحص",
     "provisionSpfDkimDmarc": "تجهيز SPF/DKIM/DMARC",
     "noHostedDomains": "لا توجد نطاقات مستضافة",
-    "domainsAddedAccountsAppearHere": "تظهر النطاقات المضافة للحسابات هنا لفحص MX وSPF وDKIM وDMARC وPTR.",
+    "domainsAddedAccountsAppearHere": "تظهر النطاقات المضافة للحسابات هنا لفحص MX وSPF وDKIM وDMARC وPTR وقوائم الحظر.",
     "outboundIpHeloPolicy": "سياسة IP الصادر وHELO",
     "outboundMailIpBindingPolicy": "سياسة ربط عناوين IP للبريد الصادر",
     "configuredDirectlyViaJsonOutbound": "يُضبط مباشرة عبر سياسة عناوين IP الصادرة بصيغة JSON.",
@@ -764,7 +764,9 @@
     "defaultOutboundIpv4": "عنوان IPv4 الافتراضي للصادر",
     "defaultOutboundIpv6": "عنوان IPv6 الافتراضي للصادر",
     "defaultHeloHostname": "اسم مضيف HELO الافتراضي",
-    "domainOverridesDomainoverridescountEditFull": "استثناءات النطاقات ({domainOverridesCount}) — استخدم محرر JSON المباشر لتعديل استثناءات النطاقات التفصيلية."
+    "domainOverridesDomainoverridescountEditFull": "استثناءات النطاقات ({domainOverridesCount}) — استخدم محرر JSON المباشر لتعديل استثناءات النطاقات التفصيلية.",
+    "blockLists": "قوائم الحظر",
+    "sendingAddress": "عنوان الإرسال"
   },
   "sslCertificates": {
     "autosslUnavailable": "تعذر تحميل AutoSSL",

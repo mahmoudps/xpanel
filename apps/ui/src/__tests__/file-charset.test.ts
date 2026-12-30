@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { nameProblem, readableName } from '../lib/file-names.ts'
 import { encodeSingleByteText } from '../surfaces/xpanel/files/shared.tsx'
 
 describe('encodeSingleByteText', () => {
@@ -11,5 +12,15 @@ describe('encodeSingleByteText', () => {
     expect(encodeSingleByteText('Café', 'US-ASCII')).toBeNull()
     expect(encodeSingleByteText('مرحبا', 'ISO-8859-1')).toBeNull()
     expect(encodeSingleByteText('€', 'ISO-8859-1')).toBeNull()
+  })
+})
+
+describe('readableName', () => {
+  it('reads the bytes of an old name as Windows-1256 and leaves every other name as it is', () => {
+    const old = '\u{10FFD5}\u{10FFE6}\u{10FFD1}\u{10FFC9}.jpg'
+    expect(readableName(`site/${old}`)).toBe('site/صورة.jpg')
+    expect(readableName('Icon\u{10FF0D}')).toBe('Icon ')
+    expect(readableName('صورة.jpg')).toBe('صورة.jpg')
+    expect([old, 'Icon\u{10FF0D}', 'صورة.jpg', 'a.txt'].map(nameProblem)).toEqual(['oldEncoding', 'hiddenCharacter', null, null])
   })
 })

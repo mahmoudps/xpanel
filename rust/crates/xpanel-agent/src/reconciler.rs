@@ -863,6 +863,13 @@ fn remove_strays(diff: &mut ManifestDiff, strays: Vec<String>, os: &SupportedOs)
     }
 }
 
+/// A `php` that someone put in the place of the panel's is not xPanel's to read or remove.
+fn leave_own_php(removed: &mut Vec<OwnedFileEntry>, at: &Path) {
+    if crate::compiler::php_command_taken(at) {
+        removed.retain(|f| Path::new(&f.path) != at);
+    }
+}
+
 /// Resolve reloads after computing the desired effects checksum, before the journal records
 /// the actions it may have to undo. A forced apply also repairs missing or edited live files
 /// whose desired contents have not changed since the previous generation.
@@ -1806,6 +1813,7 @@ impl HostReconciler {
             diff.removed
                 .retain(|f| f.path != crate::ctr_policy::STORAGE_CONF);
         }
+        leave_own_php(&mut diff.removed, Path::new(crate::compiler::PHP_COMMAND));
 
         let mut previous_files_backup = Vec::new();
         for f in &compiled.files {
@@ -2680,12 +2688,6 @@ impl HostReconciler {
             stopped_any = true;
         }
         for rem in files {
-            // Someone's own `php` in the place of the panel's stays.
-            if rem.path == crate::compiler::PHP_COMMAND
-                && crate::compiler::php_command_taken(Path::new(&rem.path))
-            {
-                continue;
-            }
             if let Err(err) = self.executor.remove_path(&rem.path).await {
                 if !in_account_folder(Path::new(&rem.path)) {
                     return Err(err);
@@ -3590,6 +3592,22 @@ mod tests {
             emptied_account_dirs(&diff.removed, &diff.added, &[]),
             ["/etc/xpanel/accounts/gone"]
         );
+    }
+
+    #[test]
+    fn a_php_of_the_administrators_own_is_neither_read_nor_removed() {
+        let dir = crate::test_dir::TestDir::new("xpanel-own-php");
+        let at = dir.join("php");
+        let removed = || {
+            let mut diff = super::ManifestDiff::default();
+            let left = vec![at.display().to_string(), "/etc/xpanel/other".to_owned()];
+            super::remove_strays(&mut diff, left, &test_os());
+            super::leave_own_php(&mut diff.removed, &at);
+            diff.removed.len()
+        };
+        assert_eq!(removed(), 2, "nothing there");
+        std::os::unix::fs::symlink("/usr/bin/php8.3", &at).unwrap();
+        assert_eq!(removed(), 1);
     }
 
     #[test]
@@ -5916,6 +5934,7 @@ mod tests {
             &[],
             &ports,
             &Default::default(),
+            &[],
             false,
         )
         .unwrap();
@@ -5939,6 +5958,7 @@ mod tests {
             &[],
             &ports,
             &Default::default(),
+            &[],
             false,
         )
         .unwrap();
@@ -6044,6 +6064,7 @@ mod tests {
             &[],
             &ports,
             &Default::default(),
+            &[],
             false,
         )
         .unwrap();
@@ -6072,6 +6093,7 @@ mod tests {
             &[],
             &ports,
             &Default::default(),
+            &[],
             false,
         )
         .unwrap();

@@ -257,7 +257,7 @@ The MPL-2.0 npm packages in the lockfile (`lightningcss` and its platform binari
 | `time-core` | 0.1.9 | MIT OR Apache-2.0 | runtime | [119](#text-119), [172](#text-172) |
 | `time-macros` | 0.2.32 | MIT OR Apache-2.0 | runtime | [119](#text-119), [172](#text-172) |
 | `tinystr` | 0.8.5 | Unicode-3.0 | runtime | [92](#text-92) |
-| `tokio` | 1.54.2 | MIT | runtime | [173](#text-173) |
+| `tokio` | 1.55.1 | MIT | runtime | [173](#text-173) |
 | `tokio-macros` | 2.7.2 | MIT | runtime | [174](#text-174) |
 | `tokio-rustls` | 0.26.6 | MIT OR Apache-2.0 | runtime | [175](#text-175), [176](#text-176) |
 | `tokio-tungstenite` | 0.29.0 | MIT | runtime | [177](#text-177) |
@@ -270,7 +270,7 @@ The MPL-2.0 npm packages in the lockfile (`lightningcss` and its platform binari
 | `tracing-attributes` | 0.1.32 | MIT | runtime | [180](#text-180) |
 | `tracing-core` | 0.1.37 | MIT | runtime | [180](#text-180), [181](#text-181) |
 | `tracing-log` | 0.2.0 | MIT | runtime | [180](#text-180) |
-| `tracing-subscriber` | 0.3.23 | MIT | runtime | [180](#text-180) |
+| `tracing-subscriber` | 0.3.24 | MIT | runtime | [180](#text-180) |
 | `try-lock` | 0.2.5 | MIT | runtime | [182](#text-182) |
 | `tungstenite` | 0.29.0 | MIT OR Apache-2.0 | runtime | [14](#text-14), [183](#text-183) |
 | `typed-path` | 0.13.0 | MIT OR Apache-2.0 | runtime | [38](#text-38), [3](#text-3) |
@@ -281,7 +281,7 @@ The MPL-2.0 npm packages in the lockfile (`lightningcss` and its platform binari
 | `url` | 2.5.9 | MIT OR Apache-2.0 | runtime | [14](#text-14), [93](#text-93) |
 | `utf8_iter` | 1.1.0 | Apache-2.0 OR MIT | runtime | [190](#text-190), [35](#text-35), [191](#text-191) |
 | `utf_types` | 1.0.0 | Apache-2.0 OR MIT | runtime | [192](#text-192), [35](#text-35), [191](#text-191) |
-| `uuid` | 1.29.3 | Apache-2.0 OR MIT | runtime | [14](#text-14), [193](#text-193) |
+| `uuid` | 1.30.0 | Apache-2.0 OR MIT | runtime | [14](#text-14), [193](#text-193) |
 | `valuable` | 0.1.1 | MIT | not built on Linux | [217](#text-217) |
 | `vcpkg` | 0.2.15 | MIT/Apache-2.0 | build only | [14](#text-14), [194](#text-194) |
 | `version_check` | 0.9.5 | MIT/Apache-2.0 | build only | [14](#text-14), [195](#text-195) |
@@ -1327,7 +1327,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 14
 
-Used by: `atomic-waker 1.1.2`, `autocfg 1.5.2`, `base64 0.22.1`, `base64 0.23.1`, `bitflags 2.13.2`, `bumpalo 3.20.4`, `bzip2 0.6.1`, `cc 1.14.0`, `cfg-if 1.0.5`, `curve25519-dalek-derive 0.1.1`, `displaydoc 0.2.7`, `encodify 1.0.3`, `equivalent 1.0.3`, `errno 0.3.15`, `fastrand 2.5.0`, `filetime 0.2.30`, `find-msvc-tools 0.1.18`, `flate2 1.1.11`, `fnv 1.0.7`, `form_urlencoded 1.2.3`, `hashbrown 0.17.2`, `hashify 0.3.2`, `html5ever 0.40.1`, `httparse 1.10.1`, `idna 1.1.0`, `idna_adapter 1.2.2`, `indexmap 2.15.0`, `jobserver 0.1.35`, `js-sys 0.3.107`, `lazy_static 1.5.1`, `linux-raw-sys 0.12.1`, `lock_api 0.4.14`, `log 0.4.35`, `mail-builder 2.0.1`, `mail-parser 1.0.6`, `maplit 1.0.2`, `markup5ever 0.40.0`, `mime 0.3.18`, `once_cell 1.21.4`, `parking_lot 0.12.5`, `parking_lot_core 0.9.12`, `percent-encoding 2.3.2`, `pkg-config 0.3.34`, `regex 1.13.2`, `regex-automata 0.4.19`, `regex-syntax 0.8.12`, `ring 0.17.14`, `roxmltree 0.21.3`, `rustc_version 0.4.1`, `rustix 1.1.6`, `rustls 0.23.49`, `scopeguard 1.2.0`, `signal-hook-registry 1.4.9`, `smallvec 1.16.6`, `socket2 0.6.7`, `stable_deref_trait 1.2.1`, `string_cache 0.11.0`, `string_cache_codegen 0.11.2`, `tar 0.4.47`, `tendril 0.5.1`, `thread_local 1.1.10`, `tungstenite 0.29.0`, `url 2.5.9`, `uuid 1.29.3`, `vcpkg 0.2.15`, `version_check 0.9.5`, `wasi 0.11.1+wasi-snapshot-preview1`, `wasip2 1.0.4+wasi-0.2.12`, `wasm-bindgen 0.2.130`, `wasm-bindgen-macro 0.2.130`, `wasm-bindgen-macro-support 0.2.130`, `wasm-bindgen-shared 0.2.130`, `web_atoms 0.3.0`, `wit-bindgen 0.57.1`, `xattr 1.7.0`
+Used by: `atomic-waker 1.1.2`, `autocfg 1.5.2`, `base64 0.22.1`, `base64 0.23.1`, `bitflags 2.13.2`, `bumpalo 3.20.4`, `bzip2 0.6.1`, `cc 1.14.0`, `cfg-if 1.0.5`, `curve25519-dalek-derive 0.1.1`, `displaydoc 0.2.7`, `encodify 1.0.3`, `equivalent 1.0.3`, `errno 0.3.15`, `fastrand 2.5.0`, `filetime 0.2.30`, `find-msvc-tools 0.1.18`, `flate2 1.1.11`, `fnv 1.0.7`, `form_urlencoded 1.2.3`, `hashbrown 0.17.2`, `hashify 0.3.2`, `html5ever 0.40.1`, `httparse 1.10.1`, `idna 1.1.0`, `idna_adapter 1.2.2`, `indexmap 2.15.0`, `jobserver 0.1.35`, `js-sys 0.3.107`, `lazy_static 1.5.1`, `linux-raw-sys 0.12.1`, `lock_api 0.4.14`, `log 0.4.35`, `mail-builder 2.0.1`, `mail-parser 1.0.6`, `maplit 1.0.2`, `markup5ever 0.40.0`, `mime 0.3.18`, `once_cell 1.21.4`, `parking_lot 0.12.5`, `parking_lot_core 0.9.12`, `percent-encoding 2.3.2`, `pkg-config 0.3.34`, `regex 1.13.2`, `regex-automata 0.4.19`, `regex-syntax 0.8.12`, `ring 0.17.14`, `roxmltree 0.21.3`, `rustc_version 0.4.1`, `rustix 1.1.6`, `rustls 0.23.49`, `scopeguard 1.2.0`, `signal-hook-registry 1.4.9`, `smallvec 1.16.6`, `socket2 0.6.7`, `stable_deref_trait 1.2.1`, `string_cache 0.11.0`, `string_cache_codegen 0.11.2`, `tar 0.4.47`, `tendril 0.5.1`, `thread_local 1.1.10`, `tungstenite 0.29.0`, `url 2.5.9`, `uuid 1.30.0`, `vcpkg 0.2.15`, `version_check 0.9.5`, `wasi 0.11.1+wasi-snapshot-preview1`, `wasip2 1.0.4+wasi-0.2.12`, `wasm-bindgen 0.2.130`, `wasm-bindgen-macro 0.2.130`, `wasm-bindgen-macro-support 0.2.130`, `wasm-bindgen-shared 0.2.130`, `web_atoms 0.3.0`, `wit-bindgen 0.57.1`, `xattr 1.7.0`
 
 <pre>
 Apache License
@@ -10623,7 +10623,7 @@ SOFTWARE.
 
 ### Text 173
 
-Used by: `tokio 1.54.2`, `tokio-util 0.7.20`
+Used by: `tokio 1.55.1`, `tokio-util 0.7.20`
 
 <pre>
 MIT License
@@ -11021,7 +11021,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 180
 
-Used by: `tracing 0.1.44`, `tracing-attributes 0.1.32`, `tracing-core 0.1.37`, `tracing-log 0.2.0`, `tracing-subscriber 0.3.23`
+Used by: `tracing 0.1.44`, `tracing-attributes 0.1.32`, `tracing-core 0.1.37`, `tracing-log 0.2.0`, `tracing-subscriber 0.3.24`
 
 <pre>
 Copyright (c) 2019 Tokio Contributors
@@ -11611,7 +11611,7 @@ the individual files for PD/CC0-dedicated sections).
 
 ### Text 193
 
-Used by: `uuid 1.29.3`
+Used by: `uuid 1.30.0`
 
 <pre>
 Copyright (c) 2014 The Rust Project Developers

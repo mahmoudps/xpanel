@@ -1,9 +1,7 @@
 //! A folder of any size opens: whole while it fits one answer, by page when it does not.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, symlink};
 
 use serde_json::{Value, json};
@@ -100,28 +98,6 @@ fn a_folder_over_the_limit_opens_by_page_and_a_search_covers_all_of_it() {
         assert_eq!(
             run(&home, 12, &browse("", page, size)),
             Err("VALIDATION".to_owned())
-        );
-    }
-    fs::remove_dir_all(&root).unwrap();
-}
-
-#[test]
-fn a_folder_says_how_many_names_it_cannot_show() {
-    let root = std::env::temp_dir().join(format!("xp-browse-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(root.join("box")).unwrap();
-    // Names as old Arabic sites wrote them, in Windows-1256.
-    for name in [&b"shown"[..], b"\xd5\xe6\xd1\xc9.jpg", b".\xe3\xce\xdd\xed"] {
-        fs::write(root.join("box").join(OsStr::from_bytes(name)), b"").unwrap();
-    }
-    let home = fs::File::open(&root).unwrap();
-    let mut ask = browse("", 1, 5);
-    for (hidden, unlisted) in [(true, 2), (false, 1)] {
-        ask["showHidden"] = json!(hidden);
-        let view = run(&home, 10, &ask).unwrap();
-        assert_eq!(names(&view), ["shown"]);
-        assert_eq!(
-            (&view["total"], &view["unlisted"]),
-            (&json!(1), &json!(unlisted))
         );
     }
     fs::remove_dir_all(&root).unwrap();

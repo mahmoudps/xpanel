@@ -1,0 +1,28 @@
+<?php
+
+return [
+    'signIn' => 'الدخول إلى xPanel',
+    'webmail' => 'فتح بريد الويب',
+    'username' => 'اسم المستخدم',
+    'domain' => 'الدومين',
+    'server' => 'السيرفر',
+    'disk' => 'مساحة القرص',
+    'traffic' => 'الترافيك هذا الشهر',
+    'of' => 'من',
+    'unlimited' => 'بلا حد',
+    'measured' => 'وقت القياس',
+    'notMeasured' => 'لم يُقَس بعد',
+    'notActive' => 'تفتح لوحة التحكم عندما تصبح الخدمة فعّالة.',
+    'package' => 'الباقة',
+    'packageHint' => 'خطة الاستضافة في سيرفر xPanel',
+    'errorNoHostname' => 'اكتب اسم سيرفر xPanel في إعداداته. تُفحص الشهادة بهذا الاسم، فلا يكفي العنوان وحده.',
+    'errorNoToken' => 'اكتب مفتاح سيرفر xPanel في خانة Access Hash. لإصداره افتح صفحة WHMCS في xWHM.',
+    'errorToken' => 'رفض سيرفر xPanel المفتاح. افتح صفحة WHMCS في xWHM وأصدر مفتاحاً جديداً واكتبه في خانة Access Hash.',
+    'errorCertificate' => 'شهادة %1$s غير موثوقة: %2$s. لم يُرسل شيء. ركّب في xWHM شهادة صالحة لهذا الاسم.',
+    'errorNotReached' => 'تعذّر الوصول إلى %1$s: %2$s. لم يُرسل شيء.',
+    'errorAnswerLost' => 'ضاع جواب %1$s: %2$s. قد يكون الإجراء نُفّذ. أعد تشغيله؛ الإجراء نفسه لا يُنفَّذ مرتين.',
+    'errorAnswer' => 'أجاب سيرفر xPanel بحالة HTTP %1$d بلا سبب.',
+    'errorReseller' => 'هذه الوحدة تنشئ حسابات استضافة لا حسابات موزّعين. اجعل نوع المنتج Hosting Account.',
+    'errorNoPackage' => 'اختر باقة المنتج في Module Settings.',
+    'errorList' => 'أجاب سيرفر xPanel بلا قائمة حسابات.',
+];

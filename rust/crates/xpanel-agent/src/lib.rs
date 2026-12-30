@@ -64,6 +64,7 @@ pub mod error;
 pub mod executor;
 pub mod firewall_services;
 pub mod fork_bomb;
+mod front_certificates;
 mod frp;
 mod ftp_log;
 pub mod ftp_sessions;
@@ -177,6 +178,7 @@ pub mod state_store;
 mod support_summary;
 pub mod system_updates;
 mod systemd_run;
+mod table_files;
 pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_dir;

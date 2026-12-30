@@ -606,13 +606,27 @@ pub(crate) fn takes_variable(name: &str, value: &str) -> bool {
 fn env_of(v: &Value) -> Result<BTreeMap<String, String>> {
     let obj = v.as_object().ok_or_else(bad_op)?;
     if obj.len() > MAX_ENV_VARS {
-        return Err(bad_op());
+        return Err(refused(
+            ErrorCode::Validation,
+            &format!("at most {MAX_ENV_VARS} variables can be set"),
+            Some("too_many_variables"),
+        ));
     }
     let mut out = BTreeMap::new();
     for (k, val) in obj {
         let s = val.as_str().ok_or_else(bad_op)?;
         if !takes_variable(k, s) {
-            return Err(bad_op());
+            return Err(refused(
+                ErrorCode::Validation,
+                &if !is_env_key(k) {
+                    "a variable's name holds letters, digits and underscores, and starts with no digit".to_owned()
+                } else if RESERVED_ENV.contains(&k.as_str()) {
+                    format!("{k} is set by the server; leave it out")
+                } else {
+                    format!("the value of {k} must be one line of at most {MAX_ENV_VALUE} bytes")
+                },
+                Some("variable_refused"),
+            ));
         }
         out.insert(k.clone(), s.to_owned());
     }
@@ -2105,8 +2119,20 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
             };
             let source = a
                 .get("source")
-                .and_then(web_apps::parse_source)
-                .ok_or_else(bad_op)?;
+                .ok_or_else(bad_op)
+                .and_then(|source| {
+                    web_apps::parse_source(source).ok_or_else(|| {
+                        refused(
+                            ErrorCode::Validation,
+                            if source["kind"] == "git" {
+                                "the repository must be a public https://, ssh://user@host or user@host: address on the standard port, without a password in it, and its branch a plain name"
+                            } else {
+                                "the archive must be a .zip or .tar file in the account's home"
+                            },
+                            Some("source_refused"),
+                        )
+                    })
+                })?;
             if !is_name(name) || !is_uuid(domain) || !is_route_path(path) {
                 return Err(bad_op());
             }
@@ -2306,16 +2332,21 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
                     ],
                 ));
             }
+            let env = env_of(c.get("env").ok_or_else(bad_op)?)?;
+            if let Some(k) = env
+                .keys()
+                .find(|k| !crate::ctr_compose::is_container_env_key(k))
+            {
+                return Err(refused(
+                    ErrorCode::Validation,
+                    &format!("a container takes no variable {k}: programs of this server read it"),
+                    Some("variable_refused"),
+                ));
+            }
             RuntimeOp::ContainerRun(ContainerRecord {
                 name: name.to_owned(),
                 image: image.to_owned(),
-                env: env_of(c.get("env").ok_or_else(bad_op)?)
-                    .ok()
-                    .filter(|env| {
-                        env.keys()
-                            .all(|k| crate::ctr_compose::is_container_env_key(k))
-                    })
-                    .ok_or_else(bad_op)?,
+                env,
                 publish,
                 mounts,
                 enabled: true,
@@ -4554,6 +4585,50 @@ pub(crate) mod tests {
             }
         }
         json!({ "op": "app.save", "app": app })
+    }
+
+    #[test]
+    fn a_refused_variable_or_source_says_what_is_wrong_with_it() {
+        let said = |mut op: Value| {
+            op["expectedRevision"] = json!("0".repeat(64));
+            let e = parse_op(&op).unwrap_err();
+            let reason = e.detail.get("reason").and_then(Value::as_str).unwrap_or("");
+            (reason.to_owned(), e.message)
+        };
+        let app = |env: Value| said(app_save("python", json!({ "env": env })));
+        for (env, word) in [
+            (json!({ "1ST": "x" }), "starts with no digit"),
+            (json!({ "PORT": "80" }), "PORT is set by the server"),
+            (json!({ "KEY": "a\nb" }), "KEY must be one line"),
+        ] {
+            let (reason, text) = app(env);
+            assert_eq!(reason, "variable_refused");
+            assert!(text.contains(word), "{text}");
+        }
+        let many: serde_json::Map<String, Value> = (0..=MAX_ENV_VARS)
+            .map(|n| (format!("K{n}"), json!("x")))
+            .collect();
+        assert_eq!(app(Value::Object(many)).0, "too_many_variables");
+        let mut container = web();
+        container["env"] = json!({ "LD_PRELOAD": "/x" });
+        let (reason, text) = said(ctr_run(container));
+        assert_eq!(reason, "variable_refused");
+        assert!(text.contains("LD_PRELOAD"), "{text}");
+        for (source, word) in [
+            (
+                json!({ "kind": "git", "url": "http://git.example.test/a.git", "branch": "main" }),
+                "https://",
+            ),
+            (
+                json!({ "kind": "archive", "path": "up/site.rar" }),
+                ".zip or .tar",
+            ),
+        ] {
+            let (reason, text) = said(json!({ "op": "webapp.stage", "app": { "name": "site",
+                "source": source, "subfolder": null, "domainId": DOM, "path": "/site" } }));
+            assert_eq!(reason, "source_refused");
+            assert!(text.contains(word), "{text}");
+        }
     }
 
     #[test]

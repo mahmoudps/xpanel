@@ -755,9 +755,11 @@ fn escape_html_text(text: &str) -> String {
 pub(crate) const PHP_COMMAND: &str = "/usr/local/bin/php";
 const PHP_COMMAND_HEAD: &str = "#!/bin/sh\n# Managed by xPanel: the server's default PHP version\n";
 
-/// Whether the program at `at` is one someone else put there.
+/// Whether the program at `at` is one someone else put there. xPanel makes no link: one is someone
+/// else's, wherever it leads.
 pub(crate) fn php_command_taken(at: &Path) -> bool {
-    fs::read(at).is_ok_and(|b| !b.starts_with(PHP_COMMAND_HEAD.as_bytes()))
+    fs::symlink_metadata(at).is_ok_and(|m| !m.is_file())
+        || fs::read(at).is_ok_and(|b| !b.starts_with(PHP_COMMAND_HEAD.as_bytes()))
 }
 
 /// `php` for tasks and shells. Enterprise Linux's packages install `php83` and the like alone, and
@@ -1664,6 +1666,7 @@ fn applied_nfs_clients(state_root: Option<&Path>) -> Result<Vec<String>> {
     Ok(clients.into_iter().collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_nftables_file(
     snapshot: &StateSnapshot,
     settings: &ServerSettings,
@@ -1671,6 +1674,7 @@ pub(crate) fn render_nftables_file(
     nfs_clients: &[String],
     panel_ports: &BTreeSet<u16>,
     flood: &xpanel_state::types::SecFloodPolicy,
+    fronts: &[String],
     smtp_restricted: bool,
 ) -> Result<(RenderedConfigFile, bool)> {
     let fw = stored_firewall(snapshot, settings)?;
@@ -1751,7 +1755,8 @@ pub(crate) fn render_nftables_file(
     let mut protected_ports = panel_ports.clone();
     protected_ports.extend(ssh_ports(settings));
     protected_ports.insert(settings.panel_port);
-    let limits = crate::traffic_limits::TrafficLimits::render(flood, &protected_ports, block_ping);
+    let limits =
+        crate::traffic_limits::TrafficLimits::render(flood, &protected_ports, block_ping, fronts);
     let mut input_lines = vec![
         "iif \"lo\" accept".to_string(),
         "ct state invalid drop".to_string(),
@@ -3424,8 +3429,9 @@ pub(crate) fn compile_mail_stack(
         .flat_map(|(_, mailboxes)| mailboxes)
         .filter_map(|mb| mb.password_hash.as_deref())
         .any(xpanel_os::service_password::mail_only);
+    let fronts = state_root.map(mail_fronts).transpose()?.unwrap_or_default();
     let mut dovecot_files = vec![
-        mail::render_dovecot_auth_conf(os_prof, old_hashes)?,
+        mail::render_dovecot_auth_conf(os_prof, old_hashes, &fronts)?,
         mail::render_dovecot_mailbox_conf(
             os_prof,
             &postmaster,
@@ -3701,13 +3707,22 @@ pub(crate) fn compile_mail_stack(
     }
     let engine = crate::mail_policy::spam_engine();
     let policy_maps = format!("{postfix_dir}/xpanel/mailx");
-    let rendered_policy = xpanel_os::mail_policy::render(
+    let mut rendered_policy = xpanel_os::mail_policy::render(
         &policy,
         &policy_maps,
         Some(os_prof),
         engine.as_ref(),
         &backup_recipients(snapshot, &all_aliases),
     );
+    // Once written it stays, switched off without a server in front: the reload that follows ends the
+    // trust in the last one.
+    let file = xpanel_os::mail_policy::passed_on_mail(&fronts);
+    if engine == Some(xpanel_os::mail_policy::SpamEngine::Rspamd)
+        && (!fronts.is_empty() || Path::new(&file.file.path).exists())
+    {
+        rendered_policy.files.push(file);
+        rendered_policy.engine_files = true;
+    }
     push_mail_policy(
         &rendered_policy,
         &policy_maps,
@@ -3928,7 +3943,10 @@ fn push_mail_policy(
         return;
     }
     let (test, unit) = match engine {
-        Some(SpamEngine::Rspamd) => (vec!["/usr/bin/rspamadm", "configtest"], "rspamd.service"),
+        Some(SpamEngine::Rspamd) => (
+            vec![crate::mail_policy::RSPAMADM, "configtest"],
+            "rspamd.service",
+        ),
         Some(SpamEngine::SpamAssassin { unit, .. }) => {
             (vec!["/usr/bin/spamassassin", "--lint"], unit.as_str())
         }
@@ -3942,12 +3960,13 @@ fn push_mail_policy(
     if matches!(engine, Some(SpamEngine::SpamAssassin { .. })) && rendered.engine_restart {
         post_actions.push(HostAction::SystemdDaemonReload);
     }
-    // startup settings load only on a restart; a reload keeps the running workers
+    // Startup settings load only on a restart; a reload keeps the running workers. A filter that
+    // the administrator stopped stays stopped and reads the files when it starts.
     post_actions.push(HostAction::Systemd {
         verb: if rendered.engine_restart {
-            "restart"
+            "try-restart"
         } else {
-            "reload"
+            "try-reload-or-restart"
         }
         .to_string(),
         unit: unit.to_string(),
@@ -4876,10 +4895,7 @@ fn read_server_network(state_root: Option<&Path>) -> Result<ServerNetworkSetting
         read_json_if_exists::<xpanel_os::web::PanelTlsPolicy>(&dir.join("panel-tls.json"))?
             .map(|p| xpanel_os::web::validate_panel_tls_policy(&p))
             .transpose()?;
-    let trusted_proxies =
-        read_json_if_exists::<ActiveTrustedProxies>(&dir.join("trusted-proxies-active.json"))?
-            .map(|a| xpanel_os::web::parse_trusted_proxy_policy(&a.policy, &[]))
-            .transpose()?;
+    let trusted_proxies = read_trusted_proxies(root)?;
     let remote_smtp = read_json_if_exists::<xpanel_os::validate::RemoteServiceIps>(
         &dir.join("remote-service-ips.json"),
     )?
@@ -4898,6 +4914,31 @@ fn read_server_network(state_root: Option<&Path>) -> Result<ServerNetworkSetting
         remote_smtp,
         roles,
     })
+}
+
+fn read_trusted_proxies(root: &Path) -> Result<Option<xpanel_os::web::TrustedProxyPolicy>> {
+    read_json_if_exists::<ActiveTrustedProxies>(&root.join("server/trusted-proxies-active.json"))?
+        .map(|a| xpanel_os::web::parse_trusted_proxy_policy(&a.policy, &[]))
+        .transpose()
+}
+
+/// The addresses of the servers whose word for the visitor's address counts here.
+pub(crate) fn trusted_proxies(state_root: &Path) -> Result<Vec<String>> {
+    Ok(read_trusted_proxies(state_root)?
+        .map(|policy| policy.cidrs)
+        .unwrap_or_default())
+}
+
+/// Those of them that pass on mail: each named by its own address, as the old server of a moved
+/// account is. A network is one of a CDN, which passes on web visitors only and where anybody can
+/// have a machine.
+pub(crate) fn mail_fronts(state_root: &Path) -> Result<Vec<String>> {
+    let mut fronts = trusted_proxies(state_root)?;
+    fronts.retain(|front| {
+        xpanel_core::validation::parse_cidr(front)
+            .is_some_and(|n| n.prefix_len() == n.max_prefix_len())
+    });
+    Ok(fronts)
 }
 
 /// The handler a PHP site runs with under the engine: OpenLiteSpeed serves PHP only through
@@ -5450,6 +5491,10 @@ server {{\n\
                 .as_ref()
                 .map(|edge| &edge.flood)
                 .unwrap_or(&Default::default()),
+            &state_root
+                .map(trusted_proxies)
+                .transpose()?
+                .unwrap_or_default(),
             state_root
                 .map(crate::host_access::smtp_restricted)
                 .transpose()?
@@ -6819,6 +6864,7 @@ mod ping_tests {
             &[],
             &[2083, 2087, 2096].into(),
             &flood,
+            &[],
             false,
         )
         .unwrap();
@@ -7389,5 +7435,13 @@ mod php_command_tests {
         assert!(command(el, Some("8.4")).is_some());
         fs::write(&at, "#!/bin/sh\nexec /opt/own/php \"$@\"\n").unwrap();
         assert!(command(el, Some("8.4")).is_none());
+        // Also a link to nothing, or to what xPanel wrote.
+        let ours = dir.join("ours");
+        fs::write(&ours, &made.content).unwrap();
+        for target in [ours, dir.join("nothing")] {
+            fs::remove_file(&at).unwrap();
+            std::os::unix::fs::symlink(&target, &at).unwrap();
+            assert!(command(el, Some("8.4")).is_none(), "{target:?}");
+        }
     }
 }

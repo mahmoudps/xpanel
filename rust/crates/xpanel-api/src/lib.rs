@@ -3043,7 +3043,7 @@ impl AppState {
                 }
             }
             "transfers.accounts.import" => {
-                // The panel login is never transferred: the owner sets a new one for the account.
+                // Nobody knows this password: it stands in for one the source did not send.
                 let hashed = hash_password_argon2id(&crate::auth::random_token_b64url(32)).await?;
                 // A site whose PHP version this host lacks runs on the nearest installed one;
                 // with the host unread each site keeps the version its source ran.
@@ -3189,7 +3189,8 @@ impl AppState {
                         .get("_movedPasswordHash")
                         .and_then(Value::as_str)
                         .map(str::to_owned);
-                    let keeps_password = moved.is_some();
+                    let keeps_password = moved.is_some()
+                        || op == "transfers.accounts.import" && force == Some(false);
                     let store = self.store.clone();
                     let made = tokio::task::spawn_blocking(move || {
                         if find_principal_by_username(&db, &uname)?
@@ -7042,6 +7043,7 @@ fn dispatch_store_mutate(
         "transfers.cpanel_imports.discard" => cpanel_imports::discard(store, params),
         "transfers.cpanel_imports.stop" => cpanel_imports::server_move::stop_queue(store, body),
         "transfers.cpanel_imports.sync" => cpanel_imports::sync_start(store, params),
+        "transfers.cpanel_imports.switch" => cpanel_imports::switch(store, params, &opts),
         "transfers.cpanel_imports.import" => cpanel_imports::import(store, params),
         "transfers.inplace_imports.import" => {
             cpanel_imports::inplace::import(store, caller.username(), params)

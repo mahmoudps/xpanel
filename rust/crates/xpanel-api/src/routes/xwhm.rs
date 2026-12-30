@@ -16,7 +16,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use serde_json::{Map, Value, json};
 use xpanel_core::{Account, EntryPoint, ErrorCode, Principal};
@@ -498,6 +498,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/transfers/cpanel-imports/report",
             get(transfers_cpanel_imports_report),
+        )
+        .route(
+            "/api/transfers/cpanel-imports/switch/{id}",
+            get(transfers_cpanel_imports_switch_plan),
         )
         .route(
             "/api/transfers/cpanel-imports/account",
@@ -3635,7 +3639,7 @@ async fn accounts_delete(
 /// What the host removes once the account is no longer saved. An unreadable record stops here: the
 /// host would keep what its list leaves out, and the saved state that names it is removed with the
 /// account.
-fn left_on_host(state: &AppState, target: &Account) -> Result<Value, ApiError> {
+pub(crate) fn left_on_host(state: &AppState, target: &Account) -> Result<Value, ApiError> {
     let dbs: Vec<String> = state
         .store
         .list_databases(Some(&target.id))?
@@ -3725,16 +3729,22 @@ async fn remove_account(
     let left = left_on_host(state, target)?;
     let (res, not_applied) =
         delete_saved_account(state, caller, "accounts.delete", &target.id, made).await?;
-    state
-        .forward_agent_json(
-            None,
-            Method::POST,
-            &format!("/host/accounts/{}/cleanup", target.username),
-            Some(left),
-        )
-        .await
-        .map_err(|err| host_cleanup_failed(&target.username, err))?;
+    clean_up_host(state, &target.username, left).await?;
     not_applied.map_or(Ok(res), Err)
+}
+
+/// Removes from the host what [`left_on_host`] named of an account that is not saved any more.
+pub(crate) async fn clean_up_host(
+    state: &AppState,
+    username: &str,
+    left: Value,
+) -> Result<(), ApiError> {
+    let path = format!("/host/accounts/{username}/cleanup");
+    let cleaned = state.forward_agent_json(None, Method::POST, &path, Some(left));
+    cleaned
+        .await
+        .map(drop)
+        .map_err(|err| host_cleanup_failed(username, err))
 }
 
 async fn accounts_suspend(
@@ -8944,9 +8954,18 @@ async fn transfers_source_package_get(
     let res = match task["state"].as_str() {
         Some("queued" | "running") => json!({ "state": "running" }),
         Some("succeeded") => {
-            let manifest =
-                crate::transfer_runs::source_manifest(&state.store, &username, &id, &task)
-                    .map_err(ApiError::from_xpanel)?;
+            let db = state.require_db()?;
+            let manifest = crate::transfer_runs::source_login(&state.store, &db, &username)
+                .and_then(|login| {
+                    crate::transfer_runs::source_manifest(
+                        &state.store,
+                        &username,
+                        &id,
+                        &task,
+                        login,
+                    )
+                })
+                .map_err(ApiError::from_xpanel)?;
             let signature = crate::transfer_runs::sign_manifest(&token, &manifest);
             json!({ "state": "ready", "manifest": manifest, "signature": signature })
         }
@@ -9466,6 +9485,27 @@ async fn transfers_cpanel_imports_account(
     let id = rec["id"].as_str().unwrap_or_default().to_owned();
     let source = crate::cpanel_imports::account_source(rec, &sign_in);
     cpanel_fetch_reply(&state, caller, &headers, id, source, res).await
+}
+
+/// How an imported account goes from its old server to this one and back, and what stands in the
+/// way now.
+async fn transfers_cpanel_imports_switch_plan(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        &format!("/api/transfers/cpanel-imports/switch/{id}"),
+        "transfers.cpanel_import",
+    )
+    .await?;
+    let plan = crate::cpanel_imports::switch_plan(&state, &caller, &id).await?;
+    Ok(json_response(plan))
 }
 
 /// What each import counted on both servers and what it left for a person: one import with `id`,
@@ -10004,17 +10044,20 @@ async fn transfers_cpanel_imports_patch(
         Some("discard") => "transfers.cpanel_imports.discard",
         Some("import") => "transfers.cpanel_imports.import",
         Some("sync") => "transfers.cpanel_imports.sync",
+        Some("switch" | "switch-back") => "transfers.cpanel_imports.switch",
         _ => {
             return Err(ApiError::unchanged(
                 ErrorCode::Validation,
-                "action must be import, sync or discard",
+                "action must be import, sync, switch, switch-back or discard",
             ));
         }
     };
     let params = json!({ "id": id, "body": parsed });
     if op == "transfers.cpanel_imports.sync" {
+        let replace = params["body"]["replaceChanges"] == true;
         let res = state.store_mutate(&caller, op, params).await?;
-        let started = crate::cpanel_imports::start_sync(&state, &caller, &id, &sign_in).await?;
+        let started =
+            crate::cpanel_imports::start_sync(&state, &caller, &id, &sign_in, replace).await?;
         let reply = json!({ "cpanelImport": res["cpanelImport"], "job": started["job"] });
         tokio::spawn(crate::cpanel_imports::synced(
             state.clone(),
@@ -10024,7 +10067,7 @@ async fn transfers_cpanel_imports_patch(
         ));
         return agent_reply(&state, &caller, &headers, reply, StatusCode::ACCEPTED).await;
     }
-    if op == "transfers.cpanel_imports.discard" {
+    if op != "transfers.cpanel_imports.import" {
         return Ok(json_response(
             state.store_mutate(&caller, op, params).await?,
         ));
@@ -10863,7 +10906,24 @@ async fn panel_whmcs_module(
         "panel.whmcs.read",
     )
     .await?;
-    Ok(json_response(crate::whmcs::description()))
+    let archive = crate::whmcs::module_archive().map_err(|e| {
+        ApiError::unchanged(
+            ErrorCode::ServiceUnavailable,
+            format!("the module could not be packed: {e}"),
+        )
+    })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/gzip"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"xpanel-whmcs-module.tar.gz\"",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        archive,
+    )
+        .into_response())
 }
 
 async fn panel_whmcs_activity(

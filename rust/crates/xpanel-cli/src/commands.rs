@@ -20,6 +20,9 @@ pub struct CliCommand {
     pub summary: &'static str,
     /// What the command looks up or renames before its call, in this order.
     pub takes: &'static [Take],
+    /// Whether the command is about an account an import made: of several imports with its name, the
+    /// one whose account is here.
+    pub imported_account: bool,
 }
 
 /// How a parameter of a command becomes one of its API call.
@@ -173,6 +176,14 @@ const IMPORT: Take = Take::Entry {
     by: &["/filename", "/targetUsername", "/ssh/cpanelUser"],
     also: &[("expectedRevision", "/revision")],
 };
+const IMPORT_READ: Take = Take::Entry {
+    given: "import",
+    sent: "id",
+    from: "/api/transfers/sessions",
+    list: "/cpanelImports",
+    by: &["/filename", "/targetUsername", "/ssh/cpanelUser"],
+    also: &[],
+};
 const fn linked_node(sent: &'static str) -> Take {
     Take::Entry {
         given: "node",
@@ -207,6 +218,11 @@ impl CliCommand {
         self.takes = takes;
         self
     }
+
+    const fn for_imported_account(mut self) -> Self {
+        self.imported_account = true;
+        self
+    }
 }
 
 const fn c(
@@ -227,6 +243,7 @@ const fn c(
         defaults,
         summary,
         takes: &[],
+        imported_account: false,
     }
 }
 
@@ -965,8 +982,35 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/transfers/cpanel-imports/{id}",
         Some("import"),
         &[("action", r#""sync""#)],
-        "Bring over what changed on the source since the account's last fetch",
-    ).takes(&[IMPORT]),
+        "Bring over what changed on the source since the account's last fetch; replaceChanges:=true also replaces what was changed here",
+    ).takes(&[IMPORT]).for_imported_account(),
+    c(
+        "import",
+        "switch-plan",
+        Get,
+        "/api/transfers/cpanel-imports/switch/{id}",
+        Some("import"),
+        &[],
+        "Show how an imported account moves over from its old server, step by step, what stands in the way, and the way back",
+    ).takes(&[IMPORT_READ]).for_imported_account(),
+    c(
+        "import",
+        "switch",
+        Patch,
+        "/api/transfers/cpanel-imports/{id}",
+        Some("import"),
+        &[("action", r#""switch""#)],
+        "Record that the account runs here now: its scheduled tasks start and it is not synced any more",
+    ).takes(&[IMPORT]).for_imported_account(),
+    c(
+        "import",
+        "switch-back",
+        Patch,
+        "/api/transfers/cpanel-imports/{id}",
+        Some("import"),
+        &[("action", r#""switch-back""#)],
+        "Record that the account runs on its old server again: its scheduled tasks stop here",
+    ).takes(&[IMPORT]).for_imported_account(),
     c(
         "import",
         "discard",

@@ -11,6 +11,7 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { formatApiError } from './shared.tsx'
+import { readableName } from '../../../lib/file-names.ts'
 import './messages.ts'
 
 const ROUTE = '/api/account/images'
@@ -95,7 +96,7 @@ export function ImageToolsDialog({ entry, onClose, onChanged }: {
       onOpenChange={(open) => { if (!open) onClose() }}
       busy={busy}
       title={translate(locale, 'xpanelFiles.common.imageTools')}
-      description={<Bdi>{entry.path}</Bdi>}
+      description={<Bdi>{readableName(entry.path)}</Bdi>}
       footer={
         <>
           <Button variant="secondary" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>

@@ -5,8 +5,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, RenameFlags};
-use nix::sys::stat::{Mode, fchmod, fstat, fstatat, mkdirat};
-use nix::unistd::{UnlinkatFlags, fsync, unlinkat};
+use nix::sys::stat::{Mode, fchmod, fstat};
+use nix::unistd::{UnlinkatFlags, fsync};
 use serde_json::Value;
 use time::OffsetDateTime;
 use xpanel_core::ErrorCode;
@@ -14,10 +14,16 @@ use xpanel_core::protocol::{FileEntryKind, TrashItem};
 
 use crate::error::{HelperError, HelperResult};
 use crate::path::{
-    StagingGuard, XP_MAX_TREE_DEPTH, assert_safe_rel_path, file_entry_value, format_iso8601_utc,
-    generate_uuid_v4, open_confined_dir, split_rel_path, validate_uuid_v4,
+    StagingGuard, XP_MAX_PATH_BYTES, XP_MAX_TREE_DEPTH, assert_safe_rel_path, file_entry_value,
+    format_iso8601_utc, generate_uuid_v4, open_confined_dir, split_rel_path, validate_uuid_v4,
 };
-use crate::syscall::{is_dir_mode, is_lnk_mode, is_reg_mode, xp_openat2, xp_renameat2};
+use crate::syscall::{
+    entry_name, fstatat, is_dir_mode, is_lnk_mode, is_reg_mode, mkdirat, unlinkat, xp_openat2,
+    xp_renameat2,
+};
+
+/// The record of one trashed item: its path and name, up to four bytes of text for one on the disk.
+const XP_MAX_TRASH_META_BYTES: i64 = 5 * XP_MAX_PATH_BYTES as i64;
 
 #[derive(Debug, Clone)]
 struct TrashMeta {
@@ -114,7 +120,7 @@ fn read_and_validate_trash_meta(
         || mst.st_uid != uid
         || mst.st_nlink > 1
         || mst.st_size <= 0
-        || mst.st_size > 4096
+        || mst.st_size > XP_MAX_TRASH_META_BYTES
     {
         return Err(HelperError::new(
             ErrorCode::ConfigTestFailed,
@@ -124,14 +130,17 @@ fn read_and_validate_trash_meta(
     }
     let mut file = File::from(mfd);
     let mut buf = Vec::with_capacity(mst.st_size as usize);
-    (&mut file).take(4097).read_to_end(&mut buf).map_err(|_| {
-        HelperError::new(
-            ErrorCode::ConfigTestFailed,
-            libc::EIO,
-            "reading trash metadata failed",
-        )
-    })?;
-    if buf.is_empty() || buf.len() > 4096 {
+    (&mut file)
+        .take(XP_MAX_TRASH_META_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| {
+            HelperError::new(
+                ErrorCode::ConfigTestFailed,
+                libc::EIO,
+                "reading trash metadata failed",
+            )
+        })?;
+    if buf.is_empty() || buf.len() as i64 > XP_MAX_TRASH_META_BYTES {
         return Err(HelperError::new(
             ErrorCode::ConfigTestFailed,
             libc::EIO,
@@ -346,9 +355,7 @@ pub fn op_list_trash(
     let mut items = Vec::new();
     for entry_res in dir.iter() {
         let entry = entry_res.map_err(|e| HelperError::from_nix(e, "readdir .trash failed"))?;
-        let Ok(dname) = std::str::from_utf8(entry.file_name().to_bytes()) else {
-            continue;
-        };
+        let dname = entry_name(&entry);
         if dname.len() != 41 || !dname.ends_with(".meta") {
             continue;
         }
@@ -566,18 +573,11 @@ fn remove_tree_at(
         for entry_res in dir.iter() {
             let entry = entry_res
                 .map_err(|e| HelperError::from_nix(e, "readdir trash subdirectory failed"))?;
-            let bytes = entry.file_name().to_bytes();
-            if bytes == b"." || bytes == b".." {
+            let child = entry_name(&entry);
+            if child == "." || child == ".." {
                 continue;
             }
-            let child = std::str::from_utf8(bytes).map_err(|_| {
-                HelperError::new(
-                    ErrorCode::Validation,
-                    libc::EINVAL,
-                    "trash entry name is not valid UTF-8",
-                )
-            })?;
-            batch.push(child.to_string());
+            batch.push(child);
             if batch.len() >= DIR_BATCH_CAP {
                 break;
             }
@@ -637,9 +637,7 @@ pub fn op_empty_trash(home_dirfd: BorrowedFd<'_>, uid: u32, req: &Value) -> Help
     let mut removed: u64 = 0;
     for entry_res in dir.iter() {
         let entry = entry_res.map_err(|e| HelperError::from_nix(e, "readdir .trash failed"))?;
-        let Ok(dname) = std::str::from_utf8(entry.file_name().to_bytes()) else {
-            continue;
-        };
+        let dname = entry_name(&entry);
         if dname.len() != 41 || !dname.ends_with(".meta") {
             continue;
         }

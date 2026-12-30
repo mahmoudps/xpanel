@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -13,15 +13,14 @@ use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, RenameFlags};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
-use nix::sys::stat::{FileStat, Mode, fchmod, fstat, fstatat, futimens, mkdirat};
+use nix::sys::stat::{FileStat, Mode, fchmod, fstat, futimens};
 use nix::sys::time::TimeSpec;
-use nix::unistd::{
-    UnlinkatFlags, Whence, fsync, getegid, geteuid, getpid, lseek, syncfs, unlinkat,
-};
+use nix::unistd::{UnlinkatFlags, Whence, fsync, getegid, geteuid, getpid, lseek, syncfs};
 use serde_json::Value;
 use tar::{Builder as TarBuilder, EntryType as TarEntryType, Header as TarHeader};
 use time::OffsetDateTime;
 use xpanel_core::ErrorCode;
+use xpanel_core::file_names::{on_disk, shown, text};
 use xpanel_core::protocol::{ArchiveExtraction, HelperProgress, MAX_ARCHIVE_BYTES};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime as ZipDateTime, ZipArchive, ZipWriter};
@@ -32,9 +31,11 @@ use crate::ops_basic::{
 };
 use crate::path::{
     StagingGuard, XP_MAX_PATH_BYTES, XP_MAX_TREE_DEPTH, XP_NAME_MAX, assert_safe_rel_path,
-    generate_random_hex, open_confined_dir, rel_path_within, split_rel_path,
+    disk_len, generate_random_hex, open_confined_dir, rel_path_within, split_rel_path,
 };
-use crate::syscall::{is_dir_mode, is_reg_mode, xp_openat2, xp_renameat2};
+use crate::syscall::{
+    entry_name, fstatat, is_dir_mode, is_reg_mode, mkdirat, unlinkat, xp_openat2, xp_renameat2,
+};
 
 pub const XP_ARCHIVE_LIMIT_MESSAGE: &str =
     "archive exceeds the entry, 512 MiB size or disk quota limit";
@@ -114,7 +115,7 @@ impl<'a> ArchiveProgress<'a> {
         self.stop_point()?;
         let current = self.line.item.get_or_insert_with(String::new);
         current.clear();
-        current.push_str(item);
+        current.push_str(&shown(item));
         self.emit(false);
         Ok(())
     }
@@ -187,7 +188,7 @@ fn archive_format(name: &str) -> Option<(bool, Codec)> {
     ];
     for &(suffix, is_zip, codec) in FORMATS {
         if name.len() > suffix.len()
-            && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+            && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
         {
             return Some((is_zip, codec));
         }
@@ -359,6 +360,13 @@ fn archive_add_zip(
             "directory nesting exceeds the archive limit",
         ));
     }
+    if disk_len(rel) >= XP_MAX_PATH_BYTES {
+        return Err(HelperError::new(
+            ErrorCode::LimitExceeded,
+            libc::ENAMETOOLONG,
+            "archive entry path is too long",
+        ));
+    }
     progress.entry(rel)?;
     let fd = xp_openat2(
         parent_fd,
@@ -387,18 +395,13 @@ fn archive_add_zip(
     let perms = (st.st_mode & 0o777) as u32;
 
     if is_dir_mode(st.st_mode) {
-        if rel.len() + 1 > XP_MAX_PATH_BYTES {
-            return Err(HelperError::new(
-                ErrorCode::LimitExceeded,
-                libc::ENAMETOOLONG,
-                "archive entry path is too long",
-            ));
-        }
         let dir_rel = format!("{rel}/");
         let opts = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Stored)
             .unix_permissions(perms)
             .last_modified_time(zdt);
+        // A zip holds its names as UTF-8 only, so a name that is not goes in as the panel's text for
+        // it, and `extract_zip` turns that back into the bytes. A tar holds the bytes themselves.
         zw.add_directory(&dir_rel, opts).map_err(|e| {
             HelperError::new(
                 ErrorCode::ConfigTestFailed,
@@ -411,28 +414,15 @@ fn archive_add_zip(
         for entry_res in dir.iter() {
             let entry = entry_res
                 .map_err(|e| HelperError::from_nix(e, "read archive source folder failed"))?;
-            let child = std::str::from_utf8(entry.file_name().to_bytes()).map_err(|_| {
-                HelperError::new(
-                    ErrorCode::Validation,
-                    libc::EINVAL,
-                    "archive source entry name is not valid UTF-8",
-                )
-            })?;
-            if skipped_tree_name(child) {
+            let child = entry_name(&entry);
+            if skipped_tree_name(&child) {
                 continue;
-            }
-            if rel.len() + 1 + child.len() > XP_MAX_PATH_BYTES {
-                return Err(HelperError::new(
-                    ErrorCode::LimitExceeded,
-                    libc::ENAMETOOLONG,
-                    "archive entry path is too long",
-                ));
             }
             let child_rel = format!("{rel}/{child}");
             archive_add_zip(
                 zw,
                 fd.as_fd(),
-                child,
+                &child,
                 &child_rel,
                 uid,
                 depth + 1,
@@ -511,6 +501,13 @@ fn archive_add_tar(
             "directory nesting exceeds the archive limit",
         ));
     }
+    if disk_len(rel) >= XP_MAX_PATH_BYTES {
+        return Err(HelperError::new(
+            ErrorCode::LimitExceeded,
+            libc::ENAMETOOLONG,
+            "archive entry path is too long",
+        ));
+    }
     progress.entry(rel)?;
     let fd = xp_openat2(
         parent_fd,
@@ -542,18 +539,11 @@ fn archive_add_tar(
     header.set_mtime(st.st_mtime.max(0) as u64);
 
     if is_dir_mode(st.st_mode) {
-        if rel.len() + 1 > XP_MAX_PATH_BYTES {
-            return Err(HelperError::new(
-                ErrorCode::LimitExceeded,
-                libc::ENAMETOOLONG,
-                "archive entry path is too long",
-            ));
-        }
         let dir_rel = format!("{rel}/");
         header.set_entry_type(TarEntryType::Directory);
         header.set_size(0);
         builder
-            .append_data(&mut header, Path::new(&dir_rel), std::io::empty())
+            .append_data(&mut header, on_disk(&dir_rel), std::io::empty())
             .map_err(|e| HelperError::from_io(&e, "write archive output failed"))?;
         progress.entry_done();
 
@@ -561,28 +551,15 @@ fn archive_add_tar(
         for entry_res in dir.iter() {
             let entry = entry_res
                 .map_err(|e| HelperError::from_nix(e, "read archive source folder failed"))?;
-            let child = std::str::from_utf8(entry.file_name().to_bytes()).map_err(|_| {
-                HelperError::new(
-                    ErrorCode::Validation,
-                    libc::EINVAL,
-                    "archive source entry name is not valid UTF-8",
-                )
-            })?;
-            if skipped_tree_name(child) {
+            let child = entry_name(&entry);
+            if skipped_tree_name(&child) {
                 continue;
-            }
-            if rel.len() + 1 + child.len() > XP_MAX_PATH_BYTES {
-                return Err(HelperError::new(
-                    ErrorCode::LimitExceeded,
-                    libc::ENAMETOOLONG,
-                    "archive entry path is too long",
-                ));
             }
             let child_rel = format!("{rel}/{child}");
             archive_add_tar(
                 builder,
                 fd.as_fd(),
-                child,
+                &child,
                 &child_rel,
                 uid,
                 depth + 1,
@@ -603,7 +580,7 @@ fn archive_add_tar(
         progress: &mut *progress,
     };
     builder
-        .append_data(&mut header, Path::new(rel), reader)
+        .append_data(&mut header, on_disk(rel), reader)
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::InvalidData {
                 HelperError::new(
@@ -1200,13 +1177,8 @@ fn archive_entry_name(raw: &[u8]) -> HelperResult<Option<(String, bool)>> {
             "archive entry name contains a NUL byte",
         ));
     }
-    let mut s = std::str::from_utf8(raw).map_err(|_| {
-        HelperError::new(
-            ErrorCode::Validation,
-            libc::EINVAL,
-            "invalid account-relative path",
-        )
-    })?;
+    let name = text(raw);
+    let mut s = name.as_str();
     while let Some(rest) = s.strip_prefix("./") {
         s = rest;
     }
@@ -1218,7 +1190,7 @@ fn archive_entry_name(raw: &[u8]) -> HelperResult<Option<(String, bool)>> {
     if s.is_empty() || s == "." {
         return Ok(None);
     }
-    if s.len() > XP_MAX_PATH_BYTES {
+    if disk_len(s) > XP_MAX_PATH_BYTES {
         return Err(HelperError::new(
             ErrorCode::LimitExceeded,
             libc::ENAMETOOLONG,
@@ -1228,7 +1200,7 @@ fn archive_entry_name(raw: &[u8]) -> HelperResult<Option<(String, bool)>> {
     assert_safe_rel_path(s, false)?;
     let mut depth = 0usize;
     for segment in s.split('/') {
-        if segment.len() > XP_NAME_MAX {
+        if disk_len(segment) > XP_NAME_MAX {
             return Err(HelperError::new(
                 ErrorCode::Validation,
                 libc::ENAMETOOLONG,
@@ -1628,7 +1600,12 @@ fn extract_zip(
         }
         declared_total += usize_val;
         let mtime = entry.last_modified().map(zip_datetime_to_unix).unwrap_or(0);
-        entry_meta.push((entry.name_raw().to_vec(), is_dir, mode, usize_val, mtime));
+        // The bytes of a name `archive_add_zip` wrote as text; other programs write theirs as they are.
+        let raw_name = match std::str::from_utf8(entry.name_raw()) {
+            Ok(name) => on_disk(name).into_os_string().into_vec(),
+            Err(_) => entry.name_raw().to_vec(),
+        };
+        entry_meta.push((raw_name, is_dir, mode, usize_val, mtime));
     }
 
     if declared_total > XP_ARCHIVE_RATIO_FLOOR
@@ -1693,7 +1670,8 @@ fn extract_single(
     let mut base_name: Option<&str> = None;
     for suffix in [".gz", ".bz2", ".zst"] {
         if archive_name.len() > suffix.len()
-            && archive_name[archive_name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+            && archive_name.as_bytes()[archive_name.len() - suffix.len()..]
+                .eq_ignore_ascii_case(suffix.as_bytes())
         {
             base_name = Some(&archive_name[..archive_name.len() - suffix.len()]);
         }
@@ -1705,7 +1683,7 @@ fn extract_single(
             "a compressed single file must end in .gz, .bz2 or .zst",
         ));
     };
-    let Some((path, is_dir)) = archive_entry_name(name.as_bytes())? else {
+    let Some((path, is_dir)) = archive_entry_name(on_disk(name).as_os_str().as_bytes())? else {
         return Err(HelperError::new(
             ErrorCode::Validation,
             libc::EINVAL,
@@ -1750,18 +1728,11 @@ fn publish_staged_children(
     for entry_res in dir.iter() {
         let entry = entry_res
             .map_err(|e| HelperError::from_nix(e, "read archive staging folder failed"))?;
-        let bytes = entry.file_name().to_bytes();
-        if bytes == b"." || bytes == b".." {
+        let name = entry_name(&entry);
+        if name == "." || name == ".." {
             continue;
         }
-        let name = std::str::from_utf8(bytes).map_err(|_| {
-            HelperError::new(
-                ErrorCode::Validation,
-                libc::EINVAL,
-                "invalid extracted entry name",
-            )
-        })?;
-        match fstatat(dest_fd, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        match fstatat(dest_fd, &name, AtFlags::AT_SYMLINK_NOFOLLOW) {
             Ok(_) => {
                 return Err(HelperError::new(
                     ErrorCode::Conflict,
@@ -1786,18 +1757,11 @@ fn publish_staged_children(
         for entry_res in dir.iter() {
             let entry = entry_res
                 .map_err(|e| HelperError::from_nix(e, "read archive staging folder failed"))?;
-            let bytes = entry.file_name().to_bytes();
-            if bytes == b"." || bytes == b".." {
+            let name = entry_name(&entry);
+            if name == "." || name == ".." {
                 continue;
             }
-            let name = std::str::from_utf8(bytes).map_err(|_| {
-                HelperError::new(
-                    ErrorCode::Validation,
-                    libc::EINVAL,
-                    "invalid extracted entry name",
-                )
-            })?;
-            batch.push(name.to_string());
+            batch.push(name);
             if batch.len() >= DIR_BATCH_CAP {
                 break;
             }

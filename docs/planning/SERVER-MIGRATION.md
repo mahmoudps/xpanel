@@ -455,8 +455,12 @@ sections of section 7 came on 2026-12-20.
   archive, copied with its date or renamed with its folder. tar lists both homes with the options that pack
   them (`--file=/dev/null`, which reads no content), this server compares the lists, and a second tar on the
   source packs the names it is given. The source needs GNU tar 1.24 or newer (EL 7 has 1.26) and is not
-  written to outside the private export folder. A home file edited here before the cut-over gets the source's
-  version again, and the `files` line names it; this server's version is not kept. An `.htaccess` or a `.user.ini`
+  written to outside the private export folder. The sync stops before the restore when a home file that it would
+  replace (by its change time, which an unpacked file with an old date has too) or a table of an imported database (by the
+  time of its file after `FLUSH TABLES ... FOR EXPORT`; `UPDATE_TIME` is lost at a restart) was written here since the
+  last copy, and names them. It also stops when the end of the last copy is not known.
+  With `replaceChanges` it goes on: such a file gets the source's version, the `files` line names it, and this
+  server's version is not kept. An `.htaccess` or a `.user.ini`
   that only comes with the other one of its folder is named too, unless what differs is a block of this panel. A
   file is compared by its name, size and time in whole seconds, as an archive holds them, so
   one replaced within the same second by another of the same size is not seen as changed.
@@ -1429,7 +1433,7 @@ Moving the same accounts on to a second xPanel server taught:
   Both servers need a version that knows the file: an older destination refuses the package.
 - **Accounts with many files.** The list of an archive was cut at 2 MiB, about 15 000 files, and the account was
   refused as "the backup archive could not be read". That stopped its transfer and the restore of its own backups. A
-  list of files may now be 256 MiB, about two million files.
+  list of files may be 256 MiB, about two million files, or a sixteenth of the server's memory when that is more.
 - **Large accounts.** Each command of an account backup had 30 seconds, an archive 2 GiB and a restore review 10 000
   files, so an account of a few gigabytes could not be backed up, restored or transferred. A step now has 12 hours, an
   archive 1 TiB within the free space of its disk, and the review covers every file while its page lists the first
@@ -1849,6 +1853,13 @@ with prefixing off name them freely, so an import that moved every name into `<a
 - A transfer between xPanel servers renames an account only when its name is another account's here or a reserved
   one, so conditions 3 or 5 already refuse `<source>_x`. It becomes `<target>_x`, and the review lists each such
   database with its new name (`renamedDatabases`).
+- A transfer between xPanel servers keeps the panel password. The manifest carries the stored hash under
+  `bundle.account.login` (argon2id, or a moved SHA-512-crypt hash) over the pinned connection; the import takes only
+  a hash this server can check (`auth::is_panel_password_hash`). A live move takes the hash again with its last copy,
+  so a password changed at the source meanwhile signs in after the switch; one set here since the import stays
+  (`follow_password`). Two-factor sign-in is not carried: its secret is
+  sealed with the source's key. The log of the transfer names each account whose password or two-factor sign-in did
+  not come.
 - The three validators (`xpanel-core`, `xpanel-os`, `xpanel-state`) accept the same names, with no trimming; one
   table of names in each crate's tests holds them together.
 - PostgreSQL names are unchanged: every one carries the account prefix.

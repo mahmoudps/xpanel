@@ -33,7 +33,7 @@ const SITES_AT_ONCE: usize = 4;
 
 /// The addresses the source answers this account's sites at: the account's own when it is public,
 /// then the host the archive came from. An uploaded archive has none to ask.
-fn source_addresses(rec: &Value) -> Vec<String> {
+pub(super) fn source_addresses(rec: &Value) -> Vec<String> {
     let host = rec["ssh"]["host"].as_str();
     let Some(host) = host.or(rec["account"]["host"].as_str()) else {
         return Vec::new();
@@ -180,7 +180,7 @@ fn applications(rec: &Value) -> Vec<Value> {
 }
 
 /// What the last run of an import checked: its last sync, else the import itself.
-fn checks(rec: &Value) -> &[Value] {
+pub(super) fn checks(rec: &Value) -> &[Value] {
     let of = |run: &'static str| rec[run]["checks"].as_array();
     of("lastSync").or(of("result")).map_or(&[], Vec::as_slice)
 }

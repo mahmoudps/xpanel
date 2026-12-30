@@ -11,6 +11,7 @@ pub mod cron;
 pub mod display;
 pub mod domain_names;
 pub mod exact_integer;
+pub mod file_names;
 pub mod i18n;
 pub mod progress;
 pub mod telemetry;
@@ -724,8 +725,6 @@ pub mod protocol {
         pub total: u64,
         /// The folder was searched or too large for one answer: `entries` is the page asked for.
         pub paged: bool,
-        /// The entries left out because their names are not UTF-8, so no request can name them.
-        pub unlisted: u64,
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

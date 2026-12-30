@@ -4695,14 +4695,14 @@ async fn account_backup_preview_csv_handler(
             .await
             .map_err(|e| RouteError::from_err(e, &uri))?;
     let mut csv = String::from("Path,Result,Archive bytes,Current bytes\n");
-    for row in preview["rows"].as_array().into_iter().flatten() {
-        let bytes = |key: &str| row[key].as_u64().map(|b| b.to_string()).unwrap_or_default();
+    let bytes = |bytes: Option<u64>| bytes.map(|b| b.to_string()).unwrap_or_default();
+    for row in preview.rows {
         csv.push_str(&format!(
             "\"{}\",{},{},{}\n",
-            row["path"].as_str().unwrap_or("").replace('"', "\"\""),
-            row["state"].as_str().unwrap_or(""),
-            bytes("archiveBytes"),
-            bytes("currentBytes"),
+            xpanel_core::file_names::shown(&row.path).replace('"', "\"\""),
+            row.state,
+            bytes(row.archive_bytes),
+            bytes(row.current_bytes),
         ));
     }
     Ok(raw_response(
@@ -11694,7 +11694,7 @@ fn uuid_path(id: &str, uri: &Uri) -> RouteResult<()> {
     ))
 }
 
-/// Starts a transfer task (`package`, `fetch`, `restore` or `home-changes`); 202 with the
+/// Starts a transfer task (`package`, `fetch`, `restore`, `home-changes` or `database-changes`); 202 with the
 /// queued task.
 async fn transfers_task_start_handler(
     State(state): State<Arc<AgentAppState>>,
@@ -11724,7 +11724,7 @@ async fn transfers_task_start_handler(
             "artifacts",
         ],
         Some("restore") => &["kind", "username", "fetch", "databases", "incremental"],
-        Some("home-changes") => &["kind", "username", "since"],
+        Some("home-changes" | "database-changes") => &["kind", "username", "since"],
         _ => return Err(invalid("unknown transfer task kind")),
     };
     if parsed
@@ -11773,15 +11773,20 @@ async fn transfers_task_start_handler(
             })
             .await
         }
-        Some("home-changes") => {
+        Some(kind @ ("home-changes" | "database-changes")) => {
+            let kind = kind.to_owned();
             let acc = resolve_account_by_username(&state, &username, &uri)?;
             crate::backups::assert_backup_account_target(&acc).map_err(fail)?;
             let since = parsed["since"]
                 .as_u64()
                 .filter(|s| (1..=4_102_444_800).contains(s))
                 .ok_or_else(|| invalid("since is a time in seconds since the epoch"))?;
-            crate::transfer_tasks::submit(&root, "home-changes", &username, move |_| async move {
-                crate::transfer_tasks::home_changes(&st.executor, &acc, since).await
+            crate::transfer_tasks::submit(&root, &kind.clone(), &username, move |_| async move {
+                if kind == "home-changes" {
+                    return crate::transfer_tasks::home_changes(&st.executor, &acc, since).await;
+                }
+                let databases = st.store.list_databases(&acc.account.id)?;
+                crate::transfer_tasks::database_changes(&st.executor, &databases, since).await
             })
             .await
         }

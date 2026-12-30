@@ -111,22 +111,14 @@ impl<'a> Lookups<'a> {
     }
 
     async fn run(&self, tail: Vec<String>) -> Answer {
-        let mut argv: Vec<String> = [DIG, "+short", "+time=2", "+tries=1"]
+        let mut argv: Vec<String> = [DIG, "+noall", "+comments", "+answer", "+time=2", "+tries=1"]
             .map(str::to_owned)
             .into();
         argv.extend(tail);
         match self.executor.run_command(&argv).await {
             // dig exits 9 when no server answered
             Ok(r) if r.code == 9 => Answer::Timeout,
-            Ok(r) if r.ok => Answer::Records(
-                r.stdout
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty() && !l.starts_with(";;"))
-                    .take(64)
-                    .map(str::to_owned)
-                    .collect(),
-            ),
+            Ok(r) if r.ok => records(&r.stdout),
             _ => Answer::Failed,
         }
     }
@@ -150,6 +142,32 @@ impl<'a> Lookups<'a> {
     }
 }
 
+/// The data of the records `dig` was answered with. A server that could not find out says so in
+/// the status, and an empty answer of its is no "there is none".
+fn records(said: &str) -> Answer {
+    let status = said
+        .lines()
+        .find_map(|l| Some(l.split_once(", status: ")?.1.split(',').next()?.trim()));
+    if !matches!(status, Some("NOERROR" | "NXDOMAIN")) {
+        return Answer::Failed;
+    }
+    // name, time to live, class and type stand before the data
+    let data = |line: &str| {
+        let mut rest = line.trim();
+        for _ in 0..4 {
+            rest = rest.split_once(char::is_whitespace)?.1.trim_start();
+        }
+        Some(rest.to_owned())
+    };
+    Answer::Records(
+        said.lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with(';'))
+            .filter_map(data)
+            .take(64)
+            .collect(),
+    )
+}
+
 fn host(name: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
 }
@@ -164,7 +182,8 @@ fn lost_cause(a: &Answer) -> &'static str {
 
 fn verdict(state: &str, cause: &str, detail: String) -> Value {
     let fix = match cause {
-        "ok" | "lookup_failed" | "lookup_timeout" | "spf_not_decidable" => "",
+        "ok" | "lookup_failed" | "lookup_timeout" | "spf_not_decidable" | "address_listed"
+        | "block_list_refused" => "",
         "dkim_key_unknown"
         | "no_server_address"
         | "ptr_missing"
@@ -535,6 +554,68 @@ async fn check_ptr(dns: &mut Lookups<'_>, t: &Target) -> Value {
     }
 }
 
+/// The lists of sending addresses that Outlook, Gmail and most mail servers ask or follow, and
+/// whether one holds IPv6 addresses.
+const BLOCK_LISTS: [(&str, bool); 3] = [
+    ("zen.spamhaus.org", true),
+    ("bl.spamcop.net", false),
+    ("psbl.surriel.com", false),
+];
+
+/// The name `ip` has in a block list: its parts from last to first.
+fn listed_as(ip: &IpAddr, list: &str) -> String {
+    let mut parts: Vec<String> = match ip {
+        IpAddr::V4(ip) => ip.octets().map(|o| o.to_string()).into(),
+        IpAddr::V6(ip) => ip
+            .octets()
+            .iter()
+            .flat_map(|o| [format!("{:x}", o >> 4), format!("{:x}", o & 15)])
+            .collect(),
+    };
+    parts.reverse();
+    format!("{}.{list}", parts.join("."))
+}
+
+/// Whether a list's `answer` names the address, which it says with an address in 127.0.0.0/8.
+/// `None` when that is not its answer: it refuses with 127.255.255.x, mostly a resolver that asks
+/// for too many, and some resolvers put an address of their own in the place of "no such name".
+fn is_listed(answer: &[String]) -> Option<bool> {
+    let refused = |a: &String| a.starts_with("127.255.255.") || !a.starts_with("127.");
+    (!answer.iter().any(refused)).then_some(!answer.is_empty())
+}
+
+async fn check_block_lists(dns: &mut Lookups<'_>, t: &Target) -> Value {
+    if t.sending.is_empty() {
+        return verdict("unknown", "no_server_address", String::new());
+    }
+    let (mut listed, mut unread) = (Vec::new(), Vec::new());
+    let mut lost = None;
+    for ip in &t.sending {
+        for (list, _) in BLOCK_LISTS.iter().filter(|(_, v6)| *v6 || ip.is_ipv4()) {
+            match dns.dig("A", &listed_as(ip, list)).await {
+                Answer::Records(answer) => match is_listed(&answer) {
+                    Some(true) => listed.push(format!("{ip}: {list}")),
+                    Some(false) => {}
+                    None => unread.push(*list),
+                },
+                a => {
+                    lost = Some(a);
+                    unread.push(*list);
+                }
+            }
+        }
+    }
+    unread.dedup();
+    if !listed.is_empty() {
+        verdict("fail", "address_listed", listed.join(", "))
+    } else if unread.is_empty() {
+        verdict("pass", "ok", String::new())
+    } else {
+        let cause = lost.as_ref().map_or("block_list_refused", lost_cause);
+        verdict("unknown", cause, unread.join(", "))
+    }
+}
+
 fn ip_list(v: &Value, field: &str) -> Result<Vec<IpAddr>> {
     v.as_array()
         .filter(|a| a.len() <= 64)
@@ -596,6 +677,7 @@ pub async fn run_checks(executor: &LinuxHostExecutor, targets: &[Target]) -> Res
             "dkim": check_dkim(&mut dns, t).await,
             "dmarc": check_dmarc(&mut dns, t).await,
             "ptr": check_ptr(&mut dns, t).await,
+            "blockLists": check_block_lists(&mut dns, t).await,
         }));
     }
     Ok(json!({
@@ -656,6 +738,47 @@ mod tests {
             "v=spf1 ip4:192.0.2.1 -all"
         );
         assert_eq!(txt_line(r#""a\"b""#), "a\"b");
+    }
+
+    #[test]
+    fn an_answer_is_read_with_its_status() {
+        let said = |status: &str, lines: &str| {
+            records(&format!(
+                ";; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: {status}, id: 7\n;; flags: qr rd ra; QUERY: 1\n\n;; ANSWER SECTION:\n{lines}"
+            ))
+        };
+        assert_eq!(said("NXDOMAIN", ""), Answer::Records(vec![]));
+        assert_eq!(said("SERVFAIL", ""), Answer::Failed);
+        assert_eq!(said("REFUSED", ""), Answer::Failed);
+        assert_eq!(records(""), Answer::Failed);
+        assert_eq!(
+            said(
+                "NOERROR",
+                "a.example.\t\t300\tIN\tMX\t10 mx.example.\na.example. 300 IN TXT \"v=spf1  -all\" \"x\"\n"
+            ),
+            Answer::Records(vec![
+                "10 mx.example.".to_owned(),
+                "\"v=spf1  -all\" \"x\"".to_owned()
+            ])
+        );
+    }
+
+    #[test]
+    fn an_address_is_asked_for_backwards_and_a_refused_question_is_no_answer() {
+        let name = |ip: &str| listed_as(&ip.parse().unwrap(), "zen.spamhaus.org");
+        assert_eq!(name("192.0.2.10"), "10.2.0.192.zen.spamhaus.org");
+        let v6 = name("2001:db8::1");
+        assert!(
+            v6.starts_with("1.0.0.0.") && v6.ends_with(".8.b.d.0.1.0.0.2.zen.spamhaus.org"),
+            "{v6}"
+        );
+        assert!(is_name(&v6));
+        let says =
+            |all: &[&str]| is_listed(&all.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>());
+        assert_eq!(says(&[]), Some(false));
+        assert_eq!(says(&["127.0.0.4", "127.0.0.10"]), Some(true));
+        assert_eq!(says(&["127.255.255.254"]), None);
+        assert_eq!(says(&["203.0.113.80"]), None, "a resolver's own page");
     }
 
     #[test]

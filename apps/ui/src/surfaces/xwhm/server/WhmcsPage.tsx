@@ -403,17 +403,47 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                         >
                           {translate(locale, 'xwhmServer.whmcs.rotateToken')}
                         </Button>
-                        <a
-                          href="/api/server/panel/whmcs/module"
-                          download="xpanel-whmcs-calls.json"
-                          className="ds-btn ds-btn--ghost"
-                        >
-                          <Download className="size-4" />
-                          {translate(locale, 'xwhmServer.whmcs.downloadCallDescription')}
-                        </a>
                       </CardFooter>
                     </Card>
                   </Columns>
+                ),
+              },
+              {
+                value: 'installation',
+                label: translate(locale, 'xwhmServer.whmcs.installation'),
+                content: (
+                  <Card>
+                    <CardHeader
+                      title={translate(locale, 'xwhmServer.whmcs.moduleInstallation')}
+                      actions={
+                        <a href="/api/server/panel/whmcs/module" download="xpanel-whmcs-module.tar.gz" className="ds-btn ds-btn--primary">
+                          <Download className="size-4" />
+                          {translate(locale, 'xwhmServer.whmcs.downloadModule')}
+                        </a>
+                      }
+                    />
+                    <CardBody>
+                      <ol className="list-decimal space-y-6 ps-6 text-[14px] leading-[22px]">
+                        <li className="space-y-2">
+                          <p>{translate(locale, 'xwhmServer.whmcs.stepUnpack')}</p>
+                          <CodeBlock title={translate(locale, 'xwhmServer.whmcs.unpackCommand')} code="tar -xzf xpanel-whmcs-module.tar.gz -C /path/to/whmcs" />
+                        </li>
+                        <li>{translate(locale, 'xwhmServer.whmcs.stepAllow')}</li>
+                        <li className="space-y-2">
+                          <p>{translate(locale, 'xwhmServer.whmcs.stepServer')}</p>
+                          <CodeBlock title={translate(locale, 'xwhmServer.whmcs.panelHostname')} code={window.location.hostname} />
+                        </li>
+                        <li>{translate(locale, 'xwhmServer.whmcs.stepProduct')}</li>
+                        <li className="space-y-2">
+                          <p>{translate(locale, 'xwhmServer.whmcs.stepMove')}</p>
+                          <CodeBlock
+                            title={translate(locale, 'xwhmServer.whmcs.lookCommand')}
+                            code="php modules/servers/xpanel/move-services.php --from=OLD_SERVER_ID --to=XPANEL_SERVER_ID --map=OLD_PRODUCT_ID:NEW_PRODUCT_ID"
+                          />
+                        </li>
+                      </ol>
+                    </CardBody>
+                  </Card>
                 ),
               },
               {
