@@ -19,6 +19,7 @@ use xpanel_os::validate::{
 };
 
 use crate::journal::{End, Journal};
+use crate::traffic_limits::HAND_SETS;
 
 pub const MAX_FAILURES: u32 = 500;
 pub const MAX_WINDOW_MIN: u32 = 1440;
@@ -105,6 +106,9 @@ pub struct Ledger {
     pub bans: Vec<Ban>,
     /// Manual unban time per address: failures before it no longer count.
     pub cutoffs: BTreeMap<String, i64>,
+    /// What an administrator blocked for a while, on every port and whatever the guard is set to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_hand: Vec<Ban>,
 }
 
 fn set_for(address: &str) -> Option<(&'static str, String)> {
@@ -154,17 +158,50 @@ pub fn unban_argv(address: &str) -> Option<Vec<String>> {
     )
 }
 
+/// The set of a block by hand and its element: an IPv6 address stands for its /64.
+fn hand_set_for(address: &str) -> (&'static str, &str) {
+    let index = usize::from(address.contains(':'));
+    (
+        HAND_SETS[index],
+        address.strip_suffix("/64").unwrap_or(address),
+    )
+}
+
+/// Puts a block by hand, named as the ledger names it, into its set or takes it out.
+pub fn hand_argv(verb: &str, address: &str, seconds: Option<i64>) -> Vec<String> {
+    let (set, element) = hand_set_for(address);
+    let ends = seconds.map_or(String::new(), |s| format!(" timeout {}s", s.max(1)));
+    let element = format!("{{ {element}{ends} }}");
+    [
+        "/usr/sbin/nft",
+        verb,
+        "element",
+        "inet",
+        "xpanel",
+        set,
+        &element,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 /// `nft add element` commands that put every running ban back with the seconds it has left,
-/// one per family; run right after a firewall generation swap, which empties the sets.
+/// one per set; run right after a firewall generation swap, which empties the sets.
 pub fn restore_argvs(ledger: &Ledger, now: i64) -> Vec<Vec<String>> {
     let mut by_set = BTreeMap::<&'static str, Vec<String>>::new();
-    for ban in ledger.bans.iter().filter(|b| b.until > now) {
-        if let Some((set, ip)) = set_for(&ban.address) {
-            by_set
-                .entry(set)
-                .or_default()
-                .push(format!("{ip} timeout {}s", ban.until - now));
-        }
+    let bans = ledger
+        .bans
+        .iter()
+        .filter_map(|b| Some((b, set_for(&b.address)?)));
+    let by_hand = ledger.by_hand.iter().map(|b| {
+        let (set, ip) = hand_set_for(&b.address);
+        (b, (set, ip.to_owned()))
+    });
+    for (ban, (set, ip)) in bans.chain(by_hand).filter(|(b, _)| b.until > now) {
+        by_set
+            .entry(set)
+            .or_default()
+            .push(format!("{ip} timeout {}s", ban.until - now));
     }
     by_set
         .into_iter()
@@ -184,8 +221,9 @@ pub fn restore_argvs(ledger: &Ledger, now: i64) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The restore commands for the saved policy and ledger under the state root; none while the
-/// policy is off or a file is unreadable (the next pass then heals the sets within a minute).
+/// The restore commands for the saved policy and ledger under the state root. While the policy is
+/// off only what an administrator blocked comes back; an unreadable file gives none, and the next
+/// pass heals the sets within a minute.
 pub fn restore_argvs_from_root(root: &std::path::Path, now: i64) -> Vec<Vec<String>> {
     let read = |name: &str| -> Option<Value> {
         let path = root.join("server/security-tools").join(name);
@@ -196,10 +234,11 @@ pub fn restore_argvs_from_root(root: &std::path::Path, now: i64) -> Vec<Vec<Stri
         .is_some_and(|p| p.enabled);
     let ledger: Option<Ledger> =
         read("ssh-autoban-bans.json").and_then(|v| serde_json::from_value(v).ok());
-    match ledger {
-        Some(ledger) if enabled => restore_argvs(&ledger, now),
-        _ => Vec::new(),
+    let mut ledger = ledger.unwrap_or_default();
+    if !enabled {
+        ledger.bans.clear();
     }
+    restore_argvs(&ledger, now)
 }
 
 /// What picks the lines of the root sshd: an account's own program can take the name `sshd`, and not the unit or root.
@@ -355,6 +394,12 @@ pub fn plan(
             .filter(|(_, at)| **at > now - i64::from(MAX_WINDOW_MIN) * 60)
             .map(|(k, v)| (k.clone(), *v))
             .collect(),
+        by_hand: ledger
+            .by_hand
+            .iter()
+            .filter(|b| b.until > now)
+            .cloned()
+            .collect(),
     };
     if !policy.enabled {
         let remove = next
@@ -447,9 +492,30 @@ pub fn keep_unremoved(next: &mut Ledger, before: &Ledger, address: &str) {
     }
 }
 
-/// Forgets a panel ban and stops its old failures from banning the address again. The live ban
-/// list writes one address as `/32` or `/128`.
+/// Writes down a block an administrator asked for. It takes the place of an earlier one.
+pub fn record_block(ledger: &mut Ledger, address: &str, now: i64, seconds: i64) -> Result<()> {
+    ledger
+        .by_hand
+        .retain(|b| b.address != address && b.until > now);
+    if ledger.by_hand.len() >= MAX_BANS {
+        return Err(XpanelError::new(
+            ErrorCode::Validation,
+            format!("at most {MAX_BANS} addresses can be blocked for a while"),
+        ));
+    }
+    ledger.by_hand.push(Ban {
+        address: address.to_owned(),
+        since: now,
+        until: now + seconds,
+        failures: 0,
+    });
+    Ok(())
+}
+
+/// Forgets a panel ban and stops its old failures from banning the address again. The intrusion
+/// page and the list of blocks write the same address with and without its length.
 pub fn record_unban(ledger: &mut Ledger, address: &str, now: i64) {
+    ledger.by_hand.retain(|b| b.address != address);
     let host = address
         .strip_suffix("/32")
         .or_else(|| address.strip_suffix("/128"))
@@ -869,7 +935,7 @@ imap-login: Disconnected: Connection closed (no auth attempts in 0 secs): user=<
                     failures: 5,
                 },
             ],
-            cutoffs: BTreeMap::new(),
+            ..Ledger::default()
         };
         let argvs = restore_argvs(&ledger, 1_000_000);
         assert_eq!(argvs.len(), 2);
@@ -881,6 +947,56 @@ imap-login: Disconnected: Connection closed (no auth attempts in 0 secs): user=<
         assert_eq!(argvs[1][5], "xpanel_banned6");
         assert_eq!(argvs[1][6], "{ 2001:db8::7 timeout 3600s }");
         assert!(restore_argvs(&Ledger::default(), 0).is_empty());
+    }
+
+    #[test]
+    fn a_block_by_hand_outlives_the_guard_until_its_end_or_an_unban() {
+        let mut ledger = Ledger::default();
+        for (address, seconds) in [
+            ("203.0.113.9", 60),
+            ("203.0.113.9", 3600),
+            ("2001:db8:4a::/64", 7200),
+        ] {
+            record_block(&mut ledger, address, 1_000_000, seconds).unwrap();
+        }
+        assert_eq!(
+            ledger.by_hand.len(),
+            2,
+            "the later one takes the place of the first"
+        );
+        // The guard is off, and its own bans go; these stay.
+        let off = plan(
+            &policy(false),
+            &Refusals::new(),
+            &BTreeSet::new(),
+            &ledger,
+            &[],
+            1_000_060,
+        );
+        assert_eq!(off.ledger.by_hand, ledger.by_hand);
+        let argvs = restore_argvs(&off.ledger, 1_000_060);
+        let sets: Vec<_> = argvs
+            .iter()
+            .map(|a| (a[5].as_str(), a[6].as_str()))
+            .collect();
+        assert_eq!(
+            sets,
+            [
+                ("xp_hand_ip", "{ 203.0.113.9 timeout 3540s }"),
+                ("xp_hand_ip6", "{ 2001:db8:4a:: timeout 7140s }"),
+            ]
+        );
+        record_unban(&mut ledger, "2001:db8:4a::/64", 1_000_100);
+        assert_eq!(ledger.by_hand.len(), 1);
+        let over = plan(
+            &policy(false),
+            &Refusals::new(),
+            &BTreeSet::new(),
+            &ledger,
+            &[],
+            1_003_600,
+        );
+        assert!(over.ledger.by_hand.is_empty());
     }
 
     #[test]

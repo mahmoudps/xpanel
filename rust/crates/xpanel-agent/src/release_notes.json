@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.1.282",
+    "notes": [
+      "The firewall page shows every gate a connection passes, what each refused, by time, address, country, port and website, and tests one address on request.",
+      "Firewall rules are put in order by dragging them or with the arrow keys. Each service is opened to everybody, to chosen addresses or to nobody, and countries are refused at the sign-in or on the websites too.",
+      "Flood limits have three levels, light, balanced and strict, and every number can be set by hand. An address that does not stop is refused on every port for a time.",
+      "Attack mode holds the strictest limits for the time you choose and can check that each new visitor is a browser. It ends by itself.",
+      "An address is blocked for a time with one press. The address you are signed in from and the trusted ones cannot be blocked.",
+      "The website firewall names each stopped request in plain words: the kind of attack, the page, the field and the visitor. One press allows the rule in that field of that page alone.",
+      "Each website has its own level: off, watch, adaptive, normal or strict.",
+      "On the adaptive level a sensor learns each website by itself, finds the rules that stop ordinary visitors, holds off who attacks it, and raises the protection during a wave of attacks.",
+      "The sign-in cookies of a website can be hidden from scripts and kept off plain HTTP.",
+      "A website whose zone is in a saved Cloudflare account is protected on both sides with one button: who is blocked here is refused there, attack mode raises both, and weak settings are strengthened.",
+      "Every one of these has a command: firewall, waf and cloudflare in xwhmapi."
+    ]
+  },
+  {
     "version": "0.1.281",
     "notes": [
       "WHMCS creates, suspends, reopens, changes and ends accounts here, signs customers in with one click, and reads their usage. The module is downloaded from Server configuration.",

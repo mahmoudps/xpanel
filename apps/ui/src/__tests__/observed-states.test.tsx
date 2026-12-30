@@ -74,7 +74,8 @@ const waf = (saved: boolean, active: boolean | null) => ({
   },
 })
 const firewall = (enabled: boolean, filtering: boolean) => ({
-  rules: [], prefixLists: [], revision: 'r', enabled, blockPing: false, session: { ip: null }, pending: null,
+  rules: [], prefixLists: [], revision: 'r', enabled, blockPing: false, doors: {}, countries: null, trusted: [], everyPort: true,
+  session: { ip: null }, pending: null,
   confirmWindowSeconds: 90, staged: null,
   observation: { state: 'read', filtering, trafficLimits: false, bans: false, observedAt: '2026-12-22T00:00:00.000Z' },
 })
@@ -92,11 +93,12 @@ describe('a status is what the host runs, not what is saved', () => {
   it('names a firewall engine that is saved on but not installed, and why it cannot run', async () => {
     reply({ '/api/server/sec/waf': waf(true, false) })
     const html = await renderLoaded(page(WafPage, '/whm/security/waf'))
-    expect(html).toContain('Not installed</bdi>')
+    expect(html).toContain('Not installed')
     expect(html).toContain(gated)
-    expect(html).not.toContain('ModSecurity active')
+    expect(html).toContain('The attack rules are not installed')
+    expect(html).not.toContain('Stopping attacks')
     reply({ '/api/server/sec/waf': waf(true, true) })
-    expect(await renderLoaded(page(WafPage, '/whm/security/waf'))).toContain('ModSecurity active')
+    expect(await renderLoaded(page(WafPage, '/whm/security/waf'))).toContain('Stopping attacks')
   })
 
   it('shows the firewall as active only while its rules are loaded', async () => {

@@ -453,6 +453,19 @@ pub(crate) async fn api_call(
     path: &str,
     body: Option<&str>,
 ) -> Result<Value> {
+    let (status, text) = api_text(executor, address, token, method, path, body).await?;
+    envelope(status, &text, unrecognized)
+}
+
+/// The status and the text of one call; its GraphQL answers come without the envelope.
+pub(crate) async fn api_text(
+    executor: &LinuxHostExecutor,
+    address: std::net::IpAddr,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String)> {
     let url = format!("{API}{path}");
     let (host, port) = https_target(&url).ok_or_else(unrecognized)?;
     let mut headers = vec![
@@ -488,7 +501,7 @@ pub(crate) async fn api_call(
         .and_then(|s| s.trim().parse::<u16>().ok())
         .filter(|s| *s > 0)
         .ok_or_else(unreachable)?;
-    envelope(status, &res.stdout, unrecognized)
+    Ok((status, res.stdout))
 }
 
 /// `GET /api/account/sec/cloudflare/zone?domain=`: the linked zone's state and its records beside the server's.

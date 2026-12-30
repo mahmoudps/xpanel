@@ -4,8 +4,6 @@ import { AntivirusPage } from './AntivirusPage.tsx'
 import { ConfigHealthPage } from './ConfigHealthPage.tsx'
 import { DefaultIndexPage } from './DefaultIndexPage.tsx'
 import { DnsServerPage } from './DnsServerPage.tsx'
-import { FirewallPage } from './FirewallPage.tsx'
-import { FloodProtectionPage } from './FloodProtectionPage.tsx'
 import { FtpLogAnalysisPage } from './FtpLogAnalysisPage.tsx'
 import { FtpServerPage } from './FtpServerPage.tsx'
 import { IntrusionDetectionPage } from './IntrusionDetectionPage.tsx'
@@ -15,11 +13,12 @@ import { ServiceCertificatesPage } from './ServiceCertificatesPage.tsx'
 import { ServicesPage } from './ServicesPage.tsx'
 import { SshPage } from './SshPage.tsx'
 import type { WorkspacePageProps } from './types.ts'
-import { WafPage } from './WafPage.tsx'
 
 // Load the large pages only when requested.
+const FirewallPage = lazy(async () => ({ default: (await import('./FirewallPage.tsx')).FirewallPage }))
 const PanelAccessPage = lazy(async () => ({ default: (await import('./PanelAccessPage.tsx')).PanelAccessPage }))
 const SignInPage = lazy(async () => ({ default: (await import('./SignInPage.tsx')).SignInPage }))
+const WafPage = lazy(async () => ({ default: (await import('./WafPage.tsx')).WafPage }))
 const WebServerPage = lazy(async () => ({ default: (await import('./WebServerPage.tsx')).WebServerPage }))
 
 export type { WorkspacePageProps } from './types.ts'
@@ -39,7 +38,7 @@ export const whmServiceSecurityPages: Record<string, ComponentType<WorkspacePage
   'security-advisor': SecurityAdvisorPage,
   firewall: FirewallPage,
   'intrusion-detection': IntrusionDetectionPage,
-  'flood-protection': FloodProtectionPage,
+  'flood-protection': FirewallPage,
   waf: WafPage,
   'account-isolation': AccountIsolationPage,
   antivirus: AntivirusPage,

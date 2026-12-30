@@ -1430,6 +1430,63 @@ fn a_rollback_gives_the_panels_their_three_names_back_for_a_release_that_wants_t
     assert_eq!(hosts(), one);
 }
 
+/// A release without levels refuses a record that has one: it gets the numbers of the level, and a
+/// rollback that fails leaves the record as it was.
+#[test]
+fn a_rollback_writes_the_flood_limits_out_for_a_release_without_levels() {
+    let tmp = TempDir::new("xpanel-release-rollback-flood");
+    let paths = server_with_releases(tmp.path(), &["0.1.10", "0.1.9"]);
+    let file = paths.state_dir.join("server/sec-flood.json");
+    let limits = || -> Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+    let saved = json!({ "version": 1, "updatedAt": "2026-12-30T00:00:00.000Z", "policy": {
+        "enabled": true, "networkReviewed": true, "adaptive": true, "level": "strict",
+        "pingPerSecond": 7, "blockMinutes": 5,
+        "udpPacketsPerSecond": null, "webRequestsPerSecond": null, "webRequestBurst": null,
+        "connectionsPerAddress": null, "newConnectionsPerSecond": null,
+        "newConnectionsBurst": null, "webConnectionsPerAddress": null,
+    } });
+    write_file(&file, saved.to_string().as_bytes(), 0o600);
+    rollback(&paths, "0.1.9", true).unwrap();
+    assert_eq!(limits(), saved, "both releases read it as it is");
+    upgrade(&paths, None, Some("0.1.10"), None, true).unwrap();
+
+    let known: String = xpanel_state::state_keys::STATE_KEYS
+        .lines()
+        .filter(|line| !line.starts_with("server/sec-flood.json:level"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    know_only(&paths, "0.1.9", &known);
+    let plan = rollback(&paths, "0.1.9", false).unwrap();
+    assert_eq!(plan.details["settingsDropped"][0]["setting"], "level");
+
+    // The step after the limits fails.
+    let tls = paths.management_tls_path();
+    let settings = fs::read(&tls).unwrap();
+    write_file(&tls, b"{", 0o600);
+    rollback(&paths, "0.1.9", true).unwrap_err();
+    assert_runs(&paths, "0.1.10");
+    assert_eq!(limits(), saved);
+
+    write_file(&tls, &settings, 0o600);
+    rollback(&paths, "0.1.9", true).unwrap();
+    assert_runs(&paths, "0.1.9");
+    let mut older = saved;
+    older["policy"] = json!({
+        "enabled": true, "networkReviewed": true, "adaptive": true, "pingPerSecond": 7,
+        "udpPacketsPerSecond": 60, "webRequestsPerSecond": 20, "webRequestBurst": 40,
+        "connectionsPerAddress": 120, "newConnectionsPerSecond": 30, "newConnectionsBurst": 60,
+        "webConnectionsPerAddress": 50,
+    });
+    assert_eq!(limits(), older);
+
+    // Limits that never had a level stay as that release saved them.
+    upgrade(&paths, None, Some("0.1.10"), None, true).unwrap();
+    older["policy"]["pingPerSecond"] = Value::Null;
+    write_file(&file, older.to_string().as_bytes(), 0o600);
+    rollback(&paths, "0.1.9", true).unwrap();
+    assert_eq!(limits(), older);
+}
+
 #[test]
 fn a_rollback_that_fails_leaves_the_release_that_ran() {
     let tmp = TempDir::new("xpanel-release-rollback-fails");

@@ -252,6 +252,9 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
         .merge(crate::secondary_dns::routes())
         .merge(crate::server_logs::routes())
         .merge(crate::source_builds::routes())
+        .merge(crate::cloudflare_waf::routes())
+        .merge(crate::site_cookies::routes())
+        .merge(crate::waf_sensor::routes())
         .merge(crate::waf_vendors::routes())
 }
 

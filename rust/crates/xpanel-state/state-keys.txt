@@ -85,6 +85,7 @@ baseRevision
 basicAuth
 bin
 blackoutHours
+blockMinutes +
 blockPing
 blocking
 bootstrapPackages
@@ -112,6 +113,7 @@ chainPath
 chained
 challenge
 chatId
+checkVisitors +
 checkedAt
 checksum
 choices
@@ -122,8 +124,10 @@ clientId
 clientMaxBodyMb
 clientSecret
 clients
+closeSlow +
 code
 codename
+codes +
 command
 comment
 committedLeaseId
@@ -137,6 +141,7 @@ contactEmail
 content
 contentBase64
 contentType
+cookies +
 count
 counters
 countries
@@ -214,6 +219,7 @@ domainId
 domainName
 domainOverrides
 domains
+doors +
 dovecotDir
 dueAt
 durationMin
@@ -233,6 +239,7 @@ env
 escalateAfterMinutes
 escalation
 every
+everyPort +
 exceptions
 exclude
 executable
@@ -252,6 +259,7 @@ favicon
 featureListId
 featureLists
 fencingToken
+field +
 fields
 file
 fileMax
@@ -273,6 +281,7 @@ frequency
 from
 fromAddress
 fromName
+fronts +
 ftp
 ftpAccounts
 ftpDir
@@ -288,6 +297,7 @@ grants
 group
 groupId
 groups
+guardCookies +
 gzip
 handler
 hasDrift
@@ -299,6 +309,7 @@ hiddenHomes
 hidePoweredBy
 hits
 holds
+holdsVisitors +
 home
 homeBase
 homeMove
@@ -423,6 +434,7 @@ mxHost
 name
 names
 nameservers
+networkConnectionsPerSecond +
 networkReviewed
 newConnectionsBurst
 newConnectionsPerSecond
@@ -446,10 +458,13 @@ offlineMessage
 offlineMode
 ok
 olsRoot
+onlyThroughFront +
 op
 opcacheFiles
 opcacheMemoryMib
 openBasedir +
+openSites +
+openToPrograms +
 operationId
 optional
 options
@@ -533,6 +548,7 @@ pubkeyAuth
 publicAddress
 queued +
 quiet
+quietSeconds +
 quotaInitialized
 rateKbPerConnection
 rateLimit
@@ -592,7 +608,9 @@ role
 roles
 rolled_back
 rootLogin
+rule +
 ruleEngine
+ruleExceptions +
 rules
 rulesVersion
 runAsUser
@@ -604,6 +622,7 @@ schemaVersion
 scope
 scriptId
 scripts
+secret +
 secretHash
 selectedAccountIds
 selectedBy
@@ -611,6 +630,9 @@ sent
 sequence
 serial
 server
+server/sec-flood.json:level +
+server/sec-waf-sites.json:adaptive +
+server/sec-waf-sites.json:level +
 serverLimit
 service
 serviceUsers
@@ -624,6 +646,7 @@ sha256
 sharedIp
 shares
 shell
+signInPerMinute +
 since
 site
 siteConnections
@@ -636,6 +659,7 @@ snapshotSchedule +
 socketPath
 somaxconn
 source
+sources +
 spamPolicies
 spfExtra
 sql.defaultCollation +
@@ -653,6 +677,7 @@ stagingDomain
 stamped
 start
 startServers
+startedMs +
 state
 stateChecksum
 stateRevision
@@ -709,6 +734,7 @@ traffic
 trash
 trashedAt
 triggers
+trusted +
 trustedIps
 trustedProxies
 ttl
@@ -721,6 +747,7 @@ unique
 unit
 unitName
 unitPath
+untilMs +
 updatedAt
 updatedBy
 updates

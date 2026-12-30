@@ -275,6 +275,9 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     if pathname == "/api/dav/authorize" {
         return ep == EntryPoint::Xpanel && method == "GET";
     }
+    if pathname == "/api/visitor-check" {
+        return ep == EntryPoint::Xpanel && method == "POST";
+    }
     if pathname == "/api/auth/ui-preferences" || pathname == "/api/auth/personal-preferences" {
         return method == "GET" || method == "PUT";
     }
@@ -822,7 +825,13 @@ const ADMINISTRATOR_EXCLUDED: &[&str] = &[
     "calendars-contacts-config",
 ];
 
-const OWNER_ONLY_TOOLS: &[&str] = &["api-tokens", "two-factor-auth", "domain-htaccess"];
+/// What stays open to a member after the owner removes them, or changes how the owner signs in.
+const OWNER_ONLY_TOOLS: &[&str] = &[
+    "api-tokens",
+    "two-factor-auth",
+    "domain-htaccess",
+    "ssh-access",
+];
 
 pub fn team_roles_allow_tool(
     roles: &[TeamRole],
@@ -2823,6 +2832,7 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
     if pathname == "/api/account/terminal"
         || pathname.starts_with("/api/account/terminal/")
         || pathname == "/api/terminal/ws"
+        || pathname == "/api/account/ssh/keys"
     {
         return false;
     }
@@ -3083,6 +3093,7 @@ mod tests {
                 assert!(!opens(role, "preferences", page), "{role:?} {page}");
             }
             assert!(!opens(role, "advanced", "terminal"));
+            assert!(!opens(role, "security", "ssh-access"));
         }
         assert!(!opens(TeamRole::Web, "files", "backup"));
         assert!(!opens(TeamRole::Email, "domains", "domains"));
@@ -3140,13 +3151,16 @@ mod tests {
                 "{ssl_path}"
             );
         }
-        // Account terminal belongs strictly to the account owner, never to any team role.
+        // The terminal, and the SSH keys that outlive a membership, belong to the account owner alone.
         for role in TEAM_ROLES {
             for (method, path) in [
                 ("GET", "/api/account/terminal"),
                 ("POST", "/api/account/terminal"),
                 ("DELETE", "/api/account/terminal"),
                 ("GET", "/api/terminal/ws"),
+                ("GET", "/api/account/ssh/keys"),
+                ("POST", "/api/account/ssh/keys"),
+                ("DELETE", "/api/account/ssh/keys"),
             ] {
                 assert!(
                     !team_route_allowed(&[role], path, method),

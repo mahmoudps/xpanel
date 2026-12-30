@@ -217,7 +217,11 @@
     "sortBy": "ترتيب حسب {column}",
     "scrollRegionLabel": "جدول البيانات",
     "page": "صفحة",
-    "ofPages": "من {totalPages}"
+    "ofPages": "من {totalPages}",
+    "movedTo": "{item} صار رقم {place} من {count}",
+    "moveItem": "نقل {item}. استخدم مفاتيح الأسهم.",
+    "moveUp": "نقل {item} إلى أعلى",
+    "moveDown": "نقل {item} إلى أسفل"
   },
   "cron": {
     "fieldCount": "أدخل حقول الجدول الخمسة بالترتيب.",
@@ -1219,6 +1223,10 @@
     "networkList": "يحتاج كل سطر إلى عنوان IP أو شبكة مثل 203.0.113.0/24.",
     "domain": "أدخل اسم نطاق كاملًا مثل example.com.",
     "address": "أدخل عنوانًا مثل {example}.",
-    "port": "أدخل منفذًا مثل 443 أو نطاقًا مثل 8000-8100."
+    "port": "أدخل منفذًا مثل 443 أو نطاقًا مثل 8000-8100.",
+    "backTo": "العودة إلى {value}",
+    "noLimit": "بلا حد",
+    "setLimit": "تحديد حد",
+    "removeLimit": "إزالة الحد"
   }
 }

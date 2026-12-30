@@ -227,12 +227,10 @@ mod tests {
     use super::*;
 
     fn firewall() -> FirewallState {
-        FirewallState {
-            rules: vec![],
-            prefix_lists: vec![],
-            enabled: true,
-            block_ping: false,
-        }
+        serde_json::from_value(serde_json::json!({
+            "rules": [], "prefixLists": [], "enabled": true, "blockPing": false,
+        }))
+        .unwrap()
     }
 
     fn history(normal: u64, high: u64, elevated: usize) -> Vec<Sample> {

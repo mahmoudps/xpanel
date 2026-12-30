@@ -93,6 +93,16 @@ function ipBits(address: string): readonly number[] | null {
 const bitsOf = (value: number, width: number): number[] =>
   Array.from({ length: width }, (_, index) => (value >> (width - 1 - index)) & 1)
 
+/** Whether a network, or one address, holds `address`. */
+export function networkHolds(network: string, address: string): boolean {
+  const [first, prefix] = network.split('/')
+  const from = ipBits(first!)
+  const bits = ipBits(address)
+  if (!from || !bits || from.length !== bits.length) return false
+  const length = prefix === undefined ? bits.length : Number(prefix)
+  return bits.every((bit, index) => index >= length || bit === from[index])
+}
+
 /** An IPv4 or IPv6 address, or a network written from its first address, such as 203.0.113.0/24. */
 export function isNetwork(value: string): boolean {
   const [address, prefix, ...more] = value.split('/')

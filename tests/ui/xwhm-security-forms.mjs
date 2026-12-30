@@ -1,6 +1,6 @@
 // The forms of the xWHM service, security and server pages in the built interface, on synthetic data offline: the
 // header saves only the form on the screen, every form has its own save, an edit outlives a change of the tab, a
-// firewall prefix list is never replaced unseen, the SSH form saves as one and asks before it closes a way in, every
+// firewall prefix list is never replaced unseen, the firewall and the WAF are set by dragging, levels and one press, the SSH form saves as one and asks before it closes a way in, every
 // changed page template is saved, the quotas start where the page says, an S3 key for backups is saved and cleared from
 // the screen, and a DNS report reads every zone.
 import assert from 'node:assert/strict'
@@ -77,7 +77,7 @@ const PAGES = {
   '/whm/services/dns': [[false, null], [true, APPLY], [false, null]],
   '/whm/services/ftp': [[true, APPLY], [false, null]],
   '/whm/security/ssh': [[true, APPLY], [false, null], [false, null], [false, null]],
-  '/whm/security/waf': [[true, APPLY], [false, 'waf.deployRules'], [false, null]],
+  '/whm/security/waf': [[false, null], [false, null], [false, null], [false, null], [false, 'shell.save'], [false, 'shell.save']],
   '/whm/security/isolation': [[false, null], [true, APPLY], [true, 'accountIsolation.saveDisabledFunctions'], [false, 'shell.save']],
   '/whm/security/panel-access': [[true, 'panelAccess.saveIpAllowlists'], [true, 'panelAccess.saveGateSettings'], [false, 'panelAddress.movePanel'], [false, null]],
   '/whm/security/sign-in': [[true, APPLY], [false, null], [false, null]],
@@ -146,6 +146,7 @@ function firewall() {
   }
   const view = () => ({
     rules: state.rules, prefixLists: state.lists, revision: state.revision, enabled: true, blockPing: false, session: { ip: '192.0.2.1' },
+    doors: {}, countries: null, trusted: [], everyPort: true,
     pending: null, confirmWindowSeconds: 90, staged: null,
     observation: { state: 'read', filtering: true, trafficLimits: false, bans: false, observedAt: '2026-01-01T00:00:00.000Z' },
   })
@@ -174,7 +175,7 @@ async function savedListIsNeverReplacedUnseen(browser, language, width) {
   const { state, replies } = firewall()
   const { context, page, sent } = await open(browser, language, width, replies)
   await page.goto(`${origin}/whm/security/firewall`)
-  await page.getByRole('main').getByRole('tab').nth(2).click()
+  await page.getByRole('main').getByRole('tab').nth(3).click()
   const name = page.getByLabel(text.listName)
   const entries = page.getByLabel(text.ipv4Ipv6AddressesCidrsOne)
   const save = page.getByRole('tabpanel').getByRole('button', { name: text.savePrefixList, exact: true })
@@ -214,7 +215,8 @@ async function savedListIsNeverReplacedUnseen(browser, language, width) {
   // A list opened over unsaved text asks first; the text outlives a change of the tab.
   const tabs = page.getByRole('main').getByRole('tab')
   await tabs.nth(0).click()
-  await tabs.nth(2).click()
+  await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true')
+  await tabs.nth(3).click()
   await expect(entries).toHaveValue('192.0.2.9')
   await page.getByRole('button', { name: prefixLists.editName.replace('{name}', 'partners'), exact: true }).click()
   await dialog.getByRole('button', { name: shell.discard, exact: true }).click()
@@ -251,6 +253,224 @@ async function savedListIsNeverReplacedUnseen(browser, language, width) {
   await dialog.getByRole('button', { name: text.savePrefixList, exact: true }).click()
   await expect.poll(() => state.lists.find(list => list.name === 'office').entries).toEqual(['203.0.113.0/24'])
   await expect(dialog).toHaveCount(0)
+  await context.close()
+}
+
+const HOUR = 3_600_000
+/** Three rules, limits with levels, and a day in which one rule caught three visitors of a page and one address attacked three websites. */
+function protection() {
+  const port = (id, number) => ({
+    id, kind: 'port', action: 'allow', protocol: 'tcp', port: number, source: null, forwardTo: null, list: null, comment: '', enabled: true,
+  })
+  const state = { rules: [port('a', '8080'), port('b', '8443'), port('c', '9090')], sites: {}, revision: revision('a') }
+  const web = { pingPerSecond: 25, udpPacketsPerSecond: 120, connectionsPerAddress: 240, newConnectionsPerSecond: 60, newConnectionsBurst: 120,
+    networkConnectionsPerSecond: 600, webConnectionsPerAddress: 100, webRequestsPerSecond: 45, webRequestBurst: 90, signInPerMinute: 30,
+    quietSeconds: 20, blockMinutes: 10 }
+  const levels = { light: { ...web, webRequestsPerSecond: 90 }, balanced: web, strict: { ...web, webRequestsPerSecond: 20 } }
+  const none = Object.fromEntries(Object.keys(web).map(name => [name, null]))
+  const limits = level => ({
+    state: 'saved', revision: revision('f'), policy: { ...none, enabled: true, adaptive: true, networkReviewed: true, level },
+    effective: { ...levels[level], enabled: true, adaptive: true, level }, levels, attack: null, observation: null, pending: null, confirmWindowSeconds: 120,
+  })
+  const caught = (site, path, address, kind) => ({
+    site, path, address, kind, method: 'POST', rule: 942100, message: 'Found in a form', stopped: true, hits: 4, last: new Date(Date.now() - HOUR).toISOString(),
+  })
+  const history = {
+    hours: 24, totals: { requests: 900, rules: 24, seen: 400 }, top: {}, refusals: [], sites: [],
+    columns: Array.from({ length: 24 }, (_, i) => ({ at: new Date(Date.now() - (24 - i) * HOUR).toISOString(), hours: 1, values: { rules: i } })),
+    waf: [
+      ...['198.51.100.1', '198.51.100.2', '198.51.100.3'].map(address => caught('shop.example', '/admin/save', address, 'sql')),
+      ...['shop.example', 'news.example', 'blog.example'].map(site => caught(site, '/', '203.0.113.44', 'scanner')),
+    ],
+  }
+  const sensor = {
+    phase: 'guarding', started: Date.now() - 200 * HOUR, requests: 4000, attacks: 40, now: 0, nowVisitors: 0, usual: 1, held: 1, waiting: 1,
+    learning: { requests: 1000, days: 3, daysMax: 7 }, log: [{ at: Date.now() - HOUR, what: 'held', address: '203.0.113.44', minutes: 60 }],
+    heldVisitors: [{ address: '203.0.113.44', until: Date.now() + HOUR, times: 1, hits: 12, kinds: ['scanner'] }],
+    found: [{ id: '942100 ARGS:note', rule: 942100, field: 'ARGS:note', message: '', kind: 'database', hits: 9, last: Date.now(), paths: ['/cart', '/checkout'],
+      pathCount: 2, morePaths: false, visitors: 4, ordinary: 4, trusted: false, verdict: 'harmless', decided: false, open: true,
+      exceptions: ['/cart', '/checkout'].map(path => ({ rule: 942100, path, field: 'ARGS:note' })) }],
+  }
+  return {
+    'GET /api/firewall': () => ({ json: {
+      rules: state.rules, prefixLists: [], revision: state.revision, enabled: true, blockPing: false, doors: {}, countries: null, trusted: [],
+      everyPort: true, session: { ip: '192.0.2.1' }, pending: null, confirmWindowSeconds: 120, staged: null, observation: null,
+    } }),
+    'GET /api/firewall/bans': { state: 'read', bans: [] },
+    'GET /api/firewall/history': history,
+    'GET /api/server/sec/flood': limits('balanced'),
+    'PUT /api/server/sec/flood': request => ({ json: request.postDataJSON().dryRun
+      ? { ...limits('strict'), dryRun: true }
+      : { ...limits('strict'), pending: { id: 'p', kind: 'flood', deadline: new Date(Date.now() + 120_000).toISOString(), canConfirm: true } } }),
+    'PUT /api/firewall/order': (request) => {
+      state.rules = request.postDataJSON().ids.map(id => state.rules.find(rule => rule.id === id))
+      return { json: {} }
+    },
+    'GET /api/server/sec/waf': {
+      state: 'saved', revision: revision('w'), clientMaxBodyMb: 128, observation: null,
+      policy: { requestsPerSecond: null, burst: null, deniedResponse: 403, denyIps: [], denyPaths: [], denyUserAgents: [], modsecurity: true },
+    },
+    'GET /api/server/sec/waf-rules': { revision: revision('e'), policy: { engine: 'On', deployedEngine: 'On', staged: [], deployed: [] } },
+    'GET /api/server/sec/waf/sites': () => ({ json: { revision: revision('s'), policy: { sites: state.sites } } }),
+    'PUT /api/server/sec/waf/sites': (request) => {
+      state.sites = request.postDataJSON().policy.sites
+      return { json: {} }
+    },
+    'PUT /api/server/sec/waf/site': (request) => {
+      const { site, level } = request.postDataJSON()
+      if (site && level) state.sites = { ...state.sites, [site]: { accountId: 'a0', modsecurity: true, level } }
+      return { json: {} }
+    },
+    'GET /api/server/sec/waf-sensor': request => ({ json: new URL(request.url()).searchParams.get('site')
+      ? { cookiesAvailable: true, observedAt: Date.now(), site: 'shop.example', sensor: state.sites['shop.example'] ? sensor : null }
+      : { cookiesAvailable: true, observedAt: Date.now(), sites: {} } }),
+    'GET /api/server/sec/site-cookies': { site: 'shop.example', state: 'read', cookies: [{ name: 'PHPSESSID', httpOnly: true, secure: true, sameSite: null }] },
+    'GET /api/server/sec/cloudflare-waf': request => ({ json: new URL(request.url()).searchParams.get('site')
+      ? { site: 'shop.example', accounts: 1, state: state.connected ? 'connected' : 'found', zone: 'shop.example', active: true, proxied: true, checks: [], elsewhere: [] }
+      : { accounts: 1, sites: {} } }),
+    'POST /api/server/sec/cloudflare-waf/connect': () => { state.connected = true; return { json: {} } },
+    'POST /api/server/sec/cloudflare-waf/disconnect': () => { state.connected = false; return { json: {} } },
+    'GET /api/domains': { domains: ['shop.example', 'news.example'].map((name, i) => ({ id: `d${i}`, accountId: `a${i}`, name, kind: 'primary' })) },
+    'GET /api/accounts': { accounts: ['shop', 'news'].map((username, i) => ({ id: `a${i}`, username })) },
+  }
+}
+
+async function protectionIsSetByHand(browser, language, width) {
+  const { table, protection: text, floodProtection: flood } = TEXT[language]
+  const { context, page, sent } = await open(browser, language, width, protection())
+  const main = page.getByRole('main')
+  const dialog = page.getByRole('dialog')
+  const press = (within, name) => within.getByRole('button', { name, exact: true }).click()
+  const last = key => sent.filter(one => one.key === key).at(-1)?.body
+
+  // The rules: a key or a drag moves one, and nothing is sent before the whole order is saved.
+  await page.goto(`${origin}/whm/security/firewall?tab=rules`)
+  const rows = main.locator('.ds-sort > li')
+  const order = () => rows.evaluateAll(all => all.map(row => row.dataset.row).join(''))
+  await expect(rows).toHaveCount(3)
+  await rows.nth(2).locator('.ds-sort__handle').press('Home')
+  await expect.poll(order).toBe('cab')
+  await expect(rows.nth(0).locator('.ds-sort__handle')).toBeFocused()
+  await expect(main.getByRole('status').filter({ hasText: '9090' })).toHaveText(table.movedTo
+    .replace('{item}', `${text.letsIn} 9090`).replace('{place}', '1').replace('{count}', '3'))
+  await rows.nth(1).evaluate(row => row.scrollIntoView({ block: 'center' }))
+  const from = await rows.nth(0).locator('.ds-sort__handle').boundingBox()
+  const to = await rows.nth(2).boundingBox()
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(from.x + from.width / 2, to.y + to.height - 4, { steps: 8 })
+  await page.mouse.up()
+  await expect.poll(order).toBe('abc')
+  // A row let go with Escape goes back, and a key keeps the focus on the row it moved.
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(from.x + from.width / 2, to.y + to.height - 4, { steps: 8 })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect.poll(order).toBe('abc')
+  await rows.nth(0).locator('.ds-sort__handle').press('ArrowDown')
+  await expect(rows.nth(1).locator('.ds-sort__handle')).toBeFocused()
+  assert.deepEqual(sent, [])
+  await press(main, text.saveOrder)
+  await expect.poll(() => last('PUT /api/firewall/order')?.ids.join('')).toBe('bac')
+  await expect(main.getByText(text.orderChanged)).toHaveCount(0)
+
+  // An address is blocked for a time; the own one never.
+  await main.getByRole('tab', { name: text.tabBlocked, exact: true }).click()
+  await press(main.getByRole('tabpanel'), text.blockAddress)
+  await dialog.getByRole('textbox').fill('192.0.2.1')
+  await press(dialog, text.block)
+  await expect(dialog.getByText(text.thisIsYou)).toBeVisible()
+  await dialog.getByRole('textbox').fill('203.0.113.9')
+  await dialog.getByRole('radio', { name: text.sevenDays, exact: true }).check()
+  await press(dialog, text.block)
+  await expect(dialog).toHaveCount(0)
+  assert.deepEqual(last('POST /api/firewall/bans'), { addresses: ['203.0.113.9'], hours: 168 })
+
+  // A level fills the numbers; the change is shown as numbers before it is made.
+  await main.getByRole('tab', { name: text.tabFlood, exact: true }).click()
+  const rate = main.getByRole('textbox', { name: new RegExp(`^${text.limitWeb}`) })
+  await expect(rate).toHaveValue('45')
+  await main.getByRole('radio', { name: new RegExp(`^${text.levelStrict}`) }).check()
+  await expect(rate).toHaveValue('20')
+  await press(main, flood.reviewChanges)
+  await expect(dialog.getByRole('row', { name: new RegExp(text.limitWeb) })).toHaveText(new RegExp('45.*20'))
+  assert.equal(last('PUT /api/server/sec/flood').dryRun, true)
+  await press(dialog, flood.applyChange)
+  await expect(dialog).toHaveCount(0)
+  const { dryRun, policy } = last('PUT /api/server/sec/flood')
+  assert.deepEqual([dryRun, policy.level, policy.webRequestsPerSecond], [undefined, 'strict', null])
+
+  // Both questions are asked at once, and each is answered with one press.
+  await page.goto(`${origin}/whm/security/waf`)
+  await press(main, text.allowOnPage)
+  await expect.poll(() => last('PUT /api/server/sec/waf/site')).toEqual({
+    site: 'shop.example', rule: 942100, path: '/admin/save', remove: false, expectedRevision: revision('s'),
+  })
+  await press(main, text.blockForDay)
+  await expect.poll(() => last('POST /api/firewall/bans')).toEqual({ addresses: ['203.0.113.44'], hours: 24 })
+  await press(main, text.itIsAttack)
+  await press(main, text.ignore)
+  await page.reload()
+  await expect(main.getByText(text.reachedWebsites)).toBeVisible()
+  await expect(main.getByText(text.visitorStopped)).toHaveCount(0)
+
+  // A site gets its own level, and goes back to the server's.
+  await main.getByRole('tab', { name: text.tabWebsites, exact: true }).click()
+  const site = main.getByRole('group', { name: text.protectionOf.replace('{site}', 'news.example') })
+  await site.getByRole('radio', { name: text.siteStrict, exact: true }).click()
+  await expect.poll(() => last('PUT /api/server/sec/waf/sites')?.policy.sites).toEqual({ 'news.example': { accountId: 'a1', modsecurity: true, level: 'strict' } })
+  await press(main, text.followServer)
+  await expect.poll(() => last('PUT /api/server/sec/waf/sites')?.policy.sites).toEqual({})
+
+  // Every website gets a sensor with one switch; one website opens as a page of its own.
+  await main.getByRole('switch', { name: text.adaptiveForAll }).click()
+  await expect.poll(() => last('PUT /api/server/sec/waf/site')).toEqual({ level: 'adaptive', expectedRevision: revision('s') })
+  await main.getByRole('row', { name: /shop\.example/ }).getByRole('button', { name: text.openSite, exact: true }).click()
+  await expect(main.getByRole('heading', { name: 'shop.example', exact: true })).toBeVisible()
+  await main.getByRole('radio', { name: new RegExp(`^${text.siteAdaptive}`) }).check()
+  await expect.poll(() => last('PUT /api/server/sec/waf/site')).toEqual({ site: 'shop.example', level: 'adaptive', expectedRevision: revision('s') })
+
+  // What the sensor found is allowed as narrowly as it was met, or called an attack; a held visitor is let in.
+  await press(main, text.allow)
+  await expect.poll(() => last('PUT /api/server/sec/waf/site')).toEqual({
+    site: 'shop.example', rule: 942100, field: 'ARGS:note', path: ['/cart', '/checkout'], expectedRevision: revision('s'),
+  })
+  await press(main, text.itIsAttack)
+  await expect.poll(() => last('POST /api/server/sec/waf-sensor/decide')).toEqual({ site: 'shop.example', id: '942100 ARGS:note', attack: true })
+  await press(main, text.letIn)
+  await expect.poll(() => last('POST /api/server/sec/waf-sensor/release')).toEqual({ site: 'shop.example', address: '203.0.113.44' })
+
+  // An exception by hand names what is wrong before anything is sent.
+  await press(main, text.addException)
+  const field = name => main.getByRole('textbox', { name: new RegExp(`^${name}`) })
+  await field(text.ruleNumber).fill('942100')
+  await field(text.onlyOnPage).fill('cart')
+  await field(text.onlyInField).fill('note')
+  await press(main, text.addException)
+  await expect(main.getByText(text.pathWrong)).toBeVisible()
+  await expect(main.getByText(text.fieldWrong)).toBeVisible()
+  await field(text.onlyOnPage).fill('/cart')
+  await field(text.onlyInField).fill('ARGS:note')
+  await press(main, text.addException)
+  await expect(field(text.ruleNumber)).toHaveCount(0)
+  assert.deepEqual(last('PUT /api/server/sec/waf/site'), { site: 'shop.example', rule: 942100, path: '/cart', field: 'ARGS:note', expectedRevision: revision('s') })
+
+  // Cloudflare is connected with one press, and leaving it is asked about.
+  await press(main, text.connect)
+  await expect.poll(() => last('POST /api/server/sec/cloudflare-waf/connect')).toEqual({ site: 'shop.example' })
+  await press(main, text.disconnect)
+  await press(page.getByRole('alertdialog').or(dialog), text.disconnect)
+  await expect.poll(() => last('POST /api/server/sec/cloudflare-waf/disconnect')).toEqual({ site: 'shop.example' })
+  await expect(main.getByRole('button', { name: text.connect, exact: true })).toBeVisible()
+  await page.goBack()
+  await expect(main.getByRole('switch', { name: text.adaptiveForAll })).toBeVisible()
+
+  await press(main, text.attackMode)
+  await press(dialog, text.startAttack)
+  await expect(dialog).toHaveCount(0)
+  assert.deepEqual(last('POST /api/firewall/attack'), { minutes: 60, checkVisitors: false, openSites: [] })
+  await expect(page.locator('[data-toast]').filter({ hasText: text.attackStarted })).toBeVisible()
   await context.close()
 }
 
@@ -412,17 +632,18 @@ async function dnsReportReadsEveryZone(browser, language, width) {
 
 const browser = await chromium.launch()
 try {
-  for (const language of ['en', 'ar']) for (const width of [1440, 390]) {
+  await Promise.all(['en', 'ar'].flatMap(language => [1440, 390].map(async (width) => {
     await headerSavesTheFormOnTheScreen(browser, language, width)
     await stackIsSavedByItsOwnButton(browser, language, width)
     await savedListIsNeverReplacedUnseen(browser, language, width)
+    await protectionIsSetByHand(browser, language, width)
     await sshFormSavesAsOne(browser, language, width)
     await everyChangedTemplateIsSaved(browser, language, width)
     await quotasStartWhereThePageSays(browser, language, width)
     await s3KeyIsSaved(browser, language, width)
     await dnsReportReadsEveryZone(browser, language, width)
     console.log(`${language} ${width}: ok`)
-  }
+  })))
 } finally {
   await browser.close()
 }

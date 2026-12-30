@@ -762,6 +762,19 @@ pub struct WafGlobalPolicy {
     pub trusted_ips: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deny_status: Option<u16>,
+    /// Requests of one visitor in a minute to the sign-in pages of all sites together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_per_minute: Option<u32>,
+    /// Connections that send or take their data drop by drop are closed.
+    #[serde(default)]
+    pub close_slow: bool,
+    /// The server is under attack and visitors prove they use a browser first.
+    #[serde(default)]
+    pub check_visitors: bool,
+    /// The networks of the delivery service in front of the sites, whose word for the visitor's
+    /// address counts.
+    #[serde(default)]
+    pub fronts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -798,6 +811,43 @@ pub struct WafSitePolicy {
     pub conn_limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modsecurity: Option<bool>,
+    /// How the attack rules act on this site; `None` follows the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<SiteRules>,
+    /// The rules the site does without.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_exceptions: Vec<RuleException>,
+    /// Visitors of this site are not asked for a browser while the server is under attack.
+    #[serde(default)]
+    pub open_to_programs: bool,
+    /// The sensor of the site holds visitors off it.
+    #[serde(default)]
+    pub holds_visitors: bool,
+    /// Browsers keep the cookies of the site from scripts and from the plain connection.
+    #[serde(default)]
+    pub guard_cookies: bool,
+    /// Only requests that come through the networks in front of the server are answered.
+    #[serde(default)]
+    pub only_through_front: bool,
+}
+
+/// A rule left out on one path, or for one part of the request as the rules name it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleException {
+    pub rule: u32,
+    pub path: Option<String>,
+    pub field: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SiteRules {
+    /// Written down, never stopped.
+    Watch,
+    Stop,
+    /// Stopped, by the rules that are wrong more often too.
+    Strict,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -93,6 +93,7 @@ pub(crate) mod transfer_runs;
 mod transfer_sessions;
 mod transfer_verify;
 mod tweak_settings;
+mod visitor_check;
 pub(crate) mod web_stats;
 mod whmcs;
 pub(crate) mod workspace_views;
@@ -161,9 +162,10 @@ use xpanel_state::{
     NewAccount, NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList,
     NewPlan, NewReseller, NewServiceUser, PanelBrandingFields, PanelGatePolicy,
     PanelSettingsFields, PhpSettings, Plan, PlanPatch, ResellerAclList, ResellerOversell,
-    ResellerPatch, SecPanelAccessPolicy, SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings,
-    ServiceUserPatch, ServiceUserServices, SignInPolicy, StateStore, StateStoreConfig,
-    StoredCertificate, StoredServiceUser, TeamMember, TeamMemberStatus, now_iso_utc,
+    ResellerPatch, SecPanelAccessPolicy, SecWafPolicy, SecWafSiteEntry, SecWafSites, ServerIpEntry,
+    ServerSettings, ServiceUserPatch, ServiceUserServices, SignInPolicy, StateStore,
+    StateStoreConfig, StoredCertificate, StoredServiceUser, TeamMember, TeamMemberStatus,
+    WafException, WafLevel, now_iso_utc,
 };
 
 pub use agent_client::AgentClient;
@@ -4562,6 +4564,145 @@ fn build_sec_waf_sites_response(store: &StateStore) -> xpanel_core::Result<Value
         store.get_sec_waf_sites()?,
         SecWafSites::default,
     ))
+}
+
+/// One change to how a site is protected: its level, its cookies, or one rule it does without.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WafSiteChange {
+    /// Every site without a choice of its own, where it is not given.
+    site: Option<String>,
+    /// `server` follows the mode of the server again.
+    level: Option<String>,
+    /// `on`, `off`, or `server`.
+    cookies: Option<String>,
+    rule: Option<u32>,
+    /// The paths of the site the rule is off for; the whole site without them.
+    path: Option<OneOrMore>,
+    /// The part of the request the rule no longer reads, as in `ARGS:text`; all of it without it.
+    field: Option<String>,
+    /// Puts the rule back.
+    #[serde(default)]
+    remove: bool,
+    #[serde(rename = "expectedRevision")]
+    _expected_revision: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum OneOrMore {
+    One(String),
+    More(Vec<String>),
+}
+
+impl OneOrMore {
+    fn list(self) -> Vec<String> {
+        match self {
+            Self::One(one) => vec![one],
+            Self::More(more) => more,
+        }
+    }
+}
+
+fn change_waf_site(store: &StateStore, change: WafSiteChange) -> xpanel_core::Result<()> {
+    let policy = store
+        .get_sec_waf_sites()?
+        .map(|r| r.policy)
+        .unwrap_or_default();
+    let owner = match &change.site {
+        None => None,
+        Some(site) => Some(
+            store
+                .list_domains(None)?
+                .into_iter()
+                .find(|d| d.name == *site)
+                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "domain not found"))?
+                .account_id,
+        ),
+    };
+    store.save_sec_waf_sites(&waf_sites_after(policy, change, owner)?)?;
+    Ok(())
+}
+
+/// The choices of all sites with one of them changed; `owner` is the account that has the site.
+fn waf_sites_after(
+    mut policy: SecWafSites,
+    change: WafSiteChange,
+    owner: Option<String>,
+) -> xpanel_core::Result<SecWafSites> {
+    let invalid = |m: &str| XpanelError::new(ErrorCode::Validation, m);
+    let on = |value: &str| match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(invalid("cookies must be on or off, or server for one site")),
+    };
+    let (Some(site), Some(owner)) = (change.site, owner) else {
+        match (
+            change.level.as_deref(),
+            change.cookies.as_deref(),
+            change.rule,
+        ) {
+            (Some("adaptive"), None, None) => policy.adaptive = true,
+            (Some("server"), None, None) => policy.adaptive = false,
+            (None, Some(cookies), None) => policy.cookies = on(cookies)?,
+            _ => {
+                return Err(invalid(
+                    "for every site give level adaptive or server, or cookies on or off",
+                ));
+            }
+        }
+        return Ok(policy);
+    };
+    // An entry of the account that had the name before says nothing about this one.
+    let own = policy.of(&site, &owner).cloned();
+    let mut entry = own.unwrap_or_else(|| SecWafSiteEntry::as_server(owner));
+    match (
+        change.level.as_deref(),
+        change.cookies.as_deref(),
+        change.rule,
+    ) {
+        (Some("server"), None, None) => {
+            entry.level = None;
+            entry.modsecurity = true;
+        }
+        (Some(level), None, None) => {
+            let level: WafLevel = serde_json::from_value(json!(level)).map_err(|_| {
+                invalid("level must be server, off, watch, adaptive, normal or strict")
+            })?;
+            entry.modsecurity = level != WafLevel::Off;
+            entry.level = Some(level);
+        }
+        (None, Some("server"), None) => entry.cookies = None,
+        (None, Some(cookies), None) => entry.cookies = Some(on(cookies)?),
+        (None, None, Some(rule)) => {
+            let paths = change.path.map_or_else(
+                || vec![None],
+                |path| path.list().into_iter().map(Some).collect(),
+            );
+            for path in paths {
+                let exception = WafException {
+                    rule,
+                    path,
+                    field: change.field.clone(),
+                };
+                entry.exceptions.retain(|e| *e != exception);
+                if !change.remove {
+                    entry.exceptions.push(exception);
+                }
+            }
+        }
+        _ => {
+            return Err(invalid(
+                "give one change: the level of the site, its cookies, or one rule",
+            ));
+        }
+    }
+    if entry.follows_server() {
+        policy.sites.remove(&site);
+    } else {
+        policy.sites.insert(site, entry);
+    }
+    Ok(policy)
 }
 
 fn build_sec_panel_access_response(
@@ -10172,17 +10313,16 @@ fn dispatch_store_mutate(
                 .get_sec_waf_sites()?
                 .map(|r| r.policy)
                 .unwrap_or_default();
-            // Only an "off" switch is stored; "on" is the default and removes the entry.
-            if enabled {
+            // The rules the site does without outlive the switch; "on" alone is the default and
+            // takes no entry.
+            let own = sites.of(domain, aid).cloned();
+            let mut entry = own.unwrap_or_else(|| SecWafSiteEntry::as_server(aid.to_owned()));
+            entry.modsecurity = enabled;
+            entry.level = None;
+            if entry.follows_server() {
                 sites.sites.remove(domain);
             } else {
-                sites.sites.insert(
-                    domain.to_owned(),
-                    xpanel_state::SecWafSiteEntry {
-                        account_id: aid.to_owned(),
-                        modsecurity: false,
-                    },
-                );
+                sites.sites.insert(domain.to_owned(), entry);
             }
             store.save_sec_waf_sites(&sites)?;
             workspace_views::build_account_waf(store, aid)
@@ -10813,18 +10953,33 @@ fn dispatch_store_mutate(
                     Ok(out)
                 }
                 "waf/sites" => {
+                    let cur = build_sec_waf_sites_response(store)?;
+                    check_cas_hex(
+                        params,
+                        cur["revision"].as_str().unwrap_or(""),
+                        "the protection of the sites changed; reload before saving",
+                    )?;
                     let pol: SecWafSites = serde_json::from_value(inner).map_err(|e| {
                         XpanelError::new(
                             ErrorCode::Validation,
                             format!("invalid WAF sites policy: {e}"),
                         )
                     })?;
-                    let saved = store.save_sec_waf_sites(&pol)?;
-                    Ok(format_sec_record_view(
-                        "waf-sites",
-                        Some(saved),
-                        SecWafSites::default,
-                    ))
+                    store.save_sec_waf_sites(&pol)?;
+                    build_sec_waf_sites_response(store)
+                }
+                "waf/site" => {
+                    let cur = build_sec_waf_sites_response(store)?;
+                    check_cas_hex(
+                        params,
+                        cur["revision"].as_str().unwrap_or(""),
+                        "the protection of the sites changed; reload before saving",
+                    )?;
+                    let change: WafSiteChange = serde_json::from_value(inner).map_err(|e| {
+                        XpanelError::new(ErrorCode::Validation, format!("invalid change: {e}"))
+                    })?;
+                    change_waf_site(store, change)?;
+                    build_sec_waf_sites_response(store)
                 }
                 "panel-access" => {
                     let cur = build_sec_panel_access_response(store, client_addr.clone())?;
@@ -11752,6 +11907,8 @@ async fn inject_meta_and_security_headers(
     if let Some(ep) = state.entry_point()
         && path_str != "/api/health"
         && path_str != "/api/internal/ingress-gate"
+        // Visitors of every site ask it, over HTTP too; it takes only what nginx sends.
+        && path_str != visitor_check::ROUTE
     {
         if state.config.require_secure_cookies && !is_tls && !is_cli_peer {
             let mut resp = ApiError::unchanged(
@@ -12389,6 +12546,97 @@ mod end_within_tests {
         super::end_within(Duration::from_millis(200), vec![open, brief]).await;
         assert!(start.elapsed() < Duration::from_secs(2));
         ended.try_recv().expect("the brief task ended by itself");
+    }
+}
+
+#[cfg(test)]
+mod waf_site_tests {
+    use super::*;
+
+    fn after(policy: &SecWafSites, change: Value) -> xpanel_core::Result<SecWafSites> {
+        let change: WafSiteChange = serde_json::from_value(change).unwrap();
+        let owner = change.site.as_ref().map(|_| "a".to_owned());
+        waf_sites_after(policy.clone(), change, owner)
+    }
+
+    #[test]
+    fn a_site_follows_every_site_until_it_has_a_choice_of_its_own() {
+        let none = SecWafSites::default();
+        let every = after(&none, json!({ "level": "adaptive" })).unwrap();
+        assert_eq!(every.level("shop.example", "a"), Some(WafLevel::Adaptive));
+        let own = after(&every, json!({ "site": "shop.example", "level": "strict" })).unwrap();
+        assert_eq!(own.level("shop.example", "a"), Some(WafLevel::Strict));
+        // The name went to another account, which chose nothing.
+        assert_eq!(own.level("shop.example", "b"), Some(WafLevel::Adaptive));
+        let back = after(&own, json!({ "site": "shop.example", "level": "server" })).unwrap();
+        assert_eq!(back, every);
+        let cookies = after(&none, json!({ "cookies": "on" })).unwrap();
+        assert!(cookies.cookies && !cookies.adaptive);
+        let own = after(
+            &cookies,
+            json!({ "site": "shop.example", "cookies": "off" }),
+        )
+        .unwrap();
+        assert_eq!(
+            own.of("shop.example", "a").and_then(|e| e.cookies),
+            Some(false)
+        );
+        let back = after(&own, json!({ "site": "shop.example", "cookies": "server" })).unwrap();
+        assert!(back.sites.is_empty());
+    }
+
+    #[test]
+    fn an_exception_names_its_pages_and_its_field_and_goes_away_alone() {
+        let none = SecWafSites::default();
+        let site = |extra: Value| {
+            let mut change = json!({ "site": "shop.example", "rule": 942100 });
+            let extra = extra.as_object().unwrap().clone();
+            change.as_object_mut().unwrap().extend(extra);
+            change
+        };
+        let two = site(json!({ "path": ["/cart", "/checkout"], "field": "ARGS:note" }));
+        let first = after(&none, two.clone()).unwrap();
+        let twice = after(&first, two).unwrap();
+        let of = |policy: &SecWafSites| {
+            let entry = policy.of("shop.example", "a").unwrap();
+            let exceptions = entry.exceptions.iter();
+            exceptions
+                .map(|e| (e.path.clone().unwrap_or_default(), e.field.clone()))
+                .collect::<Vec<_>>()
+        };
+        let note = Some("ARGS:note".to_owned());
+        assert_eq!(
+            of(&twice),
+            [
+                ("/cart".to_owned(), note.clone()),
+                ("/checkout".to_owned(), note.clone())
+            ]
+        );
+        let one = site(json!({ "path": "/cart", "field": "ARGS:note", "remove": true }));
+        assert_eq!(
+            of(&after(&twice, one).unwrap()),
+            [("/checkout".to_owned(), note)]
+        );
+        // The same rule for the whole page is another exception, which was never there.
+        let whole = site(json!({ "path": "/cart", "remove": true }));
+        assert_eq!(of(&after(&twice, whole).unwrap()).len(), 2);
+    }
+
+    #[test]
+    fn one_request_is_one_change() {
+        let none = SecWafSites::default();
+        for refused in [
+            json!({}),
+            json!({ "site": "shop.example" }),
+            json!({ "level": "strict" }),
+            json!({ "rule": 942100 }),
+            json!({ "level": "adaptive", "cookies": "on" }),
+            json!({ "site": "shop.example", "level": "strict", "cookies": "on" }),
+            json!({ "site": "shop.example", "level": "highest" }),
+            json!({ "site": "shop.example", "cookies": "yes" }),
+        ] {
+            assert!(after(&none, refused.clone()).is_err(), "{refused}");
+        }
     }
 }
 

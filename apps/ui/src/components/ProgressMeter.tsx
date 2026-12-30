@@ -36,8 +36,7 @@ export interface ProgressBarProps {
 }
 
 /**
- * A bar for measured work, or the platform's moving bar with no share when the total is not
- * known. The native element carries the progressbar role and fills from the inline start.
+ * A bar for measured work, or a moving bar with no share when the total is not known. The native element carries the progressbar role and fills from the inline start.
  */
 export function ProgressBar({ percent, label, valueText }: ProgressBarProps) {
   const measured = typeof percent === 'number' && Number.isFinite(percent)
@@ -47,7 +46,7 @@ export function ProgressBar({ percent, label, valueText }: ProgressBarProps) {
       aria-valuetext={valueText}
       max={100}
       value={measured ? Math.min(100, Math.max(0, percent)) : undefined}
-      className="block h-2 w-full overflow-hidden rounded-pill accent-accent"
+      className="ds-progress"
     />
   )
 }

@@ -6,22 +6,35 @@ use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::host_jobs::job_summary;
 use crate::ports::{AgentDbPort, DurableJobRecord, now_iso_utc};
+use crate::traffic_limits::{HAND_SETS, HELD_SETS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use xpanel_core::{AuditOutcome, ErrorCode, Result, StoredMessage};
 use xpanel_db::NewAuditEntry;
 
 const NFT_BINARY: &str = "/usr/sbin/nft";
-const NFT_TABLE: &str = "xpanel";
+pub(crate) const NFT_TABLE: &str = "xpanel";
 const BAN_SETS: [&str; 2] = ["xpanel_banned", "xpanel_banned6"];
+/// The sets of blocked addresses, IPv4 and IPv6, and why an address stands in them.
+const BLOCK_SETS: [([&str; 2], &str); 3] = [
+    (BAN_SETS, SIGN_IN),
+    (HELD_SETS, "flood"),
+    (HAND_SETS, "hand"),
+];
+const SIGN_IN: &str = "sign_in";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BanEntry {
+    /// Alone, or an IPv6 /64 where its whole network is refused.
     pub address: String,
     pub timeout_sec: Option<u64>,
     pub expires_sec: Option<u64>,
+    /// `sign_in` after failed passwords, `flood` after it went on past the limits, `hand` when an
+    /// administrator blocked it.
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,15 +45,36 @@ pub struct BanObservation {
     pub observed_at: String,
 }
 
-fn canonical_ip_cidr(raw: &str) -> Option<String> {
-    let ip: IpAddr = raw.trim().parse().ok()?;
-    match ip {
-        IpAddr::V4(v4) => Some(format!("{v4}/32")),
-        IpAddr::V6(v6) => Some(format!("{v6}/128")),
+/// The one way the lists, the page and the commands write a blocked address: alone, or an IPv6
+/// /64 by its first address.
+fn block_name(raw: &str) -> Option<String> {
+    let (address, length) = match raw.trim().split_once('/') {
+        Some((address, length)) => (address, Some(length)),
+        None => (raw.trim(), None),
+    };
+    match (address.parse().ok()?, length) {
+        (IpAddr::V4(v4), None | Some("32")) => Some(v4.to_string()),
+        (IpAddr::V6(v6), None | Some("128")) => Some(v6.to_string()),
+        (IpAddr::V6(v6), Some("64")) => Some(network_name(v6)),
+        _ => None,
     }
 }
 
-pub fn parse_ban_set(stdout: &str) -> Option<Vec<BanEntry>> {
+fn network_name(v6: Ipv6Addr) -> String {
+    format!("{}/64", Ipv6Addr::from_bits(v6.to_bits() >> 64 << 64))
+}
+
+/// What a block by hand stands for: an IPv4 address, or the /64 an IPv6 network gives one customer.
+pub(crate) fn whole_visitor(raw: &str) -> Option<String> {
+    let name = block_name(raw)?;
+    match name.trim_end_matches("/64").parse().ok()? {
+        IpAddr::V4(_) => Some(name),
+        IpAddr::V6(v6) => Some(network_name(v6)),
+    }
+}
+
+/// The elements of one set; `networks` when an IPv6 element stands for its /64.
+fn parse_ban_set(stdout: &str, networks: bool) -> Option<Vec<BanEntry>> {
     let doc: serde_json::Value = serde_json::from_str(stdout).ok()?;
     let items = doc.get("nftables")?.as_array()?;
     let set = items.iter().find_map(|item| item.get("set"))?;
@@ -59,11 +93,15 @@ pub fn parse_ban_set(stdout: &str) -> Option<Vec<BanEntry>> {
             let expires = elem.get("expires").and_then(|v| v.as_u64());
             (val, timeout, expires)
         };
-        let address = canonical_ip_cidr(&val_str)?;
+        let address = match val_str.parse().ok()? {
+            IpAddr::V6(v6) if networks => network_name(v6),
+            ip => ip.to_string(),
+        };
         out.push(BanEntry {
             address,
             timeout_sec,
             expires_sec,
+            reason: String::new(),
         });
         if out.len() > 10_000 {
             return None;
@@ -99,7 +137,9 @@ fn input_chain(stdout: &str) -> Option<(bool, bool, bool)> {
         .collect();
     Some((
         chain["policy"] == "drop",
-        rules.contains("\"@xp_"),
+        ["packets", "connections"]
+            .iter()
+            .any(|chain| rules.contains(&format!("{{\"target\":\"{chain}\"}}"))),
         rules.contains("\"@xpanel_banned\""),
     ))
 }
@@ -139,7 +179,7 @@ pub async fn observe_firewall(executor: &LinuxHostExecutor) -> FirewallObservati
     }
 }
 
-fn nft_binary() -> &'static str {
+pub(crate) fn nft_binary() -> &'static str {
     if std::path::Path::new(NFT_BINARY).exists() {
         NFT_BINARY
     } else {
@@ -148,43 +188,48 @@ fn nft_binary() -> &'static str {
 }
 
 pub async fn read_bans(executor: &LinuxHostExecutor) -> BanObservation {
+    read_sets(executor, BAN_SETS, SIGN_IN).await
+}
+
+/// Every address the firewall refuses for a while. The set of the flood limits is not there while
+/// they are off, nor the one of the blocks by hand before the first change of this version; that
+/// is no error.
+pub async fn read_blocks(executor: &LinuxHostExecutor) -> BanObservation {
+    let [banned, held, by_hand] =
+        BLOCK_SETS.map(|(sets, reason)| read_sets(executor, sets, reason));
+    let (mut bans, held, by_hand) = tokio::join!(banned, held, by_hand);
+    if bans.state == "read" {
+        bans.bans.extend(held.bans);
+        bans.bans.extend(by_hand.bans);
+    }
+    bans
+}
+
+/// The addresses two sets of the panel's table hold now, IPv4 and IPv6.
+pub(crate) async fn read_sets(
+    executor: &LinuxHostExecutor,
+    sets: [&str; 2],
+    reason: &str,
+) -> BanObservation {
     let observed_at = now_iso_utc();
     let mut bans = Vec::new();
-    let nft = nft_binary();
-    for set_name in BAN_SETS {
-        let Ok(res) = executor
-            .run_command(&[
-                nft.to_string(),
-                "-j".to_string(),
-                "list".to_string(),
-                "set".to_string(),
-                "inet".to_string(),
-                NFT_TABLE.to_string(),
-                set_name.to_string(),
-            ])
-            .await
-        else {
+    for set in sets {
+        let argv = [nft_binary(), "-j", "list", "set", "inet", NFT_TABLE, set].map(str::to_owned);
+        let read = match executor.run_command(&argv).await {
+            Ok(res) if res.ok => parse_ban_set(&res.stdout, reason != SIGN_IN),
+            _ => None,
+        };
+        let Some(read) = read else {
             return BanObservation {
                 state: "unavailable".to_string(),
                 bans: Vec::new(),
                 observed_at,
             };
         };
-        if !res.ok {
-            return BanObservation {
-                state: "unavailable".to_string(),
-                bans: Vec::new(),
-                observed_at,
-            };
-        }
-        let Some(parsed) = parse_ban_set(&res.stdout) else {
-            return BanObservation {
-                state: "unavailable".to_string(),
-                bans: Vec::new(),
-                observed_at,
-            };
-        };
-        bans.extend(parsed);
+        bans.extend(read.into_iter().map(|ban| BanEntry {
+            reason: reason.to_owned(),
+            ..ban
+        }));
     }
     bans.sort_by(|a, b| a.address.cmp(&b.address));
     BanObservation {
@@ -207,7 +252,7 @@ pub async fn unban_addresses(
     }
     let mut wanted = BTreeSet::new();
     for raw in addresses {
-        let Some(canon) = canonical_ip_cidr(raw) else {
+        let Some(canon) = block_name(raw) else {
             return Err(xpanel_err_detail(
                 ErrorCode::Validation,
                 "1 to 64 IP addresses are required",
@@ -216,7 +261,7 @@ pub async fn unban_addresses(
         };
         wanted.insert(canon);
     }
-    let before = read_bans(executor).await;
+    let before = read_blocks(executor).await;
     if before.state != "read" {
         return Err(xpanel_err_detail(
             ErrorCode::PreconditionFailed,
@@ -241,48 +286,32 @@ pub async fn unban_addresses(
         ));
     }
 
-    let nft = if std::path::Path::new(NFT_BINARY).exists() {
-        NFT_BINARY
-    } else {
-        "/usr/bin/nft"
-    };
-    let mut v4 = Vec::new();
-    let mut v6 = Vec::new();
-    for addr in &wanted {
-        if let Some(bare) = addr.strip_suffix("/32") {
-            v4.push(bare.to_string());
-        } else if let Some(bare) = addr.strip_suffix("/128") {
-            v6.push(bare.to_string());
+    for (sets, reason) in BLOCK_SETS {
+        for (index, set) in sets.into_iter().enumerate() {
+            let held: Vec<&str> = before
+                .bans
+                .iter()
+                .filter(|b| b.reason == reason && wanted.contains(&b.address))
+                .filter(|b| b.address.contains(':') == (index == 1))
+                .map(|b| b.address.trim_end_matches("/64"))
+                .collect();
+            if !held.is_empty() {
+                let elements = format!("{{ {} }}", held.join(", "));
+                let argv = [
+                    nft_binary(),
+                    "delete",
+                    "element",
+                    "inet",
+                    NFT_TABLE,
+                    set,
+                    &elements,
+                ];
+                let _ = executor.run_command(&argv.map(str::to_owned)).await;
+            }
         }
     }
-    if !v4.is_empty() {
-        let _ = executor
-            .run_command(&[
-                nft.to_string(),
-                "delete".to_string(),
-                "element".to_string(),
-                "inet".to_string(),
-                NFT_TABLE.to_string(),
-                BAN_SETS[0].to_string(),
-                format!("{{ {} }}", v4.join(", ")),
-            ])
-            .await;
-    }
-    if !v6.is_empty() {
-        let _ = executor
-            .run_command(&[
-                nft.to_string(),
-                "delete".to_string(),
-                "element".to_string(),
-                "inet".to_string(),
-                NFT_TABLE.to_string(),
-                BAN_SETS[1].to_string(),
-                format!("{{ {} }}", v6.join(", ")),
-            ])
-            .await;
-    }
 
-    let after = read_bans(executor).await;
+    let after = read_blocks(executor).await;
     if after.state != "read" {
         return Err(xpanel_err_detail(
             ErrorCode::ServiceUnavailable,
@@ -728,7 +757,7 @@ mod tests {
             )
         };
         let banned = r#",{"rule":{"expr":[{"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"saddr"}},"right":"@xpanel_banned"}},{"drop":null}]}}"#;
-        let limited = r#",{"rule":{"expr":[{"set":{"op":"update","elem":{"payload":{"protocol":"ip","field":"saddr"}},"set":"@xp_tcp_ip"}}]}}"#;
+        let limited = r#",{"rule":{"expr":[{"jump":{"target":"connections"}}]}}"#;
         assert_eq!(input_chain(&chain("drop", "")), Some((true, false, false)));
         assert_eq!(
             input_chain(&chain("accept", &format!("{banned}{limited}"))),
@@ -736,6 +765,28 @@ mod tests {
         );
         assert_eq!(input_chain(r#"{"nftables":[]}"#), None);
         assert_eq!(input_chain("nft: command not found"), None);
+    }
+
+    #[test]
+    fn a_blocked_address_is_written_one_way() {
+        let set = r#"{"nftables":[{"set":{"name":"s","elem":["192.0.2.9",{"elem":{"val":"2001:db8:4a::","timeout":600,"expires":300}}]}}]}"#;
+        let names = |networks| {
+            let read = parse_ban_set(set, networks).unwrap();
+            read.into_iter().map(|b| b.address).collect::<Vec<_>>()
+        };
+        assert_eq!(names(true), ["192.0.2.9", "2001:db8:4a::/64"]);
+        assert_eq!(names(false), ["192.0.2.9", "2001:db8:4a::"]);
+        // What a list gives is what lifts the block again.
+        for name in names(true).iter().chain(&names(false)) {
+            assert_eq!(block_name(name).as_ref(), Some(name));
+        }
+        assert_eq!(block_name("192.0.2.9/32").as_deref(), Some("192.0.2.9"));
+        assert_eq!(block_name("192.0.2.0/24"), None);
+        assert_eq!(
+            whole_visitor("2001:db8:4a::7").as_deref(),
+            Some("2001:db8:4a::/64")
+        );
+        assert_eq!(whole_visitor("192.0.2.9").as_deref(), Some("192.0.2.9"));
     }
 
     fn failed(unit: &str) -> ServiceManagerRow {

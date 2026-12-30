@@ -22511,8 +22511,7 @@
         "x-xpanel-idempotent": true,
         "x-xpanel-reseller-acl": "edit-account",
         "x-xpanel-roles": [
-          "user",
-          "team"
+          "user"
         ],
         "x-xpanel-scope": "ssh:write"
       },
@@ -22706,8 +22705,7 @@
         "x-xpanel-idempotent": true,
         "x-xpanel-reseller-acl": "edit-account",
         "x-xpanel-roles": [
-          "user",
-          "team"
+          "user"
         ],
         "x-xpanel-scope": "ssh:read"
       },
@@ -22919,8 +22917,7 @@
         "x-xpanel-idempotent": false,
         "x-xpanel-reseller-acl": "edit-account",
         "x-xpanel-roles": [
-          "user",
-          "team"
+          "user"
         ],
         "x-xpanel-scope": "ssh:write"
       }

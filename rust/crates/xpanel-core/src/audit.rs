@@ -395,9 +395,15 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "file_share.link_created" => Some("Created a file share link"),
         "file_share.link_revoked" => Some("Revoked a file share link"),
         "file_share.link_used" => Some("Downloaded a file through a share link"),
+        "firewall.address.blocked" => Some("Blocked addresses for a while"),
+        "firewall.address.unblocked" => Some("Let blocked addresses in again"),
+        "firewall.attack.ended" => Some("Ended the attack mode"),
+        "firewall.attack.started" => Some("Started the attack mode"),
         "firewall.change.confirmed" => Some("Kept a firewall change"),
         "firewall.change.reverted" => Some("Reverted a firewall change"),
         "firewall.change.superseded" => Some("Replaced a firewall change with a newer one"),
+        "firewall.countries.updated" => Some("Changed the countries the firewall refuses"),
+        "firewall.doors.updated" => Some("Changed who reaches a service"),
         "firewall.flood.requested" => Some("Requested a flood protection change"),
         "firewall.imported" => Some("Imported firewall rules"),
         "firewall.policy.updated" => Some("Changed the firewall switch or ping response"),
@@ -407,9 +413,11 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "firewall.rule.deleted" => Some("Deleted a firewall rule"),
         "firewall.rule.moved" => Some("Moved a firewall rule"),
         "firewall.rule.updated" => Some("Updated a firewall rule"),
+        "firewall.rules.ordered" => Some("Changed the order of the firewall rules"),
         "firewall.staged.applied" => Some("Applied staged firewall changes"),
         "firewall.staged.discarded" => Some("Discarded staged firewall changes"),
         "firewall.staged.updated" => Some("Staged a firewall change"),
+        "firewall.trusted.updated" => Some("Changed the trusted addresses of the firewall"),
         "ftp.anonymous.put" => Some("Changed Anonymous FTP"),
         "ftp.anonymous.updated" => Some("Changed Anonymous FTP"),
         "ftp.session.disconnected" => Some("Disconnected FTP sessions"),
@@ -955,6 +963,19 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "server.security_tools.antivirus_quarantined" => {
             Some("Quarantined a flagged file from an account")
         }
+        "server.security_tools.cloudflare-waf.connect" => {
+            Some("Connected the protection of a site with Cloudflare")
+        }
+        "server.security_tools.cloudflare-waf.disconnect" => {
+            Some("Disconnected the protection of a site from Cloudflare")
+        }
+        "server.security_tools.cloudflare-waf.fix" => Some("Strengthened a Cloudflare setting"),
+        "server.security_tools.cloudflare-waf.only" => {
+            Some("Changed whether a site answers only through Cloudflare")
+        }
+        "server.security_tools.waf-sensor.decide" => Some("Decided what a site sensor found"),
+        "server.security_tools.waf-sensor.phase" => Some("Changed the phase of a site sensor"),
+        "server.security_tools.waf-sensor.release" => Some("Let a held visitor into a site again"),
         "server.services.pear" => Some("Changed a PEAR package"),
         "server.services.pear_change" => Some("Changed a PEAR package"),
         "server.services.process_killer" => Some("Ran the background process killer"),

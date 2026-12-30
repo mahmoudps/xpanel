@@ -30,6 +30,7 @@ export interface SecurityPageShellProps extends WorkspacePageProps {
     readonly disabled?: boolean
   }
   readonly secondaryActions?: readonly ActionMenuItem[]
+  readonly tools?: ReactNode
   readonly loading?: boolean
   readonly error?: unknown
   readonly onRetry?: () => void
@@ -43,6 +44,7 @@ export function SecurityPageShell({
   statusPill,
   primaryAction,
   secondaryActions,
+  tools,
   loading = false,
   error = null,
   onRetry,
@@ -69,6 +71,7 @@ export function SecurityPageShell({
         statusPill={statusPill ?? <LiveReadState state={capabilityState} />}
         primaryAction={primaryAction}
         secondaryActions={secondaryActions}
+        tools={tools}
       />
 
       {errorDetail && (

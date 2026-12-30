@@ -29,8 +29,10 @@ use xpanel_os::{
     DefaultOsDetector, InstallOptions, NginxHttp2Style, OsDetector, install_configuration,
     profile_for_supported_os,
 };
+use xpanel_state::atomic::atomic_write_json;
 use xpanel_state::layout_move::{move_state_layout, restore_backup};
 use xpanel_state::lifecycle_admission::{LifecycleBarrier, parse_lifecycle_barrier};
+use xpanel_state::types::{SecFloodPolicy, SecRecord};
 
 use crate::error::{EXIT_OK, LifecycleError, Result};
 use crate::kernel_quota;
@@ -314,6 +316,9 @@ pub struct RecoveryReceipts {
     pub coordinator: CoordinatorReceipt,
     pub head: LifecycleHead,
     pub state_backup: Option<PathBuf>,
+    /// The flood limits as they were before their level was left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flood_limits: Option<SecRecord<SecFloodPolicy>>,
     pub target_mcp_sha256: String,
 }
 
@@ -709,6 +714,45 @@ fn restore_management_email(paths: &LifecyclePaths, target_root: &Path) -> Resul
     settings[tls::SAVED_EMAIL] = format!("root@{domain}").into();
     write_atomic_json(&path, &settings, 0o600)?;
     Ok(())
+}
+
+/// Writes the flood limits without their level for a release that knows none: it would refuse the
+/// whole record. The record as it was goes to the journal first, for the case that a step fails.
+fn leave_out_flood_level(
+    paths: &LifecyclePaths,
+    target_root: &Path,
+    journal_path: &Path,
+    journal: &mut TransitionJournal,
+) -> Result<()> {
+    let known = fs::read_to_string(target_root.join(xpanel_state::state_keys::RELEASE_FILE)).ok();
+    if xpanel_state::state_keys::reads_flood_level(known.as_deref()) {
+        return Ok(());
+    }
+    let path = paths.state_dir.join(xpanel_state::state_keys::FLOOD_FILE);
+    let saved = match fs::read(&path) {
+        Ok(saved) => saved,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(LifecycleError::io("read the flood limits", e)),
+    };
+    let record: SecRecord<SecFloodPolicy> = serde_json::from_slice(&saved)
+        .map_err(|e| LifecycleError::json("parse the flood limits", e))?;
+    let policy = record.policy.without_level();
+    if policy == record.policy {
+        return Ok(());
+    }
+    let older = SecRecord {
+        policy,
+        ..record.clone()
+    };
+    journal.recovery.as_mut().unwrap().flood_limits = Some(record);
+    write_atomic_json(journal_path, journal, 0o600)?;
+    write_flood_limits(paths, &older)
+}
+
+fn write_flood_limits(paths: &LifecyclePaths, record: &SecRecord<SecFloodPolicy>) -> Result<()> {
+    let path = paths.state_dir.join(xpanel_state::state_keys::FLOOD_FILE);
+    atomic_write_json(&path, record, 0o600, None)
+        .map_err(|e| LifecycleError::attention("LIFECYCLE_FLOOD_LIMITS_NOT_WRITTEN", e.message))
 }
 
 /// Verify SQLite integrity via `PRAGMA quick_check` in read-only mode.
@@ -2386,6 +2430,9 @@ fn restore_previous(
         write_atomic_json(journal_path, journal, 0o600)?;
     }
     let receipts = journal.recovery.as_ref().unwrap();
+    if let Some(limits) = &receipts.flood_limits {
+        write_flood_limits(paths, limits)?;
+    }
     let mut installation = receipts.installation.clone();
     let mut coordinator = receipts.coordinator.clone();
     installation.files = write_release_binaries(paths, &root, with_mcp)?;
@@ -2698,6 +2745,7 @@ fn switch_release(paths: &LifecyclePaths, switch: ReleaseSwitch) -> Result<Lifec
         coordinator: read_receipt(&paths.coordinator_path())?,
         head: read_receipt(&paths.head_path())?,
         state_backup: None,
+        flood_limits: None,
         target_mcp_sha256: sha256_file(&target_root.join("rust/bin").join(MCP))?,
     };
     let journal_path = paths.transitions_dir().join(format!("{op_id}.json"));
@@ -2760,6 +2808,8 @@ fn switch_release(paths: &LifecyclePaths, switch: ReleaseSwitch) -> Result<Lifec
             journal.recovery.as_mut().unwrap().state_backup = Some(moved.backup.clone());
             write_atomic_json(&journal_path, journal, 0o600)?;
         }
+
+        leave_out_flood_level(paths, &target_root, &journal_path, journal)?;
 
         // Install binaries, units, NGINX, and flip current link
         let mut owned_files = install_release_binaries(paths, &target_root)?;

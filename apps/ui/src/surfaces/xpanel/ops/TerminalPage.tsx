@@ -3,6 +3,7 @@ import { Power, RefreshCw, Terminal as TerminalIcon } from 'lucide-react'
 import { ApiError, apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
+import { isTextReply } from '../../../lib/terminal-input.ts'
 import { useToast } from '../../../components/Toast.tsx'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -245,7 +246,7 @@ export function TerminalPage({ surface, section, page }: WorkspacePageProps) {
       window.addEventListener('resize', sendResize)
 
       const dataSub = term.onData(data => {
-        if (!connected || ws.readyState !== WebSocket.OPEN || !data) return
+        if (!connected || ws.readyState !== WebSocket.OPEN || !data || isTextReply(data)) return
         for (const chunk of chunkUtf8(data, 4096)) {
           ws.send(JSON.stringify({ type: 'input', data: chunk }))
         }

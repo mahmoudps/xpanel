@@ -385,6 +385,48 @@ pub async fn call(body: &Value) -> Result<Value> {
     Ok(json!({ "status": status, "contentType": content_type, "body": reply }))
 }
 
+/// The curl call for `http://<domain>/` at the server `pinned`, following the site's own redirects,
+/// and both forms of the name.
+pub(crate) fn pinned_request(
+    domain: &str,
+    pinned: &str,
+    output: &[&str],
+) -> (Vec<String>, [String; 2]) {
+    let twin = domain
+        .strip_prefix("www.")
+        .map_or_else(|| format!("www.{domain}"), str::to_owned);
+    let own = [domain.to_owned(), twin];
+    let mut argv: Vec<String> = [
+        CURL,
+        "-q",
+        "-sS",
+        "-k",
+        "-L",
+        "--max-redirs",
+        "5",
+        // A source behind NAT names a public address that may not answer from here.
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "15",
+    ]
+    .iter()
+    .chain(output)
+    .map(|arg| (*arg).to_owned())
+    .collect();
+    // Both forms of the name are asked at that server, wherever they point now.
+    for (name, port) in own.iter().flat_map(|name| [(name, 80), (name, 443)]) {
+        argv.push("--connect-to".to_owned());
+        argv.push(format!("{name}:{port}:{pinned}:{port}"));
+    }
+    // A redirect to another site is the answer; that site is not opened.
+    argv.extend(["--connect-to".to_owned(), "::127.0.0.1:1".to_owned()]);
+    // Plain HTTP first, following the site's own redirects: a server without the site's
+    // certificate answers HTTPS with its default page, which two servers would share.
+    argv.push(format!("http://{domain}/"));
+    (argv, own)
+}
+
 /// What a site answers at `http://<domain>/`, its own redirects followed, for the check of a moved
 /// account. `via` is `here` (the name
 /// resolved to this server) or the source server's host name or address, which is asked
@@ -419,42 +461,16 @@ pub async fn site_probe(body: &Value) -> Result<Value> {
     } else {
         address
     };
-    let twin = domain
-        .strip_prefix("www.")
-        .map_or_else(|| format!("www.{domain}"), str::to_owned);
-    let own = [domain.as_str(), twin.as_str()];
-    let mut argv: Vec<String> = [
-        CURL,
-        "-q",
-        "-sS",
-        "-k",
-        "-L",
-        "--max-redirs",
-        "5",
-        // A source behind NAT names a public address that may not answer from here.
-        "--connect-timeout",
-        "5",
-        "--max-time",
-        "15",
+    let output = [
         "--max-filesize",
         "262144",
         "-o",
         "-",
         "-w",
         "\n%{http_code} %{size_download} %{url_effective}",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    // Both forms of the name are asked at that server, wherever they point now.
-    for (name, port) in own.iter().flat_map(|name| [(name, 80), (name, 443)]) {
-        argv.push("--connect-to".to_owned());
-        argv.push(format!("{name}:{port}:{pinned}:{port}"));
-    }
-    // A redirect to another site is the answer; that site is not opened.
-    argv.extend(["--connect-to".to_owned(), "::127.0.0.1:1".to_owned()]);
-    // Plain HTTP first, following the site's own redirects: a server without the site's
-    // certificate answers HTTPS with its default page, which two servers would share.
-    argv.push(format!("http://{domain}/"));
+    ];
+    let (argv, own) = pinned_request(&domain, &pinned, &output);
+    let own = own.each_ref().map(String::as_str);
     let executor = LinuxHostExecutor::with_limits(20_000, 300_000);
     Ok(match executor.run_command(&argv).await {
         // 63: the page is larger than the limit; its status and address are read all the same.

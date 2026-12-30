@@ -271,6 +271,51 @@ pub struct PrefixList {
     pub entries: Vec<String>,
 }
 
+/// Who reaches a service of the server: everybody, the addresses in `sources`, or nobody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DoorMode {
+    Open,
+    Chosen,
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FirewallDoor {
+    pub mode: DoorMode,
+    /// Kept while the door is open or closed, so choosing them again brings them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CountryMode {
+    /// The named countries are refused.
+    Block,
+    /// Only the named countries are let in.
+    Allow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CountryScope {
+    /// The ports people sign in at.
+    SignIn,
+    /// Those and the websites. Port 80, mail delivery and DNS answer every country: certificates
+    /// are renewed, and mail and names are asked for, from anywhere.
+    Sites,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CountryPolicy {
+    pub mode: CountryMode,
+    pub scope: CountryScope,
+    pub codes: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredFirewallState {
@@ -280,6 +325,18 @@ pub struct StoredFirewallState {
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_ping: Option<bool>,
+    /// By the id of the service; a service that is not named is open.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub doors: BTreeMap<String, FirewallDoor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub countries: Option<CountryPolicy>,
+    /// Addresses no limit, country rule or automatic block holds back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted: Vec<String>,
+    /// The rules hold on the ports of the websites, the panels and SSH too. Rules saved before
+    /// that was so keep to the other ports, so no update of the panel locks anybody out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_port: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,6 +346,14 @@ pub struct FirewallState {
     pub prefix_lists: Vec<PrefixList>,
     pub enabled: bool,
     pub block_ping: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub doors: BTreeMap<String, FirewallDoor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub countries: Option<CountryPolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_port: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1828,6 +1893,49 @@ impl Default for SecWafPolicy {
     }
 }
 
+/// How tightly the automatic limits hold. The one catalogue of their numbers: the forms, the
+/// packet filter and nginx all read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FloodLevel {
+    Light,
+    Balanced,
+    Strict,
+}
+
+impl FloodLevel {
+    pub const ALL: [Self; 3] = [Self::Light, Self::Balanced, Self::Strict];
+
+    /// Every number of the level.
+    pub fn limits(self) -> SecFloodPolicy {
+        let of = |light, balanced, strict| {
+            Some(match self {
+                Self::Light => light,
+                Self::Balanced => balanced,
+                Self::Strict => strict,
+            })
+        };
+        SecFloodPolicy {
+            enabled: true,
+            network_reviewed: true,
+            adaptive: true,
+            level: Some(self),
+            udp_packets_per_second: of(240, 120, 60),
+            web_requests_per_second: of(90, 45, 20),
+            web_request_burst: of(180, 90, 40),
+            connections_per_address: of(480, 240, 120),
+            new_connections_per_second: of(120, 60, 30),
+            new_connections_burst: of(240, 120, 60),
+            ping_per_second: of(50, 25, 10),
+            web_connections_per_address: of(200, 100, 50),
+            network_connections_per_second: of(1200, 600, 300),
+            sign_in_per_minute: of(60, 30, 12),
+            quiet_seconds: of(10, 20, 60),
+            block_minutes: of(0, 10, 60),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecFloodPolicy {
@@ -1835,8 +1943,13 @@ pub struct SecFloodPolicy {
     /// Packet controls stored before host enforcement remain dormant until an operator saves them.
     #[serde(default)]
     pub network_reviewed: bool,
+    /// Every number left empty comes from the level.
     #[serde(default)]
     pub adaptive: bool,
+    /// Saved without one, the numbers are the balanced ones and what came with the levels (the
+    /// four last fields) stays off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<FloodLevel>,
     pub udp_packets_per_second: Option<u32>,
     pub web_requests_per_second: Option<u32>,
     pub web_request_burst: Option<u32>,
@@ -1845,6 +1958,18 @@ pub struct SecFloodPolicy {
     pub new_connections_burst: Option<u32>,
     pub ping_per_second: Option<u32>,
     pub web_connections_per_address: Option<u32>,
+    /// New connections of one network, a /24 or a /48, together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_connections_per_second: Option<u32>,
+    /// Requests of one address to the sign-in pages of the sites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_per_minute: Option<u32>,
+    /// How long an address that passed a limit is held back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_seconds: Option<u32>,
+    /// How long an address that does not stop is refused on every port; 0 never blocks one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_minutes: Option<u32>,
 }
 
 impl SecFloodPolicy {
@@ -1863,17 +1988,153 @@ impl SecFloodPolicy {
         }
         let mut policy = self.clone();
         if self.adaptive {
-            policy.ping_per_second.get_or_insert(25);
-            policy.connections_per_address.get_or_insert(240);
-            policy.new_connections_per_second.get_or_insert(60);
-            policy.new_connections_burst.get_or_insert(120);
-            policy.udp_packets_per_second.get_or_insert(120);
-            policy.web_connections_per_address.get_or_insert(100);
-            policy.web_requests_per_second.get_or_insert(45);
-            policy.web_request_burst.get_or_insert(90);
+            let level = self.level.unwrap_or(FloodLevel::Balanced).limits();
+            policy.ping_per_second = self.ping_per_second.or(level.ping_per_second);
+            policy.connections_per_address = self
+                .connections_per_address
+                .or(level.connections_per_address);
+            policy.new_connections_per_second = self
+                .new_connections_per_second
+                .or(level.new_connections_per_second);
+            policy.new_connections_burst =
+                self.new_connections_burst.or(level.new_connections_burst);
+            policy.udp_packets_per_second =
+                self.udp_packets_per_second.or(level.udp_packets_per_second);
+            policy.web_connections_per_address = self
+                .web_connections_per_address
+                .or(level.web_connections_per_address);
+            policy.web_requests_per_second = self
+                .web_requests_per_second
+                .or(level.web_requests_per_second);
+            policy.web_request_burst = self.web_request_burst.or(level.web_request_burst);
+            if self.level.is_some() {
+                policy.network_connections_per_second = self
+                    .network_connections_per_second
+                    .or(level.network_connections_per_second);
+                policy.sign_in_per_minute = self.sign_in_per_minute.or(level.sign_in_per_minute);
+                policy.quiet_seconds = self.quiet_seconds.or(level.quiet_seconds);
+                policy.block_minutes = self.block_minutes.or(level.block_minutes);
+            }
         }
         policy
     }
+
+    /// The same limits for a release that knows no level: the numbers of the level are written out,
+    /// and what came with the levels is left out.
+    pub fn without_level(&self) -> Self {
+        let own = if self.level.is_some() && self.enabled && self.network_reviewed {
+            self.effective()
+        } else {
+            self.clone()
+        };
+        let mut policy = Self {
+            level: None,
+            network_connections_per_second: None,
+            sign_in_per_minute: None,
+            quiet_seconds: None,
+            block_minutes: None,
+            ..own
+        };
+        // That release refuses limits that are on and hold no number.
+        let nothing = Self {
+            enabled: policy.enabled,
+            network_reviewed: policy.network_reviewed,
+            ..Self::default()
+        };
+        policy.enabled &= policy != nothing;
+        policy
+    }
+
+    /// The limits while the server is under attack: of each saved number and the strict one, the
+    /// tighter.
+    pub fn under_attack(&self) -> Self {
+        let own = self.effective();
+        let strict = FloodLevel::Strict.limits();
+        let lower = |own: Option<u32>, strict: Option<u32>| {
+            strict.map(|limit| own.map_or(limit, |own| own.min(limit)))
+        };
+        let longer = |own: Option<u32>, strict: Option<u32>| {
+            strict.map(|time| own.map_or(time, |own| own.max(time)))
+        };
+        Self {
+            udp_packets_per_second: lower(
+                own.udp_packets_per_second,
+                strict.udp_packets_per_second,
+            ),
+            web_requests_per_second: lower(
+                own.web_requests_per_second,
+                strict.web_requests_per_second,
+            ),
+            web_request_burst: lower(own.web_request_burst, strict.web_request_burst),
+            connections_per_address: lower(
+                own.connections_per_address,
+                strict.connections_per_address,
+            ),
+            new_connections_per_second: lower(
+                own.new_connections_per_second,
+                strict.new_connections_per_second,
+            ),
+            new_connections_burst: lower(own.new_connections_burst, strict.new_connections_burst),
+            ping_per_second: lower(own.ping_per_second, strict.ping_per_second),
+            web_connections_per_address: lower(
+                own.web_connections_per_address,
+                strict.web_connections_per_address,
+            ),
+            network_connections_per_second: lower(
+                own.network_connections_per_second,
+                strict.network_connections_per_second,
+            ),
+            sign_in_per_minute: lower(own.sign_in_per_minute, strict.sign_in_per_minute),
+            quiet_seconds: longer(own.quiet_seconds, strict.quiet_seconds),
+            block_minutes: longer(own.block_minutes, strict.block_minutes),
+            ..strict
+        }
+    }
+}
+
+/// The time the server is held as under attack: strict limits for everybody, and a check of the
+/// browser of every visitor. It ends by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttackMode {
+    /// Milliseconds since 1970, both.
+    pub started_ms: i64,
+    pub until_ms: i64,
+    pub actor: String,
+    /// Visitors prove they use a browser before a site answers them.
+    pub check_visitors: bool,
+    /// 32 random bytes in hex, new for each time: what the cookie of a visitor who did is signed
+    /// with. No answer of the API carries it.
+    pub secret: String,
+    /// Sites whose visitors are not asked, for the programs that read them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_sites: Vec<String>,
+}
+
+/// How a site meets the rules of the web application firewall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WafLevel {
+    Off,
+    /// Requests are checked and written down, and none is stopped.
+    Watch,
+    Normal,
+    /// The second paranoia level of the OWASP rules.
+    Strict,
+    /// The sensor of the site learns what is usual there first, then stops attacks by itself.
+    Adaptive,
+}
+
+/// A rule one site does without: on `path` or everywhere, for `field` or the whole request.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WafException {
+    pub rule: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// One part of the request as the rules name it: `ARGS:text`, `REQUEST_COOKIES:cart`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1881,12 +2142,60 @@ impl SecFloodPolicy {
 pub struct SecWafSiteEntry {
     pub account_id: Id,
     pub modsecurity: bool,
+    /// Without one the site follows the mode of the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<WafLevel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<WafException>,
+    /// Whether the cookies of the site are protected; without one it follows the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<bool>,
+}
+
+impl SecWafSiteEntry {
+    /// A site that does what the server does.
+    pub fn as_server(account_id: Id) -> Self {
+        Self {
+            account_id,
+            modsecurity: true,
+            level: None,
+            exceptions: Vec::new(),
+            cookies: None,
+        }
+    }
+
+    /// Such a site takes no entry.
+    pub fn follows_server(&self) -> bool {
+        *self == Self::as_server(self.account_id.clone())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecWafSites {
     pub sites: BTreeMap<String, SecWafSiteEntry>,
+    /// Every site without a level of its own has a sensor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adaptive: bool,
+    /// The cookies of every site without a choice of its own are protected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cookies: bool,
+}
+
+impl SecWafSites {
+    /// The entry of a site; one saved for the account that had the name before says nothing.
+    pub fn of(&self, site: &str, account_id: &str) -> Option<&SecWafSiteEntry> {
+        self.sites.get(site).filter(|s| s.account_id == account_id)
+    }
+
+    /// `None` where the site follows the mode of the server.
+    pub fn level(&self, site: &str, account_id: &str) -> Option<WafLevel> {
+        match self.of(site, account_id) {
+            Some(own) if own.level.is_some() => own.level,
+            Some(own) if !own.modsecurity => Some(WafLevel::Off),
+            _ => self.adaptive.then_some(WafLevel::Adaptive),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

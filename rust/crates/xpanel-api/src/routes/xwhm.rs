@@ -243,7 +243,23 @@ pub fn router() -> Router<AppState> {
             patch(firewall_rules_update).delete(firewall_rules_delete),
         )
         .route("/api/firewall/rules/{id}/move", post(firewall_rules_move))
-        .route("/api/firewall/bans", get(firewall_bans_get))
+        .route("/api/firewall/order", put(firewall_rules_order))
+        .route("/api/firewall/doors/{id}", put(firewall_doors_update))
+        .route(
+            "/api/firewall/countries",
+            put(firewall_countries_update).delete(firewall_countries_clear),
+        )
+        .route("/api/firewall/trusted", put(firewall_trusted_update))
+        .route(
+            "/api/firewall/attack",
+            post(firewall_attack_start).delete(firewall_attack_stop),
+        )
+        .route("/api/firewall/test", post(firewall_test))
+        .route("/api/firewall/history", get(firewall_history))
+        .route(
+            "/api/firewall/bans",
+            get(firewall_bans_get).post(firewall_bans_block),
+        )
         .route("/api/firewall/bans/unban", post(firewall_bans_unban))
         .route("/api/firewall/confirm", post(firewall_confirm))
         .route("/api/firewall/export", get(firewall_export))
@@ -5582,6 +5598,195 @@ async fn firewall_rules_move(
     .await
 }
 
+async fn firewall_rules_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let body = optional_json_object(&body)?;
+    firewall_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        Method::PUT,
+        "/api/firewall/order",
+        "rules.order",
+        json!({ "body": body }),
+    )
+    .await
+}
+
+async fn firewall_doors_update(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/firewall/doors/{id}");
+    let params = json!({ "id": id, "body": parse_json_object(&body)? });
+    let meta = meta.as_deref();
+    firewall_change(
+        &state,
+        &headers,
+        meta,
+        Method::PUT,
+        &path,
+        "doors.update",
+        params,
+    )
+    .await
+}
+
+async fn firewall_countries_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let params = json!({ "body": parse_json_object(&body)? });
+    let (path, meta) = ("/api/firewall/countries", meta.as_deref());
+    firewall_change(
+        &state,
+        &headers,
+        meta,
+        Method::PUT,
+        path,
+        "countries.update",
+        params,
+    )
+    .await
+}
+
+async fn firewall_countries_clear(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let params = json!({ "body": optional_json_object(&body)? });
+    let (path, meta) = ("/api/firewall/countries", meta.as_deref());
+    firewall_change(
+        &state,
+        &headers,
+        meta,
+        Method::DELETE,
+        path,
+        "countries.clear",
+        params,
+    )
+    .await
+}
+
+async fn firewall_trusted_update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let params = json!({ "body": parse_json_object(&body)? });
+    let (path, meta) = ("/api/firewall/trusted", meta.as_deref());
+    firewall_change(&state, &headers, meta, Method::PUT, path, "trusted", params).await
+}
+
+async fn firewall_attack_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let params = json!({ "body": optional_json_object(&body)? });
+    let (path, meta) = ("/api/firewall/attack", meta.as_deref());
+    firewall_change(
+        &state,
+        &headers,
+        meta,
+        Method::POST,
+        path,
+        "attack.start",
+        params,
+    )
+    .await
+}
+
+async fn firewall_attack_stop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let params = json!({ "body": optional_json_object(&body)? });
+    let (path, meta) = ("/api/firewall/attack", meta.as_deref());
+    firewall_change(
+        &state,
+        &headers,
+        meta,
+        Method::DELETE,
+        path,
+        "attack.stop",
+        params,
+    )
+    .await
+}
+
+/// What the saved rules do to a new connection from an address, to a port or the administration's.
+async fn firewall_test(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = "/api/firewall/test";
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        path,
+        "firewall.read",
+    )
+    .await?;
+    let asked = parse_json_object(&body)?;
+    if let Some(extra) = asked
+        .keys()
+        .find(|k| !matches!(k.as_str(), "address" | "port" | "udp"))
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            format!("{extra} is not a known field"),
+        ));
+    }
+    let asked = Some(Value::Object(asked));
+    let answer = state
+        .forward_agent_json(Some(&caller), Method::POST, "/host/firewall/test", asked)
+        .await?;
+    Ok(json_response(answer))
+}
+
+async fn firewall_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    let path = "/api/firewall/history";
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        path,
+        "firewall.read",
+    )
+    .await?;
+    let ask = format!("/host/protection/history?{}", query.unwrap_or_default());
+    let answer = state
+        .forward_agent_json(Some(&caller), Method::GET, &ask, None)
+        .await?;
+    Ok(json_response(answer))
+}
+
 async fn firewall_confirm(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5695,31 +5900,35 @@ async fn firewall_bans_get(
     Ok(json_response(res))
 }
 
+async fn firewall_bans_block(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let params = json!({ "body": parse_json_object(&body)? });
+    let (path, meta) = ("/api/firewall/bans", meta.as_deref());
+    firewall_change(&state, &headers, meta, Method::POST, path, "block", params).await
+}
+
 async fn firewall_bans_unban(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = require_root_admin(
+    let params = json!({ "body": parse_json_object(&body)? });
+    let (path, meta) = ("/api/firewall/bans/unban", meta.as_deref());
+    firewall_change(
         &state,
         &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/firewall/bans/unban",
-        "firewall.write",
+        meta,
+        Method::POST,
+        path,
+        "unblock",
+        params,
     )
-    .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            "/host/firewall/bans/unban",
-            Some(Value::Object(parsed)),
-        )
-        .await?;
-    Ok(json_response(res))
+    .await
 }
 
 fn validate_prefix_list_name(name: &str) -> Result<(), ApiError> {
@@ -11669,6 +11878,7 @@ fn is_store_sec_path(path: &str) -> bool {
         path,
         "waf"
             | "waf/sites"
+            | "waf/site"
             | "panel-access"
             | "sign-in"
             | "sign-in-policy"

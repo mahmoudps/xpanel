@@ -75,7 +75,9 @@ async function openDemo(browser, {
     const shared = { revision: 'offline', pending, confirmWindowSeconds: 120 }
     responses['/api/firewall'] = {
       ...shared, rules: [], prefixLists: [], enabled: true, blockPing: false, session: { ip: null },
+      doors: {}, countries: null, trusted: [], everyPort: true, staged: null, observation: null,
     }
+    responses['/api/firewall/history'] = { hours: 24, columns: [], totals: {}, top: {}, refusals: [], waf: [], sites: [] }
     const effective = {
       enabled: true, adaptive: false, pingPerSecond: 25, connectionsPerAddress: null,
       newConnectionsPerSecond: 60, newConnectionsBurst: 120, udpPacketsPerSecond: null,
@@ -141,9 +143,7 @@ async function openDemo(browser, {
     const ar = language === 'ar'
     const confirm = main.getByRole('button', { name: ar ? 'تأكيد استمرار الاتصال' : 'Confirm connectivity' })
     await expect(main.getByText(/Automatic rollback|تعود الإعدادات السابقة تلقائيًا|تُستعاد الإعدادات السابقة تلقائيًا/)).toBeVisible()
-    if (firewall.kind === 'flood' && firewall.path === firewallPath) {
-      await expect(main.getByRole('link', { name: 'Review flood limits' })).toHaveAttribute('href', floodPath)
-    } else if (!firewall.canConfirm) {
+    if (!firewall.canConfirm) {
       await expect(main.getByText('يمكن تأكيد التغيير من جلسة xWHM التي طبّقته فقط.')).toBeVisible()
       await injectTestScript(page, axe)
       await auditSizes(page, language, theme, 'Firewall')
@@ -814,7 +814,6 @@ if (process.argv.includes('--stage-fixture')) {
       await openDemo(browser, { hermes: 'suggestion', language: 'ar', theme: 'dark' })
       await openDemo(browser, { longTarget: true })
       await openDemo(browser, { firewall: { path: firewallPath, kind: 'rules', canConfirm: true } })
-      await openDemo(browser, { firewall: { path: firewallPath, kind: 'flood', canConfirm: true } })
       await openDemo(browser, { firewall: { path: floodPath, kind: 'flood', canConfirm: true } })
       await openDemo(browser, { language: 'ar', theme: 'dark', firewall: { path: floodPath, kind: 'flood', canConfirm: false } })
       for (const language of ['en', 'ar']) {

@@ -17,8 +17,9 @@ use crate::time_util::{now_epoch_millis, parse_iso_millis};
 use crate::types::{
     AccountEdgePolicyExt, AccountRenderExt, Certificate, ConfigTest, DefaultSitePolicy,
     DefaultSiteResponse, Domain, EdgeExtras, HostAction, HostHeaderMode, ModsecurityRuleEngine,
-    ModsecuritySettings, NginxHttp2Style, NginxWorkers, ProxyOptions, RatePer, ServerSettings,
-    SiteOptions, SiteResponses, WafGlobalPolicy, WafSitePolicy, XpanelOsProfile,
+    ModsecuritySettings, NginxHttp2Style, NginxWorkers, ProxyOptions, RatePer, RuleException,
+    ServerSettings, SiteOptions, SiteResponses, SiteRules, WafGlobalPolicy, WafSitePolicy,
+    XpanelOsProfile,
 };
 use crate::validate::{
     MANAGEMENT_BACKEND_PORTS, MANAGEMENT_PUBLIC_PORTS, NOFILE_MAX, Upstream, UpstreamAddressClass,
@@ -40,6 +41,8 @@ pub const NGINX_PANEL_ACCESS_LOG: &str = "/var/log/xpanel/nginx/access.log";
 /// The default server's access log: requests for host names no account has bound.
 pub const NGINX_DEFAULT_ACCESS_LOG: &str = "/var/log/xpanel/nginx/default.access.log";
 pub const NGINX_ERROR_LOG: &str = "/var/log/xpanel/nginx/error.log";
+/// What nginx itself refused on the sites; the agent counts and empties it every minute.
+pub const NGINX_REFUSED_LOG: &str = "/var/log/xpanel/nginx/refused.log";
 pub const XP_APACHE_LOG_DIR: &str = "/var/log/xpanel/apache";
 pub const XP_SSL_DIR: &str = "/etc/xpanel/ssl";
 pub const XP_SUSPENDED_DIR: &str = "/usr/share/xpanel/suspended";
@@ -686,13 +689,57 @@ pub fn render_waf_http(
     let mut trusted_body = vec!["default 0;".to_string()];
     trusted_body.extend(trusted.iter().map(|ip| format!("{ip} 1;")));
     lines.extend(nginx_block("geo $xpanel_waf_trusted", &trusted_body));
+    // An IPv6 network gives one customer a /64, so its first four groups are one visitor. nginx
+    // writes them out or shortens a run of zeros to `::`.
     lines.extend(nginx_block(
-        "map $xpanel_waf_trusted $xpanel_waf_key",
+        "map \"$xpanel_waf_trusted $remote_addr\" $xpanel_waf_key",
         &[
-            "1 \"\";".to_string(),
+            "~^1 \"\";".to_string(),
+            "\"~^0 (?<xpanel_net>(?:[0-9a-f]+:){1,3}:)\" $xpanel_net;".to_string(),
+            "\"~^0 (?<xpanel_net>(?:[0-9a-f]+:){4})\" $xpanel_net;".to_string(),
             "default $binary_remote_addr;".to_string(),
         ],
     ));
+    // The name of a visitor's file in HELD_DIR, as `visitor_key` makes it.
+    lines.extend(nginx_block(
+        "map $remote_addr $xpanel_visitor",
+        &[
+            "\"~^(?<xpanel_net>(?:[0-9a-f]+:){1,3}:)\" $xpanel_net;".to_string(),
+            "\"~^(?<xpanel_net>(?:[0-9a-f]+:){4})\" $xpanel_net;".to_string(),
+            "default $remote_addr;".to_string(),
+        ],
+    ));
+    // Why a site refuses a request for a reason of its own; the site sets it.
+    lines.extend(nginx_block(
+        "map \"\" $xpanel_refusal",
+        &["default \"\";".to_string()],
+    ));
+    if !p.fronts.is_empty() {
+        lines.push(format!("include {FRONTS_HTTP};"));
+    }
+    if let Some(rate) = p.sign_in_per_minute {
+        lines.extend(nginx_block(
+            "map \"$request_method $uri\" $xpanel_sign_in_key",
+            &[
+                format!("\"~*^POST /(?:.+/)?(?:{SIGN_IN_PAGES})/?$\" $xpanel_waf_key;"),
+                "default \"\";".to_string(),
+            ],
+        ));
+        lines.push(format!(
+            "limit_req_zone $xpanel_sign_in_key zone=xpanel_sign_in:4m rate={rate}r/m;"
+        ));
+    }
+    if p.close_slow {
+        lines.extend([
+            "client_header_timeout 20s;".to_string(),
+            "client_body_timeout 30s;".to_string(),
+            "send_timeout 30s;".to_string(),
+            "reset_timedout_connection on;".to_string(),
+        ]);
+    }
+    if p.check_visitors {
+        lines.push(format!("include {VISITOR_CHECK_HTTP};"));
+    }
     let mut deny_ip_body = vec!["default 0;".to_string()];
     deny_ip_body.extend(ips.iter().map(|ip| format!("{ip} 1;")));
     lines.extend(nginx_block("geo $xpanel_waf_deny_ip", &deny_ip_body));
@@ -721,6 +768,18 @@ pub fn render_waf_http(
         &deny_path_body,
     ));
 
+    // Why nginx refused a request on its own; empty for an answer that came from the site.
+    lines.extend(nginx_block(
+        "map \"$status $upstream_status $xpanel_waf_deny_ip$xpanel_waf_deny_ua$xpanel_waf_deny_path$xpanel_refusal $uri\" $xpanel_refused",
+        &[
+            "default \"\";".to_string(),
+            "\"~^4(?:03|44)  000(?<xpanel_reason>held|direct) \" $xpanel_reason;".to_string(),
+            "\"~^4(?:03|44)  [01]*1\" listed;".to_string(),
+            "\"~^429  \" speed;".to_string(),
+            format!("\"~^503  000 {VISITOR_CHECK_PATH}/page$\" check;"),
+        ],
+    ));
+
     if let Some(m) = modsec {
         assert_safe_abs_path(&m.engine_conf, "ModSecurity engine config")?;
         if let Some(crs) = &m.crs_dir {
@@ -731,6 +790,142 @@ pub fn render_waf_http(
         lines.push(format!("modsecurity_rules_file {MODSEC_MAIN_PATH};"));
     }
     Ok(format!("{}\n", lines.join("\n")))
+}
+
+/// One folder for each site with a sensor, and in it an empty file for each visitor held off it:
+/// nginx looks for the file, so holding a visitor off reloads nothing.
+pub const HELD_DIR: &str = "/etc/nginx/xpanel-held";
+
+/// What one visitor is counted and held by: the address, or the first half of an IPv6 one, which
+/// is one customer. `address` is written as nginx writes it.
+pub fn visitor_key(address: &str) -> &str {
+    let groups: Vec<usize> = address.match_indices(':').map(|(at, _)| at).collect();
+    match address.find("::") {
+        Some(at) if at > 0 && groups.iter().filter(|g| **g <= at).count() <= 3 => {
+            &address[..at + 2]
+        }
+        _ if groups.len() >= 4 => &address[..=groups[3]],
+        _ => address,
+    }
+}
+
+/// The networks of the delivery service in front of the sites.
+pub const FRONTS_HTTP: &str = "/etc/nginx/xpanel-fronts.conf";
+
+/// Takes the visitor's address from what the `fronts` say, and tells who comes through them.
+/// `header_set`: the main file already names the header, for the proxies saved there.
+pub fn render_fronts(fronts: &[String], header_set: bool) -> Result<RenderedFile> {
+    let fronts = unique_cidrs("front network", fronts)?;
+    let mut lines = vec!["# Managed by xPanel: the networks in front of the sites".to_string()];
+    lines.extend(fronts.iter().map(|net| format!("set_real_ip_from {net};")));
+    if !header_set {
+        lines.push("real_ip_header X-Forwarded-For;".to_string());
+        lines.push("real_ip_recursive off;".to_string());
+    }
+    let mut through = vec!["default 0;".to_string()];
+    // The server asks its own sites too.
+    through.extend(["127.0.0.0/8 1;".to_string(), "::1 1;".to_string()]);
+    through.extend(fronts.iter().map(|net| format!("{net} 1;")));
+    lines.extend(nginx_block(
+        "geo $realip_remote_addr $xpanel_through_front",
+        &through,
+    ));
+    Ok(RenderedFile {
+        path: FRONTS_HTTP.to_string(),
+        content: format!("{}\n", lines.join("\n")),
+        mode: 0o644,
+    })
+}
+
+/// The names of the cookies that hold a sign-in, as the usual site programs give them.
+const SIGN_IN_COOKIES: &str = "^(?:__secure-|__host-)?(?:[a-z0-9_.-]*sess(?:ion)?(?:_?id)?|s?sess[0-9a-f]{32}|[a-z0-9_.-]*[._-]sid|sid|wordpress_(?:sec|logged_in)?_?[0-9a-f]{32}|remember_[a-z0-9_]+|rememberme|[0-9a-f]{32})$";
+
+/// Browsers keep a sign-in cookie from the scripts of the page, and every cookie of a site that is
+/// always on HTTPS from the plain connection. A name that scripts read to answer a form keeps
+/// what the site gave it.
+pub fn cookie_guard_lines(always_https: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let secure = if always_https { " secure" } else { "" };
+    if always_https {
+        lines.push("proxy_cookie_flags \"~(?:csrf|xsrf)\" secure;".to_string());
+    }
+    lines.push(format!(
+        "proxy_cookie_flags \"~{SIGN_IN_COOKIES}\" httponly{secure};"
+    ));
+    if always_https {
+        lines.push("proxy_cookie_flags ~ secure;".to_string());
+    }
+    lines
+}
+
+/// Where the usual site programs take a name and a password.
+const SIGN_IN_PAGES: &str = r"wp-login\.php|xmlrpc\.php|administrator/index\.php|admin/index\.php|admin/login(?:\.php)?|user/login|login/index\.php|login(?:\.php)?|signin|sign-in|customer/account/loginPost";
+
+/// The secret and the decision of the visitor check, readable by root alone: the site files are
+/// not.
+pub const VISITOR_CHECK_HTTP: &str = "/etc/nginx/xpanel-visitor-check.conf";
+pub const VISITOR_SIGN_COOKIE: &str = "xpanel_visitor_sign";
+pub const VISITOR_UNTIL_COOKIE: &str = "xpanel_visitor_until";
+/// The page of the check, `en.html` and `ar.html`.
+pub const VISITOR_CHECK_DIR: &str = "/etc/nginx/xpanel-visitor-check";
+const VISITOR_CHECK_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'";
+/// Proves to the panel's programs that a request came through this nginx.
+pub const MANAGEMENT_INGRESS_INCLUDE: &str = "/etc/nginx/xpanel-management/ingress-secret.conf";
+/// The path on every site that hands out and takes the browser's proof.
+pub const VISITOR_CHECK_PATH: &str = "/.well-known/xpanel-visitor";
+/// Where the panel's program answers it.
+pub const VISITOR_CHECK_ROUTE: &str = "/api/visitor-check";
+
+/// What the cookies of a visitor who proved a browser hold: the end time, and the signature that
+/// [`render_visitor_check`] makes nginx compare.
+pub fn visitor_signature(secret: &str, until: i64, address: &str, browser: &[u8]) -> String {
+    use base64::Engine as _;
+    use md5::Digest as _;
+    let mut text = format!("{until} {address} ").into_bytes();
+    text.extend_from_slice(browser);
+    text.extend_from_slice(format!(" {secret}").as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(md5::Md5::digest(text))
+}
+
+/// The http lines of the visitor check. A visitor shows a cookie signed for its address, browser
+/// and an end time; what certificates and programs of the server ask for stays open.
+pub fn render_visitor_check(secret: &str) -> Result<RenderedFile> {
+    if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid(
+            "visitor secret",
+            "(hidden)",
+            "must be 64 hex digits",
+        ));
+    }
+    let mut lines = vec![
+        "# Managed by xPanel: visitors prove they use a browser".to_string(),
+        format!("secure_link $cookie_{VISITOR_SIGN_COOKIE},$cookie_{VISITOR_UNTIL_COOKIE};"),
+        format!("secure_link_md5 \"$secure_link_expires $remote_addr $http_user_agent {secret}\";"),
+    ];
+    lines.extend(nginx_block(
+        "map \"$secure_link $xpanel_waf_trusted $uri\" $xpanel_visitor_unknown",
+        &[
+            // Asked again after the page of the check became the address of the request.
+            "volatile;".to_string(),
+            "\"~^1 \" 0;".to_string(),
+            "\"~^0? 1 \" 0;".to_string(),
+            "\"~^0? 0 /\\.well-known/\" 0;".to_string(),
+            "default 1;".to_string(),
+        ],
+    ));
+    lines.extend(nginx_block(
+        "map $http_accept_language $xpanel_visitor_page",
+        &["\"~*^ar\" ar;".to_string(), "default en;".to_string()],
+    ));
+    lines.extend([
+        "limit_req_zone $binary_remote_addr zone=xpanel_visitor:4m rate=2r/s;".to_string(),
+        "limit_req_zone $server_protocol zone=xpanel_visitor_all:1m rate=200r/s;".to_string(),
+    ]);
+    Ok(RenderedFile {
+        path: VISITOR_CHECK_HTTP.to_string(),
+        content: format!("{}\n", lines.join("\n")),
+        mode: 0o600,
+    })
 }
 
 /// A body the engine read only in part is not a malformed one. The rules it skips then are the
@@ -839,12 +1034,105 @@ pub struct WafSiteRender {
     pub server: Vec<String>,
 }
 
+/// The numbers of the rules this file makes for one site, above the ones of the server.
+const SITE_LEVEL_RULE: u32 = 430_200;
+const SITE_EXCEPTION_RULE: u32 = 430_300;
+
+/// The rule engine of a site that differs from the server's. nginx puts a site's rules before the
+/// server's, so a rule here can turn a later one off.
+fn site_rules(p: &WafSitePolicy) -> Result<Option<String>> {
+    let mut lines = Vec::new();
+    match p.rules {
+        None => {}
+        Some(SiteRules::Watch) => lines.push("SecRuleEngine DetectionOnly".to_string()),
+        Some(SiteRules::Stop | SiteRules::Strict) => lines.push("SecRuleEngine On".to_string()),
+    }
+    if p.rules == Some(SiteRules::Strict) {
+        // The name of the setting in rule set 3, then the two names in rule set 4.
+        lines.push(format!(
+            "SecAction \"id:{SITE_LEVEL_RULE},phase:1,pass,nolog,t:none,setvar:tx.paranoia_level=2,setvar:tx.blocking_paranoia_level=2,setvar:tx.detection_paranoia_level=2\""
+        ));
+    }
+    for (number, exception) in (SITE_EXCEPTION_RULE..).zip(&p.rule_exceptions) {
+        let RuleException { rule, path, field } = exception;
+        let left_out = match field {
+            None => format!("ruleRemoveById={rule}"),
+            Some(field) => {
+                let plain = |b: u8| b.is_ascii_alphanumeric() || b"_.-[]$:".contains(&b);
+                if !field.bytes().all(plain) {
+                    return Err(invalid(
+                        "rule exception field",
+                        field,
+                        "must be a plain name",
+                    ));
+                }
+                format!("ruleRemoveTargetById={rule};{field}")
+            }
+        };
+        let action = format!("\"id:{number},phase:1,pass,nolog,t:none,ctl:{left_out}\"");
+        lines.push(match path {
+            None => format!("SecAction {action}"),
+            Some(path) => {
+                let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._~-+@:%".contains(&b);
+                if !path.starts_with('/') || !path.bytes().all(plain) {
+                    return Err(invalid("rule exception path", path, "must be a plain path"));
+                }
+                format!("SecRule REQUEST_FILENAME \"@streq {path}\" {action}")
+            }
+        });
+    }
+    Ok((!lines.is_empty()).then(|| format!("modsecurity_rules '\n{}\n';", lines.join("\n"))))
+}
+
+/// The server lines that send a visitor without a valid cookie to the check.
+fn visitor_check_lines() -> Vec<String> {
+    let mut lines = vec![
+        // Not a named location: nginx answers a form sent there with 405.
+        format!("error_page 418 =503 {VISITOR_CHECK_PATH}/page;"),
+        "if ($xpanel_visitor_unknown) { return 418; }".to_string(),
+    ];
+    lines.extend(nginx_block(
+        &format!("location = {VISITOR_CHECK_PATH}/page"),
+        &[
+            "internal;".to_string(),
+            format!("root {VISITOR_CHECK_DIR};"),
+            "default_type text/html;".to_string(),
+            "add_header Cache-Control \"no-store\" always;".to_string(),
+            "add_header Retry-After 30 always;".to_string(),
+            "add_header Vary \"Accept-Language\" always;".to_string(),
+            format!("add_header Content-Security-Policy \"{VISITOR_CHECK_CSP}\" always;"),
+            "try_files /$xpanel_visitor_page.html =503;".to_string(),
+        ],
+    ));
+    lines.extend(nginx_block(
+        &format!("location = {VISITOR_CHECK_PATH}"),
+        &[
+            "limit_req zone=xpanel_visitor burst=10 nodelay;".to_string(),
+            "limit_req zone=xpanel_visitor_all burst=200 nodelay;".to_string(),
+            "client_max_body_size 1k;".to_string(),
+            format!("proxy_pass http://127.0.0.1:12083{VISITOR_CHECK_ROUTE};"),
+            format!("include {MANAGEMENT_INGRESS_INCLUDE};"),
+            "proxy_set_header Host $host;".to_string(),
+            "proxy_set_header X-Forwarded-Proto $scheme;".to_string(),
+            "proxy_set_header X-Real-IP $remote_addr;".to_string(),
+            "proxy_set_header X-Forwarded-For \"\";".to_string(),
+            "proxy_set_header Forwarded \"\";".to_string(),
+            "proxy_set_header Cookie \"\";".to_string(),
+            "proxy_set_header Authorization \"\";".to_string(),
+        ],
+    ));
+    lines
+}
+
 pub fn render_waf_site(
     site_name: &str,
     policy: Option<&WafSitePolicy>,
     modsecurity_present: bool,
-    deny_status: u16,
+    server_policy: Option<&WafGlobalPolicy>,
 ) -> Result<WafSiteRender> {
+    let default_server = WafGlobalPolicy::default();
+    let all = server_policy.unwrap_or(&default_server);
+    let deny_status = all.deny_status.unwrap_or(403);
     if deny_status != 403 && deny_status != 444 {
         return Err(invalid(
             "denied response",
@@ -855,10 +1143,26 @@ pub fn render_waf_site(
     let default_p = WafSitePolicy::default();
     let p = policy.unwrap_or(&default_p);
     let mut server = vec![
+        format!(
+            "access_log {NGINX_REFUSED_LOG} xpanel_refused buffer=32k flush=10s if=$xpanel_refused;"
+        ),
         format!("if ($xpanel_waf_deny_ip) {{ return {deny_status}; }}"),
         format!("if ($xpanel_waf_deny_ua) {{ return {deny_status}; }}"),
         format!("if ($xpanel_waf_deny_path) {{ return {deny_status}; }}"),
     ];
+    let turn_away = |when: &str, reason: &str| {
+        format!("if ({when}) {{ set $xpanel_refusal {reason}; return {deny_status}; }}")
+    };
+    if p.only_through_front && !all.fronts.is_empty() {
+        server.push(turn_away("$xpanel_through_front = 0", "direct"));
+    }
+    if p.holds_visitors {
+        let site = normalize_hostname(site_name, "site name")?;
+        server.push(turn_away(
+            &format!("-f {HELD_DIR}/{site}/$xpanel_visitor"),
+            "held",
+        ));
+    }
     let mut http = Vec::new();
     if p.enabled != Some(false) {
         let id = site_zone_id(site_name);
@@ -926,8 +1230,18 @@ pub fn render_waf_site(
             server.push(format!("limit_conn xpw_c_{id} {conn};"));
         }
     }
+    if let Some(rate) = all.sign_in_per_minute {
+        server.push(format!(
+            "limit_req zone=xpanel_sign_in burst={} nodelay;",
+            (rate / 3).max(5)
+        ));
+    }
+    if all.check_visitors && !p.open_to_programs {
+        server.extend(visitor_check_lines());
+    }
     if modsecurity_present && p.modsecurity != Some(false) {
         server.push("modsecurity on;".to_string());
+        server.extend(site_rules(p)?);
     }
     Ok(WafSiteRender { http, server })
 }
@@ -1412,6 +1726,10 @@ pub fn render_nginx_main(
     http.extend(indent_lines(&panel_vec, 1));
     http.push("    ;".to_string());
     http.push(format!("access_log {NGINX_PANEL_ACCESS_LOG} xpanel_panel;"));
+    http.push(
+        "log_format xpanel_refused '$xpanel_refused $remote_addr $request_method $host $xpanel_request_path';"
+            .to_string(),
+    );
     http.push(String::new());
     http.extend(real_ip_text.trim_end().split('\n').map(|s| s.to_string()));
     http.push(String::new());
@@ -2628,6 +2946,8 @@ fn render_proxy_project(
             account_logs::nginx_error_log(&acc.username, primary)?
         ),
     ];
+    // The attack rules read the requests of sites alone: a proxied program has its own forms.
+    head.extend(render_waf_site(primary, None, false, e.waf.as_ref())?.server);
     head.extend(render_account_edge_server(
         opts.account_edge.as_ref(),
         project.cache,
@@ -2763,12 +3083,11 @@ pub fn render_nginx_site(
     for (idx, g) in groups.iter().enumerate() {
         let name = &g.main.name;
         let mut blocks = || -> Result<Vec<String>> {
-            let deny_status = e.waf.as_ref().and_then(|w| w.deny_status).unwrap_or(403);
             let waf = render_waf_site(
                 name,
                 opts.waf.get(name),
                 e.modsecurity.is_some(),
-                deny_status,
+                e.waf.as_ref(),
             )?;
             let serving = site_mode(&account.account, &g.main, opts.now_ms) != SiteMode::Suspended;
             let mut site = render_site_edge(&g.main, serving)?;
@@ -2786,6 +3105,9 @@ pub fn render_nginx_site(
                     format!("error_log {err_log} warn;"),
                 ];
                 h.extend(waf.server.clone());
+                if opts.waf.get(name).is_some_and(|p| p.guard_cookies) {
+                    h.extend(cookie_guard_lines(g.main.force_https == Some(true)));
+                }
                 h.extend(site.server.clone());
                 h.extend(acc_edge.clone());
                 h
@@ -3136,13 +3458,95 @@ mod traffic_limit_tests {
                 }),
                 ..Default::default()
             };
-            let site = render_waf_site("example.test", Some(&policy), false, 403).unwrap();
+            let site = render_waf_site("example.test", Some(&policy), false, None).unwrap();
             let id = site_zone_id("example.test");
             assert!(
                 site.server
                     .contains(&format!("limit_req zone=xpw_r_{id}{suffix}"))
             );
             assert!(site.http.iter().any(|line| line.contains("rate=5r/s")));
+        }
+    }
+}
+
+#[cfg(test)]
+mod site_protection_tests {
+    use super::*;
+
+    #[test]
+    fn one_customer_has_one_file_name_as_nginx_makes_it() {
+        for (address, key) in [
+            ("192.0.2.9", "192.0.2.9"),
+            ("2001:db8::5", "2001:db8::"),
+            ("2001:db8:1::5", "2001:db8:1::"),
+            ("2001:db8:1:2::5", "2001:db8:1:2:"),
+            ("2001:db8:1:2:a:b:c:d", "2001:db8:1:2:"),
+            ("::1", "::1"),
+        ] {
+            assert_eq!(visitor_key(address), key);
+        }
+    }
+
+    #[test]
+    fn a_site_holds_visitors_off_and_answers_only_through_its_front() {
+        let policy = WafSitePolicy {
+            holds_visitors: true,
+            only_through_front: true,
+            ..Default::default()
+        };
+        let lines = |fronts: &[&str]| {
+            let server = WafGlobalPolicy {
+                fronts: fronts.iter().map(|f| (*f).to_owned()).collect(),
+                ..Default::default()
+            };
+            let site = render_waf_site("shop.test", Some(&policy), false, Some(&server));
+            site.unwrap().server.join("\n")
+        };
+        let text = lines(&["192.0.2.0/24"]);
+        assert!(text.contains(
+            "if (-f /etc/nginx/xpanel-held/shop.test/$xpanel_visitor) { set $xpanel_refusal held; return 403; }"
+        ));
+        assert!(text.contains("if ($xpanel_through_front = 0) { set $xpanel_refusal direct;"));
+        // Without the networks nobody could come through them.
+        assert!(!lines(&[]).contains("xpanel_through_front"));
+    }
+
+    #[test]
+    fn a_sign_in_cookie_is_kept_from_scripts_and_a_form_token_is_not() {
+        let name = Regex::new(&format!("(?i){SIGN_IN_COOKIES}")).unwrap();
+        let hash = "0123456789abcdef0123456789abcdef";
+        for cookie in [
+            "PHPSESSID",
+            "laravel_session",
+            "connect.sid",
+            "ASP.NET_SessionId",
+            &format!("wordpress_logged_in_{hash}"),
+            &format!("wordpress_sec_{hash}"),
+            &format!("SSESS{hash}"),
+            hash,
+        ] {
+            assert!(name.is_match(cookie), "{cookie}");
+        }
+        for cookie in [
+            "XSRF-TOKEN",
+            "cart",
+            "wp-settings-1",
+            "wordpress_test_cookie",
+            "lang",
+        ] {
+            assert!(!name.is_match(cookie), "{cookie}");
+        }
+        // Without HTTPS on every page a cookie kept from the plain one would end the sign-in.
+        assert!(!cookie_guard_lines(false).join("").contains(" secure"));
+        let lines = cookie_guard_lines(true);
+        assert_eq!(lines.len(), 3);
+        // This directive takes ~ alone and never looks at the case; after ~* nginx does not start.
+        for line in &lines {
+            let name = line.split_whitespace().nth(1).unwrap().trim_matches('"');
+            assert!(
+                Regex::new(name.strip_prefix('~').unwrap()).is_ok(),
+                "{line}"
+            );
         }
     }
 }
@@ -3174,7 +3578,7 @@ mod modsecurity_tests {
                 modsecurity: choice,
                 ..Default::default()
             };
-            render_waf_site("a.test", Some(&policy), present, 403)
+            render_waf_site("a.test", Some(&policy), present, None)
                 .unwrap()
                 .server
                 .contains(&"modsecurity on;".to_owned())

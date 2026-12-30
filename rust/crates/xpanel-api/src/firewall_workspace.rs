@@ -13,11 +13,11 @@ use uuid::Uuid;
 use xpanel_core::{ErrorCode, XpanelError};
 use xpanel_db::NewAuditEntry;
 use xpanel_state::types::{
-    FirewallPendingChange, FirewallRule, FirewallState, PrefixList, SecFloodPolicy,
-    StoredFirewallState,
+    AttackMode, CountryPolicy, FirewallDoor, FirewallPendingChange, FirewallRule, FirewallState,
+    FloodLevel, PrefixList, SecFloodPolicy, StoredFirewallState,
 };
 use xpanel_state::validate::{
-    FirewallPorts, firewall_policy, firewall_revision, panel_config_revision,
+    ATTACK_MAX_MINUTES, FirewallPorts, firewall_policy, firewall_revision, panel_config_revision,
     validate_firewall_rule_set, validate_prefix_list, validate_sec_flood_policy,
     validate_stored_firewall_state,
 };
@@ -167,6 +167,15 @@ fn flood_view(
         out["dryRun"] = json!(true);
     }
     out["effective"] = json!(policy.effective());
+    let levels: Map<String, Value> = FloodLevel::ALL
+        .into_iter()
+        .filter_map(|level| Some((json!(level).as_str()?.to_owned(), json!(level.limits()))))
+        .collect();
+    out["levels"] = Value::Object(levels);
+    let attack = store.get_attack_mode().map_err(xp)?;
+    out["attack"] = attack
+        .filter(|mode| mode.until_ms > now_ms())
+        .map_or(Value::Null, |mode| attack_view(&mode));
     if let Some(owner) = owner {
         out["pending"] = json!(pending(store)?.map(|p| pending_view(&p, owner)));
     }
@@ -205,6 +214,19 @@ fn stored_of(state: &FirewallState) -> StoredFirewallState {
         prefix_lists: state.prefix_lists.clone(),
         enabled: Some(state.enabled),
         block_ping: Some(state.block_ping),
+        doors: state.doors.clone(),
+        countries: state.countries.clone(),
+        trusted: state.trusted.clone(),
+        every_port: state.every_port,
+    }
+}
+
+/// A new save holds the rules on every port: see [`StoredFirewallState::every_port`]. The way back
+/// keeps what was saved before.
+fn next_of(state: &FirewallState) -> StoredFirewallState {
+    StoredFirewallState {
+        every_port: true,
+        ..stored_of(state)
     }
 }
 
@@ -280,6 +302,10 @@ fn view(store: &StateStore, owner: &str, client_ip: Option<&str>) -> Result<Valu
         "revision": revision,
         "enabled": state.enabled,
         "blockPing": state.block_ping,
+        "doors": state.doors,
+        "countries": state.countries,
+        "trusted": state.trusted,
+        "everyPort": state.every_port,
         "session": { "ip": client_ip },
         "pending": pending.map(|p| {
             let mut item = pending_view(&p, owner);
@@ -436,8 +462,7 @@ fn import_bundle(document: &Value) -> Result<(Vec<FirewallRule>, Vec<PrefixList>
     let checked = validate_stored_firewall_state(&StoredFirewallState {
         rules,
         prefix_lists: lists,
-        enabled: None,
-        block_ping: None,
+        ..Default::default()
     })
     .map_err(xp)?;
     Ok((checked.rules, checked.prefix_lists))
@@ -812,12 +837,110 @@ async fn flood_change(
     flood_view(&state.store, Some(&owner), None, None)
 }
 
+/// The attack mode without the secret its cookies are signed with.
+fn attack_view(mode: &AttackMode) -> Value {
+    json!({
+        "startedMs": mode.started_ms,
+        "untilMs": mode.until_ms,
+        "actor": mode.actor,
+        "checkVisitors": mode.check_visitors,
+        "openSites": mode.open_sites,
+    })
+}
+
+fn now_ms() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp() * 1000
+}
+
+/// The attack mode changes no port an operator signs in at and ends by itself, so it has no
+/// confirm window.
+async fn attack_changed(
+    state: &AppState,
+    caller: &CallerContext,
+    action: &str,
+    detail: Value,
+) -> Result<(), ApiError> {
+    let applied = apply_on_host(state, caller.principal_id()).await;
+    audit(state, caller.username(), action, detail, applied.is_ok()).await;
+    applied
+}
+
+/// Changes the addresses refused for a while, which the host keeps, and writes down who asked.
+async fn on_blocks(
+    state: &AppState,
+    caller: &CallerContext,
+    path: &str,
+    action: &str,
+    asked: Value,
+) -> Result<(StatusCode, Value), ApiError> {
+    let answer = state
+        .forward_agent_json(Some(caller), Method::POST, path, Some(asked.clone()))
+        .await;
+    audit(state, caller.username(), action, asked, answer.is_ok()).await;
+    Ok((StatusCode::OK, answer?))
+}
+
+/// Whether a block of `address` holds for `ip` too: the same address, or one IPv6 /64.
+fn same_visitor(address: &str, ip: &str) -> bool {
+    let key = |raw: &str| match raw.trim_end_matches("/64").trim().parse().ok()? {
+        std::net::IpAddr::V6(v6) => Some(match v6.to_ipv4_mapped() {
+            Some(v4) => std::net::IpAddr::V4(v4),
+            None => std::net::Ipv6Addr::from_bits(v6.to_bits() >> 64 << 64).into(),
+        }),
+        v4 => Some(v4),
+    };
+    key(address).is_some_and(|a| key(ip) == Some(a))
+}
+
+fn shuts_you_out(ip: &str) -> ApiError {
+    let mut err = ApiError::unchanged(
+        ErrorCode::Validation,
+        format!("this change would shut {ip}, the address you work from, out of this panel"),
+    );
+    err.detail
+        .insert("reason".to_owned(), json!("shuts_you_out"));
+    err
+}
+
 struct Change {
     action: &'static str,
-    rules: Vec<FirewallRule>,
-    prefix_lists: Option<Vec<PrefixList>>,
-    policy: Option<(bool, bool)>,
+    next: FirewallState,
     rule_id: Option<String>,
+}
+
+/// Whether the change would refuse the address it is asked from at the administration panel. The
+/// confirm window would bring the old rules back, but the operator would have lost the page.
+async fn keeps_the_operator(
+    state: &AppState,
+    caller: &CallerContext,
+    ip: Option<&str>,
+    next: &StoredFirewallState,
+) -> Result<(), ApiError> {
+    let Some(ip) = ip.filter(|ip| {
+        ip.parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| !ip.to_canonical().is_loopback())
+    }) else {
+        return Ok(());
+    };
+    let answer = state
+        .agent
+        .call_json(
+            Method::POST,
+            "/host/firewall/test",
+            Some(caller.principal_id()),
+            Some(json!({ "address": ip, "firewall": next })),
+        )
+        .await
+        .map_err(xp)?;
+    let Some(last) = answer["steps"].as_array().and_then(|s| s.last()) else {
+        return Ok(());
+    };
+    if last["passed"] != false {
+        return Ok(());
+    }
+    let mut err = shuts_you_out(ip);
+    err.detail.insert("step".to_owned(), last.clone());
+    Err(err)
 }
 
 /// Validate, save, apply and arm the revert; a refused generation restores the previous rules.
@@ -835,21 +958,12 @@ async fn apply(
     let principal_id = caller.principal_id().to_owned();
     let owner = confirmation_owner(caller)?;
     let binding = owner.clone();
-    let next_rules = change.rules.clone();
-    let next_lists = change.prefix_lists.clone();
-    let policy = change.policy;
     let recovery = state.clone();
+    let next = validate_next(&state.store, &next_of(&change.next))?;
+    keeps_the_operator(state, caller, client_ip, &next).await?;
     let (before, record) = blocking(move || {
         let current = load(&store)?;
         check_revision(&firewall_revision(&current), expected.as_deref())?;
-        let (enabled, block_ping) = policy.unwrap_or((current.enabled, current.block_ping));
-        let next = StoredFirewallState {
-            rules: next_rules,
-            prefix_lists: next_lists.unwrap_or_else(|| current.prefix_lists.clone()),
-            enabled: Some(enabled),
-            block_ping: Some(block_ping),
-        };
-        let next = validate_next(&store, &next)?;
         // Until the new file is durable, either unconfirmed revision can be on disk.
         let (previous, replacing_revision) = if let Some(open) = pending(&store)? {
             check_revision(&firewall_revision(&current), Some(&open.applied_revision))?;
@@ -977,7 +1091,8 @@ async fn mutate_locked(
     let ip = client_ip.as_deref();
     let owner = confirmation_owner(caller)?;
     let flood = matches!(op, "flood.update" | "flood.reset");
-    if op != "confirm"
+    // Who is blocked for a while belongs to no saved change, so it waits for none.
+    if !matches!(op, "confirm" | "block" | "unblock")
         && let Some(open) = pending(&state.store)?
         && (flood || open.previous_flood.is_some() || open.confirmation_owner != owner)
     {
@@ -1044,20 +1159,140 @@ async fn mutate_locked(
         }
         "policy" => {
             reject_unknown(&body, &["enabled", "blockPing", "expectedRevision"])?;
-            let (Some(enabled), Some(block_ping)) = (
-                body.get("enabled").and_then(Value::as_bool),
-                body.get("blockPing").and_then(Value::as_bool),
-            ) else {
-                return Err(invalid("enabled and blockPing must be booleans"));
+            // What the body leaves out stays as it is.
+            let flag = |field: &str, kept: bool| match body.get(field) {
+                None => Ok(kept),
+                Some(value) => value
+                    .as_bool()
+                    .ok_or_else(|| invalid("enabled and blockPing must be booleans")),
             };
+            let enabled = flag("enabled", current.enabled)?;
+            let block_ping = flag("blockPing", current.block_ping)?;
             let change = Change {
                 action: "firewall.policy.updated",
-                rules: current.rules,
-                prefix_lists: None,
-                policy: Some((enabled, block_ping)),
+                next: FirewallState {
+                    enabled,
+                    block_ping,
+                    ..current
+                },
                 rule_id: None,
             };
             ok(apply(state, caller, ip, expected_revision(&body, false)?, change).await?)
+        }
+        "doors.update" => {
+            reject_unknown(&body, &["mode", "sources", "expectedRevision"])?;
+            let id = params["id"].as_str().unwrap_or_default().to_owned();
+            let door: FirewallDoor = serde_json::from_value(json!({
+                "mode": body["mode"], "sources": body.get("sources").unwrap_or(&json!([])),
+            }))
+            .map_err(|_| invalid("a door needs a mode, open, chosen or closed, and its sources"))?;
+            let mut next = current;
+            next.doors.insert(id, door);
+            let change = Change {
+                action: "firewall.doors.updated",
+                next,
+                rule_id: None,
+            };
+            ok(apply(state, caller, ip, expected_revision(&body, false)?, change).await?)
+        }
+        "countries.update" | "countries.clear" => {
+            reject_unknown(&body, &["mode", "scope", "codes", "expectedRevision"])?;
+            let countries: Option<CountryPolicy> = if op == "countries.clear" {
+                None
+            } else {
+                let policy = json!({
+                    "mode": body["mode"], "scope": body["scope"], "codes": body["codes"],
+                });
+                Some(serde_json::from_value(policy).map_err(|_| {
+                    invalid("countries need a mode, block or allow, a scope, sign-in or sites, and codes")
+                })?)
+            };
+            let change = Change {
+                action: "firewall.countries.updated",
+                next: FirewallState {
+                    countries,
+                    ..current
+                },
+                rule_id: None,
+            };
+            ok(apply(state, caller, ip, expected_revision(&body, false)?, change).await?)
+        }
+        "trusted" => {
+            reject_unknown(&body, &["addresses", "expectedRevision"])?;
+            let trusted: Vec<String> = serde_json::from_value(body["addresses"].clone())
+                .map_err(|_| invalid("addresses must be a list of addresses and networks"))?;
+            let change = Change {
+                action: "firewall.trusted.updated",
+                next: FirewallState { trusted, ..current },
+                rule_id: None,
+            };
+            ok(apply(state, caller, ip, expected_revision(&body, false)?, change).await?)
+        }
+        "attack.start" => {
+            reject_unknown(&body, &["minutes", "checkVisitors", "openSites"])?;
+            let minutes = match body.get("minutes") {
+                None | Some(Value::Null) => 60,
+                Some(v) => v
+                    .as_i64()
+                    .filter(|m| (5..=ATTACK_MAX_MINUTES).contains(m))
+                    .ok_or_else(|| invalid(format!("minutes must be 5 to {ATTACK_MAX_MINUTES}")))?,
+            };
+            let check_visitors = match body.get("checkVisitors") {
+                None | Some(Value::Null) => false,
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| invalid("checkVisitors must be a boolean"))?,
+            };
+            let open_sites = match body.get("openSites") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => serde_json::from_value(v.clone())
+                    .map_err(|_| invalid("openSites must be a list of site names"))?,
+            };
+            let started_ms = now_ms();
+            let mode = AttackMode {
+                started_ms,
+                until_ms: started_ms + minutes * 60_000,
+                actor: caller.username().to_owned(),
+                check_visitors,
+                secret: hex::encode(rand::random::<[u8; 32]>()),
+                open_sites,
+            };
+            state.store.save_attack_mode(&mode).map_err(xp)?;
+            let detail = attack_view(&mode);
+            if let Err(err) = attack_changed(state, caller, "firewall.attack.started", detail).await
+            {
+                // Nothing runs that the server did not take: the usual limits stay.
+                state.store.end_attack_mode().map_err(xp)?;
+                apply_on_host(state, caller.principal_id()).await.ok();
+                return Err(err);
+            }
+            ok(flood_view(&state.store, Some(&owner), None, None)?)
+        }
+        "block" => {
+            reject_unknown(&body, &["addresses", "hours"])?;
+            let addresses: Vec<String> = serde_json::from_value(body["addresses"].clone())
+                .map_err(|_| invalid("addresses must be a list of IP addresses"))?;
+            // A command or a token works from no page to lose.
+            if let Some(ip) = ip.filter(|_| caller.session_id.is_some())
+                && addresses.iter().any(|a| same_visitor(a, ip))
+            {
+                return Err(shuts_you_out(ip));
+            }
+            let asked = json!({
+                "addresses": addresses, "hours": body.get("hours").unwrap_or(&json!(24)),
+            });
+            let path = "/host/firewall/bans";
+            on_blocks(state, caller, path, "firewall.address.blocked", asked).await
+        }
+        "unblock" => {
+            let path = "/host/firewall/bans/unban";
+            on_blocks(state, caller, path, "firewall.address.unblocked", body).await
+        }
+        "attack.stop" => {
+            reject_unknown(&body, &[])?;
+            state.store.end_attack_mode().map_err(xp)?;
+            attack_changed(state, caller, "firewall.attack.ended", json!({})).await?;
+            ok(flood_view(&state.store, Some(&owner), None, None)?)
         }
         "rules.create" => {
             let mut allowed = RULE_FIELDS.to_vec();
@@ -1081,13 +1316,11 @@ async fn mutate_locked(
                         invalid(format!("position must be 0..{}", current.rules.len()))
                     })?,
             };
-            let mut rules = current.rules;
+            let mut rules = current.rules.clone();
             rules.insert(pos, rule);
             let change = Change {
                 action: "firewall.rule.created",
-                rules,
-                prefix_lists: None,
-                policy: None,
+                next: FirewallState { rules, ..current },
                 rule_id: Some(id),
             };
             let out = apply(state, caller, ip, expected_revision(&body, false)?, change).await?;
@@ -1123,9 +1356,7 @@ async fn mutate_locked(
                 .collect();
             let change = Change {
                 action: "firewall.rule.updated",
-                rules,
-                prefix_lists: None,
-                policy: None,
+                next: FirewallState { rules, ..current },
                 rule_id: Some(id.to_owned()),
             };
             ok(apply(state, caller, ip, expected_revision(&body, true)?, change).await?)
@@ -1151,15 +1382,34 @@ async fn mutate_locked(
                         current.rules.len().saturating_sub(1)
                     ))
                 })?;
-            let mut rules = current.rules;
+            let mut rules = current.rules.clone();
             let rule = rules.remove(from);
             rules.insert(to, rule);
             let change = Change {
                 action: "firewall.rule.moved",
-                rules,
-                prefix_lists: None,
-                policy: None,
+                next: FirewallState { rules, ..current },
                 rule_id: Some(id.to_owned()),
+            };
+            ok(apply(state, caller, ip, expected_revision(&body, true)?, change).await?)
+        }
+        "rules.order" => {
+            reject_unknown(&body, &["ids", "expectedRevision"])?;
+            let ids: Vec<String> = serde_json::from_value(body["ids"].clone())
+                .map_err(|_| invalid("ids must be a list of rule ids"))?;
+            let mut left = current.rules.clone();
+            let mut rules = Vec::with_capacity(left.len());
+            for id in &ids {
+                let at = left.iter().position(|r| &r.id == id);
+                rules
+                    .push(left.remove(at.ok_or_else(|| invalid("ids must name every rule once"))?));
+            }
+            if !left.is_empty() {
+                return Err(invalid("ids must name every rule once"));
+            }
+            let change = Change {
+                action: "firewall.rules.ordered",
+                next: FirewallState { rules, ..current },
+                rule_id: None,
             };
             ok(apply(state, caller, ip, expected_revision(&body, true)?, change).await?)
         }
@@ -1171,12 +1421,15 @@ async fn mutate_locked(
                     "firewall rule not found",
                 ));
             }
-            let rules = current.rules.into_iter().filter(|r| r.id != id).collect();
+            let rules = current
+                .rules
+                .iter()
+                .filter(|r| r.id != id)
+                .cloned()
+                .collect();
             let change = Change {
                 action: "firewall.rule.deleted",
-                rules,
-                prefix_lists: None,
-                policy: None,
+                next: FirewallState { rules, ..current },
                 rule_id: None,
             };
             ok(apply(state, caller, ip, expected_revision(&body, false)?, change).await?)
@@ -1187,13 +1440,12 @@ async fn mutate_locked(
             let (rules, lists) = import_bundle(body.get("document").unwrap_or(&Value::Null))?;
             if body.get("dryRun").and_then(Value::as_bool) == Some(true) {
                 check_revision(&revision, expected.as_deref())?;
-                let next = StoredFirewallState {
+                let next = FirewallState {
                     rules: rules.clone(),
                     prefix_lists: lists,
-                    enabled: Some(current.enabled),
-                    block_ping: Some(current.block_ping),
+                    ..current.clone()
                 };
-                let errors: Vec<String> = validate_next(&state.store, &next)
+                let errors: Vec<String> = validate_next(&state.store, &next_of(&next))
                     .err()
                     .map(|e| vec![e.message])
                     .unwrap_or_default();
@@ -1207,9 +1459,11 @@ async fn mutate_locked(
             }
             let change = Change {
                 action: "firewall.imported",
-                rules,
-                prefix_lists: Some(lists),
-                policy: None,
+                next: FirewallState {
+                    rules,
+                    prefix_lists: lists,
+                    ..current
+                },
                 rule_id: None,
             };
             ok(apply(state, caller, ip, expected, change).await?)
@@ -1273,9 +1527,11 @@ async fn mutate_locked(
                 } else {
                     "firewall.prefix_list.uploaded"
                 },
-                rules,
-                prefix_lists: Some(lists),
-                policy: None,
+                next: FirewallState {
+                    rules,
+                    prefix_lists: lists,
+                    ..current
+                },
                 rule_id: None,
             };
             ok(apply(state, caller, ip, expected_revision(&body, false)?, change).await?)
@@ -1291,23 +1547,12 @@ async fn mutate_locked(
                     "prefix list not found",
                 ));
             }
+            let mut next = current;
+            next.rules.retain(|r| r.list.as_deref() != Some(name));
+            next.prefix_lists.retain(|l| l.name != name);
             let change = Change {
                 action: "firewall.prefix_list.deleted",
-                rules: current
-                    .rules
-                    .iter()
-                    .filter(|r| r.list.as_deref() != Some(name))
-                    .cloned()
-                    .collect(),
-                prefix_lists: Some(
-                    current
-                        .prefix_lists
-                        .iter()
-                        .filter(|l| l.name != name)
-                        .cloned()
-                        .collect(),
-                ),
-                policy: None,
+                next,
                 rule_id: None,
             };
             ok(apply(state, caller, ip, expected_revision(&body, false)?, change).await?)
@@ -1336,13 +1581,12 @@ async fn mutate_locked(
                     "a staged firewall draft requires rules or document",
                 ));
             };
-            let next = StoredFirewallState {
+            let next = FirewallState {
                 rules,
                 prefix_lists: lists,
-                enabled: Some(current.enabled),
-                block_ping: Some(current.block_ping),
+                ..current
             };
-            let valid = validate_next(&state.store, &next)?;
+            let valid = validate_next(&state.store, &next_of(&next))?;
             let draft = StagedDraft {
                 version: 1,
                 base_revision: revision,
@@ -1396,9 +1640,11 @@ async fn mutate_locked(
             }
             let change = Change {
                 action: "firewall.staged.applied",
-                rules: draft.rules.clone(),
-                prefix_lists: Some(draft.prefix_lists.clone()),
-                policy: None,
+                next: FirewallState {
+                    rules: draft.rules,
+                    prefix_lists: draft.prefix_lists,
+                    ..current
+                },
                 rule_id: None,
             };
             let out = apply(state, caller, ip, expected, change).await?;

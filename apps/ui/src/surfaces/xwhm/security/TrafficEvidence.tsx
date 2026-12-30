@@ -52,7 +52,7 @@ export function TrafficEvidence({ data, now, disabled, dirty, review }: Props) {
         {t('xwhmSecurity.trafficEvidence.latestSample')} <Bdi>{formatTs(traffic.observedAt * 1000)}</Bdi>
       </p>}
       <p className="text-sm text-text-2">{t('xwhmSecurity.trafficEvidence.hostTotalsPerSecondInclude')}</p>
-      <dl className="grid gap-4 @min-[28rem]/page:grid-cols-2 @min-[56rem]/page:grid-cols-1">
+      <dl className="grid gap-4 @min-[28rem]/page:grid-cols-2 @min-[56rem]/page:grid-cols-4">
         {protocols.map(key => {
           const signal = traffic[key]
           const state = old ? 'stale' : signal.state

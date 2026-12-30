@@ -9,12 +9,57 @@ const networkLimits = [
   'pingPerSecond', 'udpPacketsPerSecond', 'connectionsPerAddress', 'newConnectionsPerSecond',
   'newConnectionsBurst',
 ] as const
-export const limitNames = [...networkLimits, 'webConnectionsPerAddress', 'webRequestsPerSecond', 'webRequestBurst'] as const
+/** What came with the levels: a policy saved before them does not name it, and it stays off. */
+const levelLimits = ['networkConnectionsPerSecond', 'signInPerMinute', 'quietSeconds', 'blockMinutes'] as const
+export const limitNames = [
+  ...networkLimits, 'webConnectionsPerAddress', 'webRequestsPerSecond', 'webRequestBurst', ...levelLimits,
+] as const
 
 export type LimitName = typeof limitNames[number]
-interface Switches { enabled: boolean; adaptive: boolean }
-export type FloodPolicy = Switches & Record<LimitName, number | null>
-export type FloodDraft = Switches & Record<LimitName, string> & { revision: string }
+export const floodLevels = ['light', 'balanced', 'strict'] as const
+export type FloodLevel = typeof floodLevels[number]
+export type Limits = Readonly<Record<LimitName, number | null>>
+type SavedLimits = Readonly<Record<Exclude<LimitName, typeof levelLimits[number]>, number | null>
+  & Partial<Record<typeof levelLimits[number], number | null>>>
+export type FloodPolicy = SavedLimits & {
+  readonly enabled: boolean
+  /** An empty limit takes the number of the level; without it an empty limit is no limit. */
+  readonly adaptive: boolean
+  readonly level?: FloodLevel
+}
+/** `earlier` was saved before the levels; `own` holds only the numbers that are set. */
+export type LevelChoice = FloodLevel | 'earlier' | 'own'
+export interface FloodDraft {
+  readonly enabled: boolean
+  readonly level: LevelChoice
+  readonly limits: Limits
+  readonly revision: string
+}
+
+/** What each limit takes, and where its slider ends. */
+export const LIMIT_RANGE: Readonly<Record<LimitName, { readonly min: number; readonly max: number; readonly reach: number }>> = {
+  pingPerSecond: { min: 1, max: 100_000, reach: 200 },
+  udpPacketsPerSecond: { min: 1, max: 100_000, reach: 1000 },
+  connectionsPerAddress: { min: 1, max: 100_000, reach: 2000 },
+  newConnectionsPerSecond: { min: 1, max: 100_000, reach: 500 },
+  newConnectionsBurst: { min: 0, max: 100_000, reach: 1000 },
+  networkConnectionsPerSecond: { min: 1, max: 100_000, reach: 5000 },
+  webConnectionsPerAddress: { min: 1, max: 100_000, reach: 1000 },
+  webRequestsPerSecond: { min: 1, max: 100_000, reach: 400 },
+  webRequestBurst: { min: 0, max: 100_000, reach: 800 },
+  signInPerMinute: { min: 1, max: 100_000, reach: 240 },
+  quietSeconds: { min: 5, max: 3600, reach: 600 },
+  blockMinutes: { min: 0, max: 1440, reach: 1440 },
+}
+
+/** A stronger answer to an attack that is running: the strictest limits for a while. */
+export interface Attack {
+  readonly startedMs: number
+  readonly untilMs: number
+  readonly actor: string
+  readonly checkVisitors: boolean
+  readonly openSites: readonly string[]
+}
 export const adjustments = ['adapt-echo', 'adapt-transport', 'adapt-web'] as const
 export type Adjustment = typeof adjustments[number]
 export const protocols = ['echo', 'tcp', 'udp', 'web'] as const
@@ -34,6 +79,8 @@ export interface FloodResponse {
   readonly state: 'saved' | 'default'
   readonly policy: FloodPolicy & { readonly networkReviewed?: boolean }
   readonly effective: FloodPolicy
+  readonly levels?: Readonly<Record<FloodLevel, SavedLimits>>
+  readonly attack?: Attack | null
   readonly revision: string
   readonly pending: PendingChange | null
   readonly confirmWindowSeconds: number
@@ -82,11 +129,11 @@ export function trafficChange(data: FloodResponse, adapt: Adjustment, now: numbe
   if (!isPolicy(policy) || !policy.enabled || policy.adaptive !== data.policy.adaptive) return null
   let changed = false
   for (const key of limitNames) {
-    if (policy[key] === data.policy[key]) continue
+    if ((policy[key] ?? null) === (data.policy[key] ?? null)) continue
     if (!(key in signalFields)) return null
     const protocol = signalFields[key as keyof typeof signalFields]
-    const next = policy[key]
-    const current = effective[key]
+    const next = policy[key] ?? null
+    const current = effective[key] ?? null
     if (!scope[adapt].includes(protocol) || traffic[protocol].state !== 'sustained' || next === null
       || next !== traffic[protocol].limit || (current !== null && current <= next)) return null
     changed = true
@@ -104,12 +151,15 @@ const burstRate: Partial<Record<LimitName, LimitName>> = {
   webRequestBurst: 'webRequestsPerSecond',
 }
 
+const fits = (name: LimitName, value: number | null | undefined) => {
+  const { min, max } = LIMIT_RANGE[name]
+  return value === null || (value !== undefined && Number.isInteger(value) && value >= min && value <= max)
+}
+
 function isPolicy(policy: FloodPolicy | undefined): policy is FloodPolicy {
+  const later: readonly LimitName[] = levelLimits
   return typeof policy?.enabled === 'boolean' && typeof policy.adaptive === 'boolean'
-    && limitNames.every(name => {
-      const n = policy[name]
-      return n === null || (Number.isInteger(n) && n >= (burstRate[name] ? 0 : 1) && n <= 100000)
-    })
+    && limitNames.every(name => fits(name, later.includes(name) ? policy[name] ?? null : policy[name]))
 }
 
 /** A missing policy or pending marker is never a clean, disabled firewall. */
@@ -120,30 +170,32 @@ export function hasFloodState(data: FloodResponse | null | undefined): data is F
   return hasPendingState(data.pending)
 }
 
-export function floodDraft({ policy, revision }: FloodResponse): FloodDraft {
-  const values = Object.fromEntries(limitNames.map(key => [key, String(policy[key] ?? '')])) as Record<LimitName, string>
-  return { enabled: policy.enabled, adaptive: policy.adaptive, revision, ...values }
+export function floodDraft({ state, policy, revision }: FloodResponse): FloodDraft {
+  return {
+    enabled: policy.enabled, revision,
+    // Nothing was chosen yet: the level for most servers is offered.
+    level: state === 'default' ? 'balanced' : policy.adaptive ? policy.level ?? 'earlier' : 'own',
+    limits: Object.fromEntries(limitNames.map(name => [name, policy[name] ?? null])) as Limits,
+  }
 }
 
-export function validateLimits(draft: FloodDraft) {
-  const errors: Partial<Record<LimitName, 'rate' | 'range' | 'burst'>> = {}
-  const limits = {} as Record<LimitName, number | null>
-  for (const key of limitNames) {
-    const field = draft[key].trim()
-    const value = field ? Number(field) : null
-    const rate = burstRate[key]
-    if (value !== null) {
-      if (!/^[0-9]+$/.test(field) || value < (rate ? 0 : 1) || value > 100000) {
-        errors[key] = rate ? 'burst' : 'range'
-      } else if (rate && !draft.adaptive && !draft[rate].trim()) {
-        errors[key] = 'rate'
-      }
-    }
-    limits[key] = value
+/** The number a limit has without an own one; null when nothing is limited then. */
+export function baseLimit(data: Pick<FloodResponse, 'levels'>, level: LevelChoice, name: LimitName): number | null {
+  const later: readonly LimitName[] = levelLimits
+  if (level === 'own' || (level === 'earlier' && later.includes(name))) return null
+  return data.levels?.[level === 'earlier' ? 'balanced' : level][name] ?? null
+}
+
+/** The policy a draft saves, or what keeps it from being one. */
+export function policyOf({ enabled, level, limits }: FloodDraft): { readonly policy: FloodPolicy | null; readonly problem: 'none' | 'rate' | null } {
+  if (level === 'own') {
+    if (enabled && limitNames.every(name => limits[name] === null)) return { policy: null, problem: 'none' }
+    // More at once than the rate allows needs a rate.
+    if (limitNames.some(name => burstRate[name] && limits[name] !== null && limits[burstRate[name]] === null)) return { policy: null, problem: 'rate' }
   }
-  const noLimits = draft.enabled && !draft.adaptive && limitNames.every(key => limits[key] === null)
-  const policy = noLimits || Object.keys(errors).length ? null : { enabled: draft.enabled, adaptive: draft.adaptive, ...limits }
-  return { policy, errors, noLimits }
+  if (limitNames.some(name => !fits(name, limits[name]))) return { policy: null, problem: 'none' }
+  const own = level === 'own'
+  return { policy: { enabled, adaptive: !own, ...(own || level === 'earlier' ? {} : { level }), ...limits }, problem: null }
 }
 
 /** Apply exactly the revision and overrides that produced the review. Reset sends no overrides. */

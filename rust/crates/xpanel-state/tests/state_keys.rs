@@ -75,6 +75,31 @@ fn the_list_holds_every_saved_field_and_rule() {
     );
 }
 
+/// The alerts have had a `level` all along; the flood limits got theirs later.
+#[test]
+fn a_name_other_records_had_before_is_new_in_the_file_that_got_it() {
+    let root = std::env::temp_dir().join(format!("xpanel-state-level-{}", std::process::id()));
+    fs::create_dir_all(root.join("server/alerting")).unwrap();
+    let limits = r#"{"policy":{"enabled":true,"level":"strict","blockMinutes":30}}"#;
+    fs::write(root.join("server/sec-flood.json"), limits).unwrap();
+    fs::write(root.join("server/alerting/last.json"), r#"{"level":"x"}"#).unwrap();
+    let dropped = |setting: &str| UnknownSetting {
+        setting: setting.to_owned(),
+        files: 1,
+        examples: vec!["server/sec-flood.json".to_owned()],
+    };
+    assert_eq!(
+        settings_unknown_to(&root, None).unwrap(),
+        [dropped("blockMinutes"), dropped("level")]
+    );
+    assert!(
+        settings_unknown_to(&root, Some(STATE_KEYS))
+            .unwrap()
+            .is_empty()
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn a_setting_the_older_release_does_not_know_is_named_with_its_files() {
     let root = std::env::temp_dir().join(format!("xpanel-state-keys-{}", std::process::id()));

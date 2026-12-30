@@ -15,7 +15,7 @@ use crate::compiler::{dav_tls_lines, dav_tls_policy};
 use crate::compiler_access;
 use crate::crypto_util::sha256_hex;
 use crate::dns_transfer;
-use crate::error::xpanel_err;
+use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::fork_bomb;
 use crate::php_functions;
 use crate::ports::now_iso_utc;
@@ -751,6 +751,94 @@ pub async fn lift_bans(state: &AgentAppState, addresses: &[String]) -> Result<Va
     Ok(outcome)
 }
 
+/// Blocks addresses on every port for some hours, on the word of an administrator.
+pub async fn block_addresses(
+    state: &AgentAppState,
+    addresses: &[String],
+    hours: u32,
+) -> Result<Value> {
+    let invalid =
+        |m: String| xpanel_err_detail(ErrorCode::Validation, m, &[("stateChanged", json!(false))]);
+    if addresses.is_empty() || addresses.len() > 64 || !(1..=MAX_BLOCK_HOURS).contains(&hours) {
+        return Err(invalid(format!(
+            "give 1 to 64 IP addresses and 1 to {MAX_BLOCK_HOURS} hours"
+        )));
+    }
+    let firewall: Option<xpanel_state::types::StoredFirewallState> =
+        read_json_if_exists(&state.store.root_dir().join("server/firewall.json")).unwrap_or(None);
+    let mut spared: Vec<_> = crate::compiler::mail_fronts(state.store.root_dir())?;
+    spared.extend(firewall.into_iter().flat_map(|f| f.trusted));
+    let spared: Vec<_> = spared
+        .iter()
+        .filter_map(|t| xpanel_os::validate::parse_cidr(t))
+        .collect();
+    let mut names = std::collections::BTreeSet::new();
+    for raw in addresses {
+        let ip = xpanel_os::validate::parse_ip(raw.trim_end_matches("/64"));
+        let (Some(name), Some(ip)) = (crate::firewall_services::whole_visitor(raw), ip) else {
+            return Err(invalid(format!("{raw} is not an IP address")));
+        };
+        if xpanel_os::validate::is_loopback(ip) {
+            return Err(invalid(format!("{raw} is this server itself")));
+        }
+        if spared
+            .iter()
+            .any(|c| xpanel_os::validate::cidr_contains(*c, ip))
+        {
+            return Err(invalid(format!(
+                "{raw} is a trusted address; take it off the trusted list first"
+            )));
+        }
+        names.insert(name);
+    }
+    let _turn = BANS.lock().await;
+    let mut ledger = autoban_ledger(state)?;
+    let (now, seconds) = (unix_now(), i64::from(hours) * 3600);
+    for name in &names {
+        crate::ssh_autoban::record_block(&mut ledger, name, now, seconds)?;
+        // An address in the set keeps the end it had, so it goes out of it first.
+        let _ = state
+            .executor
+            .run_command(&crate::ssh_autoban::hand_argv("delete", name, None))
+            .await;
+        let add = crate::ssh_autoban::hand_argv("add", name, Some(seconds));
+        if !state.executor.run_command(&add).await.is_ok_and(|r| r.ok) {
+            return Err(xpanel_err(
+                ErrorCode::ServiceUnavailable,
+                "the firewall did not take the block; save the firewall once and try again",
+            ));
+        }
+        write_tool_state(state, "ssh-autoban-bans", &json!(ledger))?;
+    }
+    Ok(json!({ "blocked": names, "hours": hours }))
+}
+
+/// Thirty days; whoever stays away longer belongs in a rule.
+const MAX_BLOCK_HOURS: u32 = 720;
+
+/// Puts blocks by hand back that the kernel no longer holds: a restart of nftables empties its sets.
+async fn restore_blocks(state: &AgentAppState, ledger: &crate::ssh_autoban::Ledger) {
+    let now = unix_now();
+    if ledger.by_hand.iter().all(|b| b.until <= now) {
+        return;
+    }
+    let held = crate::firewall_services::read_sets(
+        &state.executor,
+        crate::traffic_limits::HAND_SETS,
+        "hand",
+    )
+    .await;
+    if held.state != "read" {
+        return;
+    }
+    for ban in ledger.by_hand.iter().filter(|b| b.until > now) {
+        if !held.bans.iter().any(|b| b.address == ban.address) {
+            let add = crate::ssh_autoban::hand_argv("add", &ban.address, Some(ban.until - now));
+            let _ = state.executor.run_command(&add).await;
+        }
+    }
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -762,6 +850,7 @@ pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
     let _turn = BANS.lock().await;
     let (_, policy) = autoban_policy(state)?;
     let ledger = autoban_ledger(state)?;
+    restore_blocks(state, &ledger).await;
     if !policy.enabled && ledger.bans.is_empty() {
         return Ok(());
     }
@@ -791,6 +880,15 @@ pub async fn enforce_ssh_autoban(state: &AgentAppState) -> Result<()> {
         fronts
             .iter()
             .filter_map(|f| xpanel_os::validate::parse_cidr(f)),
+    );
+    // An address the operator trusts is never shut out by itself.
+    let firewall: Option<xpanel_state::types::StoredFirewallState> =
+        read_json_if_exists(&state.store.root_dir().join("server/firewall.json")).unwrap_or(None);
+    allowlist.extend(
+        firewall
+            .iter()
+            .flat_map(|f| &f.trusted)
+            .filter_map(|t| xpanel_os::validate::parse_cidr(t)),
     );
     let pass = crate::ssh_autoban::plan(&policy, &refusals, &live, &ledger, &allowlist, unix_now());
     let saved = ledger;
@@ -1251,7 +1349,7 @@ fn require_revision(body: &Value, current: &str, message: &str) -> Result<()> {
 }
 
 /// ModSecurity on this host for the saved WAF policy: `verified`, `off` or `host_gated`.
-fn modsecurity_state(state: &AgentAppState) -> Result<Value> {
+pub(crate) fn modsecurity_state(state: &AgentAppState) -> Result<Value> {
     let enabled =
         read_json_if_exists::<Value>(&state.store.root_dir().join("server/sec-waf.json"))?
             .and_then(|r| r["policy"]["modsecurity"].as_bool())

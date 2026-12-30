@@ -19,6 +19,10 @@ vi.mock('../lib/api-client.ts', async original => ({
   ...await original<typeof import('../lib/api-client.ts')>(),
   apiGet: vi.fn(),
 }))
+vi.mock('../lib/auth-context.tsx', async original => ({
+  ...await original<typeof import('../lib/auth-context.tsx')>(),
+  useAuth: () => ({ principal: { kind: 'root', id: 'r', username: 'root' }, surface: 'xwhm', me: null }),
+}))
 // Every tab's content at once, so a second place for the setting would show.
 vi.mock('@radix-ui/react-tabs', async original => ({
   ...await original<typeof import('@radix-ui/react-tabs')>(),

@@ -5917,6 +5917,14 @@ mod tests {
         base
     }
 
+    fn panel_ports([panel, webmail]: [u16; 2], admin: &[u16]) -> crate::firewall_plan::PanelPorts {
+        crate::firewall_plan::PanelPorts {
+            admin: admin.iter().copied().collect(),
+            panel: [panel].into(),
+            webmail: [webmail].into(),
+        }
+    }
+
     #[test]
     fn a_moved_panel_binding_opens_and_bans_its_own_ports() {
         let snapshot = firewall_snapshot(
@@ -5926,7 +5934,7 @@ mod tests {
             crate::compiler::to_os_server_settings(&snapshot.server.as_ref().unwrap().settings);
         let os = xpanel_os::profile_for_supported_os(&test_os()).unwrap();
         // A trial: the new xWHM port 8443 beside the old 2087 kept open.
-        let ports = std::collections::BTreeSet::from([2083, 2087, 2096, 8443]);
+        let ports = panel_ports([2083, 2096], &[2087, 8443]);
         let (nft, _) = crate::compiler::render_nftables_file(
             &snapshot,
             &settings,
@@ -5940,17 +5948,18 @@ mod tests {
         .unwrap();
         let c = &nft.content;
         assert!(
-            c.contains("tcp dport { 80, 443, 2083, 2087, 2096, 2222, 8443 } accept comment \"xpanel: management ports\""),
+            c.contains("tcp dport { 2087, 8443 } accept comment \"xpanel: admin\""),
             "{c}"
         );
         assert!(
-            c.contains("ip saddr @xpanel_banned tcp dport { 2222, 2083, 2087, 2096, 8443, 110, 143, 465, 587, 993, 995, 4190 } drop")
+            c.contains("ip saddr @xpanel_banned tcp dport { 110, 143, 465, 587, 993, 995, 2083, 2087, 2096, 2222, 4190, 8443 } goto refuse_blocked"),
+            "{c}"
         );
         assert!(c.contains(
             "oif \"lo\" tcp sport { 8080, 8443, 12083, 12087, 12096 } meta skuid { 1000-60000, 100000-4294967294 } drop"
         ));
         // After the trial only the confirmed ports remain; 2087 stays as the saved panel port.
-        let ports = std::collections::BTreeSet::from([2083, 2096, 8443]);
+        let ports = panel_ports([2083, 2096], &[8443]);
         let (nft, _) = crate::compiler::render_nftables_file(
             &snapshot,
             &settings,
@@ -5964,7 +5973,7 @@ mod tests {
         .unwrap();
         assert!(
             nft.content
-                .contains("ip6 saddr @xpanel_banned6 tcp dport { 2222, 2083, 2096, 8443, 110, 143, 465, 587, 993, 995, 4190 } drop")
+                .contains("ip6 saddr @xpanel_banned6 tcp dport { 110, 143, 465, 587, 993, 995, 2083, 2096, 2222, 4190, 8443 } goto refuse_blocked")
         );
     }
 
@@ -6056,7 +6065,7 @@ mod tests {
         };
         settings.ssh_port = 4022;
         settings.ssh = Some(ssh(Some(2222)));
-        let ports = std::collections::BTreeSet::from([2083, 2087, 2096]);
+        let ports = panel_ports([2083, 2096], &[2087]);
         let (nft, _) = crate::compiler::render_nftables_file(
             &snapshot,
             &settings,
@@ -6069,9 +6078,8 @@ mod tests {
         )
         .unwrap();
         assert!(
-            nft.content.contains(
-                "tcp dport { 80, 443, 2083, 2087, 2096, 2222, 4022 } accept comment \"xpanel: management ports\""
-            ),
+            nft.content
+                .contains("tcp dport { 4022, 2222 } accept comment \"xpanel: ssh\""),
             "{}",
             nft.content
         );
@@ -6099,7 +6107,7 @@ mod tests {
         .unwrap();
         assert!(
             nft.content
-                .contains("tcp dport { 80, 443, 2083, 2087, 2096, 4022 } accept")
+                .contains("tcp dport { 4022 } accept comment \"xpanel: ssh\"")
         );
         let dropin = crate::compiler::render_sshd_dropin_file(&settings, &os);
         assert_eq!(dropin.content.matches("Port ").count(), 1);
@@ -6131,19 +6139,44 @@ mod tests {
     }
 
     #[test]
-    fn firewall_renders_operator_rules_behind_the_management_guard() {
-        let fw = serde_json::json!({
-            "enabled": true,
-            "rules": [
-                rule("block-net", serde_json::json!({ "kind": "ip", "action": "drop", "protocol": null, "source": "198.51.100.0/24", "comment": "abuse" })),
-                rule("mysql-office", serde_json::json!({ "port": "3306", "source": "2001:db8::/32" })),
-                rule("office", serde_json::json!({ "kind": "prefix-list", "protocol": "both", "port": "9000-9100", "list": "office" })),
-                rule("fwd", serde_json::json!({ "kind": "forward", "port": "8022", "forwardTo": "192.0.2.50:22" })),
-                rule("off", serde_json::json!({ "port": "9999", "enabled": false })),
-            ],
-            "prefixLists": [{ "name": "office", "entries": ["203.0.113.0/24", "2001:db8:1::/48"] }],
-        });
-        let compiled = compile_firewall(fw).expect("firewall generation");
+    fn firewall_rules_hold_on_every_port_once_they_are_saved_that_way() {
+        let fw = |every_port: bool| {
+            serde_json::json!({
+                "enabled": true, "everyPort": every_port,
+                "rules": [
+                    rule("block-net", serde_json::json!({ "kind": "ip", "action": "drop", "protocol": null, "source": "198.51.100.0/24", "comment": "abuse" })),
+                    rule("mysql-office", serde_json::json!({ "port": "3306", "source": "2001:db8::/32" })),
+                    rule("office", serde_json::json!({ "kind": "prefix-list", "protocol": "both", "port": "9000-9100", "list": "office" })),
+                    rule("fwd", serde_json::json!({ "kind": "forward", "port": "8022", "forwardTo": "192.0.2.50:22" })),
+                    rule("off", serde_json::json!({ "port": "9999", "enabled": false })),
+                ],
+                "prefixLists": [{ "name": "office", "entries": ["203.0.113.0/24", "2001:db8:1::/48"] }],
+            })
+        };
+        let text = |every_port: bool| {
+            let compiled = compile_firewall(fw(every_port)).expect("firewall generation");
+            let mut files = compiled.files.into_iter();
+            files
+                .find(|f| f.path == "/etc/nftables.conf")
+                .expect("nftables file")
+                .content
+        };
+        let at =
+            |text: &str, line: &str| text.find(line).unwrap_or_else(|| panic!("{line}: {text}"));
+        let refused = "ip saddr 198.51.100.0/24 goto refuse_blocked";
+        let sites = "tcp dport { 80, 443 } accept comment \"xpanel: web\"";
+        let ban = "ip saddr @xpanel_banned tcp dport";
+        // Saved by an older version: bans, the websites and the panels, then the rules.
+        let old = text(false);
+        assert!(!old.contains("jump gate"), "{old}");
+        assert!(at(&old, ban) < at(&old, sites) && at(&old, sites) < at(&old, refused));
+        // Saved now: a blocked address meets its rule before any port is open to it.
+        let new = text(true);
+        let gate = new.split("chain gate {").nth(1).expect("the gate chain");
+        assert!(gate[..gate.find('}').unwrap()].contains(refused), "{new}");
+        assert!(at(&new, "jump gate") < at(&new, ban) && at(&new, "jump gate") < at(&new, sites));
+
+        let compiled = compile_firewall(fw(true)).expect("firewall generation");
         let nft = compiled
             .files
             .iter()
@@ -6154,18 +6187,6 @@ mod tests {
         assert!(
             c.contains("type filter hook input priority filter; policy drop;"),
             "{c}"
-        );
-        let guard = "tcp dport { 80, 443, 2083, 2087, 2096, 2222 } accept comment \"xpanel: management ports\"";
-        let guard_at = c.find(guard).expect("management ports always accepted");
-        let block_at = c
-            .find("ip saddr 198.51.100.0/24 drop comment \"abuse\"")
-            .expect("operator drop");
-        let ban_at = c
-            .find("ip saddr @xpanel_banned tcp dport { 2222, 2083, 2087, 2096, 110, 143, 465, 587, 993, 995, 4190 } drop")
-            .unwrap();
-        assert!(
-            ban_at < guard_at && guard_at < block_at,
-            "bans, then the guard, then operator rules"
         );
         assert!(c.contains("ip6 saddr 2001:db8::/32 tcp dport 3306 accept"));
         assert!(c.contains("set pl_office_v4 {\n    type ipv4_addr\n    flags interval\n    auto-merge\n    elements = { 203.0.113.0/24 }"));
@@ -6227,6 +6248,9 @@ mod tests {
             })
             .collect();
         assert_eq!(execs[0], &["/usr/sbin/nft", "-f", "/etc/nftables.conf"]);
+        // The counts of the last minute are written down before this command, and only this one.
+        assert!(crate::firewall_hits::loads_table(execs[0]));
+        assert!(!crate::firewall_hits::loads_table(execs[1]));
         assert_eq!(execs.len(), 2, "one restore for the one running IPv4 ban");
         assert_eq!(
             &execs[1][..6],

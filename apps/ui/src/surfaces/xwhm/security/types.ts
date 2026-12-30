@@ -26,6 +26,22 @@ export interface FirewallObservation {
   readonly trafficLimits: boolean
   readonly bans: boolean
   readonly observedAt: string
+  /** The services of the server, their ports, and whether a program answers there. */
+  readonly doors?: readonly { readonly id: string; readonly ports: readonly string[]; readonly fixed: boolean; readonly answers: boolean | null }[]
+  /** The rules that open a port no service of the server has. */
+  readonly opened?: readonly { readonly rule: string; readonly answers: boolean | null }[]
+  /** What the server keeps open for its own programs; `sources` counts the addresses, null for everybody. */
+  readonly passages?: readonly {
+    readonly port: number
+    readonly udp: boolean
+    readonly reason: 'database' | 'shared_folders' | 'program'
+    readonly sources: number | null
+    readonly answers: boolean | null
+  }[]
+  /** Whether this web server can ask a visitor to prove a browser. */
+  readonly visitorCheck?: boolean
+  /** Whether the list of the networks of every country is on the server. */
+  readonly countryDatabase?: boolean
 }
 
 /** The observation when the host answered. */

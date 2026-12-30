@@ -493,7 +493,7 @@ const KEPT = [
   { route: '/files/backup', signal: 'outer-gap', size: 246, reason: 'the list grows with the number of snapshots' },
   { route: '/server-information', signal: 'outer-gap', size: 300, reason: 'the cards keep their order, and three service tiles need more than half of a tablet' },
   { route: '/software/packages', signal: 'first-screen', size: 652, reason: 'the number tiles and the package search stand above the table' },
-  { route: '/whm/security/firewall', signal: 'first-screen', size: 658, reason: 'a change waiting for its confirmation and rules waiting for a review stand above the table' },
+  { route: '/whm/security/firewall', signal: 'outer-gap', size: 302, reason: 'a long list of blocked addresses scrolls beside the test of one address' },
   { route: '/whm/software/composer', signal: 'first-screen', size: 614, reason: 'the site is chosen above the packages it holds' },
   { route: '/whm/software/php', signal: 'outer-gap', size: 216, reason: 'the preview of php.ini holds only the upload sizes and the values that were changed' },
   { route: '/mail/inbox', signal: 'outer-gap', size: 167, reason: 'folders and messages share one frame, and a mailbox with two messages is shorter than its folders' },

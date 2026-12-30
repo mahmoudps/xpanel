@@ -26,6 +26,7 @@ const ERROR_MAX_CHARS: usize = 300;
 pub const SCHEDULERS: &[(&str, u64)] = &[
     ("bandwidth", crate::bandwidth::BANDWIDTH_INTERVAL_SECS),
     ("web-stats", crate::web_stats::TICK_SECS),
+    ("protection", crate::protection::INTERVAL_SECS),
     ("site-expiry", crate::site_expiry::SITE_EXPIRY_INTERVAL_SECS),
     ("mail-certificate", crate::mail_certificate::INTERVAL_SECS),
     ("db-quota", crate::db_quota::DB_QUOTA_INTERVAL_SECS),

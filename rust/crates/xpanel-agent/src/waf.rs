@@ -6,18 +6,22 @@
 //! with the missing piece named, and no ModSecurity directive reaches nginx. `nginx -t` checks
 //! every generation before it goes live.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, OsFamily, Result, XpanelError};
+use xpanel_os::SupportedOs;
 use xpanel_os::types::{
-    EdgeExtras, ModsecurityRuleEngine, ModsecuritySettings, RatePer, VendorRuleFile,
-    WafGlobalPolicy, WafRateLimit, WafSitePolicy,
+    EdgeExtras, ModsecurityRuleEngine, ModsecuritySettings, RatePer, RuleException, SiteRules,
+    VendorRuleFile, WafGlobalPolicy, WafRateLimit, WafSitePolicy,
 };
 use xpanel_os::web::{MODSEC_VENDOR_DIR, modsec_rule_ids, modsec_rule_problem};
 use xpanel_state::paths::server_file;
-use xpanel_state::types::{SecFloodPolicy, SecRecord, SecWafPolicy, SecWafSites};
+use xpanel_state::types::{
+    AttackMode, SecFloodPolicy, SecRecord, SecWafPolicy, SecWafSites, StoredFirewallState,
+    WafException, WafLevel,
+};
 
 use crate::state_store::read_json_if_exists;
 use crate::waf_vendors::Vendors;
@@ -80,6 +84,7 @@ impl Probe for HostProbe {
 /// The edge settings of one generation.
 pub struct EdgeWaf {
     pub flood: SecFloodPolicy,
+    pub attack: Option<AttackMode>,
     pub extras: EdgeExtras,
     /// Per-domain site policy, keyed by domain name.
     pub sites: BTreeMap<String, WafSitePolicy>,
@@ -207,10 +212,26 @@ fn request_limit(waf: &SecWafPolicy, flood: &SecFloodPolicy) -> Option<WafRateLi
     })
 }
 
+/// The attack mode while it lasts; its record stays until the minute it is found to be over.
+pub fn active_attack(root: &Path) -> Result<Option<AttackMode>> {
+    let now = xpanel_os::time_util::now_epoch_millis();
+    Ok(read_state::<AttackMode>(root, "server/attack-mode.json")?
+        .filter(|mode| mode.until_ms > now))
+}
+
+/// What the administrator and the accounts chose for each site.
+pub(crate) fn site_choices(root: &Path) -> Result<SecWafSites> {
+    Ok(
+        read_state::<SecRecord<SecWafSites>>(root, "server/sec-waf-sites.json")?
+            .map(|r| r.policy)
+            .unwrap_or_default(),
+    )
+}
+
 /// Reads the saved WAF, flood, site switch and custom rule state for `domains` (name, account).
 pub fn read_edge_waf(
     root: &Path,
-    family: OsFamily,
+    os: &SupportedOs,
     probe: &dyn Probe,
     domains: &[(String, String)],
 ) -> Result<EdgeWaf> {
@@ -220,42 +241,89 @@ pub fn read_edge_waf(
     let flood = read_state::<SecRecord<SecFloodPolicy>>(root, "server/sec-flood.json")?
         .map(|r| r.policy)
         .unwrap_or_default();
-    let flood = xpanel_state::validate::validate_stored_flood_policy(&flood)?.effective();
-    let rate_limit = request_limit(&waf, &flood);
-    let switches = read_state::<SecRecord<SecWafSites>>(root, "server/sec-waf-sites.json")?
-        .map(|r| r.policy.sites)
+    let flood = xpanel_state::validate::validate_stored_flood_policy(&flood)?;
+    let attack = active_attack(root)?;
+    let flood = if attack.is_some() {
+        flood.under_attack()
+    } else {
+        flood.effective()
+    };
+    let trusted = read_state::<StoredFirewallState>(root, "server/firewall.json")?
+        .map(|f| f.trusted)
         .unwrap_or_default();
+    let rate_limit = request_limit(&waf, &flood);
+    let chosen = site_choices(root)?;
+    let sensors = crate::waf_sensor::read(root)?;
+    let fronts = crate::cloudflare_waf::read(root)?;
     let rules = read_state::<Value>(root, RULES_STATE)?.unwrap_or(Value::Null);
     let vendors: Vendors =
         read_state(root, &server_file(crate::waf_vendors::FILE))?.unwrap_or_default();
-    let (modsec, modsecurity) = modsecurity_for(waf.modsecurity, family, probe, &rules, &vendors);
+    let (modsec, modsecurity) =
+        modsecurity_for(waf.modsecurity, os.family, probe, &rules, &vendors);
+    let cookies_guarded = xpanel_os::profiles::guards_cookies(&os.version_id);
     let mut sites = BTreeMap::new();
     for (name, account_id) in domains {
-        // A switch saved for a domain that later moved to another account is not inherited.
-        let own = switches.get(name).filter(|s| &s.account_id == account_id);
+        // A choice saved for a domain that later moved to another account is not inherited.
+        let own = chosen.of(name, account_id);
+        let level = chosen.level(name, account_id);
+        let sensor = (level == Some(WafLevel::Adaptive))
+            .then(|| sensors.of(name, account_id).cloned().unwrap_or_default());
+        let rules = match level {
+            None | Some(WafLevel::Off) => None,
+            Some(WafLevel::Watch) => Some(SiteRules::Watch),
+            Some(WafLevel::Normal) => Some(SiteRules::Stop),
+            Some(WafLevel::Strict) => Some(SiteRules::Strict),
+            Some(WafLevel::Adaptive) => sensor.as_ref().map(|s| s.rules()),
+        };
+        let left_out: BTreeSet<&WafException> = own
+            .into_iter()
+            .flat_map(|s| &s.exceptions)
+            .chain(sensor.iter().flat_map(|s| &s.open))
+            .collect();
         sites.insert(
             name.clone(),
             WafSitePolicy {
                 rate_limit: rate_limit.clone(),
                 conn_limit: flood.web_connections_per_address,
-                modsecurity: own.map(|s| s.modsecurity),
+                modsecurity: level.map(|level| level != WafLevel::Off),
+                rules,
+                rule_exceptions: left_out
+                    .into_iter()
+                    .map(|e| RuleException {
+                        rule: e.rule,
+                        path: e.path.clone(),
+                        field: e.field.clone(),
+                    })
+                    .collect(),
+                holds_visitors: sensor.is_some(),
+                guard_cookies: cookies_guarded
+                    && own.and_then(|s| s.cookies).unwrap_or(chosen.cookies),
+                only_through_front: fronts.only_through(name),
+                open_to_programs: attack
+                    .as_ref()
+                    .is_some_and(|a| a.open_sites.iter().any(|site| site == name)),
                 ..Default::default()
             },
         );
     }
     Ok(EdgeWaf {
-        flood,
         extras: EdgeExtras {
             waf: Some(WafGlobalPolicy {
                 deny_ips: waf.deny_ips,
                 deny_paths: waf.deny_paths,
                 deny_user_agents: waf.deny_user_agents,
-                trusted_ips: Vec::new(),
+                trusted_ips: trusted,
                 deny_status: Some(waf.denied_response),
+                sign_in_per_minute: flood.sign_in_per_minute,
+                close_slow: flood.enabled && flood.network_reviewed,
+                check_visitors: attack.as_ref().is_some_and(|a| a.check_visitors),
+                fronts: fronts.networks(),
             }),
             modsecurity: modsec,
             ..Default::default()
         },
+        flood,
+        attack,
         sites,
         modsecurity,
     })
@@ -386,6 +454,56 @@ mod tests {
             (60, 20, Some(true))
         );
         assert!(request_limit(&SecWafPolicy::default(), &off).is_none());
+    }
+
+    #[test]
+    fn each_site_gets_its_own_level_cookies_and_exceptions() {
+        let dir = crate::test_dir::TestDir::new("xpanel-edge-waf");
+        std::fs::create_dir_all(dir.join("server")).unwrap();
+        let exception = json!({ "rule": 942100, "path": "/cart", "field": "ARGS:note" });
+        let policy = json!({ "adaptive": true, "cookies": true, "sites": {
+            "own.example": { "accountId": "a", "modsecurity": true, "level": "strict", "cookies": false, "exceptions": [exception] },
+            "off.example": { "accountId": "a", "modsecurity": false },
+            "moved.example": { "accountId": "before", "modsecurity": false, "exceptions": [exception] },
+        } });
+        let record = json!({ "version": 1, "policy": policy, "updatedAt": "2026-01-01T00:00:00Z" });
+        std::fs::write(
+            dir.join("server/sec-waf-sites.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let os = |id, family, version: &str| SupportedOs {
+            family,
+            id,
+            version_id: version.to_owned(),
+            major: version.split('.').next().unwrap().parse().unwrap(),
+            codename: String::new(),
+        };
+        let sites = ["own.example", "off.example", "moved.example", "new.example"]
+            .map(|name| (name.to_owned(), "a".to_owned()));
+        let probe = Fake {
+            files: vec![],
+            dirs: vec![],
+        };
+        let new_system = os(xpanel_os::SupportedOsId::Ubuntu, OsFamily::Debian, "24.04");
+        let edge = read_edge_waf(&dir, &new_system, &probe, &sites).unwrap();
+        let of = |name: &str| {
+            let site = &edge.sites[name];
+            (site.rules, site.holds_visitors, site.guard_cookies)
+        };
+        assert_eq!(of("own.example"), (Some(SiteRules::Strict), false, false));
+        assert_eq!(of("off.example"), (None, false, true));
+        // A sensor that measured nothing yet writes attacks down and stops none.
+        for name in ["moved.example", "new.example"] {
+            assert_eq!(of(name), (Some(SiteRules::Watch), true, true), "{name}");
+            assert!(edge.sites[name].rule_exceptions.is_empty());
+        }
+        let left_out = &edge.sites["own.example"].rule_exceptions;
+        assert_eq!(left_out.len(), 1);
+        assert_eq!(left_out[0].field.as_deref(), Some("ARGS:note"));
+        let old_system = os(xpanel_os::SupportedOsId::Ubuntu, OsFamily::Debian, "22.04");
+        let edge = read_edge_waf(&dir, &old_system, &probe, &sites).unwrap();
+        assert!(edge.sites.values().all(|site| !site.guard_cookies));
     }
 
     struct Fake {

@@ -1582,6 +1582,9 @@ impl LinuxHostExecutor {
             } => self.copy_file(src, path, *mode, owner, group).await,
             HostAction::RemovePath { path } => self.remove_path(path).await,
             HostAction::Exec { argv, run_as_user } => {
+                if crate::firewall_hits::loads_table(argv) {
+                    crate::protection::write_down(self).await;
+                }
                 let res = self.run_command_as(argv, run_as_user.as_deref()).await?;
                 if !res.ok {
                     return Err(command_failed(&res));

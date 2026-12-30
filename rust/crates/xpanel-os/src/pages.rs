@@ -148,6 +148,40 @@ pub fn link_page(
     page(symbol, code, None, &words)
 }
 
+/// The page a website shows a visitor while the server is under attack, `first` its language. It
+/// works out an answer that takes a program longer than it is worth, and opens the site.
+pub fn visitor_page(first: Locale) -> String {
+    let other = if first == Locale::Ar {
+        Locale::En
+    } else {
+        Locale::Ar
+    };
+    let words = [first, other].map(|locale| Words {
+        locale,
+        title: translator(locale).t(msgid("One moment, we are checking your browser")),
+        body: paragraph(
+            locale,
+            msgid("This website is protecting itself from an attack. It opens by itself in a few seconds, and you will not be asked again for some hours."),
+            &[],
+        ),
+        action: format!(
+            "<noscript>{}</noscript>\n",
+            paragraph(
+                locale,
+                msgid("Turn on JavaScript and cookies in your browser to open the website."),
+                &[],
+            )
+        ),
+    });
+    page(Symbol::Wait, None, None, &words).replace(
+        "</body>",
+        &format!(
+            "<script>\n{}</script>\n</body>",
+            include_str!("visitor_check.js")
+        ),
+    )
+}
+
 /// The one thing to do next.
 #[derive(Clone, Copy)]
 enum Next {

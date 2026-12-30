@@ -40,7 +40,7 @@ use crate::bandwidth::BandwidthMeterService;
 use crate::dns_host;
 use crate::error::{AgentProblem, json_no_store, json_response, xpanel_err, xpanel_err_detail};
 use crate::executor::{HostAction, LinuxHostExecutor};
-use crate::firewall_services::{execute_service_manager_action, read_bans, read_service_manager};
+use crate::firewall_services::{execute_service_manager_action, read_blocks, read_service_manager};
 use crate::host_info::{
     HostMetricsService, build_host_info, observe_user_quota, probe_dkim_outcome,
     probe_host_capabilities_measured, read_account_live_resources, read_account_usage,
@@ -285,7 +285,12 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         // Host security, SSH, firewall, configuration & repair
         .route("/host/firewall/status", get(firewall_status_handler))
-        .route("/host/firewall/bans", get(firewall_bans_handler))
+        .route("/host/firewall/test", post(firewall_test_handler))
+        .route("/host/protection/history", get(protection_history_handler))
+        .route(
+            "/host/firewall/bans",
+            get(firewall_bans_handler).post(firewall_block_handler),
+        )
         .route("/host/firewall/bans/unban", post(firewall_unban_handler))
         .route("/host/service-manager", get(service_manager_handler))
         .route(
@@ -5473,8 +5478,47 @@ async fn firewall_status_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let seen = crate::firewall_services::observe_firewall(&state.executor).await;
+        let seen = crate::protection::status(&state)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
         Ok(json_response(StatusCode::OK, &seen))
+    })
+    .await
+}
+
+async fn firewall_test_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let request: crate::protection::TestRequest = parse_json_body(&body, &uri)?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let answer = crate::protection::test(&state, request)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &answer))
+    })
+    .await
+}
+
+async fn protection_history_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    query: Query<crate::protection_history::Query>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let answer = crate::protection::history(query.0)
+            .await
+            .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &answer))
     })
     .await
 }
@@ -5488,7 +5532,7 @@ async fn firewall_bans_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
     with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
-        let obs = read_bans(&state.executor).await;
+        let obs = read_blocks(&state.executor).await;
         Ok(json_response(StatusCode::OK, &obs))
     })
     .await
@@ -5498,6 +5542,36 @@ async fn firewall_bans_handler(
 #[serde(rename_all = "camelCase")]
 struct UnbanBody {
     addresses: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BlockBody {
+    addresses: Vec<String>,
+    hours: u32,
+}
+
+async fn firewall_block_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let asked: BlockBody = parse_json_body(&body, &uri)?;
+    with_route_timeout(state.route_timeout_ms, uri.path().to_string(), async move {
+        let outcome =
+            crate::host_security_tools::block_addresses(&state, &asked.addresses, asked.hours)
+                .await
+                .map_err(|e| RouteError::from_err(e, &uri))?;
+        Ok(json_response(StatusCode::OK, &outcome))
+    })
+    .await
 }
 
 async fn firewall_unban_handler(

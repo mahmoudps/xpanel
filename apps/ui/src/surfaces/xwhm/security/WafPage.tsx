@@ -1,635 +1,281 @@
+import { Ban, Gauge, RefreshCw, ScanSearch, ShieldAlert, ShieldCheck, UserCheck } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
-import { Plus, RefreshCw, Rocket, Save, Trash2 } from 'lucide-react'
 import { useNavigate } from 'react-router'
-import {
-  Bdi,
-  Button,
-  Card,
-  CardBody,
-  CardFooter,
-  CardHeader,
-  DataTable,
-  Drawer,
-  Field,
-  Input,
-  LiveFormNotice,
-  RunningBadge,
-  runningState,
-  Select,
-  StatusBadge,
-  Switch,
-  Tabs,
-  useToast,
-  type DataTableColumn,
-  type RowAction,
-} from '../../../components/index.ts'
-import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { describeApiError, describeReconcile, useSecurityText } from './i18n.ts'
-import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
-import type { WorkspacePageProps } from './types.ts'
-import { LargestUpload } from '../LargestUpload.tsx'
-import { WafVendors } from './WafVendors.tsx'
+import { Button, RunningBadge, runningState, Segmented, StatusBadge, Tabs } from '../../../components/index.ts'
+import { apiGet } from '../../../lib/api-client.ts'
+import { networkHolds } from '../../../lib/form-rules.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { useSecurityText } from './i18n.ts'
 import './messages.ts'
+import { useArrangement } from './protection/Arrange.tsx'
+import { AttackBand, AttackDialog } from './protection/AttackMode.tsx'
+import { useBlocked } from './protection/Blocked.tsx'
+import { useChange } from './protection/change.ts'
+import { Decisions } from './protection/Decisions.tsx'
+import { Explorer } from './protection/Explorer.tsx'
+import type { Bans, Firewall } from './protection/firewall.ts'
+import { useFlood } from './protection/FloodLimits.tsx'
+import { GatePath } from './protection/GatePath.tsx'
+import { RANGES, stoppedBy, useHistory, useRemembered, useTab, withFilter, type History, type WafHit } from './protection/history.ts'
+import { useNames } from './protection/names.ts'
+import { decisions, exceptionFor, isNames, knownAddress, modeOf, type RulesView, type SitesView, type WafView } from './protection/waf.ts'
+import { EventDrawer, WafEvents } from './protection/WafEvents.tsx'
+import { BlockedVisitors, useWafForm, WafLimits } from './protection/WafPolicyForms.tsx'
+import { putInForce, waitingRules, WafRules } from './protection/WafRules.tsx'
+import { WafSites } from './protection/WafSites.tsx'
+import { ConfirmationBand, SecurityPageShell } from './shared.tsx'
+import type { WorkspacePageProps } from './types.ts'
+import { WafVendors } from './WafVendors.tsx'
 
-interface SecWafPolicy {
-  readonly requestsPerSecond: number | null
-  readonly burst: number | null
-  readonly deniedResponse: 403 | 444
-  readonly denyIps: readonly string[]
-  readonly denyPaths: readonly string[]
-  readonly denyUserAgents: readonly string[]
-  readonly modsecurity: boolean
-}
+const TABS = ['overview', 'events', 'websites', 'rules', 'blocked', 'limits'] as const
+/** The gates that stop a request, in the order it meets them. */
+const GATES = ['listed', 'speed', 'check', 'rules'] as const
+const NOTHING_SETTLED: readonly string[] = []
+/** Answers older than these are asked again; the list stays short. */
+const SETTLED_KEPT = 200
 
-interface SecWafObservation {
-  readonly observedAt: string
-  readonly modsecurity: { readonly state: 'verified' | 'off' | 'host_gated'; readonly message?: string } | null
-  readonly crs: { readonly dir: string | null; readonly version: string | null }
-  readonly active: { readonly lists: boolean | null; readonly modsecurity: boolean | null; readonly engine: RuleEngine | null }
-}
-
-type RuleEngine = 'On' | 'DetectionOnly'
-
-interface WafResponse {
-  readonly state: 'default' | 'saved' | 'invalid'
-  readonly revision: string
-  readonly policy: SecWafPolicy | null
-  /** The web server's setting, shown here read-only. */
-  readonly clientMaxBodyMb: number
-  readonly observation?: SecWafObservation | null
-}
-
-interface WafRuleItem {
-  readonly id: number
-  readonly text: string
-  readonly note: string
-  readonly enabled: boolean
-}
-
-interface WafRulesResponse {
-  readonly revision: string
-  readonly policy: {
-    readonly engine: RuleEngine
-    readonly deployedEngine: RuleEngine
-    readonly staged: readonly WafRuleItem[]
-    readonly deployed: readonly WafRuleItem[]
-  } | null
-}
+/** The columns of the chart hold two numbers: what was stopped, and what was only written down. */
+const summed = (history: History): History => ({
+  ...history,
+  columns: history.columns.map(column => ({
+    ...column, values: { stopped: stoppedBy({ totals: column.values }, GATES), watched: column.values.watched ?? 0 },
+  })),
+})
 
 export function WafPage(props: WorkspacePageProps) {
-  const { locale, t, formatNum } = useSecurityText()
-  const { pushToast } = useToast()
+  const { t, formatNum } = useSecurityText()
   const navigate = useNavigate()
+  const names = useNames()
+  const [tab, setTab] = useTab(TABS, 'overview')
+  const [attackOpen, setAttackOpen] = useState(false)
+  const [looking, setLooking] = useState<WafHit | null>(null)
+  const [settled, setSettled] = useRemembered('waf_settled', NOTHING_SETTLED, isNames)
 
-  const [tab, setTab] = useState<'policy' | 'rules' | 'vendors'>('policy')
-  const [saving, setSaving] = useState(false)
-
-  const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
-    const [wafR, rulesR] = await Promise.allSettled([
-      apiGet<WafResponse>('/api/server/sec/waf', { signal }),
-      apiGet<WafRulesResponse>('/api/server/sec/waf-rules', { signal }),
+  const { data, loading, error, reload: readWaf } = useLiveResource(async signal => {
+    // Without the others the policy still shows and saves; what needs them says so.
+    const rest = <T,>(path: string) => apiGet<T>(path, { signal }).catch(() => null)
+    const [waf, rules, sites, fw, bans] = await Promise.all([
+      apiGet<WafView>('/api/server/sec/waf', { signal }),
+      rest<RulesView>('/api/server/sec/waf-rules'), rest<SitesView>('/api/server/sec/waf/sites'),
+      rest<Firewall>('/api/firewall'), rest<Bans>('/api/firewall/bans'),
     ])
-    if (wafR.status === 'rejected') throw wafR.reason
-    return {
-      wafResp: wafR.value,
-      rulesResp: rulesR.status === 'fulfilled' ? rulesR.value : null,
-    }
-  })
-  const wafResp = data?.wafResp ?? null
-  const rulesResp = data?.rulesResp ?? null
+    return { waf, rules, sites, fw, bans }
+  }, { everyMs: 30_000 })
+  const flood = useFlood()
+  const history = useHistory()
+  const { reload: readFlood } = flood
+  const { reload: readHistory } = history
+  const reload = useCallback(async () => { await Promise.all([readWaf(), readFlood()]) }, [readWaf, readFlood])
+  const { saving, change } = useChange(reload)
 
-  // WAF policy form
-  const savedWaf = useMemo(() => {
-    if (!wafResp) return null
-    const p = wafResp.policy
-    return {
-      modsecurity: p ? p.modsecurity : true,
-      reqPerSec: p && p.requestsPerSecond !== null ? String(p.requestsPerSecond) : '',
-      burst: p && p.burst !== null ? String(p.burst) : '',
-      deniedResponse: p ? (String(p.deniedResponse) as '403' | '444') : '403',
-      denyIpsText: p ? joinLineList(p.denyIps) : '',
-      denyPathsText: p ? joinLineList(p.denyPaths) : '',
-      denyUaText: p ? joinLineList(p.denyUserAgents) : '',
-      revision: wafResp.revision,
-    }
-  }, [wafResp])
-  const wafForm = useLiveForm(savedWaf, {
-    modsecurity: true,
-    reqPerSec: '',
-    burst: '',
-    deniedResponse: '403' as '403' | '444',
-    denyIpsText: '',
-    denyPathsText: '',
-    denyUaText: '',
-    revision: '',
-  })
-  const { modsecurity, reqPerSec, burst, deniedResponse, denyIpsText, denyPathsText, denyUaText } =
-    wafForm.values
-  const setModsecurity = (value: boolean) => wafForm.set('modsecurity', value)
-  const setReqPerSec = (value: string) => wafForm.set('reqPerSec', value)
-  const setBurst = (value: string) => wafForm.set('burst', value)
-  const setDeniedResponse = (value: '403' | '444') => wafForm.set('deniedResponse', value)
-  const setDenyIpsText = (value: string) => wafForm.set('denyIpsText', value)
-  const setDenyPathsText = (value: string) => wafForm.set('denyPathsText', value)
-  const setDenyUaText = (value: string) => wafForm.set('denyUaText', value)
+  const { waf = null, rules = null, sites = null, fw = null } = data ?? {}
+  const blocked = useBlocked(fw, data?.bans ?? null)
+  const wafForm = useWafForm(waf, change)
+  const locked = saving || !waf
 
-  // Custom rules form
-  const savedEngine = useMemo(
-    () => (rulesResp ? { engine: rulesResp.policy?.engine ?? ('DetectionOnly' as const) } : null),
-    [rulesResp],
-  )
-  const engineForm = useLiveForm(savedEngine, { engine: 'DetectionOnly' as RuleEngine })
-  const ruleEngine = engineForm.values.engine
-  const setRuleEngine = (value: RuleEngine) => engineForm.set('engine', value)
-  const markEngineSaved = engineForm.markSaved
-  // The revision the add-rule drawer was opened on, so a concurrent change is refused (409)
-  const [addRuleOpen, setAddRuleOpenState] = useState(false)
-  const [addRuleRevision, setAddRuleRevision] = useState('')
-  const setAddRuleOpen = (open: boolean) => {
-    if (open) setAddRuleRevision(rulesResp?.revision ?? '')
-    setAddRuleOpenState(open)
-  }
-  const [newRuleId, setNewRuleId] = useState('90001')
-  const [newRuleText, setNewRuleText] = useState('SecRule ARGS "@contains <script" "id:90001,phase:2,deny,status:403"')
-  const [newRuleNote, setNewRuleNote] = useState('')
+  const seen = waf?.observation
+  // Why the attack rules cannot run here.
+  const gated = seen?.modsecurity?.state === 'host_gated' ? seen.modsecurity.message ?? t('xwhmSecurity.common.notInstalled') : null
+  const mode = gated ? 'off' : modeOf(waf?.policy?.modsecurity ?? true, rules?.policy?.deployedEngine ?? seen?.active.engine)
+  const running = runningState(waf?.policy?.modsecurity ?? true, seen?.active.modsecurity)
+  const attack = flood.data?.attack ?? null
 
-  const handleSaveWaf = async () => {
-    if (!wafResp) return
-    const rps = reqPerSec.trim() ? Number(reqPerSec) : null
-    const bst = rps === null ? null : burst.trim() ? Number(burst) : 0
-    setSaving(true)
-    try {
-      const res = await apiPut<WafResponse & { reconcile?: string }>('/api/server/sec/waf', {
-        expectedRevision: wafForm.values.revision,
-        policy: {
-          requestsPerSecond: rps,
-          burst: bst,
-          deniedResponse: Number(deniedResponse) as 403 | 444,
-          denyIps: parseLineList(denyIpsText),
-          denyPaths: parseLineList(denyPathsText),
-          denyUserAgents: parseLineList(denyUaText),
-          modsecurity,
-        },
-      })
-      wafForm.markSaved()
-      const rec = describeReconcile(res.reconcile ?? 'requested', locale)
-      pushToast({
-        tone: rec.tone === 'bad' ? 'warn' : 'ok',
-        title: t('xwhmSecurity.waf.wafPolicySaved'),
-        description: rec.label,
-      })
-      await loadData()
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: t('xwhmSecurity.common.saveFailed'),
-        description: describeApiError(err, locale).message,
-      })
-    } finally {
-      setSaving(false)
-    }
-  }
+  const { whole, shown, past, span, filters, onFilters } = history
+  const chart = useMemo(() => shown && summed(shown), [shown])
+  const requests = whole?.totals.requests ?? null
+  const reached = whole && requests !== null ? Math.max(0, requests - stoppedBy(whole, GATES)) : null
+  const gate = filters.find(filter => filter.field === 'gate' && !filter.not)?.value ?? null
+  const top = (field: string) => shown?.top[field] ?? []
+  const counted = (id: string) => whole ? whole.totals[id] ?? 0 : null
+  const isBlocked = useCallback((address: string) => blocked?.some(row => networkHolds(row.address, address)) ?? false, [blocked])
+  const waiting = useMemo(() => whole && fw ? decisions(whole.waf, {
+    known: address => knownAddress(fw, address), blocked: isBlocked, settled, excepted: hit => exceptionFor(sites, hit) !== null,
+  }) : [], [whole, fw, sites, settled, isBlocked])
+  const settle = (id: string) => setSettled([...settled, id].slice(-SETTLED_KEPT))
 
-  const handleAddRule = async () => {
-    if (!rulesResp?.policy) return
-    setSaving(true)
-    try {
-      const nextStaged = [
-        ...rulesResp.policy.staged,
-        {
-          id: Number(newRuleId),
-          text: newRuleText.trim(),
-          note: newRuleNote.trim() || 'Custom rule',
-          enabled: true,
-        },
-      ]
-      await apiPut<WafRulesResponse>('/api/server/sec/waf-rules', {
-        expectedRevision: addRuleRevision,
-        policy: {
-          ...rulesResp.policy,
-          engine: ruleEngine,
-          staged: nextStaged,
-        },
-      })
-      engineForm.markSaved()
-      await loadData()
-      setAddRuleOpen(false)
-      setNewRuleNote('')
-      pushToast({
-        tone: 'ok',
-        title: t('xwhmSecurity.waf.ruleStagedDeployActivate'),
-      })
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: t('xwhmSecurity.waf.ruleInvalid'),
-        description: describeApiError(err, locale).message,
-      })
-    } finally {
-      setSaving(false)
-    }
-  }
+  const arrangement = useArrangement('waf', [
+    { id: 'path', name: t('xwhmSecurity.protection.cardRequestPath') },
+    { id: 'decide', name: t('xwhmSecurity.protection.needsDecision') },
+    { id: 'explore', name: t('xwhmSecurity.protection.attacks') },
+  ])
+  const listed = waf?.policy ? waf.policy.denyIps.length + waf.policy.denyPaths.length + waf.policy.denyUserAgents.length : 0
+  const limited = flood.data?.effective.enabled ? flood.data.effective.webRequestsPerSecond : null
+  const slow = [waf?.policy?.requestsPerSecond, limited].filter(rate => rate !== null && rate !== undefined)
 
-  const handleRemoveRule = useCallback(
-    async (id: number) => {
-      if (!rulesResp?.policy) return
-      setSaving(true)
-      try {
-        await apiPut<WafRulesResponse>('/api/server/sec/waf-rules', {
-          expectedRevision: rulesResp.revision,
-          policy: {
-            ...rulesResp.policy,
-            engine: ruleEngine,
-            staged: rulesResp.policy.staged.filter((r) => r.id !== id),
+  const cards = {
+    path: (
+      <GatePath key="path" label={t('xwhmSecurity.protection.cardRequestPath')} chosen={gate}
+        onChoose={next => onFilters(next
+          ? withFilter(filters, { field: 'gate', value: next, not: false })
+          : filters.filter(filter => filter.field !== 'gate'))}
+        start={{ name: t('xwhmSecurity.protection.requests'), note: t('xwhmSecurity.protection.toAllWebsites'), count: requests }}
+        gates={[
+          {
+            id: 'listed', icon: <Ban className="size-5" />, name: names.gate('listed'), count: counted('listed'),
+            note: listed ? t('xwhmSecurity.protection.listedCount', { count: listed }) : t('xwhmSecurity.protection.nobodyListed'), off: listed === 0 && !counted('listed'),
           },
-        })
-        markEngineSaved()
-        await loadData()
-        pushToast({ tone: 'ok', title: t('xwhmSecurity.waf.ruleRemovedStagedSet') })
-      } catch (err) {
-        pushToast({
-          tone: 'bad',
-          title: t('xwhmSecurity.common.removeFailed'),
-          description: describeApiError(err, locale).message,
-        })
-      } finally {
-        setSaving(false)
-      }
-    },
-    [rulesResp, ruleEngine, markEngineSaved, locale, t, pushToast, loadData],
-  )
-
-  const handleDeployRules = async () => {
-    if (!rulesResp?.policy) return
-    setSaving(true)
-    try {
-      // The mode shown beside this button is part of what it deploys.
-      const draft = await apiPut<WafRulesResponse>('/api/server/sec/waf-rules', {
-        expectedRevision: rulesResp.revision,
-        policy: { ...rulesResp.policy, engine: ruleEngine },
-      })
-      markEngineSaved()
-      const res = await apiPost<WafRulesResponse & { reconcile?: string }>('/api/server/sec/waf-rules/deploy', {
-        expectedRevision: draft.revision,
-      })
-      await loadData()
-      pushToast({
-        tone: 'ok',
-        title: t('xwhmSecurity.waf.wafRulesDeployed'),
-        description: describeReconcile(res.reconcile ?? 'requested', locale).label,
-      })
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: t('xwhmSecurity.waf.deploymentRefused'),
-        description: describeApiError(err, locale).message,
-      })
-    } finally {
-      setSaving(false)
-    }
+          {
+            id: 'speed', icon: <Gauge className="size-5" />, name: names.gate('speed'), count: counted('speed'),
+            note: slow.length ? t('xwhmSecurity.protection.atMostPerSecond', { count: Math.min(...slow) }) : t('xwhmSecurity.protection.off'), off: slow.length === 0,
+          },
+          {
+            id: 'check', icon: <UserCheck className="size-5" />, name: names.gate('check'), count: counted('check'),
+            note: attack?.checkVisitors ? t('xwhmSecurity.protection.checksBrowsers') : t('xwhmSecurity.protection.offUntilAttack'), off: !attack?.checkVisitors,
+          },
+          {
+            id: 'rules', icon: <ScanSearch className="size-5" />, name: names.gate('rules'), count: counted('rules'),
+            note: gated ? t('xwhmSecurity.common.notInstalled') : mode === 'off' ? t('xwhmSecurity.protection.off')
+              : mode === 'watch' ? t('xwhmSecurity.protection.onlyWatching') : t('xwhmSecurity.protection.stopping'),
+            off: mode === 'off',
+          },
+        ]}
+        end={{
+          name: t('xwhmSecurity.protection.reachedWebsites'), count: reached,
+          note: requests && reached !== null
+            ? t('xwhmSecurity.protection.ofRequests', { share: formatNum(reached / requests, { style: 'percent', maximumFractionDigits: 1 }) })
+            : t('xwhmSecurity.protection.passedEveryGate'),
+        }} />
+    ),
+    decide: waiting.length > 0 && (
+      <Decisions key="decide" waiting={waiting} sitesRevision={sites?.revision} change={change} onSettle={settle} onLook={setLooking}
+        onAttacks={address => { onFilters([{ field: 'address', value: address, not: false }]); setTab('events') }} />
+    ),
+    explore: (
+      <Explorer key="explore" page="waf" title={t('xwhmSecurity.protection.attacks')} history={chart}
+        before={past?.totals.requests ? stoppedBy(past, [...GATES, 'watched']) : null}
+        parts={[
+          { id: 'stopped', label: t('xwhmSecurity.protection.stopped') },
+          { id: 'watched', label: t('xwhmSecurity.protection.onlyWritten'), quiet: true },
+        ]}
+        span={span} zoomed={history.zoomed} onZoom={history.onZoom} filters={filters} onFilters={onFilters}
+        views={[
+          { name: t('xwhmSecurity.protection.everything'), filters: [] },
+          { name: names.gate('rules'), filters: [{ field: 'gate', value: 'rules', not: false }] },
+          { name: t('xwhmSecurity.protection.onlyWritten'), filters: [{ field: 'gate', value: 'watched', not: false }] },
+        ]}
+        sides={[
+          { field: 'kind', label: t('xwhmSecurity.protection.attack'), values: top('kind'), name: names.kind },
+          { field: 'site', label: t('xwhmSecurity.protection.website'), values: top('site'), name: value => value, technical: true },
+          { field: 'country', label: t('xwhmSecurity.protection.country'), values: top('wafCountry'), name: names.country },
+          { field: 'address', label: t('xwhmSecurity.protection.visitor'), values: top('wafAddress'), name: value => value, technical: true },
+          {
+            field: 'gate', label: t('xwhmSecurity.protection.gate'), name: names.gate,
+            values: [...GATES, 'watched'].map(value => ({ value, hits: shown?.totals[value] ?? 0 })).filter(one => one.hits > 0).toSorted((a, b) => b.hits - a.hits),
+          },
+        ]} />
+    ),
   }
-
-  const ruleColumns = useMemo<DataTableColumn<WafRuleItem>[]>(
-    () => [
-      {
-        id: 'id',
-        header: t('xwhmSecurity.waf.ruleId'),
-        sortValue: (row) => row.id,
-        mobileRole: 'primary',
-        cell: (row) => (
-          <span className="font-mono font-semibold text-text">
-            <Bdi>{String(row.id)}</Bdi>
-          </span>
-        ),
-      },
-      {
-        id: 'note',
-        header: t('xwhmSecurity.waf.ruleNoteDirective'),
-        mobileRole: 'secondary',
-        cell: (row) => (
-          <div className="flex flex-col gap-0.5">
-            <span className="font-medium text-text">{row.note}</span>
-            <span className="font-mono text-[12px] text-muted wrap-anywhere">
-              <Bdi>{row.text}</Bdi>
-            </span>
-          </div>
-        ),
-      },
-      {
-        id: 'enabled',
-        header: t('xwhmSecurity.common.state'),
-        mobileRole: 'metric',
-        cell: (row) => (
-          <StatusBadge
-            tone={row.enabled ? 'ok' : 'neutral'}
-            label={row.enabled ? t('common.enabled') : t('common.disabled')}
-          />
-        ),
-      },
-    ],
-    [t],
-  )
-
-  const ruleActions: readonly RowAction<WafRuleItem>[] = [
-    {
-      id: 'remove',
-      action: (row) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={saving}
-          aria-label={t('xwhmSecurity.common.removeRule')}
-          onClick={() => void handleRemoveRule(row.id)}
-        >
-          <Trash2 className="size-4 text-bad" aria-hidden="true" />
-        </Button>
-      ),
-    },
-  ]
-
-  const obs = wafResp?.observation
-  // Why the engine cannot run; turning the saved choice off stays possible.
-  const gated = obs?.modsecurity?.state === 'host_gated' ? obs.modsecurity.message : undefined
+  const inTime = tab === 'overview' || tab === 'events' || tab === 'websites'
 
   return (
     <SecurityPageShell
       {...props}
       statusPill={
-        gated ? (
-          <StatusBadge tone="warn" label={t('xwhmSecurity.common.notInstalled')} />
-        ) : wafResp?.policy ? (
-          <RunningBadge
-            state={runningState(wafResp.policy.modsecurity, obs?.active.modsecurity)}
-            running={t('xwhmSecurity.waf.modsecurityActive')}
-            off={t('xwhmSecurity.waf.modsecurityOff')}
-          />
-        ) : undefined
+        gated ? <StatusBadge tone="warn" label={t('xwhmSecurity.common.notInstalled')} />
+          : waf && running === 'running' && mode === 'watch' ? <StatusBadge tone="warn" label={t('xwhmSecurity.protection.onlyWatching')} />
+          : waf ? <RunningBadge state={running} running={t('xwhmSecurity.protection.stopping')} off={t('xwhmSecurity.protection.rulesAreOff')} />
+          : <StatusBadge tone="warn" label={t('xwhmSecurity.common.unverified')} />
       }
       loading={loading}
       error={error}
-      onRetry={() => void loadData()}
-      primaryAction={tab === 'policy' ? {
-        label: t('xwhmSecurity.common.saveChanges'),
-        icon: <Save className="size-4" aria-hidden="true" />,
-        disabled: saving || !wafResp,
-        onClick: () => void handleSaveWaf(),
-      } : undefined}
-      secondaryActions={[
-        {
-          id: 'refresh',
-          label: t('common.refresh'),
-          icon: <RefreshCw className="size-4" aria-hidden="true" />,
-          onSelect: () => void loadData(),
-        },
-      ]}
+      onRetry={() => void reload()}
+      tools={waf && inTime && (
+        <>
+          <Segmented label={t('xwhmSecurity.protection.timeRange')} value={String(history.hours)} onChange={next => history.setHours(Number(next))}
+            options={[
+              { value: String(RANGES[0]), label: t('xwhmSecurity.protection.oneDay') },
+              { value: String(RANGES[1]), label: t('xwhmSecurity.protection.sevenDays') },
+              { value: String(RANGES[2]), label: t('xwhmSecurity.protection.thirtyDays') },
+            ]} />
+          {tab === 'overview' && arrangement.button}
+        </>
+      )}
+      primaryAction={attack ? undefined : {
+        label: t('xwhmSecurity.protection.attackMode'),
+        icon: <ShieldAlert className="size-4" aria-hidden="true" />,
+        disabled: !fw || saving,
+        onClick: () => setAttackOpen(true),
+      }}
+      secondaryActions={[{
+        id: 'refresh',
+        label: t('common.refresh'),
+        icon: <RefreshCw className="size-4" aria-hidden="true" />,
+        onSelect: () => { void reload(); void readHistory() },
+      }]}
     >
-      <Tabs
-        value={tab}
-        onValueChange={(next) => setTab(next as 'policy' | 'rules' | 'vendors')}
-        items={[
-          {
-            value: 'policy',
-            label: t('xwhmSecurity.waf.wafRateLimits'),
-            content: (
-              <div className="space-y-6">
-                {obs && (
-                  <FactGrid
-                    items={[
-                      {
-                        id: 'modsecurity',
-                        label: 'ModSecurity',
-                        value: gated
-                          ? (
-                              <span className="flex flex-wrap items-center gap-2">
-                                {gated}
-                                <Button size="sm" variant="secondary" onClick={() => navigate('/whm/software/catalog')}>
-                                  {t('xwhmSecurity.common.install')}
-                                </Button>
-                              </span>
-                            )
-                          : obs.active.modsecurity ? t('xwhmSecurity.waf.running') : t('xwhmSecurity.common.off'),
-                      },
-                      {
-                        id: 'mode',
-                        label: t('xwhmSecurity.waf.mode'),
-                        value: !obs.active.modsecurity || obs.active.engine === null
-                          ? '—'
-                          : obs.active.engine === 'On' ? t('xwhmSecurity.waf.blocksRequests') : t('xwhmSecurity.waf.detectsOnly'),
-                      },
-                      {
-                        id: 'crs',
-                        label: t('xwhmSecurity.waf.owaspRulesVersion'),
-                        value: obs.crs.version ?? '—',
-                        technical: true,
-                      },
-                      {
-                        id: 'lists',
-                        label: t('xwhmSecurity.waf.blocklists'),
-                        value: obs.active.lists ? t('xwhmSecurity.waf.active') : t('xwhmSecurity.waf.notApplied'),
-                      },
-                    ]}
-                  />
-                )}
+      {attack && <AttackBand attack={attack} change={change} />}
+      {gated ? (
+        <ConfirmationBand title={t('xwhmSecurity.protection.rulesNotInstalled')} action={
+          <Button variant="primary" onClick={() => navigate('/whm/software/catalog')}>{t('xwhmSecurity.common.install')}</Button>
+        }>
+          <p>{gated}</p>
+          <p>{t('xwhmSecurity.protection.restStillWorks')}</p>
+        </ConfirmationBand>
+      ) : waf && rules?.policy && mode !== 'stop' && tab !== 'rules' && (
+        <ConfirmationBand title={mode === 'off' ? t('xwhmSecurity.protection.rulesAreOff') : t('xwhmSecurity.protection.rulesOnlyWatch')} action={
+          <Button variant="primary" disabled={locked} leadingIcon={<ShieldCheck className="size-4" aria-hidden="true" />}
+            onClick={() => {
+              // Rules that wait would go out with it unread.
+              if (waitingRules(rules.policy!)) setTab('rules')
+              else void change(() => putInForce(waf, rules, mode === 'off' ? 'watch' : 'stop'), t('xwhmSecurity.protection.rulesInForce'))
+            }}>
+            {mode === 'off' ? t('xwhmSecurity.protection.startWatching') : t('xwhmSecurity.protection.startStopping')}
+          </Button>
+        }>
+          <p>{mode === 'off' ? t('xwhmSecurity.protection.rulesAreOffHint') : t('xwhmSecurity.protection.rulesOnlyWatchHint')}</p>
+        </ConfirmationBand>
+      )}
 
-                <Card>
-                  <CardHeader
-                    title={t('xwhmSecurity.waf.edgeWafRequestFiltering')}
-                    subtitle={t('xwhmSecurity.waf.configureModsecurityEnforcementPeripRequest')}
-                  />
-                  <CardBody>
-                    <div className="ds-form">
-                      <LiveFormNotice form={wafForm} />
-                      <Switch
-                        checked={modsecurity}
-                        onCheckedChange={setModsecurity}
-                        label={t('xwhmSecurity.waf.enableModsecurityWafEngine')}
-                        description={gated && (wafResp?.policy?.modsecurity
-                          ? t('xwhmSecurity.waf.savedOnNotRunning', { reason: gated })
-                          : gated)}
-                        disabled={Boolean(gated) && !modsecurity}
-                      />
-                      <div className="grid items-end gap-4 sm:grid-cols-2 @min-[50rem]/page:grid-cols-4">
-                        <Field label={t('xwhmSecurity.waf.requestsSecondPerIp')}>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              type="number"
-                              value={reqPerSec}
-                              onChange={(e) => setReqPerSec(e.target.value)}
-                              placeholder={t('xwhmSecurity.waf.unlimited')}
-                              technicalLtr
-                            />
-                          )}
-                        </Field>
-                        <Field label={t('xwhmSecurity.waf.burstQueue')}>
-                          {({ id }) => (
-                            <Input
-                              id={id}
-                              type="number"
-                              value={burst}
-                              onChange={(e) => setBurst(e.target.value)}
-                              disabled={reqPerSec.trim() === ''}
-                              technicalLtr
-                            />
-                          )}
-                        </Field>
-                        <LargestUpload mb={wafResp?.clientMaxBodyMb} />
-                        <Field label={t('xwhmSecurity.waf.deniedHttpStatus')}>
-                          {({ id }) => (
-                            <Select
-                              id={id}
-                              value={deniedResponse}
-                              onValueChange={(v) => setDeniedResponse(v as '403' | '444')}
-                              options={[
-                                { value: '403', label: t('xwhmSecurity.common.403Forbidden') },
-                                { value: '444', label: t('xwhmSecurity.waf.444DropConnection') },
-                              ]}
-                            />
-                          )}
-                        </Field>
-                      </div>
-                    </div>
-                    <div className="mt-6 grid items-end gap-4 @min-[50rem]/page:grid-cols-3">
-                      <ListTextareaField
-                        label={t('xwhmSecurity.waf.deniedIpAddressesCidrsOne')}
-                        value={denyIpsText}
-                        onChange={setDenyIpsText}
-                        rows={5}
-                      />
-                      <ListTextareaField
-                        label={t('xwhmSecurity.waf.deniedPathPatternsOnePer')}
-                        value={denyPathsText}
-                        onChange={setDenyPathsText}
-                        rows={5}
-                      />
-                      <ListTextareaField
-                        label={t('xwhmSecurity.waf.deniedUseragentPatternsOnePer')}
-                        value={denyUaText}
-                        onChange={setDenyUaText}
-                        rows={5}
-                      />
-                    </div>
-                  </CardBody>
-                  <CardFooter>
-                    <Button variant="primary" loading={saving} onClick={() => void handleSaveWaf()}>
-                      {t('xwhmSecurity.common.saveChanges')}
-                    </Button>
-                  </CardFooter>
-                </Card>
-              </div>
-            ),
-          },
-          {
-            value: 'rules',
-            label: t('xwhmSecurity.waf.customModsecurityRulesCount', {
-              count: formatNum(rulesResp?.policy?.staged.length ?? 0),
-            }),
-            content: (
-              <DataTable
-                rows={rulesResp?.policy?.staged ?? []}
-                columns={ruleColumns}
-                rowActions={ruleActions}
-                getRowId={(row) => String(row.id)}
-                getRowLabel={(row) => `${row.id} ${row.note}`}
-                searchPlaceholder={t('xwhmSecurity.waf.searchRules')}
-                searchMatcher={(row, q) =>
-                  String(row.id).includes(q) || row.note.toLowerCase().includes(q)
-                }
-                toolbarExtra={
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Select
-                      value={ruleEngine}
-                      onValueChange={(v) => setRuleEngine(v as RuleEngine)}
-                      ariaLabel={t('xwhmSecurity.waf.ruleEngineMode')}
-                      options={[
-                        { value: 'DetectionOnly', label: t('xwhmSecurity.waf.detectOnly') },
-                        { value: 'On', label: t('xwhmSecurity.waf.blockRequests') },
-                      ]}
-                    />
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      leadingIcon={<Plus className="size-3.5" aria-hidden="true" />}
-                      onClick={() => setAddRuleOpen(true)}
-                    >
-                      {t('xwhmSecurity.waf.stageRule')}
-                    </Button>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      leadingIcon={<Rocket className="size-3.5" aria-hidden="true" />}
-                      loading={saving}
-                      onClick={() => void handleDeployRules()}
-                    >
-                      {t('xwhmSecurity.waf.deployRules')}
-                    </Button>
-                  </div>
-                }
-                emptyTitle={t('xwhmSecurity.waf.noCustomModsecurityRulesStaged')}
-                emptyDescription={t('xwhmSecurity.waf.stageCustomSecruleDirectivesValidate')}
-              />
-            ),
-          },
-          {
-            value: 'vendors',
-            label: t('xwhmSecurity.waf.ruleVendors'),
-            content: <WafVendors />,
-          },
-        ]}
-      />
+      {waf && (
+        <Tabs
+          value={tab}
+          onValueChange={next => setTab(next as typeof tab)}
+          items={[
+            {
+              value: 'overview',
+              label: t('xwhmSecurity.protection.tabOverview'),
+              content: <div className="space-y-6">{arrangement.shown.map(id => cards[id as keyof typeof cards])}</div>,
+            },
+            {
+              value: 'events',
+              label: t('xwhmSecurity.protection.tabEvents'),
+              content: <WafEvents rows={shown?.waf ?? []} filters={filters} onFilters={onFilters} onLook={setLooking} />,
+            },
+            {
+              value: 'websites',
+              label: t('xwhmSecurity.protection.tabWebsites'),
+              content: <WafSites sites={sites} mode={mode} hits={whole?.sites ?? null} change={change} onReload={reload} />,
+            },
+            {
+              value: 'rules',
+              label: t('xwhmSecurity.protection.tabRules'),
+              keep: true,
+              content: (
+                <div className="space-y-6">
+                  <WafRules waf={waf} rules={rules} gated={gated !== null} locked={locked || !rules?.policy} change={change} />
+                  <WafVendors />
+                </div>
+              ),
+            },
+            {
+              value: 'blocked',
+              label: t('xwhmSecurity.protection.tabBlockedVisitors'),
+              content: <BlockedVisitors waf={wafForm} locked={locked} />,
+            },
+            {
+              value: 'limits',
+              label: t('xwhmSecurity.protection.tabLimits'),
+              content: <WafLimits waf={wafForm} view={waf} floodRate={limited ?? null} locked={locked} />,
+            },
+          ]}
+        />
+      )}
 
-      <Drawer
-        open={addRuleOpen}
-        onOpenChange={setAddRuleOpen}
-        title={t('xwhmSecurity.waf.stageCustomModsecurityRule')}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setAddRuleOpen(false)} disabled={saving}>
-              {t('common.cancel')}
-            </Button>
-            <Button variant="primary" loading={saving} onClick={() => void handleAddRule()}>
-              {t('xwhmSecurity.waf.stageRuleButton')}
-            </Button>
-          </>
-        }
-      >
-        <div className="ds-form">
-          <Field label={t('xwhmSecurity.waf.ruleId199999')}>
-            {({ id }) => (
-              <Input
-                id={id}
-                type="number"
-                value={newRuleId}
-                onChange={(e) => setNewRuleId(e.target.value)}
-                technicalLtr
-              />
-            )}
-          </Field>
-          <Field label={t('xwhmSecurity.waf.descriptionNote')}>
-            {({ id }) => (
-              <Input
-                id={id}
-                value={newRuleNote}
-                onChange={(e) => setNewRuleNote(e.target.value)}
-                placeholder={t('xwhmSecurity.waf.blockXssQueryPattern')}
-              />
-            )}
-          </Field>
-          <Field label={t('xwhmSecurity.waf.secruleDirective')}>
-            {({ id }) => (
-              <textarea
-                id={id}
-                rows={5}
-                value={newRuleText}
-                onChange={(e) => setNewRuleText(e.target.value)}
-                dir="ltr"
-                className="ds-input font-mono py-2"
-              />
-            )}
-          </Field>
-        </div>
-      </Drawer>
+      {looking && (
+        <EventDrawer hit={looking} sites={sites} blocked={isBlocked(looking.address)} change={change} onClose={() => setLooking(null)}
+          onSettle={() => settle(`visitor ${looking.site} ${looking.path} ${looking.rule}`)} />
+      )}
+      {attackOpen && <AttackDialog visitorCheck={fw?.observation?.visitorCheck} change={change} onClose={() => setAttackOpen(false)} />}
     </SecurityPageShell>
   )
 }

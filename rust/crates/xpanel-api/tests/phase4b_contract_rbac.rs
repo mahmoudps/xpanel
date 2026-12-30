@@ -14189,11 +14189,19 @@ async fn firewall_interrupted_replacement_recovers_the_last_confirmed_rules() {
             "/api/firewall/policy",
             &cookie,
             csrf.as_deref(),
-            Some(json!({"enabled":true, "blockPing":block, "expectedRevision":revision})),
+            // The first turns the firewall on; what the second leaves out stays as it is.
+            Some(if block {
+                json!({"enabled":true, "blockPing":true, "expectedRevision":revision})
+            } else {
+                json!({"blockPing":false, "expectedRevision":revision})
+            }),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        revision = data(changed)["revision"].clone();
+        let changed = data(changed);
+        assert_eq!(changed["enabled"], true);
+        assert_eq!(changed["blockPing"], block);
+        revision = changed["revision"].clone();
         if block {
             first_revision = revision.clone();
             first_file = saved_json(&fix, &rules);

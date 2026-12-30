@@ -74,11 +74,14 @@ xwhmapi domain create shop.example account=alice kind=addon
 xwhmapi database create alice_shop account=alice
 xwhmapi backup create alice
 xwhmapi firewall block 203.0.113.9 && xwhmapi firewall confirm
+xwhmapi firewall ban 203.0.113.9 hours:=24
+xwhmapi firewall enable && xwhmapi firewall confirm
+xwhmapi waf level shop.example level=adaptive
 ```
 
 Every other function reads `xwhmapi <Module> <function> [key=value ...]`; `xwhmapi list` shows them with their addresses. A `{name}` in the address is a parameter of the call, and `{*rest}` takes the rest of the address with its slashes: `xwhmapi server php_get rest=manage`.
 
-A firewall change is undone after two minutes unless it is confirmed, so a rule that locks you out goes away by itself.
+A new server has its firewall switched off: rules, closed services and countries are saved then and hold from `firewall enable` on, while `firewall ban`, the flood limits and attack mode work without it. A firewall rule (`firewall allow`, `firewall block`) is undone after two minutes unless it is confirmed, so a rule that locks you out goes away by itself. `firewall ban` blocks an address for a time and needs no confirmation; a trusted address is refused, and in xWHM the one you are signed in from. The command does not know where you sit: put your own address on the trusted list (`firewall trust`) first.
 
 A call that starts a job (a backup, a restore, a scheduled run started by hand) waits for it and shows its progress on standard error: a list of steps with their size and time on a terminal, where only the running step is redrawn: its share, its figures, the path of the file on its way, and a word when a copy brings nothing new for ten seconds or a stop was asked (`NO_COLOR` switches the colors off), one line a step otherwise. `--json` writes the progress as one JSON object a line on standard output (`{"event":"progress","job":{...}}`), then the result line; `--no-wait` prints the `202` reply with the job and returns at once. The result is what the work answered, and the exit status is the job's: `0` done, `2` refused (the job failed with a `4xx` reason), `3` failed or its state could not be read, `4` stopped before it finished. Ctrl-C stops following, never the job: the command prints how to go on and exits `130`. `xwhmapi job watch <id>` (`xuapi job watch <id>` for the account's own) follows it again, `job log <id>` prints its log and `job stop <id>` stops it at its next safe point (an account archive between its steps, a database restore between databases, a home restore while its recovery archive is made and before its files are extracted; a mail or file restore is one archive run and cannot stop, and a job that cannot stop safely refuses), after which the job reports how it ended.
 
@@ -454,7 +457,7 @@ Held packages come from `apt-mark showhold`, or from `dnf versionlock list` on E
 |---|---|
 | An upgrade failed its health checks | The upgrade returns an error. It checks the backup digest and integrity, restores the previous database, release, tools, receipts and any recorded state layout backup, then restarts the previous services. Failed recovery retains the writer barrier and reports `UPGRADE_RECOVERY_REQUIRED`. |
 | An upgrade, a rollback of a release or a recovery was interrupted, also by a power cut | The sites go on, and the panel may stay closed: its address shows the page "The panel is closed for a moment", as it does for some seconds in every update. `xpanel-ctl status` reports retained attention. After a restart of the server `xpanel-recover.service` does the recovery by itself: a release that was whole and only lacked its start is started, any other goes back to the release before (`journalctl -u xpanel-recover.service`). Without a restart, use the authenticated candidate controller to run `recover --apply --yes`. Recovery requires one pending journal matching the writer barrier for a restore. Do not delete lifecycle barrier files by hand. |
-| A committed release must be withdrawn | Run `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes`), or restore the off-host recovery set. It works like an upgrade in the other direction: a backup of the control database, a journal, the tools, units, receipts and management pages of the older release, and the release that ran before comes back when a step fails. It requires the same database schema and a complete tool inventory. `settingsDropped` in the plan and in the result names every saved setting the older release does not know, with the files that hold it: the older release leaves such a file alone until its next save of it, which drops the setting. Releases up to 0.1.278 read `/etc/xpanel/management-tls.json` only with an email address in it: the rollback puts one back (`root@` the host name) where it is missing, so the renewal of the panel's certificate goes on; it keeps its account, and the address is not used. The plan and the rollback refuse (`ROLLBACK_VALUES_REFUSED`) while a record holds a value the older release does not take, because one such record stops its lists of every account: a domain with a hyphen inside its `xn--` label, a database or database user with `-` or `.` in its name, an empty `default_charset`. The message names each file, setting and value: delete or change it in the panel, then plan again. |
+| A committed release must be withdrawn | Run `xpanel-ctl rollback-release --release X.Y.Z` (`--plan` first, then `--apply --yes`), or restore the off-host recovery set. It works like an upgrade in the other direction: a backup of the control database, a journal, the tools, units, receipts and management pages of the older release, and the release that ran before comes back when a step fails. It requires the same database schema and a complete tool inventory. `settingsDropped` in the plan and in the result names every saved setting the older release does not know, with the files that hold it: the older release leaves such a file alone until its next save of it, which drops the setting. The flood limits are the exception: a release without levels refuses a record that has one, so the rollback writes the numbers of the level into it and leaves out what came with the levels (`level`, `networkConnectionsPerSecond`, `signInPerMinute`, `quietSeconds`, `blockMinutes`); after an update choose the level again. End the attack mode before a rollback: an older release does not end it at Cloudflare. Releases up to 0.1.278 read `/etc/xpanel/management-tls.json` only with an email address in it: the rollback puts one back (`root@` the host name) where it is missing, so the renewal of the panel's certificate goes on; it keeps its account, and the address is not used. The plan and the rollback refuse (`ROLLBACK_VALUES_REFUSED`) while a record holds a value the older release does not take, because one such record stops its lists of every account: a domain with a hyphen inside its `xn--` label, a database or database user with `-` or `.` in its name, an empty `default_charset`. The message names each file, setting and value: delete or change it in the panel, then plan again. |
 | The root password is lost | As root: `(umask 077; read -rs -p "New root password: " p; printf %s "$p" > /var/lib/xpanel/root-password.request)`, then `chown xpanel:xpanel /var/lib/xpanel/root-password.request` and `systemctl restart xpanel-api`. At start the API takes the request once (a regular file of `xpanel`, mode `0600`, at most 4 KiB), deletes it, ends every root session and API token, clears the sign-in lockout and the security questions of root and asks for a new password at the next sign-in (audit `server.root_password.reset_from_host`). |
 | A configuration change broke a service | Roll back to an earlier generation: **Server > Upgrade** in xWHM, tab **Rollback generations**, or `POST /api/generations/{id}/rollback`. |
 | A reconciliation was interrupted (crash, kill, dropped request) | The agent recovers `generations/journal/active-journal.json` at start and before the next reconcile: before activation the generation is marked failed; from activation on the backed-up files are restored and the generation rolled back (audit `reconcile.recovered`). Do not delete the journal by hand. |
@@ -764,7 +767,11 @@ These tools change how the server can be reached. Test them on a lab guest with 
 - **Root SSH keys.** xWHM adds and removes keys in `/root/.ssh/authorized_keys`. Each change first copies the file to `authorized_keys.bak.<timestamp>`, writes the new file root-owned with mode `0600` and reads it back, restoring the old file on a mismatch. Only keys the panel added (`/var/lib/xpanel/state/security/root-managed-keys.json`) can be removed, and never the last key.
 - **Root password.** The agent sends `root:<password>` to `/usr/sbin/chpasswd` on stdin and reports success only when the root hash in `/etc/shadow` changed.
 - **Fail2ban.** The Software Center lists this optional package. The intrusion page shows **Fail2ban not installed** when `GET /api/server/security-tools/intrusion` reports `not_installed` for a missing client. A failed or unrecognized status read reports `unavailable`. Only a successful read can show zero jails. Direct unban in the address lookup requires an observed `sshd` jail. The panel manages SSH auto-ban independently.
-- **SSH auto-ban.** When enabled, the agent reads the refused sign-ins that sshd itself, running as root, wrote to the journal in the policy window, every minute, counts each to the address of its connection and adds each address over the threshold to `xpanel_banned`/`xpanel_banned6` (SSH, the panel ports and the ports mail programs sign in at) with an nftables timeout of the ban length. **Count refused mail sign-ins too** adds the refusals that Dovecot and Postfix logged; it is off until an administrator turns it on, because an office behind one address can hold a phone with an old password. Each pass begins at the newest lines and reads for at most 5 seconds: on a server where more is logged inside the window, the refusals at its beginning do not count. The list holds at most 1000 bans: the addresses refused last come first, and in a full list an address that was refused after the oldest ban began takes the place of that ban. An unban on the intrusion page, on the Firewall page or with `xwhmapi firewall unban` is remembered: the refusals before it no longer count. Panel bans are listed in `server/security-tools/ssh-autoban-bans.json`; every firewall apply runs `nft add element` with each running ban's remaining time right after `nft -f`, so a rule change never lifts a ban. A boot loads `/etc/nftables.conf` with empty ban sets and the next pass restores them within a minute. Loopback and the xWHM panel-access allowlist (`server/sec-panel-access.json`, `listeners.xwhm`) are never banned; an operator outside that allowlist who fails too often is locked out of SSH and the panel until the ban ends or is lifted from another address. Firewall accept rules do not exempt an address from auto-ban.
+- **SSH auto-ban.** When enabled, the agent reads the refused sign-ins that sshd itself, running as root, wrote to the journal in the policy window, every minute, counts each to the address of its connection and adds each address over the threshold to `xpanel_banned`/`xpanel_banned6` (SSH, the panel ports and the ports mail programs sign in at) with an nftables timeout of the ban length. **Count refused mail sign-ins too** adds the refusals that Dovecot and Postfix logged; it is off until an administrator turns it on, because an office behind one address can hold a phone with an old password. Each pass begins at the newest lines and reads for at most 5 seconds: on a server where more is logged inside the window, the refusals at its beginning do not count. The list holds at most 1000 bans: the addresses refused last come first, and in a full list an address that was refused after the oldest ban began takes the place of that ban. An unban on the intrusion page, on the Firewall page or with `xwhmapi firewall unban` is remembered: the refusals before it no longer count. Panel bans are listed in `server/security-tools/ssh-autoban-bans.json`; every firewall apply runs `nft add element` with each running ban's remaining time right after `nft -f`, so a rule change never lifts a ban. A boot loads `/etc/nftables.conf` with empty ban sets and the next pass restores them within a minute. Loopback, the trusted addresses of the Firewall page and the xWHM panel-access allowlist (`server/sec-panel-access.json`, `listeners.xwhm`) are never banned; an operator outside that allowlist who fails too often is locked out of SSH and the panel until the ban ends or is lifted from another address. Firewall accept rules do not exempt an address from auto-ban.
+- **Firewall page.** *Overview* shows each gate a connection passes with what it refused, who reaches each service (everybody, chosen addresses, nobody), the test of one address, the addresses blocked now, and the refusals by time, address, country, port and website; **Arrange** puts its cards in your order. *Rules* holds the rules in their order (drag a row, or use the arrow keys; the new order is sent as one change), *Blocked addresses* those refused for a time with their reason, *Countries and lists* the refused countries, the trusted addresses, the address lists and the switch of the whole firewall, and *Flood limits* the limits. A connection is decided in this order: trusted address, blocked address, flood limit, country, door of the service, rule. **Test an address** (`xwhmapi firewall test 203.0.113.9`) says which of them decides and why.
+- **Country lists.** The networks of each country come from the registries' delegation files that ship with the release, so nothing is downloaded and no visitor address leaves the server. An address can be used in another country than the one it is registered in.
+- **What was refused.** The agent writes one file an hour to `/var/lib/xpanel/protection` and keeps 30 days. A file holds counters and the most frequent refusals, not every packet. The files are readable by root alone and are not part of a backup.
+- **Attack mode.** The button on both pages holds the strictest limits for 15 minutes to 24 hours and then puts the usual ones back by itself, also after a restart. **Check browsers** also answers each new visitor of a website with a short page that a browser solves in about a second; programs that run no script get `503` and `Retry-After: 30`. Ubuntu 22.04 builds nginx without the module this check needs, so the switch is off there. Choose the websites that payment services or mobile programs call as open, so the check leaves them out.
 - **Firewall rule order.** `POST /api/firewall/rules/{id}/move` with `position` (0-based) and `expectedRevision` reorders a rule through the same pending-confirm window. Rules read back with the page's actions: `allow` (accept), `deny` (drop) and `reject`; export keeps the stored `accept`/`drop`/`reject`.
 - **Disabled PHP functions.** The list in *Account isolation* is saved in `server/security-tools/php-functions.json` and rendered into the `disable_functions` line of every PHP pool and OpenLiteSpeed virtual host, less the account exceptions of the server settings. The save applies it before it answers, and the page counts the site files that carry exactly this list. An administrator can free `exec`, `shell_exec`, `system`, `passthru`, `proc_open`, `popen`, `putenv`, `symlink` and `link`, for the server here or for one account under *PHP*, *Function exceptions*; every one is off until then. `proc_open` brings `proc_close`, `proc_get_status`, `proc_nice` and `proc_terminate` with it. `putenv` alone is enough to run commands, because its values reach the program behind `mail()`. A list saved before `putenv`, `symlink` and `link` could be freed keeps them off; a `PUT /api/server/sec/php-functions` frees every function that its `disabled` leaves out. The other functions that defeat isolation (`pcntl_fork`, `dl` and others) stay disabled whatever the list says. A site that came from another server also keeps off the functions that server forbade it; an exception for its account frees those too.
 - **Shell fork bomb protection.** Off until root turns it on. `server/security-tools/fork-bomb.json` then renders `/etc/security/limits.d/` entries for the accounts with a shell, and the browser terminal carries the same limits as unit properties. `nproc` counts every process of the account, its PHP workers included. The page reports `pam_missing` while SSH sessions do not load `pam_limits`, and how many account slices have a `TasksMax` of their own.
@@ -1023,10 +1030,11 @@ ModSecurity runs in nginx, in front of every hosted website. Requests to the pan
 the status pages never pass the rules.
 
 1. Install **ModSecurity** in xWHM → Software → Packages. The panel writes its settings and reloads
-   nginx when the package job ends. Ubuntu 22.04 lists it as unavailable: its archive builds no nginx
-   connector.
-2. Open xWHM → Security → Web application firewall. Start with **Detect only**, read the detections,
-   then choose **Block requests**. A website can be left out, or a single rule switched off.
+   nginx when the package job ends. Ubuntu 22.04 and Enterprise Linux 8 and 10 list it as unavailable:
+   their package sources build no nginx connector. There the levels of the websites are saved and stop
+   nothing, and no website has a sensor.
+2. Open xWHM → Security → Web application firewall → *Rules*. Start with **Watch**, read the events,
+   then choose **Stop attacks**.
 3. On Debian and Ubuntu the OWASP Core Rule Set comes with the package. On Enterprise Linux add a rule
    set by its address. Two sets that use the same rule numbers cannot run together: nginx would refuse
    the configuration, so the panel refuses the second set and names both. When your own set is there
@@ -1035,6 +1043,63 @@ the status pages never pass the rules.
 The engine reads the first part of a large request body and lets the rest pass, so an upload is not
 refused for its size. The rules take about 25 MB of memory in the nginx master process, up to 70 MB
 after a reload. To remove the package, switch the firewall off first.
+
+**Events.** Each event names the rule, the part of the request it matched, the page, the visitor and what was done.
+*Allow this rule* in an event turns the rule off in that field of that page first; on the page or on the whole website
+only when that is not enough. The events and the sensors keep the name of the field, never its content.
+
+**Levels.** Each website follows the server or has its own level: off, watch, adaptive, normal or strict (more doubtful
+requests are stopped). *Websites* sets them, for one or for many at once, and opens a website with everything about it.
+
+```bash
+xwhmapi waf level shop.example level=adaptive
+xwhmapi waf default level=adaptive
+xwhmapi waf except shop.example rule:=942100 path=/checkout field=ARGS:note
+xwhmapi waf sensors site=shop.example
+xwhmapi firewall history
+```
+
+#### The sensor of a website
+
+A website on the **adaptive** level has a sensor of its own. What one website finds usual says nothing about another.
+
+- **Learning.** The rules only write down what they match, for at least 3 days and 1000 requests, 7 days at most.
+  *Stop attacks from now on* ends it earlier. Visitors whose requests are plainly attacks are held off already.
+- **Judging a rule.** The sensor counts who met a rule in which field and on which page. Ordinary visitors, those who
+  met nothing else that is suspicious, or an address you trust, speak for a harmless request. What looks harmless when
+  the learning ends stays open until you decide. After that nothing opens by itself: *Allow* adds the exception, and
+  *It is an attack* closes the question.
+- **Holding a visitor off.** Attacks on several pages within 10 minutes close this website to the visitor for
+  10 minutes, then an hour, then a day. Trusted addresses are never held off. *Let in* ends it at once.
+- **Raising the protection.** At 50 attacks in 10 minutes from 5 visitors or more, and 5 times the usual, the sensor holds visitors
+  off sooner and longer. It goes back after half an hour of calm.
+
+*Learn again* forgets the measurements and keeps the exceptions; use it after a new version of the website.
+
+#### Cookies
+
+**Protect the cookies** hides the sign-in cookies of a website from scripts (`HttpOnly`) and, where every
+request is sent to HTTPS, keeps all its cookies off plain HTTP (`Secure`). The names are those that PHP, WordPress, Laravel and other
+common programs use for a sign-in; a cookie a script needs keeps its access. `SameSite` stays as the website set it,
+because payment pages send the customer back with a form. nginx does this from 1.19.3 on; on
+Ubuntu 22.04 the switch says that the web server is too old.
+
+#### Together with Cloudflare
+
+A website whose zone is in a Cloudflare account saved under *DNS providers* has the button **Connect with Cloudflare**. The token
+needs *Zone WAF Edit*, *Zone Settings Edit*, *DNS Edit* and *Zone Read*; *Account Analytics Read* also shows what Cloudflare stopped.
+Connecting
+
+- adds one custom rule to the zone, for the names of this server alone, with the addresses and countries refused here.
+  It is sent again when they change. Addresses that find no room are refused here only, and the page says how many;
+- raises the security level while attack mode runs, and puts it back after;
+- reads the visitor's own address from Cloudflare's header, from Cloudflare's published networks only;
+- strengthens the weak settings of the zone (encryption to this server, HTTPS, TLS 1.2, browser check, security level).
+  A zone that also serves names on other servers keeps its settings, and each has its own button.
+
+**Answer only through Cloudflare** refuses whoever asks this server directly. It can be switched on once every
+record of the website goes through Cloudflare. *Disconnect* removes the rule and puts back the settings that were
+changed from here.
 
 ## Alerting
 

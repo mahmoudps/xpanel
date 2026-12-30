@@ -31,7 +31,7 @@ use crate::lock::{FileWriterLease, WriterLock, WriterLockOptions};
 use crate::paths::{self, AccountSetting, MAIL_ROUTES_FILE, Scope};
 use crate::server_settings::ServerSettingsStore;
 use crate::types::{
-    AccountFilter, AccountLimits, AccountPatch, AppliedGenerationState, BrandingAsset,
+    AccountFilter, AccountLimits, AccountPatch, AppliedGenerationState, AttackMode, BrandingAsset,
     BrandingAssetKind, ConfigDriftReport, CronJobState, Database, DatabaseEngine, DatabaseGrant,
     DatabaseUser, DnsRecord, DnsRecordType, DnsZoneState, Domain, DomainCustomConfig, DomainMove,
     DomainPatch, ExternalAuthFile, FeatureList, FeatureListPatch, GenerationManifest,
@@ -56,22 +56,26 @@ use crate::validate::{
     assert_service_user_in_plan, assert_sha256_hex, checksum_state_tree, db_user_name,
     effective_plan, format_short_reference, mariadb_name_keeps, panel_config_revision,
     parse_service_login, refuse_server_upload_sizes, reseller_policy, sum_limits,
-    validate_account_file, validate_certificate_file, validate_cron_job, validate_database_file,
-    validate_database_user_file, validate_dns_zone_file, validate_domain_custom_config,
-    validate_domain_file, validate_domain_name, validate_feature_keys, validate_feature_list,
-    validate_ip_pool, validate_ipv6_ranges, validate_mail_ip_config, validate_new_plan,
-    validate_panel_branding_fields, validate_panel_branding_record, validate_panel_gate_policy,
-    validate_panel_settings_fields, validate_panel_settings_record,
-    validate_panel_temporary_logins, validate_plan, validate_postgresql_database_file,
-    validate_postgresql_user_file, validate_reseller_acl_list, validate_sec_compiler_access_policy,
-    validate_sec_panel_access_policy, validate_sec_record, validate_sec_waf_policy,
-    validate_sec_waf_sites, validate_server_settings, validate_service_user_file,
-    validate_sign_in_policy, validate_stored_firewall_state, validate_stored_flood_policy,
-    validate_stored_reseller, validate_stored_server, validate_uid_allocator, validate_username,
+    validate_account_file, validate_attack_mode, validate_certificate_file, validate_cron_job,
+    validate_database_file, validate_database_user_file, validate_dns_zone_file,
+    validate_domain_custom_config, validate_domain_file, validate_domain_name,
+    validate_feature_keys, validate_feature_list, validate_ip_pool, validate_ipv6_ranges,
+    validate_mail_ip_config, validate_new_plan, validate_panel_branding_fields,
+    validate_panel_branding_record, validate_panel_gate_policy, validate_panel_settings_fields,
+    validate_panel_settings_record, validate_panel_temporary_logins, validate_plan,
+    validate_postgresql_database_file, validate_postgresql_user_file, validate_reseller_acl_list,
+    validate_sec_compiler_access_policy, validate_sec_panel_access_policy, validate_sec_record,
+    validate_sec_waf_policy, validate_sec_waf_sites, validate_server_settings,
+    validate_service_user_file, validate_sign_in_policy, validate_stored_firewall_state,
+    validate_stored_flood_policy, validate_stored_reseller, validate_stored_server,
+    validate_uid_allocator, validate_username,
 };
 use crate::{
     DesiredStateStore, MutationOptions, StateAuthorityMetadata, StateStoreConfig, WriterLease,
 };
+
+/// Beside the lasting settings: the attack mode ends by itself.
+const ATTACK_MODE_FILE: &str = "attack-mode.json";
 
 fn validation(msg: impl Into<String>) -> XpanelError {
     XpanelError::new(ErrorCode::Validation, msg)
@@ -5598,6 +5602,25 @@ impl StateStore {
         )?;
         self.server_settings.write_json("sec-flood.json", &rec)?;
         Ok(rec)
+    }
+
+    /// The attack mode as it was last switched on; it may have ended since.
+    pub fn get_attack_mode(&self) -> Result<Option<AttackMode>> {
+        self.server_settings
+            .read_if_exists::<AttackMode>(ATTACK_MODE_FILE)?
+            .map(|mode| validate_attack_mode(&mode))
+            .transpose()
+    }
+
+    pub fn save_attack_mode(&self, mode: &AttackMode) -> Result<AttackMode> {
+        let valid = validate_attack_mode(mode)?;
+        self.server_settings
+            .write_json_with_mode(ATTACK_MODE_FILE, &valid, 0o600)?;
+        Ok(valid)
+    }
+
+    pub fn end_attack_mode(&self) -> Result<()> {
+        self.server_settings.remove(ATTACK_MODE_FILE).map(|_| ())
     }
 
     pub fn get_sec_compiler_access(&self) -> Result<Option<SecRecord<SecCompilerAccessPolicy>>> {

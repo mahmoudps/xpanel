@@ -30,6 +30,7 @@ use xpanel_os::types::Certificate;
 
 use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
 use crate::executor::CommandResult;
+use crate::firewall_plan::PanelPorts;
 use crate::ports::{StateSnapshot, is_valid_domain_name};
 use crate::routes::AgentAppState;
 use crate::selinux;
@@ -138,13 +139,19 @@ fn ports_of(p: &ManagementAccessPorts) -> [(&'static str, u16); 3] {
     [("xpanel", p.xpanel), ("xwhm", p.xwhm), ("xmail", p.xmail)]
 }
 
-/// Every port the firewall accepts for the panel: the binding's and the ones kept open.
-pub fn firewall_ports(access: &AccessFile) -> BTreeSet<u16> {
-    ports_of(&access.ports)
-        .into_iter()
-        .map(|(_, p)| p)
-        .chain(access.open.iter().copied())
-        .collect()
+/// The ports the firewall accepts for each panel. The ones kept open through a move count as the
+/// administration's: a door the operator closed must not cut the move off.
+pub(crate) fn firewall_ports(access: &AccessFile) -> PanelPorts {
+    PanelPorts {
+        admin: access
+            .open
+            .iter()
+            .copied()
+            .chain([access.ports.xwhm])
+            .collect(),
+        panel: [access.ports.xpanel].into(),
+        webmail: [access.ports.xmail].into(),
+    }
 }
 
 fn saved() -> Result<AccessFile> {
@@ -157,7 +164,7 @@ fn saved() -> Result<AccessFile> {
 }
 
 /// The firewall ports of the saved binding on this host, read by the compiler.
-pub fn saved_firewall_ports() -> Result<BTreeSet<u16>> {
+pub(crate) fn saved_firewall_ports() -> Result<PanelPorts> {
     Ok(firewall_ports(&saved()?))
 }
 
@@ -778,7 +785,7 @@ mod tests {
         }
         async fn apply_firewall(&self) -> Result<()> {
             let saved = self.files.lock().unwrap().get(PATH_ACCESS).cloned();
-            let ports = firewall_ports(&parse_access(saved.as_deref())?);
+            let ports = firewall_ports(&parse_access(saved.as_deref())?).all();
             self.firewall_runs.lock().unwrap().push(ports);
             if self.firewall_fails {
                 return Err(xpanel_err(ErrorCode::ConfigTestFailed, "nft refused"));

@@ -29,6 +29,7 @@ mod backup_verification;
 pub mod backups;
 pub mod bandwidth;
 pub mod cloudflare;
+mod cloudflare_waf;
 pub mod compiler;
 pub mod compiler_access;
 mod container_data;
@@ -62,6 +63,8 @@ pub mod dynamic_dns;
 mod edge_compression;
 pub mod error;
 pub mod executor;
+mod firewall_hits;
+mod firewall_plan;
 pub mod firewall_services;
 pub mod fork_bomb;
 mod front_certificates;
@@ -143,6 +146,8 @@ pub mod ports;
 pub mod postgres;
 mod process_killer;
 mod process_log;
+mod protection;
+pub mod protection_history;
 pub mod reconciler;
 pub mod recovery;
 pub mod release_apply;
@@ -163,6 +168,7 @@ pub mod service_detail;
 mod share_links;
 pub mod shell_jail;
 pub mod site_applications;
+mod site_cookies;
 pub mod site_expiry;
 mod site_health;
 pub mod site_publisher;
@@ -189,6 +195,8 @@ pub mod trusted_proxies;
 mod unit_states;
 pub mod updater;
 pub mod waf;
+mod waf_events;
+mod waf_sensor;
 mod waf_vendors;
 mod waiting;
 pub mod web_apps;
@@ -643,6 +651,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             state.clone(),
             shutdown_rx.clone(),
             web_stats::tick,
+        ),
+        spawn_scheduler(
+            "protection",
+            protection::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            protection::tick,
         ),
         spawn_scheduler(
             "site-expiry",

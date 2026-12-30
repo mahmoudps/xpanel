@@ -669,6 +669,17 @@ pub struct ParsedCidr {
     pub prefix: u8,
 }
 
+impl ParsedCidr {
+    /// The first address of the network.
+    pub fn first_ip(self) -> IpAddr {
+        if self.version == 6 {
+            IpAddr::V6(Ipv6Addr::from(self.value))
+        } else {
+            IpAddr::V4(Ipv4Addr::from(self.value as u32))
+        }
+    }
+}
+
 pub fn parse_ip_str(input: &str) -> Option<ParsedIp> {
     if input.is_empty() || input.len() > 45 {
         return None;
@@ -3084,11 +3095,92 @@ pub fn validate_stored_firewall_state(f: &StoredFirewallState) -> Result<StoredF
             return Err(validation(format!("prefix list \"{list}\" does not exist")));
         }
     }
+    let countries = f.countries.as_ref().map(validate_country_policy);
     Ok(StoredFirewallState {
         rules,
         prefix_lists,
         enabled: f.enabled,
         block_ping: f.block_ping,
+        doors: validate_firewall_doors(&f.doors)?,
+        countries: countries.transpose()?,
+        trusted: address_list(&f.trusted, "trusted address", FIREWALL_ADDRESSES_MAX)?,
+        every_port: f.every_port,
+    })
+}
+
+/// The services with a door. Everybody reaches the websites, mail delivery and DNS.
+pub const FIREWALL_DOORS: [&str; 7] = ["ssh", "admin", "panel", "webmail", "mail", "files", "ftp"];
+pub const FIREWALL_ADDRESSES_MAX: usize = 256;
+
+/// Each address once, in the order it was written.
+fn address_list(raw: &[String], what: &str, max: usize) -> Result<Vec<String>> {
+    if raw.len() > max {
+        return Err(validation(format!("at most {max} addresses: {what}")));
+    }
+    let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let cidr = assert_cidr(entry, what)?;
+        if parse_cidr_str(&cidr).is_none_or(|c| c.prefix == 0) {
+            return Err(validation(format!(
+                "{what}: a list of every address is no list"
+            )));
+        }
+        if !out.contains(&cidr) {
+            out.push(cidr);
+        }
+    }
+    Ok(out)
+}
+
+fn validate_firewall_doors(
+    doors: &BTreeMap<String, FirewallDoor>,
+) -> Result<BTreeMap<String, FirewallDoor>> {
+    let mut out = BTreeMap::new();
+    for (id, door) in doors {
+        if !FIREWALL_DOORS.contains(&id.as_str()) {
+            return Err(validation(format!("\"{id}\" is not a service with a door")));
+        }
+        if id == "admin" && door.mode == DoorMode::Closed {
+            return Err(validation(
+                "the administration panel cannot be closed for everybody; choose who enters",
+            ));
+        }
+        let sources = address_list(&door.sources, "address let in", FIREWALL_ADDRESSES_MAX)?;
+        if door.mode == DoorMode::Chosen && sources.is_empty() {
+            return Err(validation("name at least one address that enters"));
+        }
+        // An open door that keeps no address says nothing.
+        if door.mode != DoorMode::Open || !sources.is_empty() {
+            out.insert(
+                id.clone(),
+                FirewallDoor {
+                    mode: door.mode,
+                    sources,
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+fn validate_country_policy(policy: &CountryPolicy) -> Result<CountryPolicy> {
+    let codes: BTreeSet<String> = policy
+        .codes
+        .iter()
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if codes.is_empty() || codes.len() > 250 {
+        return Err(validation("name 1 to 250 countries"));
+    }
+    if codes
+        .iter()
+        .any(|c| c.len() != 2 || !c.bytes().all(|b| b.is_ascii_uppercase()))
+    {
+        return Err(validation("a country is its two-letter code, as in PS"));
+    }
+    Ok(CountryPolicy {
+        codes: codes.into_iter().collect(),
+        ..policy.clone()
     })
 }
 
@@ -3100,26 +3192,15 @@ pub fn firewall_policy(stored: StoredFirewallState) -> FirewallState {
         prefix_lists: stored.prefix_lists,
         enabled,
         block_ping,
+        doors: stored.doors,
+        countries: stored.countries,
+        trusted: stored.trusted,
+        every_port: stored.every_port,
     }
 }
 
 pub fn firewall_revision(state: &FirewallState) -> String {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Rev<'a> {
-        rules: &'a [FirewallRule],
-        prefix_lists: &'a [PrefixList],
-        enabled: bool,
-        block_ping: bool,
-    }
-    let bytes = serde_json::to_vec(&Rev {
-        rules: &state.rules,
-        prefix_lists: &state.prefix_lists,
-        enabled: state.enabled,
-        block_ping: state.block_ping,
-    })
-    .unwrap_or_default();
-    sha256_hex(&bytes)
+    sha256_hex(&serde_json::to_vec(state).unwrap_or_default())
 }
 
 pub fn validate_server_ip_entry(e: &ServerIpEntry) -> Result<ServerIpEntry> {
@@ -4065,7 +4146,15 @@ pub fn validate_sec_flood_policy(p: &SecFloodPolicy) -> Result<SecFloodPolicy> {
         p.udp_packets_per_second,
         p.web_connections_per_address,
         p.web_requests_per_second,
+        p.network_connections_per_second,
+        p.sign_in_per_minute,
     ];
+    if p.quiet_seconds.is_some_and(|v| !(5..=3600).contains(&v)) {
+        return Err(validation("an address is held back for 5 to 3600 seconds"));
+    }
+    if p.block_minutes.is_some_and(|v| v > 1440) {
+        return Err(validation("an address is blocked for at most 1440 minutes"));
+    }
     if limits
         .into_iter()
         .flatten()
@@ -4095,15 +4184,106 @@ pub fn validate_sec_waf_sites(s: &SecWafSites) -> Result<SecWafSites> {
     let mut sites = BTreeMap::new();
     for (dom, entry) in &s.sites {
         let name = validate_domain_name(dom)?;
+        let mut exceptions = entry.exceptions.clone();
+        exceptions.sort();
+        exceptions.dedup();
+        if exceptions.len() > WAF_EXCEPTIONS_MAX {
+            return Err(validation(format!(
+                "a site does without at most {WAF_EXCEPTIONS_MAX} rules"
+            )));
+        }
+        for e in &exceptions {
+            validate_waf_exception(e)?;
+        }
         sites.insert(
             name,
             crate::types::SecWafSiteEntry {
                 account_id: assert_id(&entry.account_id, "accountId")?,
-                modsecurity: entry.modsecurity,
+                modsecurity: entry
+                    .level
+                    .map_or(entry.modsecurity, |level| level != WafLevel::Off),
+                level: entry.level,
+                exceptions,
+                cookies: entry.cookies,
             },
         );
     }
-    Ok(SecWafSites { sites })
+    Ok(SecWafSites {
+        sites,
+        adaptive: s.adaptive,
+        cookies: s.cookies,
+    })
+}
+
+pub const WAF_EXCEPTIONS_MAX: usize = 200;
+
+/// The parts of a request an exception names.
+pub const WAF_FIELD_PARTS: [&str; 5] = [
+    "ARGS",
+    "ARGS_NAMES",
+    "FILES",
+    "REQUEST_COOKIES",
+    "REQUEST_HEADERS",
+];
+
+/// Whether a rule can leave `field` out: a part of the request and a plain name in it.
+pub fn is_waf_field(field: &str) -> bool {
+    field.split_once(':').is_some_and(|(part, name)| {
+        WAF_FIELD_PARTS.contains(&part)
+            && (1..=80).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-[]$".contains(&b))
+    })
+}
+
+/// The path and the field go into a rule as they are written, so they hold only what plain ones do.
+pub fn validate_waf_exception(e: &WafException) -> Result<()> {
+    if !(1..=99_999_999).contains(&e.rule) {
+        return Err(validation("a rule is a number from 1 to 99999999"));
+    }
+    if e.path.as_deref().is_some_and(|path| {
+        path.len() > 512
+            || !path.starts_with('/')
+            || !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/._~-+@:%".contains(&b))
+    }) {
+        return Err(validation(
+            "a path begins with / and holds letters, digits and / . _ ~ - + @ : %",
+        ));
+    }
+    if e.field.as_deref().is_some_and(|field| !is_waf_field(field)) {
+        return Err(validation(
+            "a field is ARGS, ARGS_NAMES, FILES, REQUEST_COOKIES or REQUEST_HEADERS with a name, as in ARGS:text",
+        ));
+    }
+    Ok(())
+}
+
+/// The longest time the server stays under attack without being asked again.
+pub const ATTACK_MAX_MINUTES: i64 = 24 * 60;
+
+pub fn validate_attack_mode(mode: &AttackMode) -> Result<AttackMode> {
+    let minutes = (mode.until_ms - mode.started_ms) / 60_000;
+    if mode.started_ms <= 0 || !(5..=ATTACK_MAX_MINUTES).contains(&minutes) {
+        return Err(validation("attack mode lasts from 5 minutes to 24 hours"));
+    }
+    assert_sha256_hex(&mode.secret, "secret")?;
+    let mut open_sites = Vec::new();
+    for site in &mode.open_sites {
+        let name = validate_domain_name(site)?;
+        if !open_sites.contains(&name) {
+            open_sites.push(name);
+        }
+    }
+    if open_sites.len() > 500 {
+        return Err(validation("at most 500 sites stay open to every visitor"));
+    }
+    Ok(AttackMode {
+        open_sites,
+        ..mode.clone()
+    })
 }
 
 pub fn validate_sec_compiler_access_policy(

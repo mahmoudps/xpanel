@@ -217,7 +217,11 @@
     "sortBy": "Sort by {column}",
     "scrollRegionLabel": "Data table",
     "page": "Page",
-    "ofPages": "of {totalPages}"
+    "ofPages": "of {totalPages}",
+    "movedTo": "{item} is now number {place} of {count}",
+    "moveItem": "Move {item}. Use the arrow keys.",
+    "moveUp": "Move {item} up",
+    "moveDown": "Move {item} down"
   },
   "cron": {
     "fieldCount": "Enter the five schedule fields in order.",
@@ -1219,6 +1223,10 @@
     "networkList": "Each line needs an IP address, or a network such as 203.0.113.0/24.",
     "domain": "Enter a full domain name such as example.com.",
     "address": "Enter an address such as {example}.",
-    "port": "Enter a port such as 443, or a range such as 8000-8100."
+    "port": "Enter a port such as 443, or a range such as 8000-8100.",
+    "backTo": "Back to {value}",
+    "noLimit": "No limit",
+    "setLimit": "Set a limit",
+    "removeLimit": "Remove the limit"
   }
 }

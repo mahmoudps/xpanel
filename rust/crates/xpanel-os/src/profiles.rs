@@ -112,6 +112,18 @@ fn postgresql_major(os: &SupportedOs) -> Result<u16> {
     }
 }
 
+/// Whether nginx of this system can check that a visitor uses a browser. Jammy builds nginx
+/// without the `secure_link` module that reads the signed cookie.
+pub fn checks_visitors(version_id: &str) -> bool {
+    version_id != "22.04"
+}
+
+/// Whether nginx of this system can give the cookies of a site flags: it learned that in 1.19.3,
+/// and Jammy ships 1.18.
+pub fn guards_cookies(version_id: &str) -> bool {
+    version_id != "22.04"
+}
+
 /// Webalizer left Ubuntu 26.04 and Debian 13; AWStats remains their web statistics.
 fn ships_webalizer(os: &SupportedOs) -> bool {
     !matches!(

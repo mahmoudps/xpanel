@@ -18652,7 +18652,46 @@
                     "confirmWindowSeconds": {
                       "type": "number"
                     },
+                    "countries": {
+                      "properties": {
+                        "codes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "mode": {
+                          "examples": [
+                            "allow",
+                            "block"
+                          ],
+                          "type": "string"
+                        },
+                        "scope": {
+                          "examples": [
+                            "sign-in",
+                            "sites"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "codes",
+                        "mode",
+                        "scope"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "doors": {
+                      "type": "object"
+                    },
                     "enabled": {
+                      "type": "boolean"
+                    },
+                    "everyPort": {
                       "type": "boolean"
                     },
                     "observation": {
@@ -18660,11 +18699,108 @@
                         "bans": {
                           "type": "boolean"
                         },
+                        "countryDatabase": {
+                          "type": "boolean"
+                        },
+                        "doors": {
+                          "items": {
+                            "properties": {
+                              "answers": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "fixed": {
+                                "type": "boolean"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "ports": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "answers",
+                              "fixed",
+                              "id",
+                              "ports"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
                         "filtering": {
                           "type": "boolean"
                         },
                         "observedAt": {
                           "type": "string"
+                        },
+                        "opened": {
+                          "items": {
+                            "properties": {
+                              "answers": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "rule": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "answers",
+                              "rule"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "passages": {
+                          "items": {
+                            "properties": {
+                              "answers": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "port": {
+                                "type": "number"
+                              },
+                              "reason": {
+                                "examples": [
+                                  "database",
+                                  "program",
+                                  "shared_folders"
+                                ],
+                                "type": "string"
+                              },
+                              "sources": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "udp": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "answers",
+                              "port",
+                              "reason",
+                              "sources",
+                              "udp"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
                         },
                         "state": {
                           "examples": [
@@ -18674,6 +18810,9 @@
                           "type": "string"
                         },
                         "trafficLimits": {
+                          "type": "boolean"
+                        },
+                        "visitorCheck": {
                           "type": "boolean"
                         }
                       },
@@ -18935,19 +19074,29 @@
                         "object",
                         "null"
                       ]
+                    },
+                    "trusted": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
                     "blockPing",
                     "confirmWindowSeconds",
+                    "countries",
+                    "doors",
                     "enabled",
+                    "everyPort",
                     "observation",
                     "pending",
                     "prefixLists",
                     "revision",
                     "rules",
                     "session",
-                    "staged"
+                    "staged",
+                    "trusted"
                   ],
                   "type": "object"
                 }
@@ -18983,6 +19132,126 @@
         "x-xpanel-scope": "firewall:read"
       }
     },
+    "/api/firewall/attack": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "firewall_attack_stop",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:write"
+            ]
+          }
+        ],
+        "summary": "Go back to the usual limits now",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-function": {
+          "fn": "attack_stop",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:write"
+      },
+      "post": {
+        "operationId": "firewall_attack_start",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "checkVisitors": {
+                    "type": "boolean"
+                  },
+                  "minutes": {
+                    "type": "number"
+                  },
+                  "openSites": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "checkVisitors",
+                  "minutes",
+                  "openSites"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:write"
+            ]
+          }
+        ],
+        "summary": "Hold the strictest limits for a time; give minutes:=60, and checkVisitors:=true to check browsers",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "attack_start",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:write"
+      }
+    },
     "/api/firewall/bans": {
       "get": {
         "operationId": "firewall_bans_list",
@@ -18997,6 +19266,17 @@
                       "items": {
                         "properties": {
                           "address": {
+                            "type": "string"
+                          },
+                          "expiresSec": {
+                            "type": "number"
+                          },
+                          "reason": {
+                            "examples": [
+                              "flood",
+                              "hand",
+                              "sign_in"
+                            ],
                             "type": "string"
                           },
                           "timeoutSec": {
@@ -19039,7 +19319,7 @@
             ]
           }
         ],
-        "summary": "List the addresses banned after failed sign-ins",
+        "summary": "List the addresses refused for a while: failed sign-ins, a flood, or blocked by hand",
         "tags": [
           "firewall"
         ],
@@ -19054,6 +19334,70 @@
         ],
         "x-xpanel-root-only": true,
         "x-xpanel-scope": "firewall:read"
+      },
+      "post": {
+        "operationId": "firewall_bans_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "addresses": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "hours": {
+                    "type": "number"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "addresses",
+                  "hours"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:write"
+            ]
+          }
+        ],
+        "summary": "Block an address on every port for a time; give hours:=24",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "bans_create",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:write"
       }
     },
     "/api/firewall/bans/unban": {
@@ -19189,6 +19533,238 @@
         "x-xpanel-scope": "firewall:write"
       }
     },
+    "/api/firewall/countries": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "firewall_countries_clear",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:write"
+            ]
+          }
+        ],
+        "summary": "Let every country in again",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-function": {
+          "fn": "countries_clear",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:write"
+      },
+      "put": {
+        "operationId": "firewall_countries_update",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "codes": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "examples": [
+                      "allow",
+                      "block"
+                    ],
+                    "type": "string"
+                  },
+                  "scope": {
+                    "examples": [
+                      "sign-in",
+                      "sites"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "codes",
+                  "expectedRevision",
+                  "mode",
+                  "scope"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:write"
+            ]
+          }
+        ],
+        "summary": "Refuse countries at the sign-in ports; mode=allow refuses every other one, scope=sites the websites too",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "countries_update",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:write"
+      }
+    },
+    "/api/firewall/doors/{id}": {
+      "put": {
+        "operationId": "firewall_doors_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "examples": [
+                          "chosen",
+                          "closed",
+                          "open"
+                        ],
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "sources": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "mode",
+                  "sources"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:write"
+            ]
+          }
+        ],
+        "summary": "Open a service to everybody, to chosen addresses or to nobody; give mode=open, chosen or closed, and sources:=[..]",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "doors_update",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:write"
+      }
+    },
     "/api/firewall/export": {
       "get": {
         "operationId": "firewall_export_list",
@@ -19220,6 +19796,47 @@
         "x-xpanel-effect": "read",
         "x-xpanel-function": {
           "fn": "export_list",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:read"
+      }
+    },
+    "/api/firewall/history": {
+      "get": {
+        "operationId": "firewall_history_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:read"
+            ]
+          }
+        ],
+        "summary": "Show what the firewall and the website rules refused, by hour, address, country, port and site",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "history_get",
           "module": "firewall"
         },
         "x-xpanel-idempotent": true,
@@ -19281,6 +19898,72 @@
         "x-xpanel-scope": "firewall:write"
       }
     },
+    "/api/firewall/order": {
+      "put": {
+        "operationId": "firewall_rules_order",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "ids"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:write"
+            ]
+          }
+        ],
+        "summary": "Put the rules in this order, every one by its id: the first that fits a connection decides",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "rules_order",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:write"
+      }
+    },
     "/api/firewall/policy": {
       "put": {
         "operationId": "firewall_policy_set",
@@ -19315,278 +19998,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "properties": {
-                    "blockPing": {
-                      "type": "boolean"
-                    },
-                    "confirmWindowSeconds": {
-                      "type": "number"
-                    },
-                    "enabled": {
-                      "type": "boolean"
-                    },
-                    "pending": {
-                      "properties": {
-                        "canConfirm": {
-                          "type": "boolean"
-                        },
-                        "deadline": {
-                          "type": "string"
-                        },
-                        "id": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "examples": [
-                            "flood",
-                            "rules"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "canConfirm",
-                        "deadline",
-                        "id",
-                        "kind"
-                      ],
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "prefixLists": {
-                      "items": {
-                        "properties": {
-                          "entries": {
-                            "items": {
-                              "type": "string"
-                            },
-                            "type": "array"
-                          },
-                          "name": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "entries",
-                          "name"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "revision": {
-                      "type": "string"
-                    },
-                    "rules": {
-                      "items": {
-                        "properties": {
-                          "action": {
-                            "examples": [
-                              "allow",
-                              "deny",
-                              "reject"
-                            ],
-                            "type": "string"
-                          },
-                          "comment": {
-                            "type": "string"
-                          },
-                          "enabled": {
-                            "type": "boolean"
-                          },
-                          "forwardTo": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "id": {
-                            "type": "string"
-                          },
-                          "kind": {
-                            "examples": [
-                              "forward",
-                              "icmp",
-                              "ip",
-                              "port",
-                              "prefix-list"
-                            ],
-                            "type": "string"
-                          },
-                          "list": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "port": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "protocol": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "source": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          }
-                        },
-                        "required": [
-                          "action",
-                          "comment",
-                          "enabled",
-                          "forwardTo",
-                          "id",
-                          "kind",
-                          "list",
-                          "port",
-                          "protocol",
-                          "source"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "session": {
-                      "properties": {
-                        "ip": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "ip"
-                      ],
-                      "type": "object"
-                    },
-                    "staged": {
-                      "properties": {
-                        "actor": {
-                          "type": "string"
-                        },
-                        "diff": {
-                          "properties": {
-                            "added": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "changed": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "removed": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            }
-                          },
-                          "required": [
-                            "added",
-                            "changed",
-                            "removed"
-                          ],
-                          "type": "object"
-                        },
-                        "rules": {
-                          "items": {
-                            "properties": {
-                              "action": {
-                                "type": "string"
-                              },
-                              "id": {
-                                "type": "string"
-                              },
-                              "kind": {
-                                "type": "string"
-                              },
-                              "list": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "port": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "protocol": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "source": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "required": [
-                              "action",
-                              "id",
-                              "kind",
-                              "list",
-                              "port",
-                              "protocol",
-                              "source"
-                            ],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "stale": {
-                          "type": "boolean"
-                        },
-                        "updatedAt": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "actor",
-                        "diff",
-                        "rules",
-                        "stale",
-                        "updatedAt"
-                      ],
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "blockPing",
-                    "confirmWindowSeconds",
-                    "enabled",
-                    "pending",
-                    "prefixLists",
-                    "revision",
-                    "rules",
-                    "session",
-                    "staged"
-                  ],
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "The result."
@@ -19821,10 +20233,6 @@
               "schema": {
                 "properties": {
                   "action": {
-                    "examples": [
-                      "allow",
-                      "deny"
-                    ],
                     "type": "string"
                   },
                   "comment": {
@@ -19840,31 +20248,57 @@
                     "type": "null"
                   },
                   "kind": {
-                    "examples": [
-                      "ip",
-                      "port"
-                    ],
                     "type": "string"
                   },
                   "list": {
                     "type": "null"
                   },
                   "port": {
-                    "type": [
-                      "string",
-                      "null"
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
                     ]
                   },
+                  "position": {
+                    "type": "number"
+                  },
                   "protocol": {
-                    "type": [
-                      "string",
-                      "null"
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
                     ]
                   },
                   "source": {
-                    "type": [
-                      "string",
-                      "null"
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
                     ]
                   }
                 },
@@ -19890,278 +20324,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "properties": {
-                    "blockPing": {
-                      "type": "boolean"
-                    },
-                    "confirmWindowSeconds": {
-                      "type": "number"
-                    },
-                    "enabled": {
-                      "type": "boolean"
-                    },
-                    "pending": {
-                      "properties": {
-                        "canConfirm": {
-                          "type": "boolean"
-                        },
-                        "deadline": {
-                          "type": "string"
-                        },
-                        "id": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "examples": [
-                            "flood",
-                            "rules"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "canConfirm",
-                        "deadline",
-                        "id",
-                        "kind"
-                      ],
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "prefixLists": {
-                      "items": {
-                        "properties": {
-                          "entries": {
-                            "items": {
-                              "type": "string"
-                            },
-                            "type": "array"
-                          },
-                          "name": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "entries",
-                          "name"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "revision": {
-                      "type": "string"
-                    },
-                    "rules": {
-                      "items": {
-                        "properties": {
-                          "action": {
-                            "examples": [
-                              "allow",
-                              "deny",
-                              "reject"
-                            ],
-                            "type": "string"
-                          },
-                          "comment": {
-                            "type": "string"
-                          },
-                          "enabled": {
-                            "type": "boolean"
-                          },
-                          "forwardTo": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "id": {
-                            "type": "string"
-                          },
-                          "kind": {
-                            "examples": [
-                              "forward",
-                              "icmp",
-                              "ip",
-                              "port",
-                              "prefix-list"
-                            ],
-                            "type": "string"
-                          },
-                          "list": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "port": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "protocol": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "source": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          }
-                        },
-                        "required": [
-                          "action",
-                          "comment",
-                          "enabled",
-                          "forwardTo",
-                          "id",
-                          "kind",
-                          "list",
-                          "port",
-                          "protocol",
-                          "source"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "session": {
-                      "properties": {
-                        "ip": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "ip"
-                      ],
-                      "type": "object"
-                    },
-                    "staged": {
-                      "properties": {
-                        "actor": {
-                          "type": "string"
-                        },
-                        "diff": {
-                          "properties": {
-                            "added": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "changed": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "removed": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            }
-                          },
-                          "required": [
-                            "added",
-                            "changed",
-                            "removed"
-                          ],
-                          "type": "object"
-                        },
-                        "rules": {
-                          "items": {
-                            "properties": {
-                              "action": {
-                                "type": "string"
-                              },
-                              "id": {
-                                "type": "string"
-                              },
-                              "kind": {
-                                "type": "string"
-                              },
-                              "list": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "port": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "protocol": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "source": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "required": [
-                              "action",
-                              "id",
-                              "kind",
-                              "list",
-                              "port",
-                              "protocol",
-                              "source"
-                            ],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "stale": {
-                          "type": "boolean"
-                        },
-                        "updatedAt": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "actor",
-                        "diff",
-                        "rules",
-                        "stale",
-                        "updatedAt"
-                      ],
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "blockPing",
-                    "confirmWindowSeconds",
-                    "enabled",
-                    "pending",
-                    "prefixLists",
-                    "revision",
-                    "rules",
-                    "session",
-                    "staged"
-                  ],
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "The result."
@@ -20233,273 +20396,12 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "blockPing": {
-                      "type": "boolean"
-                    },
-                    "confirmWindowSeconds": {
-                      "type": "number"
-                    },
-                    "enabled": {
-                      "type": "boolean"
-                    },
-                    "pending": {
-                      "properties": {
-                        "canConfirm": {
-                          "type": "boolean"
-                        },
-                        "deadline": {
-                          "type": "string"
-                        },
-                        "id": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "examples": [
-                            "flood",
-                            "rules"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "canConfirm",
-                        "deadline",
-                        "id",
-                        "kind"
-                      ],
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "prefixLists": {
-                      "items": {
-                        "properties": {
-                          "entries": {
-                            "items": {
-                              "type": "string"
-                            },
-                            "type": "array"
-                          },
-                          "name": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "entries",
-                          "name"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
                     "revision": {
                       "type": "string"
-                    },
-                    "rules": {
-                      "items": {
-                        "properties": {
-                          "action": {
-                            "examples": [
-                              "allow",
-                              "deny",
-                              "reject"
-                            ],
-                            "type": "string"
-                          },
-                          "comment": {
-                            "type": "string"
-                          },
-                          "enabled": {
-                            "type": "boolean"
-                          },
-                          "forwardTo": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "id": {
-                            "type": "string"
-                          },
-                          "kind": {
-                            "examples": [
-                              "forward",
-                              "icmp",
-                              "ip",
-                              "port",
-                              "prefix-list"
-                            ],
-                            "type": "string"
-                          },
-                          "list": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "port": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "protocol": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "source": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          }
-                        },
-                        "required": [
-                          "action",
-                          "comment",
-                          "enabled",
-                          "forwardTo",
-                          "id",
-                          "kind",
-                          "list",
-                          "port",
-                          "protocol",
-                          "source"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "session": {
-                      "properties": {
-                        "ip": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "ip"
-                      ],
-                      "type": "object"
-                    },
-                    "staged": {
-                      "properties": {
-                        "actor": {
-                          "type": "string"
-                        },
-                        "diff": {
-                          "properties": {
-                            "added": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "changed": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "removed": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            }
-                          },
-                          "required": [
-                            "added",
-                            "changed",
-                            "removed"
-                          ],
-                          "type": "object"
-                        },
-                        "rules": {
-                          "items": {
-                            "properties": {
-                              "action": {
-                                "type": "string"
-                              },
-                              "id": {
-                                "type": "string"
-                              },
-                              "kind": {
-                                "type": "string"
-                              },
-                              "list": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "port": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "protocol": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "source": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "required": [
-                              "action",
-                              "id",
-                              "kind",
-                              "list",
-                              "port",
-                              "protocol",
-                              "source"
-                            ],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "stale": {
-                          "type": "boolean"
-                        },
-                        "updatedAt": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "actor",
-                        "diff",
-                        "rules",
-                        "stale",
-                        "updatedAt"
-                      ],
-                      "type": [
-                        "object",
-                        "null"
-                      ]
                     }
                   },
                   "required": [
-                    "blockPing",
-                    "confirmWindowSeconds",
-                    "enabled",
-                    "pending",
-                    "prefixLists",
-                    "revision",
-                    "rules",
-                    "session",
-                    "staged"
+                    "revision"
                   ],
                   "type": "object"
                 }
@@ -20551,7 +20453,52 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object"
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "forwardTo": {
+                    "type": "null"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "list": {
+                    "type": "null"
+                  },
+                  "port": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "protocol": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "source": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "enabled",
+                  "expectedRevision"
+                ]
               }
             }
           },
@@ -20612,19 +20559,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {
-                  "expectedRevision": {
-                    "type": "string"
-                  },
-                  "position": {
-                    "type": "number"
-                  }
-                },
-                "type": "object",
-                "x-xpanel-always-sent": [
-                  "expectedRevision",
-                  "position"
-                ]
+                "type": "object"
               }
             }
           },
@@ -20634,278 +20569,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "properties": {
-                    "blockPing": {
-                      "type": "boolean"
-                    },
-                    "confirmWindowSeconds": {
-                      "type": "number"
-                    },
-                    "enabled": {
-                      "type": "boolean"
-                    },
-                    "pending": {
-                      "properties": {
-                        "canConfirm": {
-                          "type": "boolean"
-                        },
-                        "deadline": {
-                          "type": "string"
-                        },
-                        "id": {
-                          "type": "string"
-                        },
-                        "kind": {
-                          "examples": [
-                            "flood",
-                            "rules"
-                          ],
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "canConfirm",
-                        "deadline",
-                        "id",
-                        "kind"
-                      ],
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "prefixLists": {
-                      "items": {
-                        "properties": {
-                          "entries": {
-                            "items": {
-                              "type": "string"
-                            },
-                            "type": "array"
-                          },
-                          "name": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "entries",
-                          "name"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "revision": {
-                      "type": "string"
-                    },
-                    "rules": {
-                      "items": {
-                        "properties": {
-                          "action": {
-                            "examples": [
-                              "allow",
-                              "deny",
-                              "reject"
-                            ],
-                            "type": "string"
-                          },
-                          "comment": {
-                            "type": "string"
-                          },
-                          "enabled": {
-                            "type": "boolean"
-                          },
-                          "forwardTo": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "id": {
-                            "type": "string"
-                          },
-                          "kind": {
-                            "examples": [
-                              "forward",
-                              "icmp",
-                              "ip",
-                              "port",
-                              "prefix-list"
-                            ],
-                            "type": "string"
-                          },
-                          "list": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "port": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "protocol": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "source": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          }
-                        },
-                        "required": [
-                          "action",
-                          "comment",
-                          "enabled",
-                          "forwardTo",
-                          "id",
-                          "kind",
-                          "list",
-                          "port",
-                          "protocol",
-                          "source"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "session": {
-                      "properties": {
-                        "ip": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "ip"
-                      ],
-                      "type": "object"
-                    },
-                    "staged": {
-                      "properties": {
-                        "actor": {
-                          "type": "string"
-                        },
-                        "diff": {
-                          "properties": {
-                            "added": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "changed": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "removed": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            }
-                          },
-                          "required": [
-                            "added",
-                            "changed",
-                            "removed"
-                          ],
-                          "type": "object"
-                        },
-                        "rules": {
-                          "items": {
-                            "properties": {
-                              "action": {
-                                "type": "string"
-                              },
-                              "id": {
-                                "type": "string"
-                              },
-                              "kind": {
-                                "type": "string"
-                              },
-                              "list": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "port": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "protocol": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "source": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              }
-                            },
-                            "required": [
-                              "action",
-                              "id",
-                              "kind",
-                              "list",
-                              "port",
-                              "protocol",
-                              "source"
-                            ],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "stale": {
-                          "type": "boolean"
-                        },
-                        "updatedAt": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "actor",
-                        "diff",
-                        "rules",
-                        "stale",
-                        "updatedAt"
-                      ],
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "blockPing",
-                    "confirmWindowSeconds",
-                    "enabled",
-                    "pending",
-                    "prefixLists",
-                    "revision",
-                    "rules",
-                    "session",
-                    "staged"
-                  ],
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "The result."
@@ -21142,6 +20806,202 @@
           "module": "firewall"
         },
         "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:write"
+      }
+    },
+    "/api/firewall/test": {
+      "post": {
+        "operationId": "firewall_address_test",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "number"
+                  },
+                  "udp": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "address",
+                  "port",
+                  "udp"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "country": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "door": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "passed": {
+                      "type": "boolean"
+                    },
+                    "port": {
+                      "type": "number"
+                    },
+                    "steps": {
+                      "items": {
+                        "properties": {
+                          "door": {
+                            "type": "string"
+                          },
+                          "gate": {
+                            "examples": [
+                              "blocked",
+                              "closed",
+                              "country",
+                              "flood"
+                            ],
+                            "type": "string"
+                          },
+                          "passed": {
+                            "type": "boolean"
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "rule": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "gate",
+                          "passed",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "country",
+                    "door",
+                    "passed",
+                    "port",
+                    "steps"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:write"
+            ]
+          }
+        ],
+        "summary": "Tell what the firewall does to an address, at the administration port or the one given as port:=",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "address_test",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "firewall:write"
+      }
+    },
+    "/api/firewall/trusted": {
+      "put": {
+        "operationId": "firewall_trusted_update",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "addresses": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "expectedRevision": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "addresses",
+                  "expectedRevision"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "firewall:write"
+            ]
+          }
+        ],
+        "summary": "Set the addresses no limit, country rule or automatic ban touches",
+        "tags": [
+          "firewall"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "trusted_update",
+          "module": "firewall"
+        },
+        "x-xpanel-idempotent": true,
         "x-xpanel-roles": [
           "root"
         ],
@@ -67315,6 +67175,418 @@
         "x-xpanel-scope": "server:write"
       }
     },
+    "/api/server/sec/cloudflare-waf": {
+      "get": {
+        "operationId": "server_sec_cloudflare_waf_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "blocking": {
+                      "properties": {
+                        "addresses": {
+                          "type": "number"
+                        },
+                        "attack": {
+                          "type": "boolean"
+                        },
+                        "countries": {
+                          "type": "number"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "leftOut": {
+                          "type": "number"
+                        },
+                        "sentAt": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "addresses",
+                        "attack",
+                        "countries",
+                        "error",
+                        "leftOut",
+                        "sentAt"
+                      ],
+                      "type": "object"
+                    },
+                    "checks": {
+                      "items": {
+                        "properties": {
+                          "id": {
+                            "examples": [
+                              "always_use_https",
+                              "browser_check",
+                              "min_tls_version",
+                              "proxied",
+                              "security_level",
+                              "ssl"
+                            ],
+                            "type": "string"
+                          },
+                          "names": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "now": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "examples": [
+                              "good",
+                              "missing",
+                              "unknown",
+                              "weak"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "state"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "elsewhere": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "events": {
+                      "properties": {
+                        "count": {
+                          "type": "number"
+                        },
+                        "more": {
+                          "type": "boolean"
+                        },
+                        "rows": {
+                          "items": {
+                            "properties": {
+                              "action": {
+                                "type": "string"
+                              },
+                              "address": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "string"
+                              },
+                              "country": {
+                                "type": "string"
+                              },
+                              "path": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "action",
+                              "address",
+                              "at",
+                              "country",
+                              "path"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "state": {
+                          "examples": [
+                            "read",
+                            "unavailable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state"
+                      ],
+                      "type": "object"
+                    },
+                    "only": {
+                      "type": "boolean"
+                    },
+                    "proxied": {
+                      "type": "boolean"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "site": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "examples": [
+                        "connected",
+                        "found",
+                        "no_account",
+                        "no_zone"
+                      ],
+                      "type": "string"
+                    },
+                    "zone": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "site",
+                    "state"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "Show the sites protected together with Cloudflare; give site= to check one there",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "sec_cloudflare_waf_get",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
+      }
+    },
+    "/api/server/sec/cloudflare-waf/connect": {
+      "post": {
+        "operationId": "server_sec_cloudflare_waf_connect",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Protect a site together with Cloudflare, with the token saved under DNS providers",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "sec_cloudflare_waf_connect",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/sec/cloudflare-waf/disconnect": {
+      "post": {
+        "operationId": "server_sec_cloudflare_waf_disconnect",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Take our rule away at Cloudflare and put its settings back",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "sec_cloudflare_waf_disconnect",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/sec/cloudflare-waf/fix": {
+      "post": {
+        "operationId": "server_sec_cloudflare_waf_fix",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Make one weak check good at Cloudflare; give check= from cloudflare sites",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "sec_cloudflare_waf_fix",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/sec/cloudflare-waf/only": {
+      "post": {
+        "operationId": "server_sec_cloudflare_waf_only",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Answer a site only through Cloudflare; give on:=true, or on:=false for everybody",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "sec_cloudflare_waf_only",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
     "/api/server/sec/compiler-access": {
       "get": {
         "operationId": "server_sec_compiler_access_get",
@@ -69797,6 +70069,39 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "attack": {
+                      "properties": {
+                        "actor": {
+                          "type": "string"
+                        },
+                        "checkVisitors": {
+                          "type": "boolean"
+                        },
+                        "openSites": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "startedMs": {
+                          "type": "number"
+                        },
+                        "untilMs": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "actor",
+                        "checkVisitors",
+                        "openSites",
+                        "startedMs",
+                        "untilMs"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
                     "confirmWindowSeconds": {
                       "type": "number"
                     },
@@ -69804,16 +70109,384 @@
                       "type": "boolean"
                     },
                     "effective": {},
+                    "levels": {
+                      "properties": {
+                        "balanced": {
+                          "properties": {
+                            "blockMinutes": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "connectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "networkConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "pingPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "quietSeconds": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "signInPerMinute": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "udpPacketsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webConnectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "connectionsPerAddress",
+                            "newConnectionsBurst",
+                            "newConnectionsPerSecond",
+                            "pingPerSecond",
+                            "udpPacketsPerSecond",
+                            "webConnectionsPerAddress",
+                            "webRequestBurst",
+                            "webRequestsPerSecond"
+                          ],
+                          "type": "object"
+                        },
+                        "light": {
+                          "properties": {
+                            "blockMinutes": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "connectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "networkConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "pingPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "quietSeconds": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "signInPerMinute": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "udpPacketsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webConnectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "connectionsPerAddress",
+                            "newConnectionsBurst",
+                            "newConnectionsPerSecond",
+                            "pingPerSecond",
+                            "udpPacketsPerSecond",
+                            "webConnectionsPerAddress",
+                            "webRequestBurst",
+                            "webRequestsPerSecond"
+                          ],
+                          "type": "object"
+                        },
+                        "strict": {
+                          "properties": {
+                            "blockMinutes": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "connectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "networkConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "pingPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "quietSeconds": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "signInPerMinute": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "udpPacketsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webConnectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "connectionsPerAddress",
+                            "newConnectionsBurst",
+                            "newConnectionsPerSecond",
+                            "pingPerSecond",
+                            "udpPacketsPerSecond",
+                            "webConnectionsPerAddress",
+                            "webRequestBurst",
+                            "webRequestsPerSecond"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "balanced",
+                        "light",
+                        "strict"
+                      ],
+                      "type": "object"
+                    },
                     "observation": {
                       "properties": {
                         "bans": {
                           "type": "boolean"
+                        },
+                        "countryDatabase": {
+                          "type": "boolean"
+                        },
+                        "doors": {
+                          "items": {
+                            "properties": {
+                              "answers": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "fixed": {
+                                "type": "boolean"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "ports": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "answers",
+                              "fixed",
+                              "id",
+                              "ports"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
                         },
                         "filtering": {
                           "type": "boolean"
                         },
                         "observedAt": {
                           "type": "string"
+                        },
+                        "opened": {
+                          "items": {
+                            "properties": {
+                              "answers": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "rule": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "answers",
+                              "rule"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "passages": {
+                          "items": {
+                            "properties": {
+                              "answers": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "port": {
+                                "type": "number"
+                              },
+                              "reason": {
+                                "examples": [
+                                  "database",
+                                  "program",
+                                  "shared_folders"
+                                ],
+                                "type": "string"
+                              },
+                              "sources": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "udp": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "answers",
+                              "port",
+                              "reason",
+                              "sources",
+                              "udp"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
                         },
                         "state": {
                           "examples": [
@@ -69823,6 +70496,9 @@
                           "type": "string"
                         },
                         "trafficLimits": {
+                          "type": "boolean"
+                        },
+                        "visitorCheck": {
                           "type": "boolean"
                         }
                       },
@@ -69961,6 +70637,39 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "attack": {
+                      "properties": {
+                        "actor": {
+                          "type": "string"
+                        },
+                        "checkVisitors": {
+                          "type": "boolean"
+                        },
+                        "openSites": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "startedMs": {
+                          "type": "number"
+                        },
+                        "untilMs": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "actor",
+                        "checkVisitors",
+                        "openSites",
+                        "startedMs",
+                        "untilMs"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
                     "confirmWindowSeconds": {
                       "type": "number"
                     },
@@ -69968,16 +70677,384 @@
                       "type": "boolean"
                     },
                     "effective": {},
+                    "levels": {
+                      "properties": {
+                        "balanced": {
+                          "properties": {
+                            "blockMinutes": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "connectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "networkConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "pingPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "quietSeconds": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "signInPerMinute": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "udpPacketsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webConnectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "connectionsPerAddress",
+                            "newConnectionsBurst",
+                            "newConnectionsPerSecond",
+                            "pingPerSecond",
+                            "udpPacketsPerSecond",
+                            "webConnectionsPerAddress",
+                            "webRequestBurst",
+                            "webRequestsPerSecond"
+                          ],
+                          "type": "object"
+                        },
+                        "light": {
+                          "properties": {
+                            "blockMinutes": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "connectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "networkConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "pingPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "quietSeconds": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "signInPerMinute": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "udpPacketsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webConnectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "connectionsPerAddress",
+                            "newConnectionsBurst",
+                            "newConnectionsPerSecond",
+                            "pingPerSecond",
+                            "udpPacketsPerSecond",
+                            "webConnectionsPerAddress",
+                            "webRequestBurst",
+                            "webRequestsPerSecond"
+                          ],
+                          "type": "object"
+                        },
+                        "strict": {
+                          "properties": {
+                            "blockMinutes": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "connectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "networkConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "newConnectionsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "pingPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "quietSeconds": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "signInPerMinute": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "udpPacketsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webConnectionsPerAddress": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestBurst": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "webRequestsPerSecond": {
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "connectionsPerAddress",
+                            "newConnectionsBurst",
+                            "newConnectionsPerSecond",
+                            "pingPerSecond",
+                            "udpPacketsPerSecond",
+                            "webConnectionsPerAddress",
+                            "webRequestBurst",
+                            "webRequestsPerSecond"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "balanced",
+                        "light",
+                        "strict"
+                      ],
+                      "type": "object"
+                    },
                     "observation": {
                       "properties": {
                         "bans": {
                           "type": "boolean"
+                        },
+                        "countryDatabase": {
+                          "type": "boolean"
+                        },
+                        "doors": {
+                          "items": {
+                            "properties": {
+                              "answers": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "fixed": {
+                                "type": "boolean"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "ports": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "answers",
+                              "fixed",
+                              "id",
+                              "ports"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
                         },
                         "filtering": {
                           "type": "boolean"
                         },
                         "observedAt": {
                           "type": "string"
+                        },
+                        "opened": {
+                          "items": {
+                            "properties": {
+                              "answers": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "rule": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "answers",
+                              "rule"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "passages": {
+                          "items": {
+                            "properties": {
+                              "answers": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "port": {
+                                "type": "number"
+                              },
+                              "reason": {
+                                "examples": [
+                                  "database",
+                                  "program",
+                                  "shared_folders"
+                                ],
+                                "type": "string"
+                              },
+                              "sources": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "udp": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "answers",
+                              "port",
+                              "reason",
+                              "sources",
+                              "udp"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
                         },
                         "state": {
                           "examples": [
@@ -69987,6 +71064,9 @@
                           "type": "string"
                         },
                         "trafficLimits": {
+                          "type": "boolean"
+                        },
+                        "visitorCheck": {
                           "type": "boolean"
                         }
                       },
@@ -72393,6 +73473,91 @@
         "x-xpanel-scope": "server:write"
       }
     },
+    "/api/server/sec/site-cookies": {
+      "get": {
+        "operationId": "server_sec_site_cookies_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "cookies": {
+                      "items": {
+                        "properties": {
+                          "httpOnly": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "sameSite": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "secure": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "httpOnly",
+                          "name",
+                          "sameSite",
+                          "secure"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "state": {
+                      "examples": [
+                        "read",
+                        "unavailable"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "cookies",
+                    "state"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "Server: sec site cookies get",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "sec_site_cookies_get",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
+      }
+    },
     "/api/server/sec/smtp-restrictions": {
       "get": {
         "operationId": "server_sec_smtp_restrictions_get",
@@ -72887,98 +74052,7 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {
-                  "properties": {
-                    "policy": {
-                      "properties": {
-                        "deployed": {
-                          "items": {
-                            "properties": {
-                              "enabled": {
-                                "type": "boolean"
-                              },
-                              "id": {
-                                "type": "number"
-                              },
-                              "note": {
-                                "type": "string"
-                              },
-                              "text": {
-                                "type": "string"
-                              }
-                            },
-                            "required": [
-                              "enabled",
-                              "id",
-                              "note",
-                              "text"
-                            ],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "deployedEngine": {
-                          "examples": [
-                            "DetectionOnly",
-                            "On"
-                          ],
-                          "type": "string"
-                        },
-                        "engine": {
-                          "examples": [
-                            "DetectionOnly",
-                            "On"
-                          ],
-                          "type": "string"
-                        },
-                        "staged": {
-                          "items": {
-                            "properties": {
-                              "enabled": {
-                                "type": "boolean"
-                              },
-                              "id": {
-                                "type": "number"
-                              },
-                              "note": {
-                                "type": "string"
-                              },
-                              "text": {
-                                "type": "string"
-                              }
-                            },
-                            "required": [
-                              "enabled",
-                              "id",
-                              "note",
-                              "text"
-                            ],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        }
-                      },
-                      "required": [
-                        "deployed",
-                        "deployedEngine",
-                        "engine",
-                        "staged"
-                      ],
-                      "type": [
-                        "object",
-                        "null"
-                      ]
-                    },
-                    "revision": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "policy",
-                    "revision"
-                  ],
-                  "type": "object"
-                }
+                "schema": {}
               }
             },
             "description": "The result."
@@ -73022,68 +74096,72 @@
                     "type": "string"
                   },
                   "policy": {
-                    "properties": {
-                      "deployed": {
-                        "items": {
-                          "properties": {
-                            "enabled": {
-                              "type": "boolean"
+                    "anyOf": [
+                      {},
+                      {
+                        "properties": {
+                          "deployed": {
+                            "items": {
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "id": {
+                                  "type": "number"
+                                },
+                                "note": {
+                                  "type": "string"
+                                },
+                                "text": {
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
                             },
-                            "id": {
-                              "type": "number"
-                            },
-                            "note": {
-                              "type": "string"
-                            },
-                            "text": {
-                              "type": "string"
-                            }
+                            "type": "array"
                           },
-                          "type": "object"
-                        },
-                        "type": "array"
-                      },
-                      "deployedEngine": {
-                        "examples": [
-                          "DetectionOnly",
-                          "On"
-                        ],
-                        "type": "string"
-                      },
-                      "engine": {
-                        "examples": [
-                          "DetectionOnly",
-                          "On"
-                        ],
-                        "type": "string"
-                      },
-                      "staged": {
-                        "items": {
-                          "properties": {
-                            "enabled": {
-                              "type": "boolean"
-                            },
-                            "id": {
-                              "type": "number"
-                            },
-                            "note": {
-                              "type": "string"
-                            },
-                            "text": {
-                              "type": "string"
-                            }
+                          "deployedEngine": {
+                            "examples": [
+                              "DetectionOnly",
+                              "On"
+                            ],
+                            "type": "string"
                           },
-                          "type": "object"
+                          "engine": {
+                            "examples": [
+                              "DetectionOnly",
+                              "On"
+                            ],
+                            "type": "string"
+                          },
+                          "staged": {
+                            "items": {
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "id": {
+                                  "type": "number"
+                                },
+                                "note": {
+                                  "type": "string"
+                                },
+                                "text": {
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
                         },
-                        "type": "array"
+                        "type": "object"
                       }
-                    },
-                    "type": "object"
+                    ]
                   }
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "expectedRevision",
                   "policy"
                 ]
               }
@@ -73319,6 +74397,449 @@
         "x-xpanel-effect": "write",
         "x-xpanel-function": {
           "fn": "sec_waf_rules_discard",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/sec/waf-sensor": {
+      "get": {
+        "operationId": "server_sec_waf_sensor_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "cookiesAvailable": {
+                      "type": "boolean"
+                    },
+                    "observedAt": {
+                      "type": "number"
+                    },
+                    "sensor": {
+                      "properties": {
+                        "attacks": {
+                          "type": "number"
+                        },
+                        "found": {
+                          "items": {
+                            "properties": {
+                              "decided": {
+                                "type": "boolean"
+                              },
+                              "exceptions": {
+                                "items": {
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "field": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "hits": {
+                                "type": "number"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "last": {
+                                "type": "number"
+                              },
+                              "message": {
+                                "type": "string"
+                              },
+                              "morePaths": {
+                                "type": "boolean"
+                              },
+                              "open": {
+                                "type": "boolean"
+                              },
+                              "ordinary": {
+                                "type": "number"
+                              },
+                              "pathCount": {
+                                "type": "number"
+                              },
+                              "paths": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "rule": {
+                                "type": "number"
+                              },
+                              "trusted": {
+                                "type": "boolean"
+                              },
+                              "verdict": {
+                                "examples": [
+                                  "attack",
+                                  "harmless",
+                                  "unclear"
+                                ],
+                                "type": "string"
+                              },
+                              "visitors": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "decided",
+                              "exceptions",
+                              "field",
+                              "hits",
+                              "id",
+                              "kind",
+                              "last",
+                              "message",
+                              "morePaths",
+                              "open",
+                              "ordinary",
+                              "pathCount",
+                              "paths",
+                              "rule",
+                              "trusted",
+                              "verdict",
+                              "visitors"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "held": {
+                          "type": "number"
+                        },
+                        "heldVisitors": {
+                          "items": {
+                            "properties": {
+                              "address": {
+                                "type": "string"
+                              },
+                              "hits": {
+                                "type": "number"
+                              },
+                              "kinds": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "times": {
+                                "type": "number"
+                              },
+                              "until": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "address",
+                              "hits",
+                              "kinds",
+                              "times",
+                              "until"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "learning": {
+                          "properties": {
+                            "days": {
+                              "type": "number"
+                            },
+                            "daysMax": {
+                              "type": "number"
+                            },
+                            "requests": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "days",
+                            "daysMax",
+                            "requests"
+                          ],
+                          "type": "object"
+                        },
+                        "log": {
+                          "items": {
+                            "properties": {
+                              "address": {
+                                "type": "string"
+                              },
+                              "at": {
+                                "type": "number"
+                              },
+                              "count": {
+                                "type": "number"
+                              },
+                              "minutes": {
+                                "type": "number"
+                              },
+                              "what": {
+                                "examples": [
+                                  "calm",
+                                  "guarding",
+                                  "held",
+                                  "learning",
+                                  "raised",
+                                  "released"
+                                ],
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "at",
+                              "what"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "now": {
+                          "type": "number"
+                        },
+                        "nowVisitors": {
+                          "type": "number"
+                        },
+                        "phase": {
+                          "examples": [
+                            "guarding",
+                            "learning",
+                            "raised"
+                          ],
+                          "type": "string"
+                        },
+                        "requests": {
+                          "type": "number"
+                        },
+                        "started": {
+                          "type": "number"
+                        },
+                        "usual": {
+                          "type": "number"
+                        },
+                        "waiting": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "attacks",
+                        "found",
+                        "held",
+                        "heldVisitors",
+                        "learning",
+                        "log",
+                        "now",
+                        "nowVisitors",
+                        "phase",
+                        "requests",
+                        "started",
+                        "usual",
+                        "waiting"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "cookiesAvailable",
+                    "observedAt",
+                    "sensor"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "Show the sites with an adaptive sensor; give site= to see what one found",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "sec_waf_sensor_get",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
+      }
+    },
+    "/api/server/sec/waf-sensor/decide": {
+      "post": {
+        "operationId": "server_sec_waf_sensor_decide",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Call what a sensor found an attack; give id= from waf sensors, and attack:=false to take it back",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "sec_waf_sensor_decide",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/sec/waf-sensor/phase": {
+      "post": {
+        "operationId": "server_sec_waf_sensor_phase",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: sec waf sensor phase",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "sec_waf_sensor_phase",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/sec/waf-sensor/release": {
+      "post": {
+        "operationId": "server_sec_waf_sensor_release",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Let a visitor into a site again that its sensor holds off; give address=",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "sec_waf_sensor_release",
           "module": "server"
         },
         "x-xpanel-idempotent": false,
@@ -73805,6 +75326,119 @@
         ],
         "x-xpanel-root-only": true,
         "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/sec/waf/site": {
+      "put": {
+        "operationId": "server_sec_waf_site_update",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "field": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "remove": {
+                    "type": "boolean"
+                  },
+                  "rule": {
+                    "type": "number"
+                  },
+                  "site": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": []
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Server: sec waf site update",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "sec_waf_site_update",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/sec/waf/sites": {
+      "get": {
+        "operationId": "server_sec_waf_sites_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:read"
+            ]
+          }
+        ],
+        "summary": "Show the sites whose attack rules differ from the server's",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-function": {
+          "fn": "sec_waf_sites_get",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:read"
       }
     },
     "/api/server/sec/webdisk-tls": {

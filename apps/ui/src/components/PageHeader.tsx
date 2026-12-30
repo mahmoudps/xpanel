@@ -23,6 +23,8 @@ export interface PageHeaderProps {
     readonly disabled?: boolean
   }
   readonly secondaryActions?: readonly ActionMenuItem[]
+  /** What steers the whole page, such as its time range, before the actions. */
+  readonly tools?: ReactNode
   readonly className?: string
 }
 
@@ -33,6 +35,7 @@ export function PageHeader({
   statusPill,
   primaryAction,
   secondaryActions = [],
+  tools,
   className = '',
 }: PageHeaderProps) {
   const { t } = useI18n()
@@ -73,8 +76,9 @@ export function PageHeader({
         {subtitle && <div className="mt-1 text-pretty text-[13px] leading-(--ds-lh-13) text-text-2">{subtitle}</div>}
       </div>
 
-      {(primaryAction || secondaryActions.length > 0) && (
+      {(primaryAction || tools || secondaryActions.length > 0) && (
         <div className="flex flex-wrap min-w-0 max-w-full items-center gap-2">
+          {tools}
           {secondaryActions.length > 0 && <ActionMenu items={secondaryActions} />}
           {primaryAction && (
             <Button

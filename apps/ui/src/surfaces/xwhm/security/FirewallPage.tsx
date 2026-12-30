@@ -1,435 +1,165 @@
-import { useMemo, useState } from 'react'
-import { ArrowDown, ArrowUp, CheckCircle2, Download, Plus, RefreshCw, ShieldOff, Trash2, Upload } from 'lucide-react'
+import { Ban, CheckCircle2, DoorOpen, Download, Gauge, Globe, Plus, RefreshCw, ShieldCheck, ShieldX, Upload } from 'lucide-react'
+import { useCallback, useMemo, useState } from 'react'
 import {
-  Bdi,
-  Button,
-  Card,
-  CardBody,
-  CardFooter,
-  CardHeader,
-  Column,
-  Columns,
-  ConfirmDialog,
-  DataTable,
-  Drawer,
-  Field,
-  Input,
-  LiveFormNotice,
-  Select,
-  RunningBadge,
-  runningState,
-  StatusBadge,
-  Switch,
-  Tabs,
-  useToast,
-  type DataTableColumn,
-  type RowAction,
-  type StatusTone,
+  Bdi, Button, Column, Columns, RunningBadge, runningState, Segmented, StatusBadge, Tabs,
 } from '../../../components/index.ts'
-import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { isNetwork, isPortRange } from '../../../lib/form-rules.ts'
+import { apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatDeadline } from '../../../lib/formatters.ts'
-import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { runOnAll } from './bulk.ts'
-import { confirmChange, hasPendingState, useConfirmationWindow, type PendingChange } from './firewall-confirmation.ts'
-import { describeApiError, useSecurityText } from './i18n.ts'
-import { FirewallImportDialog, StagedRulesCard, type StagedRules } from './FirewallDraft.tsx'
-import { NEW_LIST, type PrefixList } from './prefix-lists.ts'
-import { PrefixListForm, SavedPrefixLists } from './PrefixLists.tsx'
-import { ConfirmationBand, HostNoticeCard, SecurityPageShell } from './shared.tsx'
-import { readFirewall, type FirewallObservation, type WorkspacePageProps } from './types.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import { FirewallImportDialog, StagedRulesCard } from './FirewallDraft.tsx'
+import { confirmChange, hasPendingState, useConfirmationWindow } from './firewall-confirmation.ts'
+import { useSecurityText } from './i18n.ts'
 import './messages.ts'
+import { NEW_LIST } from './prefix-lists.ts'
+import { PrefixListForm, SavedPrefixLists } from './PrefixLists.tsx'
+import { CountriesCard, EngineCard, TrustedCard } from './protection/Access.tsx'
+import { AddressTest } from './protection/AddressTest.tsx'
+import { useArrangement } from './protection/Arrange.tsx'
+import { AttackBand, AttackDialog } from './protection/AttackMode.tsx'
+import { useChange } from './protection/change.ts'
+import { BlockDialog, BlockedNow, BlockedTable, useBlocked } from './protection/Blocked.tsx'
+import { Doors } from './protection/Doors.tsx'
+import { Explorer } from './protection/Explorer.tsx'
+import type { Bans, Firewall, FirewallRule } from './protection/firewall.ts'
+import { FloodLimits, useFlood } from './protection/FloodLimits.tsx'
+import { GatePath } from './protection/GatePath.tsx'
+import { RANGES, stoppedBy, useHistory, useTab, withFilter, type History } from './protection/history.ts'
+import { portName, useNames } from './protection/names.ts'
+import { RuleDrawer, Rules } from './protection/Rules.tsx'
+import { ConfirmationBand, SecurityPageShell } from './shared.tsx'
+import { readFirewall, type WorkspacePageProps } from './types.ts'
 
-/** The most addresses one request may unban. */
-const UNBAN_LIMIT = 64
+const TABS = ['overview', 'rules', 'blocked', 'access', 'flood'] as const
+/** The gates that stop a connection, in the order it meets them. */
+const GATES = ['blocked', 'flood', 'country', 'closed'] as const
 
-interface FirewallRule {
-  readonly id: string
-  readonly kind: 'port' | 'ip' | 'forward' | 'icmp' | 'prefix-list'
-  readonly action: 'allow' | 'deny' | 'reject'
-  readonly protocol: 'tcp' | 'udp' | 'both' | null
-  readonly port: string | null
-  readonly source: string | null
-  readonly forwardTo: string | null
-  readonly list: string | null
-  readonly comment: string
-  readonly enabled: boolean
-}
-
-interface FirewallStateResponse {
-  readonly rules: readonly FirewallRule[]
-  readonly prefixLists: readonly PrefixList[]
-  readonly revision: string
-  readonly enabled: boolean
-  readonly observation: FirewallObservation | null
-  readonly blockPing: boolean
-  readonly session: { readonly ip: string | null }
-  readonly pending: PendingChange | null
-  readonly confirmWindowSeconds: number
-  readonly staged: StagedRules | null
-}
-
-/** The answer to a change: what is saved. The page reads the host's own state again after it. */
-type FirewallChangeResponse = Omit<FirewallStateResponse, 'observation'>
-
-interface FirewallBanEntry {
-  readonly address: string
-  readonly timeoutSec?: number
-}
-
-interface FirewallBansResponse {
-  readonly state: 'read' | 'unavailable' | 'not_installed'
-  readonly bans?: readonly FirewallBanEntry[]
-}
+/** The columns of the chart hold one number: what all gates stopped. */
+const summed = (history: History): History => ({
+  ...history,
+  columns: history.columns.map(column => ({ ...column, values: { stopped: stoppedBy({ totals: column.values }, GATES) } })),
+})
 
 export function FirewallPage(props: WorkspacePageProps) {
-  const { locale, t, formatNum, formatDur } = useSecurityText()
-  const { pushToast } = useToast()
+  const { locale, t, formatNum } = useSecurityText()
+  const names = useNames()
+  const [tab, setTab] = useTab(TABS, props.page.id === 'flood-protection' ? 'flood' : 'overview')
+  const [importOpen, setImportOpen] = useState(false)
+  const [attackOpen, setAttackOpen] = useState(false)
+  const [blocking, setBlocking] = useState(false)
+  const [editing, setEditing] = useState<{ readonly rule: FirewallRule | null } | null>(null)
+  // Kept here, so an unsaved list outlives a change of the tab.
+  const [listDraft, setListDraft] = useState(NEW_LIST)
 
-  const [tab, setTab] = useState<'rules' | 'bans' | 'policy'>('rules')
-  const [saving, setSaving] = useState(false)
-
-  const { data, loading, error, stale, reload: loadData } = useLiveResource(async (signal) => {
+  const { data, loading, error, stale, reload: readRules } = useLiveResource(async (signal) => {
     const [fwRes, bansRes] = await Promise.allSettled([
-      apiGet<FirewallStateResponse>('/api/firewall', { signal }),
-      apiGet<FirewallBansResponse>('/api/firewall/bans', { signal }),
+      apiGet<Firewall>('/api/firewall', { signal }),
+      apiGet<Bans>('/api/firewall/bans', { signal }),
     ])
     if (fwRes.status === 'rejected') throw fwRes.reason
     if (!Array.isArray(fwRes.value?.rules) || !fwRes.value.revision || !hasPendingState(fwRes.value.pending)) {
       throw new Error(t('xwhmSecurity.firewall.couldNotVerifyFirewallRules'))
     }
     return { fw: fwRes.value, bans: bansRes.status === 'fulfilled' ? bansRes.value : null }
-  })
+  }, { everyMs: 30_000 })
+  const flood = useFlood()
+  const history = useHistory()
   const fw = data?.fw ?? null
   const kernel = readFirewall(fw?.observation)
-  const bans = data?.bans ?? null
+  const blocked = useBlocked(fw, data?.bans ?? null)
+  const { reload: readFlood } = flood
+  const reload = useCallback(async () => { await Promise.all([readRules(), readFlood()]) }, [readRules, readFlood])
+
   const pending = fw?.pending
-  const { canConfirm, notice } = useConfirmationWindow(pending, 'rules', loadData)
-  const rulesLocked = !fw || stale || saving || (pending !== null && !canConfirm)
+  const { canConfirm, notice } = useConfirmationWindow(pending, pending?.kind ?? 'rules', reload)
+  const { saving, change } = useChange(reload)
+  const locked = !fw || stale || saving || (pending !== null && !canConfirm)
 
-  // Policy state
-  const savedPolicy = useMemo(
-    () => (fw ? { enabled: fw.enabled, blockPing: fw.blockPing, revision: fw.revision } : null),
-    [fw],
-  )
-  const policyForm = useLiveForm(savedPolicy, { enabled: false, blockPing: false, revision: '' })
-  const { enabled, blockPing } = policyForm.values
-  const setEnabled = (value: boolean) => policyForm.set('enabled', value)
-  const setBlockPing = (value: boolean) => policyForm.set('blockPing', value)
+  const confirm = () => change(async () => {
+    if (!pending || !await confirmChange(pending, pending.kind)) throw new Error(t('xwhmSecurity.firewall.refreshVerifyCurrentRules'))
+  }, t('xwhmSecurity.firewall.firewallChangeConfirmed'))
 
-  // Add rule drawer: the revision it was opened on, so a concurrent change is refused (409)
-  const [addOpen, setAddOpenState] = useState(false)
-  const [importOpen, setImportOpen] = useState(false)
-  const [addRevision, setAddRevision] = useState('')
-  const setAddOpen = (open: boolean) => {
-    if (open) setAddRevision(fw?.revision ?? '')
-    setAddOpenState(open)
-  }
-  const [ruleKind, setRuleKind] = useState<'port' | 'ip'>('port')
-  const [ruleAction, setRuleAction] = useState<'allow' | 'deny'>('allow')
-  const [ruleProtocol, setRuleProtocol] = useState<'tcp' | 'udp' | 'both'>('tcp')
-  const [rulePort, setRulePort] = useState('')
-  const [ruleSource, setRuleSource] = useState('')
-  const [ruleComment, setRuleComment] = useState('')
+  const attack = flood.data?.attack ?? null
+  const arrangement = useArrangement('firewall', [
+    { id: 'path', name: t('xwhmSecurity.protection.cardPath') },
+    { id: 'doors', name: t('xwhmSecurity.protection.whoCanComeIn') },
+    { id: 'check', name: t('xwhmSecurity.protection.cardCheck') },
+    { id: 'explore', name: t('xwhmSecurity.protection.stoppedConnections') },
+  ])
 
-  // Kept here, so an unsaved list outlives a change of the tab.
-  const [listDraft, setListDraft] = useState(NEW_LIST)
+  const { whole, shown, past, span, filters, onFilters } = history
+  const chart = useMemo(() => shown && summed(shown), [shown])
+  const seen = whole?.totals.seen ?? null
+  const reached = whole && seen !== null ? Math.max(0, seen - stoppedBy(whole, GATES)) : null
+  const gate = filters.find(filter => filter.field === 'gate' && !filter.not)?.value ?? null
+  const sshPort = fw?.observation?.doors?.find(door => door.id === 'ssh')?.ports[0] ?? '22'
+  const top = (field: string) => shown?.top[field] ?? []
 
-  // Delete confirm
-  const [deleteTarget, setDeleteTarget] = useState<FirewallRule | null>(null)
+  const cards = (view: Firewall) => ({
+    path: (
+      <GatePath key="path" label={t('xwhmSecurity.protection.cardPath')} chosen={gate}
+        onChoose={next => onFilters(next
+          ? withFilter(filters, { field: 'gate', value: next, not: false })
+          : filters.filter(filter => filter.field !== 'gate'))}
+        start={{ name: t('xwhmSecurity.protection.connections'), note: t('xwhmSecurity.protection.fromInternet'), count: seen }}
+        gates={[
+          {
+            id: 'blocked', icon: <Ban className="size-5" />, name: names.gate('blocked'), count: whole?.totals.blocked ?? (whole ? 0 : null),
+            note: blocked ? t('xwhmSecurity.protection.addressCount', { count: blocked.length }) : '—',
+          },
+          {
+            id: 'flood', icon: <Gauge className="size-5" />, name: names.gate('flood'), count: whole?.totals.flood ?? (whole ? 0 : null),
+            note: kernel?.trafficLimits === false ? t('xwhmSecurity.protection.off') : t('xwhmSecurity.protection.tooFast'),
+            off: kernel?.trafficLimits === false,
+          },
+          {
+            id: 'country', icon: <Globe className="size-5" />, name: names.gate('country'), count: whole?.totals.country ?? (whole ? 0 : null),
+            note: !view.countries ? t('xwhmSecurity.protection.off')
+              : view.countries.mode === 'allow' ? t('xwhmSecurity.protection.onlyCount', { count: view.countries.codes.length })
+              : t('xwhmSecurity.protection.closedCount', { count: view.countries.codes.length }),
+            off: !view.countries,
+          },
+          {
+            id: 'closed', icon: <ShieldX className="size-5" />, name: names.gate('closed'), count: whole?.totals.closed ?? (whole ? 0 : null),
+            note: view.enabled ? t('xwhmSecurity.protection.noRuleOpens') : t('xwhmSecurity.protection.off'), off: !view.enabled,
+          },
+        ]}
+        end={{
+          name: t('xwhmSecurity.protection.reachedServer'), count: reached,
+          note: seen && reached !== null
+            ? t('xwhmSecurity.protection.ofConnections', { share: formatNum(reached / seen, { style: 'percent', maximumFractionDigits: 0 }) })
+            : t('xwhmSecurity.protection.passedEveryGate'),
+        }} />
+    ),
+    doors: <Doors key="doors" fw={view} locked={locked} change={change} onReload={() => void reload()} />,
+    check: (
+      <Columns key="check" peers={!blocked?.length}>
+        <AddressTest fw={view} locked={locked} change={change} onRules={() => setTab('rules')} />
+        <BlockedNow rows={blocked} fw={view} locked={locked} change={change} onBlock={() => setBlocking(true)} onReload={() => void reload()} />
+      </Columns>
+    ),
+    explore: (
+      <Explorer key="explore" page="firewall" title={t('xwhmSecurity.protection.stoppedConnections')} history={chart}
+        before={past?.totals.seen ? stoppedBy(past, GATES) : null}
+        parts={[{ id: 'stopped', label: t('xwhmSecurity.protection.stoppedConnections') }]}
+        span={span} zoomed={history.zoomed} onZoom={history.onZoom} filters={filters} onFilters={onFilters}
+        views={[
+          { name: t('xwhmSecurity.protection.everything'), filters: [] },
+          { name: t('xwhmSecurity.protection.onlySsh'), filters: [{ field: 'port', value: sshPort, not: false }] },
+        ]}
+        sides={[
+          { field: 'port', label: t('xwhmSecurity.protection.port'), values: top('port'), name: portName, technical: true },
+          { field: 'country', label: t('xwhmSecurity.protection.country'), values: top('country'), name: names.country },
+          { field: 'address', label: t('xwhmSecurity.protection.address'), values: top('address'), name: value => value, technical: true },
+          {
+            field: 'gate', label: t('xwhmSecurity.protection.gate'), name: names.gate,
+            values: GATES.map(value => ({ value, hits: shown?.totals[value] ?? 0 })).filter(one => one.hits > 0).toSorted((a, b) => b.hits - a.hits),
+          },
+        ]} />
+    ),
+  })
 
-  const handleConfirmPending = async () => {
-    if (!pending || !canConfirm || stale || saving) return
-    setSaving(true)
-    try {
-      if (!await confirmChange(pending, 'rules')) {
-        throw new Error(t('xwhmSecurity.firewall.refreshVerifyCurrentRules'))
-      }
-      pushToast({
-        tone: 'ok',
-        title: t('xwhmSecurity.firewall.firewallChangeConfirmed'),
-      })
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: t('xwhmSecurity.firewall.confirmationCouldNotVerified'),
-        description: describeApiError(err, locale).message,
-      })
-    } finally {
-      await loadData()
-      setSaving(false)
-    }
-  }
-
-  const handleSavePolicy = async () => {
-    if (rulesLocked) return
-    setSaving(true)
-    try {
-      const res = await apiPut<FirewallChangeResponse>('/api/firewall/policy', {
-        enabled,
-        blockPing,
-        expectedRevision: policyForm.values.revision,
-      })
-      policyForm.markSaved()
-      await loadData()
-      pushToast({
-        tone: 'warn',
-        title: t('xwhmSecurity.firewall.firewallPolicyAppliedConfirmWithin', {
-          dur: formatDur(res.confirmWindowSeconds),
-        }),
-      })
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: t('xwhmSecurity.firewall.policyUpdateRefused'),
-        description: describeApiError(err, locale).message,
-      })
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleAddRule = async () => {
-    if (rulesLocked) return
-    setSaving(true)
-    try {
-      await apiPost<FirewallChangeResponse>('/api/firewall/rules', {
-        kind: ruleKind,
-        action: ruleAction,
-        protocol: ruleKind === 'port' ? ruleProtocol : null,
-        port: rulePort.trim() || null,
-        source: ruleSource.trim() || null,
-        forwardTo: null,
-        list: null,
-        comment: ruleComment.trim(),
-        enabled: true,
-        expectedRevision: addRevision,
-      })
-      await loadData()
-      setAddOpen(false)
-      setRulePort('')
-      setRuleSource('')
-      setRuleComment('')
-      pushToast({
-        tone: 'warn',
-        title: t('xwhmSecurity.firewall.ruleAddedConfirmKeepActive'),
-      })
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: t('xwhmSecurity.common.ruleRefused'),
-        description: describeApiError(err, locale).message,
-      })
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleDeleteRule = async () => {
-    if (rulesLocked || !deleteTarget) return
-    await apiDelete<FirewallChangeResponse>(`/api/firewall/rules/${encodeURIComponent(deleteTarget.id)}`, {
-      expectedRevision: fw.revision,
-    })
-    await loadData()
-    pushToast({
-      tone: 'warn',
-      title: t('xwhmSecurity.firewall.ruleRemovedConfirmChange'),
-    })
-  }
-
-  const handleMoveRule = async (row: FirewallRule, position: number) => {
-    if (rulesLocked) return
-    setSaving(true)
-    try {
-      await apiPost<FirewallChangeResponse>(`/api/firewall/rules/${encodeURIComponent(row.id)}/move`, {
-        position,
-        expectedRevision: fw.revision,
-      })
-      await loadData()
-      pushToast({ tone: 'warn', title: t('xwhmSecurity.firewall.ruleMovedConfirmChange') })
-    } catch (err) {
-      pushToast({ tone: 'bad', title: t('xwhmSecurity.firewall.moveRefused'), description: describeApiError(err, locale).message })
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleUnban = async (addresses: readonly string[]) => {
-    if (!addresses.length) return
-    setSaving(true)
-    try {
-      const outcome = await runOnAll(
-        addresses, UNBAN_LIMIT, batch => apiPost('/api/firewall/bans/unban', { addresses: batch }), address => address,
-        () => ({ tone: 'ok', title: t('xwhmSecurity.firewall.unbanSubmitted'), description: addresses.join(', ') }),
-        t('xwhmSecurity.firewall.unbanFailed'), locale,
-      )
-      await loadData()
-      pushToast(outcome)
-    } catch (err) {
-      pushToast({
-        tone: 'bad',
-        title: t('xwhmSecurity.firewall.unbanFailed'),
-        description: describeApiError(err, locale).message,
-      })
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const ruleColumns = useMemo<DataTableColumn<FirewallRule>[]>(
-    () => [
-      {
-        id: 'match',
-        header: t('xwhmSecurity.firewall.rulePort'),
-        sortValue: (row) => `${row.kind}-${row.port ?? ''}`,
-        mobileRole: 'primary',
-        cell: (row) => {
-          const isSystem = row.id.startsWith('default-')
-          const label =
-            row.kind === 'port'
-              ? `${(row.protocol ?? 'tcp').toUpperCase()} ${row.port ?? '*'}`
-              : row.kind === 'ip'
-                ? row.port
-                  ? `IP (${row.port})`
-                  : t('xwhmSecurity.firewall.allPorts')
-                : row.kind === 'prefix-list'
-                  ? `@${row.list ?? ''}`
-                  : row.kind.toUpperCase()
-          return (
-            <div className="flex flex-col gap-0.5">
-              <div className="flex items-center gap-2">
-                <span className="font-mono font-semibold text-text">
-                  <Bdi>{label}</Bdi>
-                </span>
-                {isSystem && <StatusBadge tone="info" label={t('xwhmSecurity.firewall.system')} />}
-              </div>
-              {row.comment && <span className="text-[12px] text-muted">{row.comment}</span>}
-            </div>
-          )
-        },
-      },
-      {
-        id: 'source',
-        header: t('xwhmSecurity.firewall.source'),
-        sortValue: (row) => row.source ?? '*',
-        mobileRole: 'secondary',
-        cell: (row) => (
-          <span className="font-mono text-[13px] text-text-2">
-            <Bdi>{row.source ?? t('xwhmSecurity.firewall.any')}</Bdi>
-          </span>
-        ),
-      },
-      {
-        id: 'action',
-        header: t('xwhmSecurity.firewall.action'),
-        sortValue: (row) => row.action,
-        mobileRole: 'metric',
-        cell: (row) => {
-          const tone: StatusTone = row.action === 'allow' ? 'ok' : 'bad'
-          const label = {
-            allow: t('security.firewallAction.allow'),
-            deny: t('security.firewallAction.deny'),
-            reject: t('security.firewallAction.reject'),
-          }[row.action]
-          return <StatusBadge tone={tone} label={label} />
-        },
-      },
-    ],
-    [t],
-  )
-
-  const placeOf = (row: FirewallRule) => fw?.rules.indexOf(row) ?? -1
-  const isSystem = (row: FirewallRule) => row.id.startsWith('default-')
-  const ruleActions: readonly RowAction<FirewallRule>[] = [
-    {
-      id: 'up',
-      action: (row) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={rulesLocked || placeOf(row) <= 0}
-          aria-label={t('xwhmSecurity.firewall.moveRuleUp')}
-          onClick={() => void handleMoveRule(row, placeOf(row) - 1)}
-        >
-          <ArrowUp className="size-4" aria-hidden="true" />
-        </Button>
-      ),
-    },
-    {
-      id: 'down',
-      action: (row) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={rulesLocked || placeOf(row) >= fw.rules.length - 1}
-          aria-label={t('xwhmSecurity.firewall.moveRuleDown')}
-          onClick={() => void handleMoveRule(row, placeOf(row) + 1)}
-        >
-          <ArrowDown className="size-4" aria-hidden="true" />
-        </Button>
-      ),
-    },
-    {
-      id: 'delete',
-      action: (row) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={isSystem(row) || rulesLocked}
-          aria-label={t('xwhmSecurity.firewall.deleteRule')}
-          onClick={() => setDeleteTarget(row)}
-        >
-          <Trash2 className={`size-4 ${isSystem(row) ? 'text-muted' : 'text-bad'}`} aria-hidden="true" />
-        </Button>
-      ),
-    },
-  ]
-
-  const banColumns = useMemo<DataTableColumn<FirewallBanEntry>[]>(
-    () => [
-      {
-        id: 'address',
-        header: t('xwhmSecurity.common.blockedIpAddress'),
-        sortValue: (row) => row.address,
-        mobileRole: 'primary',
-        cell: (row) => (
-          <span className="font-mono font-semibold text-text">
-            <Bdi>{row.address}</Bdi>
-          </span>
-        ),
-      },
-      {
-        id: 'timeout',
-        header: t('xwhmSecurity.firewall.remainingDuration'),
-        sortValue: (row) => row.timeoutSec ?? 0,
-        mobileRole: 'metric',
-        cell: (row) =>
-          row.timeoutSec !== undefined ? (
-            <span className="tabular-nums text-text-2">{formatDur(row.timeoutSec)}</span>
-          ) : (
-            <span className="text-muted">{t('xwhmSecurity.firewall.permanent')}</span>
-          ),
-      },
-    ],
-    [t, formatDur],
-  )
-
-  const banActions: readonly RowAction<FirewallBanEntry>[] = [
-    {
-      id: 'unban',
-      action: (row) => (
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={saving}
-          leadingIcon={<ShieldOff className="size-3.5" aria-hidden="true" />}
-          onClick={() => void handleUnban([row.address])}
-        >
-          {t('xwhmSecurity.common.unban')}
-        </Button>
-      ),
-    },
-  ]
+  const blocks = fw?.rules.some(rule => rule.enabled && rule.action !== 'allow') ?? false
+  const saved = blocks || Boolean(fw?.countries) || Object.values(fw?.doors ?? {}).some(door => door.mode !== 'open')
 
   return (
     <SecurityPageShell
@@ -445,19 +175,30 @@ export function FirewallPage(props: WorkspacePageProps) {
       }
       loading={loading}
       error={error ?? (stale ? new Error(t('xwhmSecurity.firewall.refreshVerifyCurrentRules')) : null)}
-      onRetry={() => void loadData()}
+      onRetry={() => void reload()}
+      tools={tab === 'overview' && fw && (
+        <>
+          <Segmented label={t('xwhmSecurity.protection.timeRange')} value={String(history.hours)} onChange={next => history.setHours(Number(next))}
+            options={[
+              { value: String(RANGES[0]), label: t('xwhmSecurity.protection.oneDay') },
+              { value: String(RANGES[1]), label: t('xwhmSecurity.protection.sevenDays') },
+              { value: String(RANGES[2]), label: t('xwhmSecurity.protection.thirtyDays') },
+            ]} />
+          {arrangement.button}
+        </>
+      )}
       primaryAction={{
-        label: t('xwhmSecurity.common.addRule'),
-        icon: <Plus className="size-4" aria-hidden="true" />,
-        disabled: rulesLocked,
-        onClick: () => setAddOpen(true),
+        label: tab === 'rules' ? t('xwhmSecurity.protection.addRule') : t('xwhmSecurity.protection.openPort'),
+        icon: tab === 'rules' ? <Plus className="size-4" aria-hidden="true" /> : <DoorOpen className="size-4" aria-hidden="true" />,
+        disabled: locked,
+        onClick: () => setEditing({ rule: null }),
       }}
       secondaryActions={[
         {
           id: 'import',
           label: t('xwhmSecurity.firewall.importRulesetJson'),
           icon: <Upload className="size-4" aria-hidden="true" />,
-          disabled: rulesLocked,
+          disabled: locked,
           onSelect: () => setImportOpen(true),
         },
         {
@@ -472,25 +213,15 @@ export function FirewallPage(props: WorkspacePageProps) {
           id: 'refresh',
           label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
-          onSelect: () => void loadData(),
+          onSelect: () => { void reload(); void history.reload() },
         },
       ]}
     >
       {pending && !stale && (
         <ConfirmationBand
           title={t('xwhmSecurity.firewall.firewallConfirmationRequired')}
-          action={pending.kind === 'flood' ? (
-            <a className="ds-btn ds-btn--primary" href="/whm/security/flood">
-              {t('xwhmSecurity.firewall.reviewFloodLimits')}
-            </a>
-          ) : canConfirm && (
-            <Button
-              variant="primary"
-              size="sm"
-              leadingIcon={<CheckCircle2 className="size-4" aria-hidden="true" />}
-              loading={saving}
-              onClick={() => void handleConfirmPending()}
-            >
+          action={canConfirm && (
+            <Button variant="primary" leadingIcon={<CheckCircle2 className="size-4" aria-hidden="true" />} loading={saving} onClick={() => void confirm()}>
               {t('xwhmSecurity.common.confirmConnectivity')}
             </Button>
           )}
@@ -498,252 +229,97 @@ export function FirewallPage(props: WorkspacePageProps) {
           <p data-ds-ts="true">
             {t('xwhmSecurity.firewall.automaticRollbackUnlessConfirmed')} <Bdi className="whitespace-nowrap">{formatDeadline(pending.deadline, locale)}</Bdi>
           </p>
-          {pending.kind === 'rules' && (
-            <p>{canConfirm ? t('xwhmSecurity.firewall.checkConnectivityConfirmManuallySame') : notice}</p>
-          )}
+          <p>{canConfirm ? t('xwhmSecurity.firewall.checkConnectivityConfirmManuallySame') : notice}</p>
+        </ConfirmationBand>
+      )}
+      {attack && tab !== 'flood' && <AttackBand attack={attack} change={change} />}
+      {fw && !stale && !fw.enabled && saved && (
+        <ConfirmationBand
+          title={t('xwhmSecurity.protection.savedNotHeld')}
+          action={
+            <Button variant="primary" disabled={locked} leadingIcon={<ShieldCheck className="size-4" aria-hidden="true" />}
+              onClick={() => void change(() => apiPut('/api/firewall/policy', { enabled: true, blockPing: fw.blockPing, expectedRevision: fw.revision }))}>
+              {t('xwhmSecurity.protection.turnOn')}
+            </Button>
+          }
+        >
+          <p>{t('xwhmSecurity.protection.savedNotHeldHint')}</p>
+        </ConfirmationBand>
+      )}
+      {fw?.enabled && !stale && !fw.everyPort && blocks && (
+        <ConfirmationBand
+          title={t('xwhmSecurity.protection.blocksHoldSome')}
+          action={
+            <Button variant="primary" disabled={locked} leadingIcon={<ShieldCheck className="size-4" aria-hidden="true" />}
+              onClick={() => void change(() => apiPut('/api/firewall/policy', { enabled: fw.enabled, blockPing: fw.blockPing, expectedRevision: fw.revision }))}>
+              {t('xwhmSecurity.protection.holdEverywhere')}
+            </Button>
+          }
+        >
+          <p>{t('xwhmSecurity.protection.blocksHoldSomeHint')}</p>
         </ConfirmationBand>
       )}
 
-      {fw?.staged && !stale && (
-        <StagedRulesCard staged={fw.staged} revision={fw.revision} locked={rulesLocked} onChanged={loadData} />
-      )}
-      {fw && <FirewallImportDialog open={importOpen} onOpenChange={setImportOpen} revision={fw.revision} onChanged={loadData} />}
+      {fw?.staged && !stale && <StagedRulesCard staged={fw.staged} revision={fw.revision} locked={locked} onChanged={reload} />}
+      {fw && <FirewallImportDialog open={importOpen} onOpenChange={setImportOpen} revision={fw.revision} onChanged={reload} />}
 
-      {fw && !stale && <Tabs
-        value={tab}
-        onValueChange={(next) => setTab(next as 'rules' | 'bans' | 'policy')}
-        items={[
-          {
-            value: 'rules',
-            label: t('xwhmSecurity.firewall.firewallRulesCount', {
-              count: formatNum(fw.rules.length),
-            }),
-            content: (
-              <DataTable
-                rows={fw.rules}
-                toolbarExtra={
-                  <a className="ds-btn ds-btn--secondary ds-btn--sm" href="/whm/security/flood">
-                    {t('xwhmSecurity.firewall.floodProtection')}
-                  </a>
-                }
-                columns={ruleColumns}
-                rowActions={ruleActions}
-                getRowId={(row) => row.id}
-                getRowLabel={(row) => `${row.kind} ${row.port ?? row.source ?? row.id}`}
-                searchPlaceholder={t('xwhmSecurity.firewall.searchPortsCidrsComments')}
-                searchMatcher={(row, q) =>
-                  (row.port?.toLowerCase().includes(q) ?? false) ||
-                  (row.source?.toLowerCase().includes(q) ?? false) ||
-                  row.comment.toLowerCase().includes(q) ||
-                  row.action.toLowerCase().includes(q)
-                }
-              />
-            ),
-          },
-          {
-            value: 'bans',
-            label: bans?.state === 'read' && Array.isArray(bans.bans)
-              ? t('xwhmSecurity.firewall.temporaryBansCount', { count: formatNum(bans.bans.length) })
-              : t('xwhmSecurity.firewall.temporaryBansUnavailable'),
-            content:
-              bans?.state === 'read' && Array.isArray(bans.bans) ? (
-                <DataTable
-                  rows={bans.bans}
-                  columns={banColumns}
-                  rowActions={banActions}
-                  getRowId={(row) => row.address}
-                  getRowLabel={(row) => row.address}
-                  selectable
-                  bulkActions={[
-                    {
-                      id: 'unban-selected',
-                      label: t('xwhmSecurity.firewall.unbanSelected'),
-                      onAction: (rows) => void handleUnban(rows.map((r) => r.address)),
-                    },
-                  ]}
-                  searchPlaceholder={t('xwhmSecurity.firewall.searchBannedIps')}
-                  searchMatcher={(row, q) => row.address.toLowerCase().includes(q)}
-                  emptyTitle={t('xwhmSecurity.firewall.noActiveFirewallBans')}
-                  emptyDescription={t('xwhmSecurity.firewall.temporaryKernelNftablesBlocksAppear')}
-                />
-              ) : (
-                <HostNoticeCard
-                  title={t('xwhmSecurity.firewall.kernelBanListUnavailable')}
-                  message={t('xwhmSecurity.firewall.connectHostAgentInspectUnban')}
-                  onRefresh={() => void loadData()}
-                />
+      {fw && !stale && (
+        <Tabs
+          value={tab}
+          onValueChange={next => setTab(next as typeof tab)}
+          items={[
+            {
+              value: 'overview',
+              label: t('xwhmSecurity.protection.tabOverview'),
+              content: <div className="space-y-6">{arrangement.shown.map(id => cards(fw)[id as keyof ReturnType<typeof cards>])}</div>,
+            },
+            {
+              value: 'rules',
+              label: t('xwhmSecurity.protection.tabRules'),
+              keep: true,
+              content: <Rules fw={fw} locked={locked} change={change} onEdit={rule => setEditing({ rule })} />,
+            },
+            {
+              value: 'blocked',
+              label: t('xwhmSecurity.protection.tabBlocked'),
+              content: (
+                <BlockedTable rows={blocked} fw={fw} locked={locked} change={change} onBlock={() => setBlocking(true)} onReload={() => void reload()} />
               ),
-          },
-          {
-            value: 'policy',
-            label: t('xwhmSecurity.firewall.policyPrefixLists'),
-            content: (
-              <Columns>
-                <Column>
-                  <Card>
-                    <CardHeader
-                      title={t('xwhmSecurity.firewall.firewallEnginePolicy')}
-                      subtitle={
-                        fw?.session.ip
-                          ? t('xwhmSecurity.firewall.currentSessionIpIp', { ip: fw.session.ip })
-                          : undefined
-                      }
-                    />
-                    <CardBody>
-                      <div className="ds-form">
-                        <LiveFormNotice form={policyForm} />
-                        <Switch
-                          checked={enabled}
-                          onCheckedChange={setEnabled}
-                          label={t('xwhmSecurity.firewall.enableHostFirewallNftables')}
-                          description={t('xwhmSecurity.firewall.selflockoutGuardPreservesCurrentPanel')}
-                        />
-                        <Switch
-                          checked={blockPing}
-                          onCheckedChange={setBlockPing}
-                          label={t('xwhmSecurity.firewall.dropInboundIcmpEchoPing')}
-                        />
-                      </div>
-                    </CardBody>
-                    <CardFooter>
-                      <Button variant="primary" loading={saving} disabled={rulesLocked} onClick={() => void handleSavePolicy()}>
-                        {t('xwhmSecurity.firewall.applyPolicy')}
-                      </Button>
-                    </CardFooter>
-                  </Card>
-                  <SavedPrefixLists lists={fw.prefixLists} rules={fw.rules} draft={listDraft} onDraft={setListDraft} />
-                </Column>
-                <PrefixListForm
-                  lists={fw.prefixLists}
-                  rules={fw.rules}
-                  draft={listDraft}
-                  onDraft={setListDraft}
-                  revision={fw.revision}
-                  locked={rulesLocked}
-                  reload={loadData}
-                />
-              </Columns>
-            ),
-          },
-        ]}
-      />}
+            },
+            {
+              value: 'access',
+              label: t('xwhmSecurity.protection.tabAccess'),
+              keep: true,
+              content: (
+                <Columns>
+                  <Column>
+                    <CountriesCard fw={fw} locked={locked} change={change} />
+                    <TrustedCard fw={fw} locked={locked} change={change} />
+                  </Column>
+                  <Column>
+                    <EngineCard fw={fw} locked={locked} change={change} />
+                    <SavedPrefixLists lists={fw.prefixLists} rules={fw.rules} draft={listDraft} onDraft={setListDraft} />
+                    <PrefixListForm lists={fw.prefixLists} rules={fw.rules} draft={listDraft} onDraft={setListDraft} revision={fw.revision}
+                      locked={locked} reload={reload} />
+                  </Column>
+                </Columns>
+              ),
+            },
+            {
+              value: 'flood',
+              label: t('xwhmSecurity.protection.tabFlood'),
+              keep: true,
+              content: <FloodLimits flood={flood} pending={pending !== null} change={change} onAttack={() => setAttackOpen(true)} />,
+            },
+          ]}
+        />
+      )}
 
-      <Drawer
-        open={addOpen}
-        onOpenChange={setAddOpen}
-        title={t('xwhmSecurity.firewall.addFirewallRule')}
-        description={t('xwhmSecurity.firewall.selflockoutChecksVerifyCurrentAdmin')}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={saving}>
-              {t('common.cancel')}
-            </Button>
-            <Button variant="primary" loading={saving} disabled={rulesLocked} onClick={() => void handleAddRule()}>
-              {t('xwhmSecurity.firewall.addRule')}
-            </Button>
-          </>
-        }
-      >
-        <div className="ds-form">
-          <Field label={t('xwhmSecurity.firewall.ruleKind')}>
-            {({ id }) => (
-              <Select
-                id={id}
-                value={ruleKind}
-                onValueChange={(v) => setRuleKind(v as 'port' | 'ip')}
-                options={[
-                  { value: 'port', label: t('xwhmSecurity.firewall.portRule') },
-                  { value: 'ip', label: t('xwhmSecurity.firewall.ipAddressCidrRule') },
-                ]}
-              />
-            )}
-          </Field>
-          <Field label={t('xwhmSecurity.firewall.action')}>
-            {({ id }) => (
-              <Select
-                id={id}
-                value={ruleAction}
-                onValueChange={(v) => setRuleAction(v as 'allow' | 'deny')}
-                options={[
-                  { value: 'allow', label: t('xwhmSecurity.firewall.allow') },
-                  { value: 'deny', label: t('xwhmSecurity.firewall.deny') },
-                ]}
-              />
-            )}
-          </Field>
-          {ruleKind === 'port' && (
-            <Field label={t('xwhmSecurity.firewall.protocol')}>
-              {({ id }) => (
-                <Select
-                  id={id}
-                  value={ruleProtocol}
-                  onValueChange={(v) => setRuleProtocol(v as 'tcp' | 'udp' | 'both')}
-                  options={[
-                    { value: 'tcp', label: 'TCP' },
-                    { value: 'udp', label: 'UDP' },
-                    { value: 'both', label: 'TCP + UDP' },
-                  ]}
-                />
-              )}
-            </Field>
-          )}
-          <Field
-            label={t('xwhmSecurity.firewall.portRange')}
-            hint={t('xwhmSecurity.firewall.example44380008100')}
-            required={ruleKind === 'port'}
-            problem={isPortRange(rulePort.trim()) ? null : t('forms.port')}
-          >
-            {({ id }) => (
-              <Input
-                id={id}
-                value={rulePort}
-                onChange={(e) => setRulePort(e.target.value)}
-                placeholder={ruleKind === 'port' ? '8080' : t('common.optional')}
-                technicalLtr
-              />
-            )}
-          </Field>
-          <Field
-            label={t('xwhmSecurity.firewall.sourceIpCidr')}
-            hint={ruleKind === 'port' ? t('xwhmSecurity.firewall.leaveEmptyAnySource') : undefined}
-            required={ruleKind === 'ip'}
-            problem={isNetwork(ruleSource.trim()) ? null : t('forms.network')}
-          >
-            {({ id }) => (
-              <Input
-                id={id}
-                value={ruleSource}
-                onChange={(e) => setRuleSource(e.target.value)}
-                placeholder="198.51.100.0/24"
-                technicalLtr
-              />
-            )}
-          </Field>
-          <Field label={t('xwhmSecurity.firewall.comment')}>
-            {({ id }) => (
-              <Input
-                id={id}
-                value={ruleComment}
-                onChange={(e) => setRuleComment(e.target.value)}
-              />
-            )}
-          </Field>
-        </div>
-      </Drawer>
-
-      <ConfirmDialog
-        reversible
-        open={!rulesLocked && Boolean(deleteTarget)}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
-        }}
-        title={t('xwhmSecurity.firewall.deleteFirewallRule')}
-        description={t('xwhmSecurity.firewall.firewallChangesOnceRuleComes')}
-        targetLabel={deleteTarget ? `${deleteTarget.action} ${deleteTarget.port ?? deleteTarget.source ?? deleteTarget.id}` : ''}
-        destructive
-        confirmLabel={t('common.delete')}
-        onConfirm={handleDeleteRule}
-      />
+      {fw && editing && (
+        <RuleDrawer key={editing.rule?.id ?? 'new'} fw={fw} rule={editing.rule} locked={locked} change={change} onClose={() => setEditing(null)} />
+      )}
+      {fw && blocking && <BlockDialog fw={fw} change={change} onClose={() => setBlocking(false)} />}
+      {fw && attackOpen && <AttackDialog visitorCheck={fw.observation?.visitorCheck} change={change} onClose={() => setAttackOpen(false)} />}
     </SecurityPageShell>
   )
 }

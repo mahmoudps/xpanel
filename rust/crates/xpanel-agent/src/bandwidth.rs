@@ -391,6 +391,11 @@ fn collect_sites(
                         keep,
                     );
                     budget -= rot.bytes.len();
+                    crate::waf_sensor::read_requests(
+                        &site_name(&site.path),
+                        &rot.bytes[..consumed],
+                        now * 1000,
+                    );
                     tee.ingest(
                         &site.path,
                         &site.account_id,
@@ -454,6 +459,11 @@ fn collect_sites(
             keep,
         );
         budget = budget.saturating_sub(slice.bytes.len());
+        crate::waf_sensor::read_requests(
+            &site_name(&site.path),
+            &slice.bytes[..consumed],
+            now * 1000,
+        );
         tee.ingest(
             &site.path,
             &site.account_id,
@@ -1035,6 +1045,13 @@ impl BandwidthMeterService {
         .await
     }
 
+    /// All web requests in the ledger.
+    fn requests(&self) -> Option<u64> {
+        let months = self.read_ledger()?.months;
+        let entries = months.values().flat_map(BTreeMap::values);
+        Some(entries.map(|e| e.web.count).sum())
+    }
+
     /// One scheduled run: collect, record limit changes, and reconcile once when any changed so
     /// the sites serve or stop serving the limit page.
     pub async fn run(
@@ -1046,7 +1063,14 @@ impl BandwidthMeterService {
         if !self.collection_due(now) {
             return Ok("not due".to_owned());
         }
+        let before = self.requests();
         self.collect_for(now, COLLECT_FOR).await?;
+        // Without an earlier ledger the logs of a whole day are new.
+        if let (Some(before), Some(after)) = (before, self.requests())
+            && let Err(err) = crate::protection::count_requests(now, after.saturating_sub(before))
+        {
+            tracing::warn!(error = %err, "the requests of the websites were not counted");
+        }
         let changes = self.record_limits(db, now).await?;
         if !changes.is_empty() {
             reconciler

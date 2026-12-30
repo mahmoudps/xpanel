@@ -8,6 +8,8 @@ export interface TabItem {
   readonly label: string
   readonly content: ReactNode
   readonly disabled?: boolean
+  /** The content stays while another tab is open, so nothing typed there is lost. */
+  readonly keep?: boolean
 }
 
 export interface TabsProps {
@@ -52,7 +54,8 @@ export function Tabs({ items, value, defaultValue, onValueChange, className = ''
         ))}
       </RadixTabs.List>
       {items.map(item => (
-        <RadixTabs.Content key={item.value} value={item.value} className="min-w-0 rounded-control">
+        <RadixTabs.Content key={item.value} value={item.value} forceMount={item.keep || undefined}
+          className="min-w-0 rounded-control data-[state=inactive]:hidden">
           <RenderErrorBoundary>{item.content}</RenderErrorBoundary>
         </RadixTabs.Content>
       ))}

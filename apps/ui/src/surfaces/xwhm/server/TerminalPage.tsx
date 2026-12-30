@@ -21,6 +21,7 @@ import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatDuration } from '../../../lib/formatters.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { isTextReply } from '../../../lib/terminal-input.ts'
 import {
   extractErrorInfo,
   usePageIdentity,
@@ -161,7 +162,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
       resizeObserver.observe(hostEl)
 
       const dataDisposable = term.onData((data) => {
-        if (ws.readyState !== WebSocket.OPEN) return
+        if (ws.readyState !== WebSocket.OPEN || isTextReply(data)) return
         const encoder = new TextEncoder()
         const encoded = encoder.encode(data)
         if (encoded.byteLength <= 4096) {

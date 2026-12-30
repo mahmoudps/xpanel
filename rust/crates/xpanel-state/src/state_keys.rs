@@ -57,6 +57,18 @@ const VALUE_RULES: [ValueRule; 3] = [
     },
 ];
 
+/// The flood limits. The record of a release that lacks [`FLOOD_LEVEL`] takes no field it does not
+/// know, so a rollback leaves out for it what came with the levels.
+pub const FLOOD_FILE: &str = "server/sec-flood.json";
+const FLOOD_LEVEL: &str = "server/sec-flood.json:level";
+
+/// Settings whose names other records had before, by `<file>:<name>`.
+const NEW_IN_FILE: [&str; 3] = [
+    FLOOD_LEVEL,
+    "server/sec-waf-sites.json:adaptive",
+    "server/sec-waf-sites.json:level",
+];
+
 /// The certificate settings of the panel without an email address. They lie outside the state root,
 /// and a rollback puts the address back for a release that lacks this name.
 const CERTIFICATE_WITHOUT_EMAIL: &str = "value:certificate-without-email";
@@ -101,12 +113,12 @@ fn has_hyphen_in_punycode(name: &str) -> bool {
     })
 }
 
-/// The names in the list that are no field of a saved type: the rules for values, the certificate
-/// settings of the panel, a field of the guard's policy, and the keys of Tweak Settings that came
-/// after the first release with this list.
+/// The names in the list that are no field of a saved type: the rules for values, the settings of
+/// one file, the certificate settings of the panel, a field of the guard's policy, and the keys of
+/// Tweak Settings that came after the first release with this list.
 pub fn names_beside_fields() -> impl Iterator<Item = &'static str> {
     let rules = VALUE_RULES.iter().map(|rule| rule.name);
-    rules.chain([
+    rules.chain(NEW_IN_FILE).chain([
         CERTIFICATE_WITHOUT_EMAIL,
         PANELS_ON_ONE_NAME,
         GUARD_COUNTS_MAIL,
@@ -144,6 +156,11 @@ pub fn takes_panels_on_one_name(known: Option<&str>) -> bool {
     !unknown_to(known).contains(PANELS_ON_ONE_NAME)
 }
 
+/// Whether a release reads the flood limits with their level, `known` as in [`unknown_to`].
+pub fn reads_flood_level(known: Option<&str>) -> bool {
+    !unknown_to(known).contains(FLOOD_LEVEL)
+}
+
 /// Every saved record under `root`, by its path there.
 fn each_record(root: &Path, mut each: impl FnMut(String, Value)) -> Result<()> {
     if !root.is_dir() {
@@ -166,17 +183,24 @@ fn each_record(root: &Path, mut each: impl FnMut(String, Value)) -> Result<()> {
 }
 
 /// The settings saved under `root` that a release does not know, `known` as in [`unknown_to`].
-// shortcut: a name is known wherever it stands; split the list by record when a known name moves
-// to a record that did not have it.
+// shortcut: a name is known wherever it stands; one that comes to a record that did not have it
+// goes to `NEW_IN_FILE`.
 pub fn settings_unknown_to(root: &Path, known: Option<&str>) -> Result<Vec<UnknownSetting>> {
     let unknown = unknown_to(known);
     let mut found: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     if unknown.is_empty() {
         return Ok(Vec::new());
     }
+    let in_files: Vec<(&str, &str)> = unknown
+        .iter()
+        .filter(|name| NEW_IN_FILE.contains(name))
+        .filter_map(|name| name.split_once(':'))
+        .collect();
     each_record(root, |rel, saved| {
         let mut held = BTreeSet::new();
         collect_names(&saved, &unknown, &mut held);
+        let here = in_files.iter().filter(|(file, _)| *file == rel);
+        collect_names(&saved, &here.map(|(_, name)| *name).collect(), &mut held);
         for name in held {
             found.entry(name).or_default().push(rel.clone());
         }
