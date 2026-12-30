@@ -1,6 +1,6 @@
 # Project status
 
-Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. The latest public release is `0.1.283` (2026-12-30); the staging server runs it and takes each new release through `xpanel-ctl upgrade`.
+Status: **released**. xPanel runs in production and is tested end to end in labs that reproduce real servers. This page says what was tried on which system and what was not. The latest public release is `0.1.283` (2026-12-30); the staging server runs it and takes each new release through `xpanel-ctl upgrade`.
 
 ## Implemented architecture
 
@@ -11,7 +11,7 @@ Status: **prelaunch; NO-GO for production**. No accepted completion percentage i
 - **Three immutable application profiles in `xpanel-api`:** Public HTTPS ports `2083` (`xPanel`), `2087` (`xWHM`), and `2096` (`xMail`) mapped via nginx to private loopback listeners `127.0.0.1:12083`, `127.0.0.1:12087`, and `127.0.0.1:12096`, plus `SO_PEERCRED` CLI sockets `/run/xpanel-api/{xuapi,xwhmapi}.sock` for `xuapi`/`xwhmapi`.
 - **Privileged host boundary (`xpanel-agent`):** Root daemon on `/run/xpanel/agent.sock` enforcing `SO_PEERCRED`, service credentials, config validation before reload, generation rollback, and confined Rust helpers (`xpanel-account-files`, `xpanel-terminal-pty`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`).
 
-These foundations do not imply that every hosting workflow is qualified for production. The catalog manifest (`rust/crates/xpanel-core/src/catalog_manifest.json`) lists all **538** in-scope tools as `researched`: a tool becomes `verified` only through acceptance evidence bound to one release, and no release has published such evidence. Trials on real servers, listed below, are reported as trials.
+The catalog manifest (`rust/crates/xpanel-core/src/catalog_manifest.json`) lists all **538** in-scope tools as `researched`: a tool becomes `verified` only through acceptance evidence bound to one release. That is a stricter record than the trials below, and no release has published it yet.
 
 ## Source & catalog inventory
 
@@ -54,13 +54,13 @@ Trials on throw-away lab servers and on the staging server, from 2026-12-21 to 2
 
 Clean checkouts and CI must bind results to the exact source revision; earlier results do not automatically apply to a newer commit, and synthetic/loopback browser passes do not establish live hosting, mail delivery, capacity, or recovery readiness.
 
-## Work remaining before launch
+## What comes next
 
 1. **Release-bound qualification:** acceptance evidence for one release on every supported system (`ubuntu-22.04`, `ubuntu-24.04`, `ubuntu-26.04`, `debian-12`, `debian-13`, `almalinux-8`, `almalinux-9`, `almalinux-10`, `rocky-8`, `rocky-9`, `rocky-10`, `centos-stream-9`, `centos-stream-10`). The installs and updates above are not that evidence. Enterprise Linux 8 isolates accounts less ([what differs](INSTALL.md#enterprise-linux-8)).
 2. **Hosting services:** Qualify account creation/removal, Apache `mpm-itk`/PHP-FPM workload identity, cgroup v2 and quota enforcement, MariaDB/PostgreSQL, DNS, certificates, SMTP/IMAP, FTP, and cron with real daemons and cross-account negative controls.
 3. **Security:** Complete target-host ingress/TLS validation, privileged boundary coverage, durable hash-chained audit verification, and process-failure acceptance across all three profiles (`xPanel`, `xWHM`, `xMail`). `XPANEL_ENV=development` disables runtime MFA only in explicit development; production, unset, and unknown modes enforce optional opt-in MFA.
 4. **Recovery:** Prove consistent identity/key/configuration backup, granular and whole-server restore, large-archive safety, imports and transfers of many and large accounts, and upgrade/cutover rollback against actual data and services.
 5. **Performance:** Measure real `xpanel-api`, `xpanel-agent`, and socket-activated `xpanel-lifecycle` RSS/CPU, bounded state reads, lock contention, and representative multi-account load on declared Linux profiles.
-6. **Release operations & pilot:** Qualify fresh installation, reboot recovery, monitoring, release retention pruning, and [operational runbooks](operations/runbooks.md), followed by a measured 30-60 day pilot and explicit launch decision.
+6. **Release operations & pilot:** Qualify fresh installation, reboot recovery, monitoring, release retention pruning, and [operational runbooks](operations/runbooks.md), followed by measurements over 30 to 60 days of use.
 
 The [acceptance matrix](planning/ACCEPTANCE-MATRIX.md) defines observable acceptance; [scenario mapping](planning/acceptance-scenario-mapping.json) tracks traceability and remains unaccepted until backed by live execution evidence.

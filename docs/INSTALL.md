@@ -2,7 +2,7 @@
 
 This guide describes the Pure-Rust installer contract of this source revision: `scripts/install.sh` and `rust/bin/xpanel-ctl` (`rust/crates/xpanel-lifecycle`).
 
-> The [releases page](https://github.com/mahmoudps/xpanel/releases) lists the signed releases the command below installs. The installer requires **zero** Node.js, pnpm, or C compiler on target production hosts. xPanel is prelaunch: install it only on a fresh server dedicated to it. See [status](STATUS.md).
+> The [releases page](https://github.com/mahmoudps/xpanel/releases) lists the signed releases the command below installs. The installer requires **zero** Node.js, pnpm, or C compiler on target production hosts. Install it on a fresh server dedicated to it, and keep backups elsewhere. [Status](STATUS.md) says what was tried on which system.
 
 ## Quick install
 

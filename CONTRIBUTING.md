@@ -1,6 +1,6 @@
 # Contributing to xPanel
 
-Thank you for helping build xPanel. The project is prelaunch; contributions must preserve accurate delivery claims as well as working code.
+Thank you for helping build xPanel. Contributions must preserve accurate delivery claims as well as working code.
 
 ## Before you start
 

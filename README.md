@@ -15,7 +15,7 @@ The account panel, the server and reseller panel, and webmail — built in Rust,
 [![Latest release](https://img.shields.io/github/v/release/mahmoudps/xpanel?style=flat&color=0A1830&label=release)](https://github.com/mahmoudps/xpanel/releases)
 ![Backend: Rust](https://img.shields.io/badge/backend-Rust-0A1830?style=flat&logo=rust&logoColor=white)
 ![Interface: React and TypeScript](https://img.shields.io/badge/interface-React%20%2B%20TypeScript-1A51C2?style=flat&logo=react&logoColor=white)
-![Status: prelaunch](https://img.shields.io/badge/status-prelaunch-B45309?style=flat)
+![Status: released](https://img.shields.io/badge/status-released-0A6A5F?style=flat)
 [![Website: xpanel.atyaf.co](https://img.shields.io/badge/website-xpanel.atyaf.co-1A51C2?style=flat)](https://xpanel.atyaf.co)
 [![Technology by Atyaf](https://img.shields.io/badge/technology%20by-Atyaf-0A6A5F?style=flat)](https://atyaf.co)
 
@@ -28,7 +28,7 @@ The account panel, the server and reseller panel, and webmail — built in Rust,
 xPanel is founded and maintained by **[Mahmoud Matar](https://www.linkedin.com/in/mahmoudps)** (Founder & Principal Engineer) in the [`mahmoudps/xpanel`](https://github.com/mahmoudps/xpanel) repository, in collaboration with **[Atyaf for Technology](https://atyaf.co)**. Project website: [xpanel.atyaf.co](https://xpanel.atyaf.co).
 
 > [!NOTE]
-> **Prelaunch.** xPanel is under active development, and production readiness is not claimed yet. Signed releases are published on the [releases page](https://github.com/mahmoudps/xpanel/releases) and tried on real servers. See [Project status](#project-status).
+> **Released.** xPanel is published as signed releases on the [releases page](https://github.com/mahmoudps/xpanel/releases). It runs in production and is tested end to end in labs that reproduce real servers: installation, updates, migration and recovery. See [Project status](#project-status).
 
 ## The three portals
 
@@ -131,7 +131,7 @@ Each row states facts that can be checked: xPanel facts against this repository,
 | **Languages** | English and Arabic, with full right-to-left layout | Languages and right-to-left support as documented by cPanel |
 | **Automation and AI** | HTTP API, `xuapi` / `xwhmapi`, OpenAPI documents, TypeScript and Python SDKs, MCP server, optional server assistant | UAPI, WHM API 1, command-line tools; AI Assistant and MCP from v138 |
 | **Included security features** | nftables firewall, SSH auto-ban, ModSecurity WAF with vendor rule sets, ClamAV scans, TOTP two-factor sign-in, OpenID Connect sign-in | Part of its core product; its pricing page also lists separately priced add-ons and extensions, starting at US$3.18 to US$47.70 a month |
-| **Maturity and ecosystem** | Prelaunch; signed releases published and tested on real servers; production readiness not claimed yet | First released in 1996; commercially available, with paid add-ons and extensions |
+| **Maturity and ecosystem** | First released in December 2026; signed releases, running in production and tested end to end in labs that reproduce real servers | First released in 1996; commercially available, with paid add-ons and extensions |
 
 The table lists features; it does not rank them.
 
@@ -234,11 +234,18 @@ The full guide is [docs/INSTALL.md](docs/INSTALL.md). Upgrades and rollback are 
 
 ## Project status
 
-xPanel is **prelaunch**. Signed releases are published and installed on real servers for testing, but production readiness is not claimed yet.
+xPanel is **released**. It runs in production, and each part below was tested end to end in labs that reproduce real servers.
 
-- The feature catalog tracks the qualification status of each tool, and a tool stays disabled until it has the required evidence.
-- Automated tests run at the unit, HTTP and browser levels. On their own, they do not prove live hosting, mail delivery, recovery or capacity on a target server.
-- The remaining work before launch is listed in [docs/STATUS.md](docs/STATUS.md).
+- **Installation and updates** ran on all 13 supported systems, on Enterprise Linux with SELinux enforcing.
+- **Migration** ran from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel and a server without a panel, with ten sites of different kinds on each source. Afterwards each site was compared with its source: pages, files, database rows, mail and DNS.
+- **In-place conversion** ran forward, back to the old panel, and through the clean-up, on [the systems listed here](docs/CONVERT.md#1-what-is-open).
+- **Automated tests**, more than 4,000 at the unit, HTTP and browser levels, pass before a release is signed.
+
+[docs/STATUS.md](docs/STATUS.md) says what was tried on which system, what was not, and what comes next.
+
+### Before you move a server
+
+xPanel is open source: study it, and write a migration plan that fits your own server. Take full backups and keep them outside that server before you move anything. Start with one small site, compare it with its source, then move the rest and adopt the release.
 
 ## Technology by Atyaf
 

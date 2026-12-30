@@ -16,7 +16,7 @@ You will get an acknowledgement within 3 working days and a first assessment wit
 
 ## Supported versions
 
-xPanel is prelaunch and has no public release yet. Reports against the latest commit on `main` are in scope.
+The newest [release](https://github.com/mahmoudps/xpanel/releases) and the latest commit on `main` are supported. A fix ships in a new release.
 
 ## Scope
 

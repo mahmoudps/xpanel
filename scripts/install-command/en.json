@@ -72,7 +72,7 @@
     "archiveKey": "Enter a full path such as {example}."
   },
   "footer": {
-    "note": "The command downloads {script}, which checks the release's SHA-256 and publisher signature before it runs the installer. xPanel is prelaunch: install it only on a server dedicated to it.",
+    "note": "The command downloads {script}, which checks the release's SHA-256 and publisher signature before it runs the installer. Install it only on a server dedicated to it, and keep backups elsewhere.",
     "source": "The options and PHP versions are read from {source}.",
     "guide": "Installation guide"
   }
