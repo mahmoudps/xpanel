@@ -1,92 +1,691 @@
 {
-  "page": {
-    "title": "xPanel: open-source web hosting control panel",
-    "description": "xPanel runs the websites, mail, databases and domains of a Linux server you own. Free and open source, with migration from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel.",
+  "shell": {
     "skip": "Skip to the content",
     "home": "xPanel home page",
-    "nav": "Sections",
-    "otherLanguage": "العربية"
-  },
-  "nav": { "features": "Features", "systems": "Systems", "moving": "Moving", "install": "Install", "source": "GitHub" },
-  "opening": {
-    "heading": "Your whole hosting server in one open-source panel",
-    "lead": "xPanel runs the websites, mail, databases and domains of a Linux server you own. It is free under the AGPL-3.0 license, released, and running in production.",
-    "install": "Install xPanel",
-    "source": "See the source code"
-  },
-  "portals": {
-    "legend": "Portal shown in the picture",
-    "account": { "who": "For account owners", "what": "The websites, files, databases, mail and statistics of one account.", "alt": "The xPanel home page of a hosting account, with its tools grouped by task" },
-    "server": { "who": "For the server's administrator and resellers", "what": "The accounts, plans, services, security and backups of the whole server.", "alt": "The accounts page of xWHM, with the domain, plan and disk use of each account" },
-    "mail": { "who": "For mailbox users", "what": "Mail, calendar and contacts in the browser.", "alt": "The inbox of a mailbox in xMail" }
-  },
-  "firewall": {
-    "heading": "A firewall of its own for each website",
-    "text": "It first watches how visitors use the website, and only then stops what does not fit. You see every request it stopped, and allow a harmless one with a click.",
-    "more": "Flood limits, protection of sign-in cookies and the OWASP rules are part of it.",
-    "alt": "The website firewall page of xWHM, with a protection level for each website"
-  },
-  "repair": {
-    "heading": "Find and repair faults from one page",
-    "text": "The repair center looks at databases, packages, files, DNS, disk space, websites and mail. It says what is wrong, how pressing it is and what the repair will change.",
-    "more": "Repairs that can be taken back have an undo for 30 days.",
-    "alt": "The repair center of xWHM, with the findings of each area"
-  },
-  "features": {
-    "heading": "What else is in it",
-    "cleaner": { "name": "Website cleaner", "text": "Finds harmful code, compares WordPress with its publisher's files and puts the clean ones back. The originals stay for 30 days." },
-    "isolation": { "name": "Isolated accounts", "text": "Each account has a system user, PHP processes, and memory, processor and disk limits of its own." },
-    "databases": { "name": "Fair database use", "text": "Limits what one account can take from MariaDB, and shows the slow queries." },
-    "backups": { "name": "Backups", "text": "Full and incremental, on the server or on S3 storage. A lost server can be brought back from them on a new one." },
-    "updates": { "name": "Safe updates", "text": "Every release is signed. A new one is installed beside the old, which comes back by itself when a check fails." },
-    "mail": { "name": "Mail that arrives", "text": "DKIM signatures, checks of SPF and DMARC, spam filters, and a look at the block lists." },
-    "php": { "name": "PHP per website", "text": "Several PHP versions side by side, with the version and settings chosen for each website." },
-    "automation": { "name": "Automation", "text": "More than 1,300 commands, an HTTP API for each portal, and SDKs for TypeScript and Python." },
-    "language": { "name": "Arabic and English", "text": "Both languages in all three portals, with a true right-to-left layout, in light and dark." }
-  },
-  "systems": {
-    "heading": "Supported systems",
-    "text": "xPanel was installed and updated on each of these 13 systems, with SELinux enforcing on the last three families.",
-    "family": "System",
-    "versions": "Versions"
-  },
-  "moving": {
-    "heading": "Bring your accounts with you",
-    "text": "In labs that reproduce real servers, ten websites of different kinds were moved from each panel. Each one was then compared with its source: pages, files, database rows, mail and DNS.",
-    "source": "From",
-    "transfer": "To a new server",
-    "inPlace": "Converted in place",
-    "yes": "Yes",
-    "live": "Yes, live",
-    "planOnly": "Plan only",
-    "none": "Not needed",
-    "plain": "A server without a panel",
-    "sibling": "Another xPanel server",
-    "note": "A conversion in place keeps the old panel until you remove it, and one command brings it back. The {guide} lists the versions that were tried.",
-    "guide": "conversion guide"
-  },
-  "before": {
-    "heading": "Before you move a server",
-    "text": "xPanel is open source, so you can check it before you trust it. Every server is different: the plan is yours to write.",
-    "study": { "name": "Study the project", "text": "The code, the guides and the {status} of each trial are public.", "status": "state" },
-    "plan": { "name": "Write a plan that fits your server", "text": "List the accounts, sizes, PHP versions, mail and DNS, and choose the hour of the switch." },
-    "backup": { "name": "Take full backups", "text": "Keep them outside the server, and try to restore one." },
-    "small": { "name": "Start with one small website", "text": "Install xPanel on a new server, move the website and compare it with its source." },
-    "rest": { "name": "Move the rest", "text": "Adopt the release once the first website runs as it did before." }
-  },
-  "install": {
-    "heading": "Install",
-    "text": "Run this as root on a new server dedicated to xPanel. It checks the signature of the release, then opens a setup page in your browser.",
-    "terminal": "Terminal",
+    "nav": "Pages",
+    "otherLanguage": "العربية",
     "copy": "Copy",
     "copied": "Copied",
     "copyFailed": "Select the command and copy it",
+    "terminal": "Terminal",
+    "sample": "The pictures show xPanel 0.1.283 on a test server with sample accounts."
+  },
+  "nav": {
+    "features": "Features",
+    "security": "Security",
+    "moving": "Moving",
+    "compare": "Compare",
+    "install": "Install"
+  },
+  "home": {
+    "title": "xPanel: open-source web hosting control panel",
+    "description": "Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.",
+    "heading": "Your whole hosting server in one open-source panel",
+    "lead": "Websites, mail, databases, domains, backups and protection, on a Linux server you own. xPanel is free and sets no limit on accounts.",
+    "install": "Install xPanel",
+    "allFeatures": "See all features"
+  },
+  "portals": {
+    "legend": "Portal shown in the picture",
+    "account": {
+      "who": "For account owners",
+      "what": "The websites, files, databases, mail and statistics of one account.",
+      "alt": "The xPanel home page of a hosting account, with its tools grouped by task"
+    },
+    "server": {
+      "who": "For the server's administrator and resellers",
+      "what": "The accounts, plans, services, protection and backups of the whole server.",
+      "alt": "xWHM, where the administrator looks after every account of the server"
+    },
+    "mail": {
+      "who": "For mailbox users",
+      "what": "Mail, calendar and contacts in the browser.",
+      "alt": "The inbox of a mailbox in xMail, with one message open"
+    }
+  },
+  "facts": {
+    "free": {
+      "name": "Free, without limits",
+      "text": "No price in the license, and no limit for accounts, websites or servers."
+    },
+    "systems": {
+      "name": "13 Linux systems",
+      "text": "Ubuntu, Debian, AlmaLinux, Rocky Linux and CentOS Stream."
+    },
+    "panels": {
+      "name": "6 panels to move from",
+      "text": "cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel."
+    },
+    "included": {
+      "name": "Protection included",
+      "text": "Firewalls, a website cleaner, a repair center and backups are part of it."
+    }
+  },
+  "difference": {
+    "heading": "What makes the difference",
+    "lead": "Four jobs that often need a separate tool. Here they are part of the panel.",
+    "firewall": {
+      "name": "A firewall that learns each website",
+      "text": "For at least three days it watches how visitors use a website. Then it stops what does not fit, says why in plain words, and lets you allow a harmless request with a click.",
+      "alt": "The website firewall of xWHM, with what it stopped during the last day"
+    },
+    "attack": {
+      "name": "Attack mode",
+      "text": "While an attack lasts, a new visitor solves a small task in the browser before the website opens. It ends by itself."
+    },
+    "flood": {
+      "name": "Flood limits",
+      "text": "Three levels, with every number in sight and open to change."
+    },
+    "rules": {
+      "name": "OWASP rules included",
+      "text": "They come with the release. An exception covers one field of one page and no more."
+    },
+    "cleaner": {
+      "name": "Harmful code out, the clean file back",
+      "text": "The site cleaner compares WordPress and its plugins with the files of their publisher, shows every changed line, and puts the original back. It also names how they got in.",
+      "alt": "A changed file of a WordPress website in the site cleaner, with the lines that were added"
+    },
+    "repair": {
+      "name": "Faults named, then repaired",
+      "text": "The repair center looks at databases, packages, files, DNS, disk space, websites and mail. It says what each repair will change, and most can be undone for 30 days.",
+      "alt": "The repair center of xWHM, with the findings of each area"
+    },
+    "database": {
+      "name": "No account takes the whole database",
+      "text": "Set how many connections an account may hold and how long a query may run. See which queries are slow and where an index is missing.",
+      "alt": "The database use page of xWHM, with the share of each account and its limits"
+    },
+    "more": "How the protection works"
+  },
+  "movingShort": {
+    "heading": "Bring your accounts, passwords included",
+    "lead": "xPanel reads the other server over SSH, shows what will move, copies it, and compares each website with its source. Nothing is installed on the old server.",
+    "passwords": {
+      "name": "Passwords go on working",
+      "text": "Accounts, mailboxes, FTP and databases keep theirs wherever this server can check the stored form. The plan names the others."
+    },
+    "dkim": {
+      "name": "Mail stays signed",
+      "text": "The DKIM key of a domain moves with it."
+    },
+    "back": {
+      "name": "A switch with a way back",
+      "text": "For cPanel a written plan leads through the switch, and through the way back."
+    },
+    "more": "How moving works",
+    "alt": "A move in xWHM, with every account of the other server, its size and its state"
+  },
+  "languages": {
+    "heading": "Arabic and English, each in its own direction",
+    "text": "All three portals and the installer come in both languages. The Arabic pages are laid out from right to left, in light and dark, on a computer and on a phone.",
+    "alt": "The same page of xWHM twice: in English with its menu on the left, and in Arabic with its menu on the right"
+  },
+  "automation": {
+    "heading": "What you click is also a command",
+    "text": "More than {commands} commands, an HTTP API for each portal, and SDKs for TypeScript and Python. An answer comes as JSON.",
+    "command": "Command line",
+    "http": "HTTP API",
+    "python": "Python",
+    "legend": "Way to call it"
+  },
+  "updates": {
+    "heading": "Updates that step back by themselves",
+    "text": "Every release is signed. A new version is installed beside the old one and the state of the server is saved first. When a check fails, the old version comes back without your help."
+  },
+  "news": {
+    "heading": "New in the last two releases",
+    "all": "All releases",
+    "later": {
+      "version": "0.1.283",
+      "date": "2026-12-30",
+      "items": {
+        "a": "Site cleaner, with undo for 30 days",
+        "b": "Repair center for the whole server",
+        "c": "Limits for what an account takes from MariaDB",
+        "d": "Slow queries, with the missing index",
+        "e": "Block lists and the end of domain registrations, looked up every night"
+      }
+    },
+    "earlier": {
+      "version": "0.1.282",
+      "date": "2026-12-30",
+      "items": {
+        "a": "Website firewall that learns each website",
+        "b": "Attack mode with a check of the browser",
+        "c": "Flood limits, countries and lists",
+        "d": "Test an address: which gate stops it, and why",
+        "e": "Connection with Cloudflare"
+      }
+    }
+  },
+  "daily": {
+    "heading": "And the work of every day",
+    "websites": {
+      "name": "Websites",
+      "text": "PHP version for each website, staging copies, deployment from Git, Node.js and Python applications."
+    },
+    "mail": {
+      "name": "Mail",
+      "text": "Mailboxes, forwarders, filters, lists and spam protection, with calendars and contacts on every device."
+    },
+    "domains": {
+      "name": "Domains and DNS",
+      "text": "Zone editor, DNSSEC, a DNS cluster, and certificates that renew by themselves."
+    },
+    "files": {
+      "name": "Files",
+      "text": "File manager, FTP, Web Disk, Git and a terminal in the browser."
+    },
+    "backups": {
+      "name": "Backups",
+      "text": "Full and incremental, on S3 storage, SFTP or FTP. One file or one database can be restored alone."
+    },
+    "resellers": {
+      "name": "Plans and resellers",
+      "text": "Plans with limits, resellers with rights of their own, and your logo and colors."
+    },
+    "more": "All features"
+  },
+  "install": {
+    "title": "Install xPanel on Ubuntu, Debian, AlmaLinux or Rocky",
+    "description": "One command installs xPanel on a new Linux server and opens a setup page in the browser. Choose the options here and copy the finished command.",
+    "heading": "Install it on a new server",
+    "text": "Run this as root. It checks the signature of the release, then opens a setup page in your browser.",
     "needs": "What the server needs",
-    "needServer": "One of the 13 systems above, on x86_64, with root access",
-    "needSize": "The panel itself aims for 1 processor core and 1 GB of memory; websites and mail need more",
-    "needPorts": "Ports {ports} open",
+    "needServer": "Ubuntu, Debian, AlmaLinux, Rocky Linux or CentOS Stream in one of the versions below, on x86_64",
+    "needSize": "1 GB of memory for the panel, 2 GB with mail. Your websites need their own on top.",
+    "needPorts": "A public address, a DNS name for the panel, and ports {ports} open",
     "options": "Choose options and build the command",
-    "guide": "Installation guide"
+    "guide": "Installation guide",
+    "family": "System",
+    "versions": "Versions"
+  },
+  "questions": {
+    "heading": "Questions before you start",
+    "free": {
+      "ask": "Is it really free?",
+      "answer": "Yes. The license is AGPL-3.0: no price, no count of accounts and no key to enter. A commercial license is there for a company that wants to keep its own changes closed or remove the Atyaf line."
+    },
+    "sell": {
+      "ask": "May I sell hosting with it?",
+      "answer": "Yes. Plans, resellers and your own logo are built in, and the license allows it."
+    },
+    "ready": {
+      "ask": "Is it ready for customers?",
+      "answer": "It runs in production, and releases are tried in labs that reproduce real servers. The {status} says what was tried and what was not. Start with one small website all the same."
+    },
+    "status": "state page",
+    "replace": {
+      "ask": "Can it take the place of the panel I have, on the same server?",
+      "answer": "For HestiaCP, CyberPanel, DirectAdmin and aaPanel yes, on the systems named on the {moving}. From cPanel and Plesk you move the accounts to a new server."
+    },
+    "moving": "moving page",
+    "help": {
+      "ask": "Where do I get help?",
+      "answer": "Ask or report a fault under {issues} on GitHub. Report a security problem in private, as the {policy} says."
+    },
+    "issues": "Issues",
+    "policy": "security policy",
+    "all": "All questions and answers"
+  },
+  "features": {
+    "title": "Features of xPanel, the open-source hosting panel",
+    "description": "What xPanel does for websites, domains, mail, files, databases, accounts and the server itself, part by part.",
+    "heading": "Everything xPanel does",
+    "lead": "Three portals share one server: xPanel for the owner of an account, xWHM for the administrator and resellers, xMail for mailboxes.",
+    "index": "Parts",
+    "parts": {
+      "websites": {
+        "name": "Websites",
+        "lead": "nginx answers the visitors, Apache runs the websites behind it with full support for .htaccess. OpenLiteSpeed can take the place of Apache.",
+        "alt": "The domains of an account, with the PHP version, the certificate and the HTTPS switch of each",
+        "items": {
+          "i01": {
+            "name": "PHP for each website",
+            "text": "Several versions side by side, with their own settings and extensions."
+          },
+          "i02": {
+            "name": "Staging copies",
+            "text": "Try a change on a copy, look at the difference, then bring it to the website."
+          },
+          "i03": {
+            "name": "Deployment from Git",
+            "text": "A push brings the new version to the website."
+          },
+          "i04": {
+            "name": "Applications",
+            "text": "Node.js, Python and Ruby programs with their own variables and log."
+          },
+          "i05": {
+            "name": "Containers",
+            "text": "Containers and compose files without root rights."
+          },
+          "i06": {
+            "name": "App catalog",
+            "text": "WordPress and other programs, installed from a signed list."
+          },
+          "i07": {
+            "name": "Redirects and rules",
+            "text": "Redirects, reverse proxy, .htaccess editor and protected folders."
+          },
+          "i08": {
+            "name": "Statistics",
+            "text": "AWStats and Webalizer, live visits, and the slowest pages of a website."
+          }
+        }
+      },
+      "domains": {
+        "name": "Domains, DNS and certificates",
+        "lead": "PowerDNS holds the zones as plain files. Certificates come from Let’s Encrypt and renew by themselves.",
+        "alt": "The zone editor of xPanel, with the records of a domain",
+        "items": {
+          "i01": {
+            "name": "Zone editor",
+            "text": "Every kind of record, with import and export of whole zones."
+          },
+          "i02": {
+            "name": "DNSSEC",
+            "text": "Signed zones, with the record for your registrar ready to copy."
+          },
+          "i03": {
+            "name": "DNS cluster",
+            "text": "Several xPanel servers answer for the same zones."
+          },
+          "i04": {
+            "name": "AutoSSL",
+            "text": "Certificates for websites, mail and the panel itself."
+          },
+          "i05": {
+            "name": "Your own certificates",
+            "text": "A store of keys, requests and certificates for each account."
+          },
+          "i06": {
+            "name": "Dynamic DNS",
+            "text": "A name that follows a changing address at home or in an office."
+          },
+          "i07": {
+            "name": "End of registrations",
+            "text": "The panel looks up when each domain ends and warns before it."
+          }
+        }
+      },
+      "mail": {
+        "name": "Mail",
+        "lead": "Postfix and Dovecot carry the mail, and xMail opens it in the browser.",
+        "alt": "The calendar of xMail",
+        "items": {
+          "i01": {
+            "name": "Mailboxes and rules",
+            "text": "Forwarders, vacation replies, filters and mailing lists."
+          },
+          "i02": {
+            "name": "Signed mail",
+            "text": "DKIM signatures, with a check of SPF, DMARC, MX and reverse DNS."
+          },
+          "i03": {
+            "name": "Spam protection",
+            "text": "Spam filter, greylisting, and a quarantine each user can open."
+          },
+          "i04": {
+            "name": "Calendars and contacts",
+            "text": "They sync with phones and computers over CalDAV and CardDAV."
+          },
+          "i05": {
+            "name": "Reputation",
+            "text": "Three block lists are asked every night about the addresses of the server."
+          },
+          "i06": {
+            "name": "Limits for sending",
+            "text": "A mailbox that suddenly sends too much is held, and you decide."
+          },
+          "i07": {
+            "name": "Follow a message",
+            "text": "Where it went, when, and what the other server answered."
+          }
+        }
+      },
+      "files": {
+        "name": "Files and backups",
+        "lead": "An archive is read back after it is written, so a broken one is found the same night.",
+        "alt": "The backup page of xWHM: a daily schedule, a second disk, and how many copies are kept",
+        "items": {
+          "i01": {
+            "name": "File manager",
+            "text": "Upload, edit, compress and share, inside the folder of the account."
+          },
+          "i02": {
+            "name": "FTP and Web Disk",
+            "text": "FTP logins for single folders, and the account as a network drive."
+          },
+          "i03": {
+            "name": "Full and incremental",
+            "text": "A full archive, then only what changed."
+          },
+          "i04": {
+            "name": "Where they go",
+            "text": "A local disk, S3 storage, SFTP, rsync or FTP over TLS."
+          },
+          "i05": {
+            "name": "Restore a part",
+            "text": "One file, one folder or one database, without the rest."
+          },
+          "i06": {
+            "name": "A lost server",
+            "text": "A new server takes over accounts, settings and sign-ins from the backups."
+          }
+        }
+      },
+      "databases": {
+        "name": "Databases",
+        "lead": "MariaDB and PostgreSQL, with phpMyAdmin and phpPgAdmin a click away.",
+        "alt": "A slow query of an account: it reads 1,571,766 rows to return 39, because an index is missing",
+        "items": {
+          "i01": {
+            "name": "Limits",
+            "text": "Connections and seconds for each account, enforced by MariaDB."
+          },
+          "i02": {
+            "name": "Slow queries",
+            "text": "The ones that take longest, without their values."
+          },
+          "i03": {
+            "name": "Snapshots",
+            "text": "A copy of one database before a risky change, taken and restored by the customer."
+          },
+          "i04": {
+            "name": "Size limits",
+            "text": "A limit for each database of a plan."
+          },
+          "i05": {
+            "name": "Redis and MongoDB",
+            "text": "A browser for the keys, users and backups."
+          },
+          "i06": {
+            "name": "Tuning and upgrades",
+            "text": "Settings that fit the memory, and newer versions of MariaDB."
+          }
+        }
+      },
+      "accounts": {
+        "name": "Accounts, plans and resellers",
+        "lead": "Each account has a system user, PHP processes and limits of its own.",
+        "alt": "A new account in xWHM: the plan is chosen, and a summary beside it lists what will be made",
+        "items": {
+          "i01": {
+            "name": "Plans",
+            "text": "Disk, traffic, memory, processor, mailboxes and databases in one plan."
+          },
+          "i02": {
+            "name": "Feature lists",
+            "text": "Decide which tools a customer sees."
+          },
+          "i03": {
+            "name": "Resellers",
+            "text": "Rights of their own, down to a single action."
+          },
+          "i04": {
+            "name": "Team members",
+            "text": "A customer invites people and says what each may open."
+          },
+          "i05": {
+            "name": "Trash for accounts",
+            "text": "A removed account can be brought back."
+          },
+          "i06": {
+            "name": "Your brand",
+            "text": "Logo, colors, themes and mail templates in both languages."
+          },
+          "i07": {
+            "name": "Weekly report",
+            "text": "A letter to each customer with use, backups and what needs attention."
+          }
+        }
+      },
+      "server": {
+        "name": "The server",
+        "lead": "What runs, what is slow and what is about to fail, in one place.",
+        "alt": "The load of a server in xWHM during the last day",
+        "items": {
+          "i01": {
+            "name": "Health report",
+            "text": "Each finding with the reason and the next step."
+          },
+          "i02": {
+            "name": "Alerts",
+            "text": "By e-mail, Telegram or signed webhook."
+          },
+          "i03": {
+            "name": "History",
+            "text": "Processor, memory, disk and network, and the slowest pages."
+          },
+          "i04": {
+            "name": "Services",
+            "text": "A watchdog starts again what stopped, and tells you."
+          },
+          "i05": {
+            "name": "System updates",
+            "text": "Packages and security updates, by hand or at night."
+          },
+          "i06": {
+            "name": "Database, disk and mail repair",
+            "text": "The repair center, with undo."
+          },
+          "i07": {
+            "name": "Move between servers",
+            "text": "Two linked xPanel servers pass on an account while it runs."
+          }
+        }
+      },
+      "automation": {
+        "name": "Automation",
+        "lead": "A job in the panel, a command and a call of the API do the same.",
+        "alt": "The terminal of xWHM: one command lists the accounts, another shows the repair commands",
+        "items": {
+          "i01": {
+            "name": "Commands",
+            "text": "{commands} of them: xwhmapi for the server, xuapi for an account."
+          },
+          "i02": {
+            "name": "HTTP API",
+            "text": "{operations} operations in three OpenAPI documents."
+          },
+          "i03": {
+            "name": "SDKs",
+            "text": "TypeScript and Python."
+          },
+          "i04": {
+            "name": "Tokens",
+            "text": "For chosen rights, with a limit of calls and an end date."
+          },
+          "i05": {
+            "name": "MCP server",
+            "text": "An assistant of your choice can use the panel, with the rights you give it."
+          },
+          "i06": {
+            "name": "Hooks and webhooks",
+            "text": "Your own program runs when an account is made or a backup ends."
+          },
+          "i07": {
+            "name": "Server assistant",
+            "text": "Optional, with your own key for the AI service you choose."
+          }
+        }
+      }
+    }
+  },
+  "security": {
+    "title": "How xPanel protects a hosting server",
+    "description": "The network firewall, website firewall, account isolation, site cleaner, sign-in and signed updates of xPanel, in the order a request meets them.",
+    "heading": "What stands between an attack and your customers",
+    "lead": "A request passes these gates one after another. Each says what it refused and why.",
+    "path": "The way of a request",
+    "network": {
+      "name": "The network firewall",
+      "text": "It opens each service to everybody, to chosen addresses or to nobody. It counts connections by address and by network, and refuses who takes too many.",
+      "alt": "The firewall of xWHM, with what each gate refused",
+      "points": {
+        "a": "A change that locks you out is taken back by itself.",
+        "b": "Refuse countries at the sign-in or on the websites too. No address of a visitor leaves the server.",
+        "c": "Test an address: the page names the gate that stops it."
+      }
+    },
+    "websites": {
+      "name": "The website firewall",
+      "text": "It reads each request before the website does. On an adaptive website it learns first: at least three days and a thousand requests. Then it stops attacks and holds off who tries several pages, for longer each time.",
+      "alt": "The events of the website firewall, each with its kind, page, visitor and result",
+      "points": {
+        "a": "Five levels for each website: off, watch, adaptive, normal and strict.",
+        "b": "Sign-in cookies are hidden from scripts and kept off plain HTTP.",
+        "c": "Ubuntu 22.04 and Enterprise Linux 8 and 10 have no ModSecurity module for nginx. There the page says so, and flood limits and lists still work."
+      }
+    },
+    "isolation": {
+      "name": "The account",
+      "text": "A website that was broken into stays alone. Each account runs as a system user of its own, with its own PHP processes and with limits for memory, processor, disk and processes.",
+      "points": {
+        "a": "One account cannot read the files or see the processes of another.",
+        "b": "SELinux stays on where the system has it."
+      }
+    },
+    "cleaner": {
+      "name": "The cleaner",
+      "text": "It looks every night at the files that changed and once a week at all of them. Clean brings the original back or takes the added lines out, asks for a few pages before and after, and takes the change back when one fails.",
+      "alt": "The site cleaner of xWHM, with a finding for each website",
+      "points": {
+        "a": "It reads the visitor log and names how they got in.",
+        "b": "It reads PHP, .htaccess, pictures and the WordPress database, but no JavaScript or HTML files. It is one more pair of eyes, not a promise."
+      }
+    },
+    "people": {
+      "name": "The people who sign in",
+      "text": "Authenticator codes for every portal, single sign-on, and an alarm when somebody signs in over SSH. Who guesses passwords is locked out.",
+      "points": {
+        "a": "Open xWHM to chosen addresses only.",
+        "b": "An audit log that shows when somebody changed an entry."
+      }
+    },
+    "release": {
+      "name": "The panel itself",
+      "text": "The part that faces the network has no root rights. A separate program carries out a checked request, tests a new configuration before it is used, and puts the old one back when a service refuses it.",
+      "points": {
+        "a": "Releases are signed, and the installer checks the signature.",
+        "b": "An update that fails steps back by itself.",
+        "c": "The code is public. Report a problem in private: {policy}."
+      }
+    },
+    "policy": "security policy"
+  },
+  "moving": {
+    "title": "Move your hosting accounts to xPanel",
+    "description": "How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel or aaPanel, what moves, and how each website is compared with its source.",
+    "heading": "Move without guessing",
+    "lead": "You see what will move before it moves, and how each website compares with its source afterwards.",
+    "ways": {
+      "heading": "Three ways",
+      "copy": {
+        "name": "To a new server",
+        "text": "xPanel reads the old server over SSH and copies the accounts. The old one goes on serving until you switch.",
+        "from": "From cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel or a server without a panel"
+      },
+      "place": {
+        "name": "On the same server",
+        "text": "The files, databases and mail stay on their disk, and xPanel takes the place of the old panel. One command brings the old panel back until you remove it.",
+        "from": "From HestiaCP, CyberPanel, DirectAdmin and aaPanel, on the systems below"
+      },
+      "live": {
+        "name": "Between two xPanel servers",
+        "text": "A first copy is made while the account runs. Then it stops for a moment, the last changes follow, and visitors go to the new server.",
+        "from": "From xPanel"
+      }
+    },
+    "steps": {
+      "heading": "How a move goes",
+      "alt": "The log of a moved account in xWHM, with each step and its time",
+      "read": {
+        "name": "Read",
+        "text": "xPanel lists the accounts of the old server with their domains, sizes, PHP versions, databases and mail."
+      },
+      "plan": {
+        "name": "Look at the plan",
+        "text": "It shows what moves, what conflicts, and what is left to do by hand. Nothing has changed yet."
+      },
+      "copy": {
+        "name": "Copy",
+        "text": "Account after account. The panel holds the queue, so you can close the page."
+      },
+      "compare": {
+        "name": "Compare",
+        "text": "Each website is opened here and at the source. The report names every difference."
+      },
+      "sync": {
+        "name": "Bring the last changes",
+        "text": "Files changed since the copy, and fresh databases."
+      },
+      "switch": {
+        "name": "Switch",
+        "text": "The DNS points here. For cPanel the plan also hands visitors and mail on, and holds the way back."
+      }
+    },
+    "what": {
+      "heading": "What moves",
+      "lead": "Paths, names and versions are read from the old panel’s own records and the settings of its services.",
+      "items": {
+        "a": "Websites with their folders, PHP versions, redirects and .htaccess",
+        "b": "MariaDB and PostgreSQL databases with their users",
+        "c": "Mailboxes with their mail, forwarders, filters and vacation replies",
+        "d": "DNS zones, certificates and DKIM keys",
+        "e": "FTP logins, and scheduled tasks, which wait until the switch",
+        "f": "Node.js, Python and Ruby applications",
+        "g": "Plans and chosen server settings from cPanel"
+      }
+    },
+    "matrix": {
+      "heading": "From which panel, on which system",
+      "lead": "In labs that reproduce real servers, ten websites of different kinds were moved from each panel and compared with their source.",
+      "source": "From",
+      "transfer": "To a new server",
+      "inPlace": "On the same server",
+      "yes": "Yes",
+      "live": "Yes, while it runs",
+      "planOnly": "Shows a plan only",
+      "none": "Not needed",
+      "plain": "A server without a panel",
+      "sibling": "Another xPanel server",
+      "note": "The {guide} names the versions that were converted.",
+      "guide": "conversion guide"
+    },
+    "before": {
+      "heading": "Before you begin",
+      "text": "Every server is different, and the plan is yours to write.",
+      "study": {
+        "name": "Look at the project",
+        "text": "The code, the guides and the {status} of the trials are public.",
+        "status": "state"
+      },
+      "plan": {
+        "name": "Write a plan for your server",
+        "text": "Accounts, sizes, PHP versions, mail, DNS, and the hour of the switch."
+      },
+      "backup": {
+        "name": "Take a full backup",
+        "text": "Keep it outside the server, and try to restore a part of it."
+      },
+      "small": {
+        "name": "Begin with one small website",
+        "text": "Compare it with its source before you go on."
+      },
+      "rest": {
+        "name": "Move the rest",
+        "text": "When the first one runs as it did before."
+      }
+    }
+  },
+  "notFound": {
+    "title": "Page not found: xPanel",
+    "heading": "This page is not here",
+    "text": "The address may have changed. These pages may hold what you look for:",
+    "home": "Home"
   },
   "license": {
     "title": "License and rights",
@@ -109,7 +708,7 @@
     "close": "Close"
   },
   "footer": {
-    "about": "xPanel is designed, engineered and maintained by {founder}, founder of {company}.",
+    "about": "Created by {founder}, founder of {company}",
     "founder": "Mahmoud Matar",
     "company": "Atyaf for Technology",
     "links": "Project links",
@@ -120,5 +719,287 @@
     "commercial": "Commercial license",
     "name": "Name and logo",
     "marks": "cPanel, Plesk, DirectAdmin and the other names belong to their owners. xPanel is not affiliated with them."
+  },
+  "builder": {
+    "heading": "Install xPanel",
+    "lead": "One command, run as root on a new server, opens a setup page in your browser. Or choose the options here, and it installs without questions.",
+    "form": "Options of the command",
+    "server": {
+      "legend": "Server",
+      "fresh": "A new server",
+      "freshHint": "A clean server for xPanel alone.",
+      "convert": "A server that runs another panel",
+      "convertHint": "The command only shows the plan and changes nothing: what would stay, what would change and what stands in the way. The conversion guide then leads through the conversion.",
+      "dryRun": "Trial run",
+      "dryRunHint": "Shows every step and changes nothing."
+    },
+    "name": {
+      "legend": "Name and certificate",
+      "host": "Name of the panel",
+      "hostHint": "Such as {example}. xPanel opens on port 2083 of this name, xWHM on 2087 and xMail on 2096.",
+      "tls": "Get a Let’s Encrypt certificate",
+      "tlsHint": "The name must lead to this server already. Without a certificate the panel opens in the browser once you add one.",
+      "addresses": "Public addresses of the server",
+      "addressesHint": "Such as {example}. Separate several with a space.",
+      "accept": "I accept the terms of Let’s Encrypt"
+    },
+    "services": {
+      "legend": "Services",
+      "mariadb": "Databases: MariaDB",
+      "mail": "Mail: Postfix and Dovecot",
+      "dns": "Name server: PowerDNS",
+      "ftp": "FTP: Pure-FTPd",
+      "dnsAddress": "Address of the name server",
+      "dnsAddressHint": "An address this server holds, such as {example}.",
+      "modsecurity": "Website firewall: ModSecurity",
+      "modsecurityHint": "Not on Ubuntu 22.04, where the system has no such package for Apache."
+    },
+    "php": {
+      "legend": "PHP",
+      "version": "PHP version of new websites",
+      "versionHint": "nginx answers the visitors and Apache runs the websites behind it. In xWHM you can add more PHP versions later, and put OpenLiteSpeed in the place of Apache.",
+      "aptOnly": "{version} (not on Enterprise Linux 9 and 10)"
+    },
+    "release": {
+      "legend": "A chosen release",
+      "version": "Release",
+      "versionHint": "Such as {example}. Empty means the newest.",
+      "archiveKey": "Key file",
+      "archiveKeyHint": "Only when a release comes without its archive key: the full path on the server, such as {example}."
+    },
+    "errors": {
+      "hostname": "Write a full name in small letters, such as {example}.",
+      "dnsAddress": "Write one IPv4 or IPv6 address, such as {example}.",
+      "addresses": "Write one to four public addresses, such as {example}.",
+      "version": "Write three numbers, such as {example}.",
+      "archiveKey": "Write the full path, such as {example}."
+    },
+    "command": {
+      "label": "The command",
+      "needed": "To complete the command, fill in: {fields}",
+      "oneLine": "The command",
+      "oneLineHint": "Run it on the server as root, or as a user with sudo.",
+      "steps": "Or check the script first",
+      "stepsHint": "Compares {script} with the {sums} of the release. Read it before you run the last line."
+    },
+    "next": {
+      "heading": "What happens then",
+      "text": "The script checks the signature of the release before it unpacks anything. A new server is ready after a few minutes.",
+      "open": {
+        "name": "Open the setup page",
+        "text": "The terminal shows an address and a code for one browser. A new server has no certificate yet, so the browser warns once."
+      },
+      "measure": {
+        "name": "Look at the server",
+        "text": "System, memory, disk space, ports and address are measured. What would stop the installation is named before it starts."
+      },
+      "choose": {
+        "name": "Choose name and services",
+        "text": "The page checks that the name leads to the server, and suggests services that fit its memory."
+      },
+      "sign": {
+        "name": "Sign in to xWHM",
+        "text": "At the end the page leads to xWHM and shows the first password, which you replace when you sign in."
+      }
+    }
+  },
+  "answers": {
+    "title": "Questions about xPanel, a free hosting control panel",
+    "description": "Short answers about xPanel: price and license, supported systems, memory, moving from cPanel and other panels, protection, updates and the Arabic interface.",
+    "heading": "Questions and answers",
+    "lead": "Short answers about the price, the server, moving, protection and the work of every day.",
+    "link": "Questions and answers",
+    "about": {
+      "name": "What it is",
+      "what": {
+        "ask": "What is xPanel?",
+        "answer": "xPanel is a free and open-source web hosting control panel for Linux servers. It manages websites, mail, databases, domains, certificates and backups for many accounts on one server. It has three portals: xPanel for account owners, xWHM for the administrator and resellers, and xMail for mailboxes."
+      },
+      "cpanel": {
+        "ask": "Is xPanel an alternative to cPanel?",
+        "answer": "Yes. It does the same kind of work, on the same ports: 2083 for accounts, 2087 for the server and 2096 for webmail. It is a program of its own and has no connection with cPanel. The {compare} shows the differences."
+      },
+      "maker": {
+        "ask": "Who makes xPanel?",
+        "answer": "Mahmoud Matar, founder of Atyaf for Technology. The code is public on {github}."
+      }
+    },
+    "price": {
+      "name": "Price and license",
+      "free": {
+        "ask": "Is xPanel really free?",
+        "answer": "Yes. The license is AGPL-3.0: no price, no limit on accounts, websites or servers, and no key to enter."
+      },
+      "sell": {
+        "ask": "May I sell hosting with it?",
+        "answer": "Yes. Plans, resellers and your own logo and colors are built in, and the license allows it."
+      },
+      "change": {
+        "ask": "May I change the code?",
+        "answer": "Yes. Who changes it and lets others use it over a network gives them the changed code under the same license. A {commercial} is there for a company that wants to keep its changes closed."
+      },
+      "data": {
+        "ask": "Does the panel report to its maker?",
+        "answer": "No. It has no license server and sends no usage data. It looks things up outside only for its work, such as certificates, block lists and the files of WordPress."
+      }
+    },
+    "server": {
+      "name": "The server",
+      "systems": {
+        "ask": "Which systems does xPanel run on?",
+        "answer": "{systems}, on x86_64."
+      },
+      "memory": {
+        "ask": "How much memory does it need?",
+        "answer": "1 GB for the panel, 2 GB with mail. Your websites need their own on top."
+      },
+      "install": {
+        "ask": "How do I install it?",
+        "answer": "Run one command as root on a new server. It checks the signature of the release and opens a setup page in your browser. The {install} has the command and its options."
+      },
+      "existing": {
+        "ask": "Can I install it on a server that already hosts websites?",
+        "answer": "Not beside another panel. Take a new server and move the accounts to it. A server with HestiaCP, CyberPanel, DirectAdmin or aaPanel can also be converted in place, on the systems named on the {moving}."
+      },
+      "web": {
+        "ask": "Which web server does it use?",
+        "answer": "nginx answers the visitors and Apache runs the websites behind it, so .htaccess files work. OpenLiteSpeed can take the place of Apache."
+      }
+    },
+    "move": {
+      "name": "Moving",
+      "from": {
+        "ask": "How do I move from cPanel to xPanel?",
+        "answer": "xPanel reads the old server over SSH, or a cPanel backup file, and lists every account with its websites, databases and mail. You see the plan first. Then it copies the accounts and compares each website with its source, while the old server goes on serving until you switch."
+      },
+      "passwords": {
+        "ask": "Do my customers need new passwords?",
+        "answer": "In most cases no. Accounts, mailboxes, FTP logins and databases keep their passwords wherever the new server can check the stored form. The plan names the others before anything moves."
+      },
+      "back": {
+        "ask": "Can I go back?",
+        "answer": "Yes. Until you switch, the old server is unchanged. After a conversion in place, one command brings the old panel back until you remove it."
+      },
+      "trial": {
+        "ask": "Is it ready for customers?",
+        "answer": "It is released, runs in production, and is tried in labs that reproduce real servers. The {status} says what was tried and what was not. Study it, write a plan for your server, take a backup, and start with one small website."
+      }
+    },
+    "protection": {
+      "name": "Protection and updates",
+      "firewall": {
+        "ask": "Does it include a firewall?",
+        "answer": "Yes, two. A network firewall decides who reaches each service. A website firewall with the OWASP rules learns how each website is used and then stops what does not fit."
+      },
+      "malware": {
+        "ask": "Can it clean a hacked WordPress website?",
+        "answer": "It finds changed and added PHP files, shows the lines, and puts the original file of the publisher back. Each cleaning can be undone for 30 days. It does not read JavaScript or HTML files, so it is a help and not a guarantee."
+      },
+      "updates": {
+        "ask": "What happens when an update fails?",
+        "answer": "The old version comes back by itself. A new version is installed beside the old one, and the state of the server is saved before the change."
+      },
+      "backups": {
+        "ask": "Where can backups go?",
+        "answer": "To a local disk, S3 storage, SFTP, rsync or FTP over TLS, in full or incremental. One file, one folder or one database can be restored alone."
+      }
+    },
+    "use": {
+      "name": "Language, commands and help",
+      "arabic": {
+        "ask": "Does it have an Arabic interface?",
+        "answer": "Yes. All three portals and the installer are in Arabic and English, and the Arabic pages are laid out from right to left."
+      },
+      "api": {
+        "ask": "Is there an API?",
+        "answer": "Yes. There are more than {commands} commands, an HTTP API for each portal with OpenAPI documents, and SDKs for TypeScript and Python. An MCP server lets an AI assistant work with the rights you give it."
+      },
+      "help": {
+        "ask": "Where do I get help?",
+        "answer": "Ask or report a fault under {issues} on GitHub. Report a security problem in private, as the {policy} says."
+      }
+    },
+    "links": {
+      "compare": "comparison",
+      "commercial": "commercial license",
+      "install": "install page",
+      "moving": "moving page",
+      "status": "state page",
+      "policy": "security policy"
+    }
+  },
+  "compare": {
+    "title": "A free cPanel alternative: xPanel compared",
+    "description": "License, account limits and supported systems of xPanel, cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel, read on each maker’s own page.",
+    "heading": "Hosting panels side by side",
+    "lead": "What each panel’s license allows, where it sets a limit, and which systems it runs on. For somebody who looks for an alternative to cPanel, or wants to know what fits.",
+    "table": {
+      "heading": "License, limits and systems",
+      "lead": "Each line comes from the page of the panel’s maker.",
+      "panel": "Panel",
+      "license": "License",
+      "limit": "Limit set by the license",
+      "systems": "Systems",
+      "note": "Read on {date}. Prices change often, so the name of each panel leads to its maker’s page."
+    },
+    "rows": {
+      "xpanel": {
+        "license": "Open source, AGPL-3.0",
+        "limit": "None",
+        "systems": "Ubuntu, Debian, AlmaLinux, Rocky Linux, CentOS Stream"
+      },
+      "cpanel": {
+        "license": "Commercial, by subscription",
+        "limit": "1, 5, 30 or 100 accounts; each further account for a fee",
+        "systems": "AlmaLinux, Rocky Linux, CloudLinux, Ubuntu"
+      },
+      "plesk": {
+        "license": "Commercial, by subscription",
+        "limit": "10, 30 or unlimited domains",
+        "systems": "Ubuntu, Debian, AlmaLinux, CloudLinux, Windows"
+      },
+      "directadmin": {
+        "license": "Commercial, by subscription",
+        "limit": "2, 10 or unlimited accounts",
+        "systems": "AlmaLinux, Rocky Linux, CentOS, Debian, Ubuntu"
+      },
+      "hestiacp": {
+        "license": "Open source, GPL-3.0",
+        "limit": "None stated",
+        "systems": "Debian, Ubuntu"
+      },
+      "cyberpanel": {
+        "license": "Open source, GPL-3.0, with paid add-ons",
+        "limit": "Unlimited websites",
+        "systems": "Ubuntu, AlmaLinux, Rocky Linux, CentOS, CloudLinux"
+      },
+      "aapanel": {
+        "license": "A license of its own, with a free and a paid edition",
+        "limit": "Unlimited websites; hosting accounts in the paid edition",
+        "systems": "Ubuntu, Debian, CentOS, AlmaLinux, Rocky Linux"
+      }
+    },
+    "included": {
+      "heading": "What xPanel brings with it",
+      "lead": "All of it is part of the free release. There is no paid edition with more.",
+      "items": {
+        "a": "An account panel, a server and reseller panel, and webmail with calendars and contacts",
+        "b": "A website firewall that learns each website, with the OWASP rules",
+        "c": "A site cleaner that puts the original file back, and a repair center, both with undo",
+        "d": "Moves from six panels, with a plan before and a comparison after",
+        "e": "Arabic and English in every part, with pages laid out from right to left",
+        "f": "More than {commands} commands, an HTTP API and two SDKs"
+      }
+    },
+    "check": {
+      "heading": "What to check before you choose",
+      "lead": "Three questions decide most cases.",
+      "moving": "How moving works",
+      "items": {
+        "a": "The processor and system of your server: {panel} runs on x86_64 and on the 13 systems of its list. ARM servers, CloudLinux and Windows are not among them.",
+        "b": "Programs tied to your present panel, such as a billing system or a plugin: ask whether they know another panel.",
+        "c": "What moves by itself: let the plan read your server. It lists what goes along and what needs your hand, and changes nothing."
+      }
+    }
   }
 }

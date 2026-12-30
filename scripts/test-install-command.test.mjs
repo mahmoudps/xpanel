@@ -7,14 +7,12 @@ import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import {
-  BOOTSTRAP_OFFERED, LEFT_OUT, OFFERED, PAGE_PATH, SUPPLIED,
-  buildCommand, choicesFromArgs, defaultChoices, readInstallerModel, renderPage,
+  BOOTSTRAP_OFFERED, LEFT_OUT, OFFERED, SUPPLIED,
+  buildCommand, choicesFromArgs, defaultChoices, readInstallerModel,
 } from './install-command.mjs'
-import { checkCatalogPair, flattenLocaleMessages } from './i18n-catalog.mjs'
 
 const installer = fileURLToPath(new URL('./install.sh', import.meta.url))
 const bootstrap = fileURLToPath(new URL('./xpanel-install.sh', import.meta.url))
-const pageSource = fileURLToPath(new URL('./install-command/', import.meta.url))
 const linux = { skip: process.platform !== 'linux' }
 const model = readInstallerModel()
 const flag = (arg) => (arg.includes('=') ? arg.slice(0, arg.indexOf('=') + 1) : arg)
@@ -53,7 +51,9 @@ test('the generator builds every option it offers, and reads back what it prints
 })
 
 test('the shortest command installs the latest release under the panel name', () => {
-  assert.deepEqual(buildCommand(model, defaultChoices(model)).errors, ['hostname'])
+  // Without an option the command opens the setup page, which asks for the name; with one it installs at once.
+  assert.deepEqual(buildCommand(model, defaultChoices(model)).errors, [])
+  assert.deepEqual(buildCommand(model, { ...defaultChoices(model), mail: true }).errors, ['hostname'])
   const built = buildCommand(model, { ...defaultChoices(model), hostname: 'panel.example.org' })
   assert.deepEqual(built.errors, [])
   assert.equal(built.oneLine, 'curl --proto \'=https\' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash -s -- --management-hostname=panel.example.org')
@@ -198,22 +198,13 @@ MANAGEMENT_TLS_ARGS=(--management-hostname=panel.example.com --management-addres
   for (const state of ['issued', 'later', 'refused']) assert.match(say(state), /Sign in at https:\/\/panel\.example\.com:2087\/login as root/)
 })
 
-test('the page is the one the generator writes', () => {
-  assert.equal(readFileSync(PAGE_PATH, 'utf8'), renderPage(), 'run node scripts/install-command.mjs page')
-})
-
-test('the page catalogs pass the catalog checks and hold exactly the keys the page uses', () => {
-  const read = (locale) => flattenLocaleMessages(JSON.parse(readFileSync(join(pageSource, `${locale}.json`), 'utf8')))
-  const en = read('en')
-  assert.deepEqual(checkCatalogPair(en, read('ar')), [])
-  const template = readFileSync(join(pageSource, 'template.html'), 'utf8')
-  const script = readFileSync(join(pageSource, 'page.js'), 'utf8')
-  const used = new Set([
-    ...[...template.matchAll(/data-i18n="([a-zA-Z.]+)"/g)].map((m) => m[1]),
-    ...[...script.matchAll(/(?:message|render)\([^'`)]*'([a-zA-Z.]+)'\)/g)].map((m) => m[1]),
-    ...model.engines.map(({ engine }) => `web.engines.${engine}`),
-  ])
-  assert.deepEqual([...used].sort(), Object.keys(en).sort())
+test('a missing or wrong value stands in the command as the word the page marks', () => {
+  const build = (choices) => buildCommand(model, { ...defaultChoices(model), ...choices })
+  const waiting = build({ tls: true, dns: true, version: 'newest', archiveKey: 'archive.key' })
+  assert.deepEqual(waiting.args, ['--with-dns', '--dns-address=ADDRESS', '--management-hostname=NAME', '--management-address=ADDRESS', '--version=VERSION', '--archive-key=FILE'])
+  assert.match(waiting.oneLine, /releases\/latest\/download/)
+  assert.deepEqual(build({ mode: 'convert' }).args, ['--migrate-in-place', '--dry-run', '--management-hostname=NAME'])
+  assert.ok(build({}).oneLine.endsWith('| sudo bash'), 'the shortest command is complete as it stands')
 })
 
 test('the management name and addresses follow the rules xpanel-ctl tls plan enforces', () => {

@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>كيف تحمي xPanel خادم الاستضافة</title>
+<meta name="description" content="جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، بالترتيب الذي يمر به الطلب.">
+<link rel="canonical" href="https://xpanel.atyaf.co/ar/security/">
+<link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/security/">
+<link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/security/">
+<link rel="alternate" hreflang="x-default" href="https://xpanel.atyaf.co/security/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="xPanel">
+<meta property="og:locale" content="ar_AR">
+<meta property="og:title" content="كيف تحمي xPanel خادم الاستضافة">
+<meta property="og:description" content="جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، بالترتيب الذي يمر به الطلب.">
+<meta property="og:url" content="https://xpanel.atyaf.co/ar/security/">
+<meta property="og:image" content="https://xpanel.atyaf.co/site/share-ar.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0A6A5F" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#07423C" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/svg+xml" href="../../site/mark.svg">
+<link rel="preload" href="../../site/fonts/Tajawal-Medium.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../../site/fonts/Tajawal-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../site/site.css?8be63607">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/ar/security/","url":"https://xpanel.atyaf.co/ar/security/","name":"كيف تحمي xPanel خادم الاستضافة","description":"جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، بالترتيب الذي يمر به الطلب.","inLanguage":"ar","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/ar/"},{"@type":"ListItem","position":2,"name":"كيف تحمي xPanel خادم الاستضافة"}]}}]}</script>
+</head>
+<body>
+<a class="skip" href="#content">انتقل إلى المحتوى</a>
+<header class="top">
+<div class="wrap">
+<a class="brand" href="../../ar/" aria-label="xPanel، الصفحة الرئيسية"><img src="../../site/mark-on-color.svg" alt="" width="32" height="32"><bdi lang="en" dir="ltr">xPanel</bdi></a>
+<nav aria-label="الصفحات">
+<a href="../../ar/features/">المميزات</a>
+<a href="../../ar/security/" aria-current="page">الحماية</a>
+<a href="../../ar/moving/">النقل</a>
+<a href="../../ar/compare/">المقارنة</a>
+<a href="../../ar/install/">التثبيت</a>
+</nav>
+<a class="language" id="language" href="../../security/" lang="en" hreflang="en" data-locale="en">English</a>
+</div>
+</header>
+<main id="content">
+<section class="cover">
+<div class="wrap opening">
+<h1>ما الذي يقف بين الهجوم وزبائنك</h1>
+<p class="lead">يمر الطلب بهذه البوابات واحدة بعد أخرى. وكل بوابة تذكر ما رفضته ولماذا.</p>
+</div>
+</section>
+<section class="wrap">
+<h2 class="sr-only">طريق الطلب</h2>
+<ol class="gates">
+<li class="with-shot">
+<div class="story-text">
+<h3>جدار الشبكة</h3>
+<p>يفتح كل خدمة للجميع أو لعناوين مختارة أو لا يفتحها لأحد. ويعدّ الاتصالات لكل عنوان ولكل شبكة، ويرفض من يأخذ أكثر مما ينبغي.</p>
+<ul class="points"><li>التغيير الذي يمنعك من الدخول يُلغى وحده.</li><li>ارفض دولاً عند تسجيل الدخول أو على المواقع أيضاً. ولا يخرج عنوان أي زائر من الخادم.</li><li>افحص عنواناً: تسمّي الصفحة البوابة التي توقفه.</li></ul>
+</div>
+<figure class="shot shot-network">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/firewall</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../../site/network-ar-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="../../site/network-ar-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="../../site/network-ar-dark-wide.webp" width="660" height="560">
+<img src="../../site/network-ar-light-wide.webp" alt="جدار الحماية في xWHM وما رفضته كل بوابة" width="660" height="560" loading="lazy" decoding="async">
+</picture>
+</figure>
+</li>
+<li class="with-shot">
+<div class="story-text">
+<h3>جدار المواقع</h3>
+<p>يقرأ كل طلب قبل الموقع. وعلى الموقع المتكيّف يتعلّم أولاً: ثلاثة أيام وألف طلب على الأقل. ثم يوقف الهجمات، ويبعد من يجرّب عدة صفحات مدة تطول كل مرة.</p>
+<ul class="points"><li>خمسة مستويات لكل موقع: إيقاف، مراقبة، متكيّف، عادي، مشدّد.</li><li>ملفات تعريف الارتباط الخاصة بالدخول مخفية عن السكربتات ولا تُرسل عبر HTTP غير المشفّر.</li><li>لا تتوفر وحدة ModSecurity لخادم nginx على Ubuntu 22.04 وEnterprise Linux 8 و10. تذكر الصفحة ذلك هناك، وتبقى حدود الإغراق والقوائم تعمل.</li></ul>
+</div>
+<figure class="shot shot-events">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/waf</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../../site/events-ar-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="../../site/events-ar-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="../../site/events-ar-dark-wide.webp" width="660" height="560">
+<img src="../../site/events-ar-light-wide.webp" alt="أحداث جدار المواقع، ولكل حدث نوعه وصفحته وزائره ونتيجته" width="660" height="560" loading="lazy" decoding="async">
+</picture>
+</figure>
+</li>
+<li>
+<div class="story-text">
+<h3>الحساب</h3>
+<p>الموقع المخترق يبقى وحده. يعمل كل حساب بمستخدم نظام خاص به وعمليات PHP خاصة به، وله حدود للذاكرة والمعالج والقرص والعمليات.</p>
+<ul class="points"><li>لا يقرأ حساب ملفات حساب آخر ولا يرى عملياته.</li><li>يبقى SELinux مفعّلاً حيث يوجد.</li></ul>
+</div>
+
+</li>
+<li class="with-shot">
+<div class="story-text">
+<h3>المنظّف</h3>
+<p>يفحص كل ليلة الملفات التي تغيّرت، وكل أسبوع الملفات كلها. والتنظيف يعيد الأصل أو يزيل الأسطر المضافة، ويفتح بضع صفحات قبله وبعده، ويلغي التغيير إذا فشلت إحداها.</p>
+<ul class="points"><li>يقرأ سجل الزوار ويذكر كيف دخلوا.</li><li>يقرأ PHP و⁦.htaccess⁩ والصور وقاعدة بيانات WordPress، ولا يقرأ ملفات JavaScript وHTML. هو عين إضافية وليس وعداً.</li></ul>
+</div>
+<figure class="shot shot-cleaning">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/cleaner</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../../site/cleaning-ar-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="../../site/cleaning-ar-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="../../site/cleaning-ar-dark-wide.webp" width="660" height="560">
+<img src="../../site/cleaning-ar-light-wide.webp" alt="منظّف المواقع في xWHM وفيه نتيجة كل موقع" width="660" height="560" loading="lazy" decoding="async">
+</picture>
+</figure>
+</li>
+<li>
+<div class="story-text">
+<h3>من يسجّل الدخول</h3>
+<p>رموز تحقق لكل بوابة، ودخول موحّد، وتنبيه عند أي دخول عبر SSH. ومن يخمّن كلمات المرور يُحظر.</p>
+<ul class="points"><li>افتح xWHM لعناوين مختارة فقط.</li><li>سجل تدقيق يُظهر إن غيّر أحد سطراً فيه.</li></ul>
+</div>
+
+</li>
+<li>
+<div class="story-text">
+<h3>اللوحة نفسها</h3>
+<p>الجزء المواجه للشبكة بلا صلاحية root. وينفّذ برنامج منفصل الطلب بعد فحصه، ويختبر الإعداد الجديد قبل استخدامه، ويعيد القديم إذا رفضته الخدمة.</p>
+<ul class="points"><li>الإصدارات موقّعة، ويتحقق برنامج التثبيت من التوقيع.</li><li>التحديث الفاشل يرجع وحده.</li><li>الكود منشور للجميع. أبلغ عن المشكلة بشكل خاص: <a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">سياسة الأمان</a>.</li></ul>
+</div>
+
+</li>
+</ol>
+</section>
+<section class="band" id="install">
+<div class="wrap">
+<h2>ثبّتها على خادم جديد</h2>
+<p class="intro">نفّذ هذا الأمر بصلاحية root. يتحقق من توقيع الإصدار، ثم يفتح صفحة إعداد في متصفحك.</p>
+<div class="code">
+<div class="code-bar"><span>الطرفية</span><button type="button" class="copy" data-copied="تم النسخ" data-failed="حدّد الأمر وانسخه">نسخ</button><span class="sr-only" role="status"></span></div>
+<pre dir="ltr" tabindex="0" aria-label="الطرفية"><code>curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash</code></pre>
+</div>
+<p class="actions"><a class="button" href="../../ar/install/">اختر الخيارات وابنِ الأمر</a> <a class="quiet" href="https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md">دليل التثبيت</a></p>
+<div class="split needs">
+<div>
+<h3>ما يحتاجه الخادم</h3>
+<ul>
+<li>Ubuntu أو Debian أو AlmaLinux أو Rocky Linux أو CentOS Stream بأحد الإصدارات أدناه، وبمعمارية x86_64</li>
+<li>1 غيغابايت من الذاكرة للوحة، و2 غيغابايت مع البريد. وتحتاج مواقعك إلى ذاكرتها فوق ذلك.</li>
+<li>عنوان عام، واسم DNS للوحة، والمنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة</li>
+</ul>
+</div>
+<table>
+<thead><tr><th scope="col">النظام</th><th scope="col">الإصدارات</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi dir="ltr">Ubuntu</bdi></th><td><bdi dir="ltr">22.04, 24.04, 26.04</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Debian</bdi></th><td><bdi dir="ltr">12, 13</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">AlmaLinux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Rocky Linux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">CentOS Stream</bdi></th><td><bdi dir="ltr">9, 10</bdi></td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+</main>
+<footer class="wrap">
+<p>ابتكار <a href="https://www.linkedin.com/in/mahmoudps">محمود مطر</a>، مؤسس <a href="https://atyaf.co">أطياف للتكنولوجيا</a></p>
+<nav aria-label="روابط المشروع">
+<a href="https://github.com/mahmoudps/xpanel">GitHub</a>
+<a href="https://github.com/mahmoudps/xpanel/releases">الإصدارات</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/docs/OPERATIONS.md">دليل التشغيل</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">أبلغ عن مشكلة أمنية</a>
+<a id="license-open" href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">رخصة AGPL-3.0</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">الرخصة التجارية</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/TRADEMARKS.md">الاسم والشعار</a>
+</nav>
+<p class="marks">الصور من xPanel 0.1.283 على خادم تجربة بحسابات تجريبية. أسماء cPanel وPlesk وDirectAdmin وغيرها ملك لأصحابها، ولا تتبع لها xPanel.</p>
+</footer>
+<dialog id="license" aria-labelledby="license-title">
+<form method="dialog"><h2 id="license-title">الترخيص والحقوق</h2><button aria-label="إغلاق">×</button></form>
+<p>xPanel مشروع مفتوح المصدر. © 2026 محمود مطر، منشور برخصة GNU AGPL-3.0.</p>
+<h3>يحق لك</h3>
+<ul><li>تشغيل xPanel على أي عدد من الخوادم، لك أو لعملائك، مجانًا.</li><li>قراءة الشيفرة المصدرية وتعديلها.</li><li>مشاركة النسخة الأصلية أو نسخة معدّلة.</li></ul>
+<h3>يجب عليك</h3>
+<ul><li>إبقاء إشعارات حقوق النشر وسطر «⁦xPanel · Technology by Atyaf⁩».</li><li>توضيح تعديلاتك، ونشر شيفرتها بالرخصة نفسها عندما تشارك نسختك أو تتيحها لغيرك عبر الشبكة.</li></ul>
+<h3>بإذن مكتوب فقط</h3>
+<ul><li>استعمال اسم xPanel أو شعاره لنسخة معدّلة.</li><li>إزالة سطر أطياف، أو إبقاء شيفرة نسخة تقدّمها لغيرك مغلقة. وهذا يحتاج رخصة تجارية.</li></ul>
+<p class="marks">يأتي xPanel بلا أي ضمان، في حدود ما يسمح به القانون. هذا ملخّص، والمرجع هو نص الرخصة.</p>
+<p class="links"><a href="https://xpanel.atyaf.co">الموقع</a> <a href="https://github.com/mahmoudps/xpanel">الشيفرة المصدرية</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">نص الرخصة</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">الرخصة التجارية</a></p>
+</dialog>
+<script src="../../site/site.js?8ac81eb6" defer></script>
+</body>
+</html>

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Locale catalog validator for the UI catalogs and scripts/install-command/{en,ar}.json. The UI has the shell
+// Locale catalog validator for the UI catalogs and scripts/site/{en,ar}.json, the website. The UI has the shell
 // catalog, apps/ui/src/lib/locales/{en,ar}.json, and one namespace catalog per folder,
 // apps/ui/src/lib/locales/<namespace>/{en,ar}.json, whose keys read `<namespace>.<key>`.
 //
@@ -18,8 +18,8 @@ const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 export const UI_LOCALES_DIR = join(ROOT, 'apps/ui/src/lib/locales')
 export const UI_SOURCE_DIR = join(ROOT, 'apps/ui/src')
 
-// Catalog pairs outside the SPA, checked the same way: the install command page.
-const OTHER_CATALOG_DIRS = ['scripts/install-command', 'scripts/site']
+// Catalog pairs outside the SPA, checked the same way: the website.
+const OTHER_CATALOG_DIRS = ['scripts/site']
 const NON_ASCII_DIGIT_RE = /[\u0660-\u0669\u06F0-\u06F9]/
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g
 // A count before an English plural, `{count} plans` or `{count} plan(s)`: one of them reads "1 plans".

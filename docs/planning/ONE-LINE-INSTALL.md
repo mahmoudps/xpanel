@@ -104,14 +104,14 @@ and without either it stops with "publishes no archive key; pass --archive-key=F
 - **Drift guard.** `scripts/test-install-command.test.mjs` fails when an option of `install.sh` is neither offered,
   supplied by the bootstrap nor left out with a reason (`LEFT_OUT`); when the bootstrap's refused options differ from
   the supplied list; when the page offers a PHP version `install.sh` refuses on the system the page names; when a
-  built command does not pass the bootstrap's parser and the dry run of `install.sh`; and when the committed page
-  differs from a fresh build.
-- **The page** `docs/install/index.html` is generated (`node scripts/install-command.mjs page`), one self-contained
-  file: the design tokens from `apps/ui/src/tokens/tokens.json` (Light and Dark by the system setting), English and
-  Arabic from `scripts/install-command/{en,ar}.json` (checked by `node scripts/i18n-catalog.mjs check` like the SPA
-  catalogs), and `buildCommand` itself, so the browser and the CLI share one implementation. Values are checked
-  against strict patterns and never quoted: a value the shell could read as more than one word is refused.
-- **The command line.** `node scripts/install-command.mjs print --with-mail --php=8.2` prints the same command and its
+  built command does not pass the bootstrap's parser and the dry run of `install.sh`. `scripts/test-site.test.mjs` fails
+  when a committed page differs from a fresh build.
+- **The page** is a page of the website, `docs/install/index.html` in English and `docs/ar/install/index.html` in Arabic
+  (`scripts/site/install.mjs`, written by `node scripts/site.mjs page` with its texts from `scripts/site/{en,ar}.json`).
+  `buildCommand` itself runs in the browser, so the page and the CLI share one implementation. The command is always
+  shown: a value that is missing or that the shell could read as more than one word is never put into it; its place
+  holds a word in capitals, marked, and the copy button waits until it is filled in.
+- **The command line.** `node scripts/install-command.mjs --with-mail --php=8.2` prints the same command and its
   two-step form. An `xpanel-ctl` subcommand was not added: the target server has no xPanel yet, and a Rust copy of
   the option list would be a second source.
 

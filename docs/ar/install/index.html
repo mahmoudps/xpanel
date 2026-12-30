@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تثبيت xPanel على Ubuntu أو Debian أو AlmaLinux أو Rocky</title>
+<meta name="description" content="أمر واحد يثبّت لوحة xPanel على خادم Linux جديد ويفتح صفحة إعداد في المتصفح. اختر الخيارات هنا وانسخ الأمر جاهزًا.">
+<link rel="canonical" href="https://xpanel.atyaf.co/ar/install/">
+<link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/install/">
+<link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/install/">
+<link rel="alternate" hreflang="x-default" href="https://xpanel.atyaf.co/install/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="xPanel">
+<meta property="og:locale" content="ar_AR">
+<meta property="og:title" content="تثبيت xPanel على Ubuntu أو Debian أو AlmaLinux أو Rocky">
+<meta property="og:description" content="أمر واحد يثبّت لوحة xPanel على خادم Linux جديد ويفتح صفحة إعداد في المتصفح. اختر الخيارات هنا وانسخ الأمر جاهزًا.">
+<meta property="og:url" content="https://xpanel.atyaf.co/ar/install/">
+<meta property="og:image" content="https://xpanel.atyaf.co/site/share-ar.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0A6A5F" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#07423C" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/svg+xml" href="../../site/mark.svg">
+<link rel="preload" href="../../site/fonts/Tajawal-Medium.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../../site/fonts/Tajawal-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../site/site.css?8be63607">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/ar/install/","url":"https://xpanel.atyaf.co/ar/install/","name":"تثبيت xPanel على Ubuntu أو Debian أو AlmaLinux أو Rocky","description":"أمر واحد يثبّت لوحة xPanel على خادم Linux جديد ويفتح صفحة إعداد في المتصفح. اختر الخيارات هنا وانسخ الأمر جاهزًا.","inLanguage":"ar","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/ar/"},{"@type":"ListItem","position":2,"name":"تثبيت xPanel على Ubuntu أو Debian أو AlmaLinux أو Rocky"}]}}]}</script>
+</head>
+<body>
+<a class="skip" href="#content">انتقل إلى المحتوى</a>
+<header class="top">
+<div class="wrap">
+<a class="brand" href="../../ar/" aria-label="xPanel، الصفحة الرئيسية"><img src="../../site/mark-on-color.svg" alt="" width="32" height="32"><bdi lang="en" dir="ltr">xPanel</bdi></a>
+<nav aria-label="الصفحات">
+<a href="../../ar/features/">المميزات</a>
+<a href="../../ar/security/">الحماية</a>
+<a href="../../ar/moving/">النقل</a>
+<a href="../../ar/compare/">المقارنة</a>
+<a href="../../ar/install/" aria-current="page">التثبيت</a>
+</nav>
+<a class="language" id="language" href="../../install/" lang="en" hreflang="en" data-locale="en">English</a>
+</div>
+</header>
+<main id="content">
+<section class="cover">
+<div class="wrap opening">
+<h1>تثبيت xPanel</h1>
+<p class="lead">أمر واحد تنفّذه بصلاحية root على خادم جديد، فتُفتح صفحة إعداد في متصفحك. أو اختر الخيارات هنا، فتُثبَّت اللوحة دون أسئلة.</p>
+</div>
+</section>
+<div class="wrap builder">
+<form class="card" id="options" aria-label="خيارات الأمر">
+<fieldset>
+<legend>الخادم</legend>
+<div class="choice"><input type="radio" id="fresh" name="mode" value="fresh" checked aria-describedby="fresh-hint"><label for="fresh">خادم جديد</label><p class="hint" id="fresh-hint">خادم نظيف مخصّص لـ xPanel.</p></div>
+<div class="choice"><input type="radio" id="convert" name="mode" value="convert" aria-describedby="convert-hint"><label for="convert">خادم عليه لوحة أخرى</label><p class="hint" id="convert-hint">يعرض الأمر الخطة ولا يغيّر شيئًا: ما الذي سيبقى، وما الذي سيتغيّر، وما الذي يمنع التحويل. وبعدها يرشدك دليل التحويل خطوة بخطوة.</p></div>
+<div class="choice"><input type="checkbox" id="dryRun" aria-describedby="dryRun-hint"><label for="dryRun">تجربة دون تنفيذ</label><p class="hint" id="dryRun-hint">تعرض كل خطوة ولا تغيّر شيئًا.</p></div>
+</fieldset>
+<fieldset>
+<legend>الاسم والشهادة</legend>
+<div class="entry">
+<label for="hostname">اسم اللوحة</label>
+<input type="text" id="hostname" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="hostname-hint hostname-error">
+<p class="hint" id="hostname-hint">مثل <bdi dir="ltr">panel.example.com</bdi>. تفتح xPanel على المنفذ 2083 من هذا الاسم، وxWHM على 2087، وxMail على 2096.</p>
+<p class="error" id="hostname-error" hidden>اكتب اسمًا كاملًا بأحرف صغيرة، مثل <bdi dir="ltr">panel.example.com</bdi>.</p>
+</div>
+<div class="choice"><input type="checkbox" id="tls" aria-describedby="tls-hint"><label for="tls">إصدار شهادة Let’s Encrypt</label><p class="hint" id="tls-hint">يجب أن يشير الاسم إلى هذا الخادم مسبقًا. ودون شهادة تفتح اللوحة في المتصفح بعد أن تضيف واحدة.</p></div>
+<div class="nested" id="tls-fields" hidden>
+<div class="entry">
+<label for="addresses">عناوين الخادم العامة</label>
+<input type="text" id="addresses" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="addresses-hint addresses-error">
+<p class="hint" id="addresses-hint">مثل <bdi dir="ltr">192.0.2.10</bdi>. افصل بين العناوين بمسافة.</p>
+<p class="error" id="addresses-error" hidden>اكتب عنوانًا عامًا واحدًا إلى أربعة، مثل <bdi dir="ltr">192.0.2.10</bdi>.</p>
+</div>
+<div class="choice"><input type="checkbox" id="acceptAcmeTerms"><label for="acceptAcmeTerms">أوافق على شروط Let’s Encrypt</label></div>
+</div>
+</fieldset>
+<fieldset>
+<legend>الخدمات</legend>
+<div class="two">
+<div class="choice"><input type="checkbox" id="mariadb"><label for="mariadb">قواعد البيانات: MariaDB</label></div>
+<div class="choice"><input type="checkbox" id="mail"><label for="mail">البريد: Postfix وDovecot</label></div>
+<div class="choice"><input type="checkbox" id="dns"><label for="dns">خادم الأسماء: PowerDNS</label></div>
+<div class="choice"><input type="checkbox" id="ftp"><label for="ftp">نقل الملفات: Pure-FTPd</label></div>
+</div>
+<div class="entry" id="dns-field" hidden>
+<label for="dnsAddress">عنوان خادم الأسماء</label>
+<input type="text" id="dnsAddress" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="dnsAddress-hint dnsAddress-error">
+<p class="hint" id="dnsAddress-hint">عنوان يملكه هذا الخادم، مثل <bdi dir="ltr">192.0.2.10</bdi>.</p>
+<p class="error" id="dnsAddress-error" hidden>اكتب عنوان IPv4 أو IPv6 واحدًا، مثل <bdi dir="ltr">192.0.2.10</bdi>.</p>
+</div>
+<div class="choice"><input type="checkbox" id="modsecurity" aria-describedby="modsecurity-hint"><label for="modsecurity">جدار حماية المواقع: ModSecurity</label><p class="hint" id="modsecurity-hint">غير متاح على Ubuntu 22.04، فلا توجد فيه حزمة له مع Apache.</p></div>
+</fieldset>
+<fieldset>
+<legend>PHP</legend>
+<div class="entry">
+<label for="php">إصدار PHP للمواقع الجديدة</label>
+<select id="php" aria-describedby="php-hint">
+<option value="5.6">5.6 (غير متاح على Enterprise Linux 9 و10)</option>
+<option value="7.0">7.0 (غير متاح على Enterprise Linux 9 و10)</option>
+<option value="7.1">7.1 (غير متاح على Enterprise Linux 9 و10)</option>
+<option value="7.2">7.2 (غير متاح على Enterprise Linux 9 و10)</option>
+<option value="7.3">7.3 (غير متاح على Enterprise Linux 9 و10)</option>
+<option value="7.4">7.4</option>
+<option value="8.0">8.0</option>
+<option value="8.1">8.1</option>
+<option value="8.2">8.2</option>
+<option value="8.3" selected>8.3</option>
+<option value="8.4">8.4</option>
+<option value="8.5">8.5</option>
+<option value="8.6">8.6</option>
+</select>
+<p class="hint" id="php-hint">يستقبل nginx الزوار ويشغّل Apache المواقع خلفه. ويمكنك لاحقًا من xWHM إضافة إصدارات PHP أخرى، ووضع OpenLiteSpeed مكان Apache.</p>
+</div>
+</fieldset>
+<details>
+<summary>إصدار محدّد</summary>
+<div class="two">
+<div class="entry">
+<label for="version">الإصدار</label>
+<input type="text" id="version" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="version-hint version-error">
+<p class="hint" id="version-hint">مثل <bdi dir="ltr">0.1.283</bdi>. واتركه فارغًا لتثبيت الأحدث.</p>
+<p class="error" id="version-error" hidden>اكتب ثلاثة أرقام، مثل <bdi dir="ltr">0.1.283</bdi>.</p>
+</div>
+<div class="entry">
+<label for="archiveKey">ملف المفتاح</label>
+<input type="text" id="archiveKey" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="archiveKey-hint archiveKey-error">
+<p class="hint" id="archiveKey-hint">فقط إن صدر الإصدار دون مفتاح أرشيفه: المسار الكامل على الخادم، مثل <bdi dir="ltr">/root/xpanel-trust/archive.key</bdi>.</p>
+<p class="error" id="archiveKey-error" hidden>اكتب المسار الكامل، مثل <bdi dir="ltr">/root/xpanel-trust/archive.key</bdi>.</p>
+</div>
+</div>
+</details>
+</form>
+<section class="card output" aria-label="الأمر">
+<p class="needed" id="needed" role="status" hidden>ليكتمل الأمر، املأ: <span id="needed-fields"></span></p>
+<div class="command" id="oneLine">
+<h2>الأمر</h2>
+<p class="hint">نفّذه على الخادم بصلاحية root، أو بمستخدم يملك sudo.</p>
+<div class="code">
+<div class="code-bar"><span>الطرفية</span><button type="button" class="copy" data-copied="تم النسخ" data-failed="حدّد الأمر وانسخه">نسخ</button><span class="sr-only" role="status"></span></div>
+<pre dir="ltr" tabindex="0" aria-label="الطرفية"><code>curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash</code></pre>
+</div>
+</div>
+<div class="command" id="steps">
+<h2>أو افحص السكربت أولًا</h2>
+<p class="hint">يقارن <bdi dir="ltr">xpanel-install.sh</bdi> بملف <bdi dir="ltr">SHA256SUMS</bdi> الخاص بالإصدار. اقرأه قبل أن تنفّذ السطر الأخير.</p>
+<div class="code">
+<div class="code-bar"><span>الطرفية</span><button type="button" class="copy" data-copied="تم النسخ" data-failed="حدّد الأمر وانسخه">نسخ</button><span class="sr-only" role="status"></span></div>
+<pre dir="ltr" tabindex="0" aria-label="الطرفية"><code>curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh
+curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/mahmoudps/xpanel/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+sudo bash xpanel-install.sh</code></pre>
+</div>
+</div>
+</section>
+</div>
+<section class="band">
+<div class="wrap split">
+<div class="story-text">
+<h2>ماذا يحدث بعدها</h2>
+<p>يتحقق السكربت من توقيع الإصدار قبل أن يفكّ أي ملف. ويصبح الخادم الجديد جاهزًا خلال دقائق.</p>
+<p class="links"><a href="https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md">دليل التثبيت</a> <a href="../../ar/questions/">أسئلة وإجابات</a> <a href="../../ar/moving/">النقل</a></p>
+</div>
+<ol class="steps">
+<li><strong>افتح صفحة الإعداد</strong><span>تعرض الطرفية عنوانًا ورمزًا يصلح لمتصفح واحد. ولأن الخادم الجديد بلا شهادة بعد، يحذّرك المتصفح مرة واحدة.</span></li>
+<li><strong>راجع حالة الخادم</strong><span>تُقاس مواصفات النظام والذاكرة والمساحة والمنافذ والعنوان. وما قد يوقف التثبيت يظهر قبل أن يبدأ.</span></li>
+<li><strong>اختر الاسم والخدمات</strong><span>تتأكد الصفحة من أن الاسم يشير إلى الخادم، وتقترح خدمات تناسب ذاكرته.</span></li>
+<li><strong>ادخل إلى xWHM</strong><span>في النهاية تنقلك الصفحة إلى xWHM وتعرض كلمة المرور الأولى، وتستبدلها عند أول دخول.</span></li>
+</ol>
+</div>
+</section>
+<section class="wrap">
+<h2 class="sr-only">ما يحتاجه الخادم</h2>
+<div class="split needs">
+<div>
+<h3>ما يحتاجه الخادم</h3>
+<ul>
+<li>Ubuntu أو Debian أو AlmaLinux أو Rocky Linux أو CentOS Stream بأحد الإصدارات أدناه، وبمعمارية x86_64</li>
+<li>1 غيغابايت من الذاكرة للوحة، و2 غيغابايت مع البريد. وتحتاج مواقعك إلى ذاكرتها فوق ذلك.</li>
+<li>عنوان عام، واسم DNS للوحة، والمنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة</li>
+</ul>
+</div>
+<table>
+<thead><tr><th scope="col">النظام</th><th scope="col">الإصدارات</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi dir="ltr">Ubuntu</bdi></th><td><bdi dir="ltr">22.04, 24.04, 26.04</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Debian</bdi></th><td><bdi dir="ltr">12, 13</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">AlmaLinux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Rocky Linux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">CentOS Stream</bdi></th><td><bdi dir="ltr">9, 10</bdi></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</main>
+<footer class="wrap">
+<p>ابتكار <a href="https://www.linkedin.com/in/mahmoudps">محمود مطر</a>، مؤسس <a href="https://atyaf.co">أطياف للتكنولوجيا</a></p>
+<nav aria-label="روابط المشروع">
+<a href="https://github.com/mahmoudps/xpanel">GitHub</a>
+<a href="https://github.com/mahmoudps/xpanel/releases">الإصدارات</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/docs/OPERATIONS.md">دليل التشغيل</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">أبلغ عن مشكلة أمنية</a>
+<a id="license-open" href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">رخصة AGPL-3.0</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">الرخصة التجارية</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/TRADEMARKS.md">الاسم والشعار</a>
+</nav>
+<p class="marks">الصور من xPanel 0.1.283 على خادم تجربة بحسابات تجريبية. أسماء cPanel وPlesk وDirectAdmin وغيرها ملك لأصحابها، ولا تتبع لها xPanel.</p>
+</footer>
+<dialog id="license" aria-labelledby="license-title">
+<form method="dialog"><h2 id="license-title">الترخيص والحقوق</h2><button aria-label="إغلاق">×</button></form>
+<p>xPanel مشروع مفتوح المصدر. © 2026 محمود مطر، منشور برخصة GNU AGPL-3.0.</p>
+<h3>يحق لك</h3>
+<ul><li>تشغيل xPanel على أي عدد من الخوادم، لك أو لعملائك، مجانًا.</li><li>قراءة الشيفرة المصدرية وتعديلها.</li><li>مشاركة النسخة الأصلية أو نسخة معدّلة.</li></ul>
+<h3>يجب عليك</h3>
+<ul><li>إبقاء إشعارات حقوق النشر وسطر «⁦xPanel · Technology by Atyaf⁩».</li><li>توضيح تعديلاتك، ونشر شيفرتها بالرخصة نفسها عندما تشارك نسختك أو تتيحها لغيرك عبر الشبكة.</li></ul>
+<h3>بإذن مكتوب فقط</h3>
+<ul><li>استعمال اسم xPanel أو شعاره لنسخة معدّلة.</li><li>إزالة سطر أطياف، أو إبقاء شيفرة نسخة تقدّمها لغيرك مغلقة. وهذا يحتاج رخصة تجارية.</li></ul>
+<p class="marks">يأتي xPanel بلا أي ضمان، في حدود ما يسمح به القانون. هذا ملخّص، والمرجع هو نص الرخصة.</p>
+<p class="links"><a href="https://xpanel.atyaf.co">الموقع</a> <a href="https://github.com/mahmoudps/xpanel">الشيفرة المصدرية</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">نص الرخصة</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">الرخصة التجارية</a></p>
+</dialog>
+<script src="../../site/site.js?8ac81eb6" defer></script>
+<script src="../../site/install.js?ad8856f5" defer></script>
+</body>
+</html>

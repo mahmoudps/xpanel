@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://xpanel.atyaf.co/sitemap.xml

@@ -12,8 +12,6 @@ function withRepo(files, check) {
   const root = mkdtempSync(join(tmpdir(), 'xpanel-i18n-catalog-test-'))
   try {
     const base = {
-      'scripts/install-command/en.json': json({}),
-      'scripts/install-command/ar.json': json({}),
       'scripts/site/en.json': json({}),
       'scripts/site/ar.json': json({}),
       'apps/ui/src/lib/locales/en.json': json({ common: { save: 'Save' } }),

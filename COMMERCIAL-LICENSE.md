@@ -1,6 +1,6 @@
 # Commercial licensing
 
-xPanel ([xpanel.atyaf.co](https://xpanel.atyaf.co)) is designed, engineered and maintained by **Mahmoud Matar**, who holds the copyright in its own code. **Atyaf for Technology** ([atyaf.co](https://atyaf.co)), the company he founded, issues the commercial licenses.
+xPanel ([xpanel.atyaf.co](https://xpanel.atyaf.co)) is created by **Mahmoud Matar**, who holds the copyright in its own code. **Atyaf for Technology** ([atyaf.co](https://atyaf.co)), the company he founded, issues the commercial licenses.
 
 xPanel is offered under two licensing options: the free, open-source **AGPL-3.0 community edition**, and a **commercial license** issued through **Atyaf for Technology**.
 

@@ -1,0 +1,145 @@
+# xPanel
+
+> Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.
+
+- License: AGPL-3.0, free of charge, without a limit on accounts
+- Newest release: 0.1.283 (2026-12-30)
+- Systems: Ubuntu 22.04, 24.04, 26.04; Debian 12, 13; AlmaLinux 8, 9, 10; Rocky Linux 8, 9, 10; CentOS Stream 9, 10; x86_64
+- Moves accounts from: cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, and Linux servers without a panel
+- Portals: xPanel for account owners (port 2083), xWHM for the administrator and resellers (2087), xMail for mailboxes (2096)
+- Languages: English and Arabic, with right-to-left pages
+- Made by Mahmoud Matar, founder of Atyaf for Technology
+
+## Pages
+
+- [xPanel: open-source web hosting control panel](https://xpanel.atyaf.co/): Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.
+- [Features of xPanel, the open-source hosting panel](https://xpanel.atyaf.co/features/): What xPanel does for websites, domains, mail, files, databases, accounts and the server itself, part by part.
+- [How xPanel protects a hosting server](https://xpanel.atyaf.co/security/): The network firewall, website firewall, account isolation, site cleaner, sign-in and signed updates of xPanel, in the order a request meets them.
+- [Move your hosting accounts to xPanel](https://xpanel.atyaf.co/moving/): How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel or aaPanel, what moves, and how each website is compared with its source.
+- [A free cPanel alternative: xPanel compared](https://xpanel.atyaf.co/compare/): License, account limits and supported systems of xPanel, cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel, read on each maker’s own page.
+- [Install xPanel on Ubuntu, Debian, AlmaLinux or Rocky](https://xpanel.atyaf.co/install/): One command installs xPanel on a new Linux server and opens a setup page in the browser. Choose the options here and copy the finished command.
+- [Questions about xPanel, a free hosting control panel](https://xpanel.atyaf.co/questions/): Short answers about xPanel: price and license, supported systems, memory, moving from cPanel and other panels, protection, updates and the Arabic interface.
+
+## Pages in Arabic
+
+- [xPanel: لوحة تحكم استضافة مفتوحة المصدر](https://xpanel.atyaf.co/ar/): مواقع خادم Linux وبريده وقواعد بياناته ونطاقاته ونسخه الاحتياطية في لوحة واحدة مجانية مفتوحة المصدر. تنقل الحسابات من cPanel وPlesk وأربع لوحات أخرى.
+- [مميزات xPanel، لوحة الاستضافة المفتوحة المصدر](https://xpanel.atyaf.co/ar/features/): ما تفعله xPanel للمواقع والنطاقات والبريد والملفات وقواعد البيانات والحسابات والخادم نفسه، قسماً قسماً.
+- [كيف تحمي xPanel خادم الاستضافة](https://xpanel.atyaf.co/ar/security/): جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، بالترتيب الذي يمر به الطلب.
+- [انقل حسابات الاستضافة إلى xPanel](https://xpanel.atyaf.co/ar/moving/): كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.
+- [بديل مجاني عن cPanel: مقارنة xPanel بغيرها](https://xpanel.atyaf.co/ar/compare/): رخصة كل لوحة وحدود الحسابات والأنظمة المدعومة: xPanel وcPanel وPlesk وDirectAdmin وHestiaCP وCyberPanel وaaPanel، من صفحة كل شركة.
+- [تثبيت xPanel على Ubuntu أو Debian أو AlmaLinux أو Rocky](https://xpanel.atyaf.co/ar/install/): أمر واحد يثبّت لوحة xPanel على خادم Linux جديد ويفتح صفحة إعداد في المتصفح. اختر الخيارات هنا وانسخ الأمر جاهزًا.
+- [أسئلة عن xPanel، لوحة تحكم استضافة مجانية](https://xpanel.atyaf.co/ar/questions/): إجابات قصيرة عن xPanel: السعر والرخصة، والأنظمة المدعومة، والذاكرة، والنقل من cPanel وغيرها، والحماية، والتحديثات، والواجهة العربية.
+
+## Guides
+
+- [Installation](https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md)
+- [Conversion of a server in place](https://github.com/mahmoudps/xpanel/blob/main/docs/CONVERT.md)
+- [Operation of a server](https://github.com/mahmoudps/xpanel/blob/main/docs/OPERATIONS.md)
+- [What was tried, on which system](https://github.com/mahmoudps/xpanel/blob/main/docs/STATUS.md)
+- [API, SDKs and commands](https://github.com/mahmoudps/xpanel/blob/main/docs/API-PLATFORM.md)
+- [Security policy](https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md)
+- [Source code](https://github.com/mahmoudps/xpanel)
+
+## What it is
+
+### What is xPanel?
+
+xPanel is a free and open-source web hosting control panel for Linux servers. It manages websites, mail, databases, domains, certificates and backups for many accounts on one server. It has three portals: xPanel for account owners, xWHM for the administrator and resellers, and xMail for mailboxes.
+
+### Is xPanel an alternative to cPanel?
+
+Yes. It does the same kind of work, on the same ports: 2083 for accounts, 2087 for the server and 2096 for webmail. It is a program of its own and has no connection with cPanel. The comparison shows the differences.
+
+### Who makes xPanel?
+
+Mahmoud Matar, founder of Atyaf for Technology. The code is public on GitHub.
+
+## Price and license
+
+### Is xPanel really free?
+
+Yes. The license is AGPL-3.0: no price, no limit on accounts, websites or servers, and no key to enter.
+
+### May I sell hosting with it?
+
+Yes. Plans, resellers and your own logo and colors are built in, and the license allows it.
+
+### May I change the code?
+
+Yes. Who changes it and lets others use it over a network gives them the changed code under the same license. A commercial license is there for a company that wants to keep its changes closed.
+
+### Does the panel report to its maker?
+
+No. It has no license server and sends no usage data. It looks things up outside only for its work, such as certificates, block lists and the files of WordPress.
+
+## The server
+
+### Which systems does xPanel run on?
+
+Ubuntu 22.04, 24.04, 26.04; Debian 12, 13; AlmaLinux 8, 9, 10; Rocky Linux 8, 9, 10; CentOS Stream 9, 10, on x86_64.
+
+### How much memory does it need?
+
+1 GB for the panel, 2 GB with mail. Your websites need their own on top.
+
+### How do I install it?
+
+Run one command as root on a new server. It checks the signature of the release and opens a setup page in your browser. The install page has the command and its options.
+
+### Can I install it on a server that already hosts websites?
+
+Not beside another panel. Take a new server and move the accounts to it. A server with HestiaCP, CyberPanel, DirectAdmin or aaPanel can also be converted in place, on the systems named on the moving page.
+
+### Which web server does it use?
+
+nginx answers the visitors and Apache runs the websites behind it, so .htaccess files work. OpenLiteSpeed can take the place of Apache.
+
+## Moving
+
+### How do I move from cPanel to xPanel?
+
+xPanel reads the old server over SSH, or a cPanel backup file, and lists every account with its websites, databases and mail. You see the plan first. Then it copies the accounts and compares each website with its source, while the old server goes on serving until you switch.
+
+### Do my customers need new passwords?
+
+In most cases no. Accounts, mailboxes, FTP logins and databases keep their passwords wherever the new server can check the stored form. The plan names the others before anything moves.
+
+### Can I go back?
+
+Yes. Until you switch, the old server is unchanged. After a conversion in place, one command brings the old panel back until you remove it.
+
+### Is it ready for customers?
+
+It is released, runs in production, and is tried in labs that reproduce real servers. The state page says what was tried and what was not. Study it, write a plan for your server, take a backup, and start with one small website.
+
+## Protection and updates
+
+### Does it include a firewall?
+
+Yes, two. A network firewall decides who reaches each service. A website firewall with the OWASP rules learns how each website is used and then stops what does not fit.
+
+### Can it clean a hacked WordPress website?
+
+It finds changed and added PHP files, shows the lines, and puts the original file of the publisher back. Each cleaning can be undone for 30 days. It does not read JavaScript or HTML files, so it is a help and not a guarantee.
+
+### What happens when an update fails?
+
+The old version comes back by itself. A new version is installed beside the old one, and the state of the server is saved before the change.
+
+### Where can backups go?
+
+To a local disk, S3 storage, SFTP, rsync or FTP over TLS, in full or incremental. One file, one folder or one database can be restored alone.
+
+## Language, commands and help
+
+### Does it have an Arabic interface?
+
+Yes. All three portals and the installer are in Arabic and English, and the Arabic pages are laid out from right to left.
+
+### Is there an API?
+
+Yes. There are more than 1,300 commands, an HTTP API for each portal with OpenAPI documents, and SDKs for TypeScript and Python. An MCP server lets an AI assistant work with the rights you give it.
+
+### Where do I get help?
+
+Ask or report a fault under Issues on GitHub. Report a security problem in private, as the security policy says.

@@ -1,18 +1,14 @@
 #!/usr/bin/env node
 // The install command generator. It reads the options of scripts/install.sh and scripts/xpanel-install.sh
-// from their option parsers, builds the one-line install command from chosen options, and writes the
-// static page docs/install/index.html that does the same in a browser.
+// from their option parsers and builds the one-line install command from chosen options. The website's
+// install page (scripts/site/install.mjs) carries the same builder into the browser.
 //
-//   node scripts/install-command.mjs print [options]   print the one-line command and the two-step form
-//   node scripts/install-command.mjs page              write docs/install/index.html
-//   node scripts/install-command.mjs check             fail when docs/install/index.html is not what `page` writes
-import { readFileSync, writeFileSync } from 'node:fs'
+//   node scripts/install-command.mjs [options]   print the one-line command and the two-step form
+import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const PAGE_SOURCE = join(ROOT, 'scripts/install-command')
-export const PAGE_PATH = join(ROOT, 'docs/install/index.html')
 export const RELEASES_URL = 'https://github.com/mahmoudps/xpanel/releases'
 
 /** Options the generator offers; every one is a field of `buildCommand`'s choices. */
@@ -102,7 +98,8 @@ export function defaultChoices(model) {
 
 /**
  * The command for the choices: the arguments, the one-line command, the two-step form and the names
- * of the fields that hold an invalid value. Self-contained, because the page carries its source.
+ * of the fields that are missing or wrong. In the command such a field reads NAME, ADDRESS, VERSION or
+ * FILE, which the installer refuses. Self-contained, because the page carries its source.
  */
 export function buildCommand(model, choices) {
   // The management hostname follows install.sh: lowercase labels, at most 248 characters. A certificate
@@ -142,12 +139,13 @@ export function buildCommand(model, choices) {
   const address = (value) => ipv4.test(value) || ipv6(value) !== null
   const args = []
   const errors = []
+  const refuse = (field, placeholder) => { errors.push(field); args.push(placeholder) }
   if (choices.mode === 'convert') {
     args.push('--migrate-in-place')
     if (choices.cleanupAfterVerify) args.push('--cleanup-after-verify')
     if (choices.noAutoRollback) args.push('--no-auto-rollback')
   }
-  // A conversion is planned only: the release refuses a real one.
+  // The page builds the plan of a conversion; docs/CONVERT.md leads through the conversion itself.
   if (choices.dryRun || choices.mode === 'convert') args.push('--dry-run')
   if (!model.engines.some((e) => e.engine === choices.engine)) errors.push('engine')
   else if (choices.engine !== model.defaultEngine) args.push(`--engine=${choices.engine}`)
@@ -157,32 +155,33 @@ export function buildCommand(model, choices) {
   if (choices.dns) {
     args.push('--with-dns')
     if (address(choices.dnsAddress.trim())) args.push(`--dns-address=${choices.dnsAddress.trim()}`)
-    else errors.push('dnsAddress')
+    else refuse('dnsAddress', '--dns-address=ADDRESS')
   }
   if (choices.ftp) args.push('--with-ftp')
   if (choices.mariadb) args.push('--with-mariadb')
   if (choices.modsecurity) args.push('--with-modsecurity')
-  // An install and the plan of a conversion need the name the panel answers on; a dry run goes without it.
+  // The command without any option asks for the name on its setup page. With options an install and the plan of a
+  // conversion need it, and a dry run goes without it.
   const name = choices.hostname.trim()
   if ((choices.tls ? publicHostname : hostname)(name)) args.push(`--management-hostname=${name}`)
-  else if (name || choices.tls || choices.mode === 'convert' || !args.includes('--dry-run')) errors.push('hostname')
+  else if (name || choices.tls || choices.mode === 'convert' || (args.length && !args.includes('--dry-run'))) refuse('hostname', '--management-hostname=NAME')
   if (choices.tls) {
     const addresses = choices.addresses.split(/[\s,]+/).filter(Boolean)
     if (addresses.length >= 1 && addresses.length <= 4 && new Set(addresses).size === addresses.length &&
       addresses.every(publicAddress)) args.push(...addresses.map((a) => `--management-address=${a}`))
-    else errors.push('addresses')
+    else refuse('addresses', '--management-address=ADDRESS')
     if (choices.acceptAcmeTerms) args.push('--accept-acme-terms')
     else errors.push('acceptAcmeTerms')
   }
   const pinned = choices.version.trim()
   if (pinned) {
     if (version.test(pinned)) args.push(`--version=${pinned}`)
-    else errors.push('version')
+    else refuse('version', '--version=VERSION')
   }
   const key = choices.archiveKey.trim()
   if (key) {
     if (path.test(key) && !key.split('/').includes('..')) args.push(`--archive-key=${key}`)
-    else errors.push('archiveKey')
+    else refuse('archiveKey', '--archive-key=FILE')
   }
   const base = pinned && version.test(pinned) ? `${model.releasesUrl}/download/v${pinned}` : `${model.releasesUrl}/latest/download`
   const options = args.length ? ` ${args.join(' ')}` : ''
@@ -231,59 +230,14 @@ export function choicesFromArgs(model, args) {
   return choices
 }
 
-export function tokenCss() {
-  const tokens = JSON.parse(readFileSync(join(ROOT, 'apps/ui/src/tokens/tokens.json'), 'utf8'))
-  const kebab = (name) => name.replace(/[A-Z0-9]+/g, (m) => `-${m.toLowerCase()}`)
-  const block = (colors) => Object.entries(colors).map(([name, value]) => `  --${kebab(name)}: ${value};`).join('\n')
-  const fonts = tokens.typography.fonts
-  return [
-    `:root {\n  color-scheme: light dark;\n${block(tokens.colors.light)}\n  --font-en: ${fonts.sansEn};\n  --font-ar: ${fonts.sansAr};\n  --font-mono: ${fonts.mono};\n  --radius-control: ${tokens.radii.control};\n  --radius-card: ${tokens.radii.card};\n  --target: ${tokens.layout.touchTargetMin};\n}`,
-    `@media (prefers-color-scheme: dark) {\n  :root {\n${block(tokens.colors.dark).replace(/^/gm, '  ')}\n  }\n}`,
-  ].join('\n')
-}
-
-/** The page, built from its template, its script, its two catalogs, the design tokens and install.sh. */
-export function renderPage(root = ROOT) {
-  // The option lists stay out of the page; it needs only what the choices take.
-  const { installerOptions, bootstrapOptions, ...model } = readInstallerModel(root)
-  const read = (name) => readFileSync(join(PAGE_SOURCE, name), 'utf8')
-  const data = {
-    model,
-    defaults: defaultChoices(model),
-    messages: { en: JSON.parse(read('en.json')), ar: JSON.parse(read('ar.json')) },
-  }
-  const script = [
-    `const PAGE = ${JSON.stringify(data).replaceAll('<', '\\u003c')}`,
-    `const buildCommand = ${buildCommand.toString()}`,
-    read('page.js').trim(),
-  ].join('\n')
-  return read('template.html')
-    .replace('/* TOKENS */', () => tokenCss())
-    .replace('/* SCRIPT */', () => script)
-}
-
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isMain) {
-  const [command, ...rest] = process.argv.slice(2)
-  if (command === 'print') {
-    const model = readInstallerModel()
-    const { errors, oneLine, steps } = buildCommand(model, choicesFromArgs(model, rest))
-    if (errors.length) {
-      console.error(`Invalid or missing: ${errors.join(', ')}`)
-      process.exitCode = 1
-    } else {
-      console.log(`${oneLine}\n\nDownload, verify, then run:\n${steps.join('\n')}`)
-    }
-  } else if (command === 'page') {
-    writeFileSync(PAGE_PATH, renderPage())
-  } else if (command === 'check') {
-    const current = readFileSync(PAGE_PATH, 'utf8')
-    if (current !== renderPage()) {
-      console.error('docs/install/index.html is out of date: run node scripts/install-command.mjs page')
-      process.exitCode = 1
-    }
+  const model = readInstallerModel()
+  const { errors, oneLine, steps } = buildCommand(model, choicesFromArgs(model, process.argv.slice(2)))
+  if (errors.length) {
+    console.error(`Invalid or missing: ${errors.join(', ')}`)
+    process.exitCode = 1
   } else {
-    console.error('usage: node scripts/install-command.mjs print [options] | page | check')
-    process.exitCode = 2
+    console.log(`${oneLine}\n\nDownload, verify, then run:\n${steps.join('\n')}`)
   }
 }

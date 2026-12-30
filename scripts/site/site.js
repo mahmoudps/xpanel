@@ -1,4 +1,4 @@
-// The browser half of the website. The page is complete without it; this copies the command, opens the license window and remembers the language.
+// The browser half of the website. The pages are complete without it; this copies commands, opens the license window and remembers the language.
 const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
 const store = {
   get() { try { return localStorage.getItem(LOCALE_STORAGE_KEY) } catch { return null } },
@@ -10,17 +10,21 @@ const wanted = store.get() ?? (navigator.language || '').split('-')[0]
 if (document.documentElement.lang === 'en' && wanted === 'ar') location.replace(language.href + location.hash)
 language.addEventListener('click', () => store.set(language.dataset.locale))
 
-const copy = document.getElementById('copy')
-const label = copy.textContent
-let timer = 0
-copy.addEventListener('click', async () => {
-  let said = copy.dataset.copied
-  try { await navigator.clipboard.writeText(document.getElementById('command').textContent) } catch { said = copy.dataset.failed }
-  copy.textContent = said
-  document.getElementById('copy-state').textContent = said
-  clearTimeout(timer)
-  timer = setTimeout(() => { copy.textContent = label; document.getElementById('copy-state').textContent = '' }, 2500)
-})
+for (const button of document.querySelectorAll('.copy')) {
+  const label = button.textContent
+  const frame = button.closest('.code')
+  const state = frame.querySelector('[role="status"]')
+  let timer = 0
+  button.addEventListener('click', async () => {
+    let said = button.dataset.copied
+    const shown = [...frame.querySelectorAll('pre')].find((block) => block.offsetParent)
+    try { await navigator.clipboard.writeText(shown.textContent) } catch { said = button.dataset.failed }
+    button.textContent = said
+    state.textContent = said
+    clearTimeout(timer)
+    timer = setTimeout(() => { button.textContent = label; state.textContent = '' }, 2500)
+  })
+}
 
 // Without this the link opens the license text itself; a click that asks for a new tab still does.
 const license = document.getElementById('license')

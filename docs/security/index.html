@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How xPanel protects a hosting server</title>
+<meta name="description" content="The network firewall, website firewall, account isolation, site cleaner, sign-in and signed updates of xPanel, in the order a request meets them.">
+<link rel="canonical" href="https://xpanel.atyaf.co/security/">
+<link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/security/">
+<link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/security/">
+<link rel="alternate" hreflang="x-default" href="https://xpanel.atyaf.co/security/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="xPanel">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="How xPanel protects a hosting server">
+<meta property="og:description" content="The network firewall, website firewall, account isolation, site cleaner, sign-in and signed updates of xPanel, in the order a request meets them.">
+<meta property="og:url" content="https://xpanel.atyaf.co/security/">
+<meta property="og:image" content="https://xpanel.atyaf.co/site/share-en.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0A6A5F" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#07423C" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/svg+xml" href="../site/mark.svg">
+<link rel="preload" href="../site/fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../site/fonts/IBMPlexSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../site/site.css?8be63607">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/security/","url":"https://xpanel.atyaf.co/security/","name":"How xPanel protects a hosting server","description":"The network firewall, website firewall, account isolation, site cleaner, sign-in and signed updates of xPanel, in the order a request meets them.","inLanguage":"en","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/"},{"@type":"ListItem","position":2,"name":"How xPanel protects a hosting server"}]}}]}</script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the content</a>
+<header class="top">
+<div class="wrap">
+<a class="brand" href="../" aria-label="xPanel home page"><img src="../site/mark-on-color.svg" alt="" width="32" height="32"><bdi lang="en" dir="ltr">xPanel</bdi></a>
+<nav aria-label="Pages">
+<a href="../features/">Features</a>
+<a href="../security/" aria-current="page">Security</a>
+<a href="../moving/">Moving</a>
+<a href="../compare/">Compare</a>
+<a href="../install/">Install</a>
+</nav>
+<a class="language" id="language" href="../ar/security/" lang="ar" hreflang="ar" data-locale="ar">العربية</a>
+</div>
+</header>
+<main id="content">
+<section class="cover">
+<div class="wrap opening">
+<h1>What stands between an attack and your customers</h1>
+<p class="lead">A request passes these gates one after another. Each says what it refused and why.</p>
+</div>
+</section>
+<section class="wrap">
+<h2 class="sr-only">The way of a request</h2>
+<ol class="gates">
+<li class="with-shot">
+<div class="story-text">
+<h3>The network firewall</h3>
+<p>It opens each service to everybody, to chosen addresses or to nobody. It counts connections by address and by network, and refuses who takes too many.</p>
+<ul class="points"><li>A change that locks you out is taken back by itself.</li><li>Refuse countries at the sign-in or on the websites too. No address of a visitor leaves the server.</li><li>Test an address: the page names the gate that stops it.</li></ul>
+</div>
+<figure class="shot shot-network">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/firewall</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/network-en-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="../site/network-en-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="../site/network-en-dark-wide.webp" width="660" height="560">
+<img src="../site/network-en-light-wide.webp" alt="The firewall of xWHM, with what each gate refused" width="660" height="560" loading="lazy" decoding="async">
+</picture>
+</figure>
+</li>
+<li class="with-shot">
+<div class="story-text">
+<h3>The website firewall</h3>
+<p>It reads each request before the website does. On an adaptive website it learns first: at least three days and a thousand requests. Then it stops attacks and holds off who tries several pages, for longer each time.</p>
+<ul class="points"><li>Five levels for each website: off, watch, adaptive, normal and strict.</li><li>Sign-in cookies are hidden from scripts and kept off plain HTTP.</li><li>Ubuntu 22.04 and Enterprise Linux 8 and 10 have no ModSecurity module for nginx. There the page says so, and flood limits and lists still work.</li></ul>
+</div>
+<figure class="shot shot-events">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/waf</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/events-en-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="../site/events-en-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="../site/events-en-dark-wide.webp" width="660" height="560">
+<img src="../site/events-en-light-wide.webp" alt="The events of the website firewall, each with its kind, page, visitor and result" width="660" height="560" loading="lazy" decoding="async">
+</picture>
+</figure>
+</li>
+<li>
+<div class="story-text">
+<h3>The account</h3>
+<p>A website that was broken into stays alone. Each account runs as a system user of its own, with its own PHP processes and with limits for memory, processor, disk and processes.</p>
+<ul class="points"><li>One account cannot read the files or see the processes of another.</li><li>SELinux stays on where the system has it.</li></ul>
+</div>
+
+</li>
+<li class="with-shot">
+<div class="story-text">
+<h3>The cleaner</h3>
+<p>It looks every night at the files that changed and once a week at all of them. Clean brings the original back or takes the added lines out, asks for a few pages before and after, and takes the change back when one fails.</p>
+<ul class="points"><li>It reads the visitor log and names how they got in.</li><li>It reads PHP, .htaccess, pictures and the WordPress database, but no JavaScript or HTML files. It is one more pair of eyes, not a promise.</li></ul>
+</div>
+<figure class="shot shot-cleaning">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/cleaner</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/cleaning-en-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="../site/cleaning-en-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="../site/cleaning-en-dark-wide.webp" width="660" height="560">
+<img src="../site/cleaning-en-light-wide.webp" alt="The site cleaner of xWHM, with a finding for each website" width="660" height="560" loading="lazy" decoding="async">
+</picture>
+</figure>
+</li>
+<li>
+<div class="story-text">
+<h3>The people who sign in</h3>
+<p>Authenticator codes for every portal, single sign-on, and an alarm when somebody signs in over SSH. Who guesses passwords is locked out.</p>
+<ul class="points"><li>Open xWHM to chosen addresses only.</li><li>An audit log that shows when somebody changed an entry.</li></ul>
+</div>
+
+</li>
+<li>
+<div class="story-text">
+<h3>The panel itself</h3>
+<p>The part that faces the network has no root rights. A separate program carries out a checked request, tests a new configuration before it is used, and puts the old one back when a service refuses it.</p>
+<ul class="points"><li>Releases are signed, and the installer checks the signature.</li><li>An update that fails steps back by itself.</li><li>The code is public. Report a problem in private: <a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">security policy</a>.</li></ul>
+</div>
+
+</li>
+</ol>
+</section>
+<section class="band" id="install">
+<div class="wrap">
+<h2>Install it on a new server</h2>
+<p class="intro">Run this as root. It checks the signature of the release, then opens a setup page in your browser.</p>
+<div class="code">
+<div class="code-bar"><span>Terminal</span><button type="button" class="copy" data-copied="Copied" data-failed="Select the command and copy it">Copy</button><span class="sr-only" role="status"></span></div>
+<pre dir="ltr" tabindex="0" aria-label="Terminal"><code>curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash</code></pre>
+</div>
+<p class="actions"><a class="button" href="../install/">Choose options and build the command</a> <a class="quiet" href="https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md">Installation guide</a></p>
+<div class="split needs">
+<div>
+<h3>What the server needs</h3>
+<ul>
+<li>Ubuntu, Debian, AlmaLinux, Rocky Linux or CentOS Stream in one of the versions below, on x86_64</li>
+<li>1 GB of memory for the panel, 2 GB with mail. Your websites need their own on top.</li>
+<li>A public address, a DNS name for the panel, and ports <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> open</li>
+</ul>
+</div>
+<table>
+<thead><tr><th scope="col">System</th><th scope="col">Versions</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi dir="ltr">Ubuntu</bdi></th><td><bdi dir="ltr">22.04, 24.04, 26.04</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Debian</bdi></th><td><bdi dir="ltr">12, 13</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">AlmaLinux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Rocky Linux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">CentOS Stream</bdi></th><td><bdi dir="ltr">9, 10</bdi></td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+</main>
+<footer class="wrap">
+<p>Created by <a href="https://www.linkedin.com/in/mahmoudps">Mahmoud Matar</a>, founder of <a href="https://atyaf.co">Atyaf for Technology</a></p>
+<nav aria-label="Project links">
+<a href="https://github.com/mahmoudps/xpanel">GitHub</a>
+<a href="https://github.com/mahmoudps/xpanel/releases">Releases</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/docs/OPERATIONS.md">Operations guide</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">Report a security problem</a>
+<a id="license-open" href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">AGPL-3.0 license</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">Commercial license</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/TRADEMARKS.md">Name and logo</a>
+</nav>
+<p class="marks">The pictures show xPanel 0.1.283 on a test server with sample accounts. cPanel, Plesk, DirectAdmin and the other names belong to their owners. xPanel is not affiliated with them.</p>
+</footer>
+<dialog id="license" aria-labelledby="license-title">
+<form method="dialog"><h2 id="license-title">License and rights</h2><button aria-label="Close">×</button></form>
+<p>xPanel is open source. © 2026 Mahmoud Matar, released under the GNU AGPL-3.0 license.</p>
+<h3>You may</h3>
+<ul><li>Run xPanel on any number of servers, for yourself or your customers, at no cost.</li><li>Read the source code and change it.</li><li>Share the original version or a changed one.</li></ul>
+<h3>You must</h3>
+<ul><li>Keep the copyright notices and the line “xPanel · Technology by Atyaf”.</li><li>Mark your changes, and publish their source code under the same license when you share your version or let others use it over a network.</li></ul>
+<h3>Only with written permission</h3>
+<ul><li>Give a changed version the name xPanel or its logo.</li><li>Remove the Atyaf line, or keep the source code of a version you offer to others closed. This needs a commercial license.</li></ul>
+<p class="marks">xPanel comes with no warranty, to the extent the law allows. This is a summary: the license text decides.</p>
+<p class="links"><a href="https://xpanel.atyaf.co">Website</a> <a href="https://github.com/mahmoudps/xpanel">Source code</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">License text</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">Commercial license</a></p>
+</dialog>
+<script src="../site/site.js?8ac81eb6" defer></script>
+</body>
+</html>

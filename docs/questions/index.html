@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Questions about xPanel, a free hosting control panel</title>
+<meta name="description" content="Short answers about xPanel: price and license, supported systems, memory, moving from cPanel and other panels, protection, updates and the Arabic interface.">
+<link rel="canonical" href="https://xpanel.atyaf.co/questions/">
+<link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/questions/">
+<link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/questions/">
+<link rel="alternate" hreflang="x-default" href="https://xpanel.atyaf.co/questions/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="xPanel">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="Questions about xPanel, a free hosting control panel">
+<meta property="og:description" content="Short answers about xPanel: price and license, supported systems, memory, moving from cPanel and other panels, protection, updates and the Arabic interface.">
+<meta property="og:url" content="https://xpanel.atyaf.co/questions/">
+<meta property="og:image" content="https://xpanel.atyaf.co/site/share-en.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0A6A5F" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#07423C" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/svg+xml" href="../site/mark.svg">
+<link rel="preload" href="../site/fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../site/fonts/IBMPlexSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../site/site.css?8be63607">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"FAQPage","@id":"https://xpanel.atyaf.co/questions/","url":"https://xpanel.atyaf.co/questions/","name":"Questions about xPanel, a free hosting control panel","description":"Short answers about xPanel: price and license, supported systems, memory, moving from cPanel and other panels, protection, updates and the Arabic interface.","inLanguage":"en","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/"},{"@type":"ListItem","position":2,"name":"Questions about xPanel, a free hosting control panel"}]},"mainEntity":[{"@type":"Question","name":"What is xPanel?","acceptedAnswer":{"@type":"Answer","text":"xPanel is a free and open-source web hosting control panel for Linux servers. It manages websites, mail, databases, domains, certificates and backups for many accounts on one server. It has three portals: xPanel for account owners, xWHM for the administrator and resellers, and xMail for mailboxes."}},{"@type":"Question","name":"Is xPanel an alternative to cPanel?","acceptedAnswer":{"@type":"Answer","text":"Yes. It does the same kind of work, on the same ports: 2083 for accounts, 2087 for the server and 2096 for webmail. It is a program of its own and has no connection with cPanel. The comparison shows the differences."}},{"@type":"Question","name":"Who makes xPanel?","acceptedAnswer":{"@type":"Answer","text":"Mahmoud Matar, founder of Atyaf for Technology. The code is public on GitHub."}},{"@type":"Question","name":"Is xPanel really free?","acceptedAnswer":{"@type":"Answer","text":"Yes. The license is AGPL-3.0: no price, no limit on accounts, websites or servers, and no key to enter."}},{"@type":"Question","name":"May I sell hosting with it?","acceptedAnswer":{"@type":"Answer","text":"Yes. Plans, resellers and your own logo and colors are built in, and the license allows it."}},{"@type":"Question","name":"May I change the code?","acceptedAnswer":{"@type":"Answer","text":"Yes. Who changes it and lets others use it over a network gives them the changed code under the same license. A commercial license is there for a company that wants to keep its changes closed."}},{"@type":"Question","name":"Does the panel report to its maker?","acceptedAnswer":{"@type":"Answer","text":"No. It has no license server and sends no usage data. It looks things up outside only for its work, such as certificates, block lists and the files of WordPress."}},{"@type":"Question","name":"Which systems does xPanel run on?","acceptedAnswer":{"@type":"Answer","text":"Ubuntu 22.04, 24.04, 26.04; Debian 12, 13; AlmaLinux 8, 9, 10; Rocky Linux 8, 9, 10; CentOS Stream 9, 10, on x86_64."}},{"@type":"Question","name":"How much memory does it need?","acceptedAnswer":{"@type":"Answer","text":"1 GB for the panel, 2 GB with mail. Your websites need their own on top."}},{"@type":"Question","name":"How do I install it?","acceptedAnswer":{"@type":"Answer","text":"Run one command as root on a new server. It checks the signature of the release and opens a setup page in your browser. The install page has the command and its options."}},{"@type":"Question","name":"Can I install it on a server that already hosts websites?","acceptedAnswer":{"@type":"Answer","text":"Not beside another panel. Take a new server and move the accounts to it. A server with HestiaCP, CyberPanel, DirectAdmin or aaPanel can also be converted in place, on the systems named on the moving page."}},{"@type":"Question","name":"Which web server does it use?","acceptedAnswer":{"@type":"Answer","text":"nginx answers the visitors and Apache runs the websites behind it, so .htaccess files work. OpenLiteSpeed can take the place of Apache."}},{"@type":"Question","name":"How do I move from cPanel to xPanel?","acceptedAnswer":{"@type":"Answer","text":"xPanel reads the old server over SSH, or a cPanel backup file, and lists every account with its websites, databases and mail. You see the plan first. Then it copies the accounts and compares each website with its source, while the old server goes on serving until you switch."}},{"@type":"Question","name":"Do my customers need new passwords?","acceptedAnswer":{"@type":"Answer","text":"In most cases no. Accounts, mailboxes, FTP logins and databases keep their passwords wherever the new server can check the stored form. The plan names the others before anything moves."}},{"@type":"Question","name":"Can I go back?","acceptedAnswer":{"@type":"Answer","text":"Yes. Until you switch, the old server is unchanged. After a conversion in place, one command brings the old panel back until you remove it."}},{"@type":"Question","name":"Is it ready for customers?","acceptedAnswer":{"@type":"Answer","text":"It is released, runs in production, and is tried in labs that reproduce real servers. The state page says what was tried and what was not. Study it, write a plan for your server, take a backup, and start with one small website."}},{"@type":"Question","name":"Does it include a firewall?","acceptedAnswer":{"@type":"Answer","text":"Yes, two. A network firewall decides who reaches each service. A website firewall with the OWASP rules learns how each website is used and then stops what does not fit."}},{"@type":"Question","name":"Can it clean a hacked WordPress website?","acceptedAnswer":{"@type":"Answer","text":"It finds changed and added PHP files, shows the lines, and puts the original file of the publisher back. Each cleaning can be undone for 30 days. It does not read JavaScript or HTML files, so it is a help and not a guarantee."}},{"@type":"Question","name":"What happens when an update fails?","acceptedAnswer":{"@type":"Answer","text":"The old version comes back by itself. A new version is installed beside the old one, and the state of the server is saved before the change."}},{"@type":"Question","name":"Where can backups go?","acceptedAnswer":{"@type":"Answer","text":"To a local disk, S3 storage, SFTP, rsync or FTP over TLS, in full or incremental. One file, one folder or one database can be restored alone."}},{"@type":"Question","name":"Does it have an Arabic interface?","acceptedAnswer":{"@type":"Answer","text":"Yes. All three portals and the installer are in Arabic and English, and the Arabic pages are laid out from right to left."}},{"@type":"Question","name":"Is there an API?","acceptedAnswer":{"@type":"Answer","text":"Yes. There are more than 1,300 commands, an HTTP API for each portal with OpenAPI documents, and SDKs for TypeScript and Python. An MCP server lets an AI assistant work with the rights you give it."}},{"@type":"Question","name":"Where do I get help?","acceptedAnswer":{"@type":"Answer","text":"Ask or report a fault under Issues on GitHub. Report a security problem in private, as the security policy says."}}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the content</a>
+<header class="top">
+<div class="wrap">
+<a class="brand" href="../" aria-label="xPanel home page"><img src="../site/mark-on-color.svg" alt="" width="32" height="32"><bdi lang="en" dir="ltr">xPanel</bdi></a>
+<nav aria-label="Pages">
+<a href="../features/">Features</a>
+<a href="../security/">Security</a>
+<a href="../moving/">Moving</a>
+<a href="../compare/">Compare</a>
+<a href="../install/">Install</a>
+</nav>
+<a class="language" id="language" href="../ar/questions/" lang="ar" hreflang="ar" data-locale="ar">العربية</a>
+</div>
+</header>
+<main id="content">
+<section class="cover">
+<div class="wrap opening">
+<h1>Questions and answers</h1>
+<p class="lead">Short answers about the price, the server, moving, protection and the work of every day.</p>
+</div>
+</section>
+<div class="wrap parts">
+<nav class="index" aria-label="Questions and answers">
+<a href="#about">What it is</a>
+<a href="#price">Price and license</a>
+<a href="#server">The server</a>
+<a href="#move">Moving</a>
+<a href="#protection">Protection and updates</a>
+<a href="#use">Language, commands and help</a>
+</nav>
+<div>
+<section class="answers" id="about">
+<h2>What it is</h2>
+<article id="about-what">
+<h3>What is xPanel?</h3>
+<p>xPanel is a free and open-source web hosting control panel for Linux servers. It manages websites, mail, databases, domains, certificates and backups for many accounts on one server. It has three portals: xPanel for account owners, xWHM for the administrator and resellers, and xMail for mailboxes.</p>
+</article>
+<article id="about-cpanel">
+<h3>Is xPanel an alternative to cPanel?</h3>
+<p>Yes. It does the same kind of work, on the same ports: 2083 for accounts, 2087 for the server and 2096 for webmail. It is a program of its own and has no connection with cPanel. The <a href="../compare/">comparison</a> shows the differences.</p>
+</article>
+<article id="about-maker">
+<h3>Who makes xPanel?</h3>
+<p>Mahmoud Matar, founder of Atyaf for Technology. The code is public on <a href="https://github.com/mahmoudps/xpanel">GitHub</a>.</p>
+</article>
+</section>
+<section class="answers" id="price">
+<h2>Price and license</h2>
+<article id="price-free">
+<h3>Is xPanel really free?</h3>
+<p>Yes. The license is AGPL-3.0: no price, no limit on accounts, websites or servers, and no key to enter.</p>
+</article>
+<article id="price-sell">
+<h3>May I sell hosting with it?</h3>
+<p>Yes. Plans, resellers and your own logo and colors are built in, and the license allows it.</p>
+</article>
+<article id="price-change">
+<h3>May I change the code?</h3>
+<p>Yes. Who changes it and lets others use it over a network gives them the changed code under the same license. A <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">commercial license</a> is there for a company that wants to keep its changes closed.</p>
+</article>
+<article id="price-data">
+<h3>Does the panel report to its maker?</h3>
+<p>No. It has no license server and sends no usage data. It looks things up outside only for its work, such as certificates, block lists and the files of WordPress.</p>
+</article>
+</section>
+<section class="answers" id="server">
+<h2>The server</h2>
+<article id="server-systems">
+<h3>Which systems does xPanel run on?</h3>
+<p><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi>; <bdi dir="ltr">Debian 12, 13</bdi>; <bdi dir="ltr">AlmaLinux 8, 9, 10</bdi>; <bdi dir="ltr">Rocky Linux 8, 9, 10</bdi>; <bdi dir="ltr">CentOS Stream 9, 10</bdi>, on x86_64.</p>
+</article>
+<article id="server-memory">
+<h3>How much memory does it need?</h3>
+<p>1 GB for the panel, 2 GB with mail. Your websites need their own on top.</p>
+</article>
+<article id="server-install">
+<h3>How do I install it?</h3>
+<p>Run one command as root on a new server. It checks the signature of the release and opens a setup page in your browser. The <a href="../install/">install page</a> has the command and its options.</p>
+</article>
+<article id="server-existing">
+<h3>Can I install it on a server that already hosts websites?</h3>
+<p>Not beside another panel. Take a new server and move the accounts to it. A server with HestiaCP, CyberPanel, DirectAdmin or aaPanel can also be converted in place, on the systems named on the <a href="../moving/">moving page</a>.</p>
+</article>
+<article id="server-web">
+<h3>Which web server does it use?</h3>
+<p>nginx answers the visitors and Apache runs the websites behind it, so .htaccess files work. OpenLiteSpeed can take the place of Apache.</p>
+</article>
+</section>
+<section class="answers" id="move">
+<h2>Moving</h2>
+<article id="move-from">
+<h3>How do I move from cPanel to xPanel?</h3>
+<p>xPanel reads the old server over SSH, or a cPanel backup file, and lists every account with its websites, databases and mail. You see the plan first. Then it copies the accounts and compares each website with its source, while the old server goes on serving until you switch.</p>
+</article>
+<article id="move-passwords">
+<h3>Do my customers need new passwords?</h3>
+<p>In most cases no. Accounts, mailboxes, FTP logins and databases keep their passwords wherever the new server can check the stored form. The plan names the others before anything moves.</p>
+</article>
+<article id="move-back">
+<h3>Can I go back?</h3>
+<p>Yes. Until you switch, the old server is unchanged. After a conversion in place, one command brings the old panel back until you remove it.</p>
+</article>
+<article id="move-trial">
+<h3>Is it ready for customers?</h3>
+<p>It is released, runs in production, and is tried in labs that reproduce real servers. The <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/STATUS.md">state page</a> says what was tried and what was not. Study it, write a plan for your server, take a backup, and start with one small website.</p>
+</article>
+</section>
+<section class="answers" id="protection">
+<h2>Protection and updates</h2>
+<article id="protection-firewall">
+<h3>Does it include a firewall?</h3>
+<p>Yes, two. A network firewall decides who reaches each service. A website firewall with the OWASP rules learns how each website is used and then stops what does not fit.</p>
+</article>
+<article id="protection-malware">
+<h3>Can it clean a hacked WordPress website?</h3>
+<p>It finds changed and added PHP files, shows the lines, and puts the original file of the publisher back. Each cleaning can be undone for 30 days. It does not read JavaScript or HTML files, so it is a help and not a guarantee.</p>
+</article>
+<article id="protection-updates">
+<h3>What happens when an update fails?</h3>
+<p>The old version comes back by itself. A new version is installed beside the old one, and the state of the server is saved before the change.</p>
+</article>
+<article id="protection-backups">
+<h3>Where can backups go?</h3>
+<p>To a local disk, S3 storage, SFTP, rsync or FTP over TLS, in full or incremental. One file, one folder or one database can be restored alone.</p>
+</article>
+</section>
+<section class="answers" id="use">
+<h2>Language, commands and help</h2>
+<article id="use-arabic">
+<h3>Does it have an Arabic interface?</h3>
+<p>Yes. All three portals and the installer are in Arabic and English, and the Arabic pages are laid out from right to left.</p>
+</article>
+<article id="use-api">
+<h3>Is there an API?</h3>
+<p>Yes. There are more than <bdi dir="ltr">1,300</bdi> commands, an HTTP API for each portal with OpenAPI documents, and SDKs for TypeScript and Python. An MCP server lets an AI assistant work with the rights you give it.</p>
+</article>
+<article id="use-help">
+<h3>Where do I get help?</h3>
+<p>Ask or report a fault under <a href="https://github.com/mahmoudps/xpanel/issues">Issues</a> on GitHub. Report a security problem in private, as the <a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">security policy</a> says.</p>
+</article>
+</section>
+</div>
+</div>
+</main>
+<footer class="wrap">
+<p>Created by <a href="https://www.linkedin.com/in/mahmoudps">Mahmoud Matar</a>, founder of <a href="https://atyaf.co">Atyaf for Technology</a></p>
+<nav aria-label="Project links">
+<a href="https://github.com/mahmoudps/xpanel">GitHub</a>
+<a href="https://github.com/mahmoudps/xpanel/releases">Releases</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/docs/OPERATIONS.md">Operations guide</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">Report a security problem</a>
+<a id="license-open" href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">AGPL-3.0 license</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">Commercial license</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/TRADEMARKS.md">Name and logo</a>
+</nav>
+<p class="marks">The pictures show xPanel 0.1.283 on a test server with sample accounts. cPanel, Plesk, DirectAdmin and the other names belong to their owners. xPanel is not affiliated with them.</p>
+</footer>
+<dialog id="license" aria-labelledby="license-title">
+<form method="dialog"><h2 id="license-title">License and rights</h2><button aria-label="Close">×</button></form>
+<p>xPanel is open source. © 2026 Mahmoud Matar, released under the GNU AGPL-3.0 license.</p>
+<h3>You may</h3>
+<ul><li>Run xPanel on any number of servers, for yourself or your customers, at no cost.</li><li>Read the source code and change it.</li><li>Share the original version or a changed one.</li></ul>
+<h3>You must</h3>
+<ul><li>Keep the copyright notices and the line “xPanel · Technology by Atyaf”.</li><li>Mark your changes, and publish their source code under the same license when you share your version or let others use it over a network.</li></ul>
+<h3>Only with written permission</h3>
+<ul><li>Give a changed version the name xPanel or its logo.</li><li>Remove the Atyaf line, or keep the source code of a version you offer to others closed. This needs a commercial license.</li></ul>
+<p class="marks">xPanel comes with no warranty, to the extent the law allows. This is a summary: the license text decides.</p>
+<p class="links"><a href="https://xpanel.atyaf.co">Website</a> <a href="https://github.com/mahmoudps/xpanel">Source code</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">License text</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">Commercial license</a></p>
+</dialog>
+<script src="../site/site.js?8ac81eb6" defer></script>
+</body>
+</html>

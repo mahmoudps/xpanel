@@ -27,7 +27,7 @@
 
 **xPanel** لوحة تحكم مفتوحة المصدر لاستضافة المواقع على خوادم Linux. تجمع في خادم واحد لوحة صاحب الحساب، ولوحة مدير الخادم والموزّعين، والبريد عبر الويب، وهي من نفس فئة برامج مثل cPanel وWHM. نظام التحكم مكتوب بلغة Rust ويُترجم إلى ملفات تنفيذية أصلية، والواجهة تطبيق ثابت مبني بـ React وTypeScript ويقدّمه خادم الويب nginx مباشرة.
 
-صمّم xPanel وهندسه ويشرف على تطويره **[محمود مطر](https://www.linkedin.com/in/mahmoudps)**، مؤسس **[أطياف للتكنولوجيا](https://atyaf.co)**، في مستودع [`mahmoudps/xpanel`](https://github.com/mahmoudps/xpanel). وموقع المشروع هو <span dir="ltr">[xpanel.atyaf.co](https://xpanel.atyaf.co)</span>
+لوحة xPanel من ابتكار **[محمود مطر](https://www.linkedin.com/in/mahmoudps)**، مؤسس **[أطياف للتكنولوجيا](https://atyaf.co)**، في مستودع [`mahmoudps/xpanel`](https://github.com/mahmoudps/xpanel). وموقع المشروع هو <span dir="ltr">[xpanel.atyaf.co](https://xpanel.atyaf.co)</span>
 
 > [!NOTE]
 > **منشور.** تصدر xPanel بإصدارات موقّعة في [صفحة الإصدارات](https://github.com/mahmoudps/xpanel/releases). وهي تعمل على الإنتاج، واختُبرت من البداية إلى النهاية في مختبرات تحاكي الخوادم الحقيقية: التثبيت والتحديث والترحيل والاستعادة. انظر [حالة المشروع](#حالة-المشروع).
@@ -224,7 +224,7 @@ flowchart LR
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash
 ```
 
-ينزّل الأمر أحدث إصدار، ويتحقق منه مقابل مفتاح توقيع الإصدارات، ثم يثبّت xPanel. وعند انتهائه يعرض عنوان صفحة الإعداد، حيث تفحص الخادم، وتحدد اسمه وشهادته، وتختار الخدمات وإصدار PHP، وتراجع، وتتابع التثبيت. و[مولّد أمر التثبيت](https://xpanel.atyaf.co/install/) يبني الأمر نفسه مع خيارات، مثل <span dir="ltr">`--dry-run`</span> لعرض التغييرات المخطط لها أولاً، أو <span dir="ltr">`--with-mail`</span>، <span dir="ltr">`--with-dns`</span>، <span dir="ltr">`--with-ftp`</span>، <span dir="ltr">`--with-mariadb`</span>، <span dir="ltr">`--with-modsecurity`</span>.
+ينزّل الأمر أحدث إصدار، ويتحقق منه مقابل مفتاح توقيع الإصدارات، ثم يثبّت xPanel. وعند انتهائه يعرض عنوان صفحة الإعداد، حيث تفحص الخادم، وتحدد اسمه وشهادته، وتختار الخدمات وإصدار PHP، وتراجع، وتتابع التثبيت. و[مولّد أمر التثبيت](https://xpanel.atyaf.co/ar/install/) يبني الأمر نفسه مع خيارات، مثل <span dir="ltr">`--dry-run`</span> لعرض التغييرات المخطط لها أولاً، أو <span dir="ltr">`--with-mail`</span>، <span dir="ltr">`--with-dns`</span>، <span dir="ltr">`--with-ftp`</span>، <span dir="ltr">`--with-mariadb`</span>، <span dir="ltr">`--with-modsecurity`</span>.
 
 | العنصر | المتطلب |
 |---|---|
@@ -253,7 +253,7 @@ xPanel **منشور** ويعمل على الإنتاج، وكل ما يلي اخ
 
 ## تقنية من أطياف
 
-صمّم xPanel وهندسه ويشرف على تطويره **[محمود مطر](https://www.linkedin.com/in/mahmoudps)**، مؤسس **[أطياف للتكنولوجيا](https://atyaf.co)** ‏(Atyaf for Technology).
+لوحة xPanel من ابتكار **[محمود مطر](https://www.linkedin.com/in/mahmoudps)**، مؤسس **[أطياف للتكنولوجيا](https://atyaf.co)** ‏(Atyaf for Technology).
 
 - موقع المشروع: <span dir="ltr">[xpanel.atyaf.co](https://xpanel.atyaf.co)</span>
 - أطياف للتكنولوجيا: <span dir="ltr">[atyaf.co](https://atyaf.co)</span>
@@ -295,7 +295,7 @@ xPanel مرخّص بموجب [رخصة GNU Affero العامة الإصدار 3.
 
 <b><span dir="ltr">xPanel · Technology by Atyaf</span></b>
 
-صمّم xPanel وهندسه ويشرف على تطويره محمود مطر، مؤسس أطياف للتكنولوجيا.
+ابتكار محمود مطر، مؤسس أطياف للتكنولوجيا.
 
 <span dir="ltr"><a href="https://xpanel.atyaf.co">xpanel.atyaf.co</a> · <a href="https://atyaf.co">atyaf.co</a> · <a href="https://www.linkedin.com/in/mahmoudps">LinkedIn · Mahmoud Matar</a> · <a href="https://www.linkedin.com/company/atyaf">LinkedIn · Atyaf</a> · <a href="README.md">English</a></span>
 

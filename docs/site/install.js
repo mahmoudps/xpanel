@@ -1,0 +1,155 @@
+const MODEL = {"releasesUrl":"https://github.com/mahmoudps/xpanel/releases","phpVersions":[{"version":"5.6","aptOnly":true},{"version":"7.0","aptOnly":true},{"version":"7.1","aptOnly":true},{"version":"7.2","aptOnly":true},{"version":"7.3","aptOnly":true},{"version":"7.4","aptOnly":false},{"version":"8.0","aptOnly":false},{"version":"8.1","aptOnly":false},{"version":"8.2","aptOnly":false},{"version":"8.3","aptOnly":false},{"version":"8.4","aptOnly":false},{"version":"8.5","aptOnly":false},{"version":"8.6","aptOnly":false}],"defaultPhp":"8.3","engines":[{"engine":"apache","mpm":"itk"}],"defaultEngine":"apache"}
+const buildCommand = function buildCommand(model, choices) {
+  // The management hostname follows install.sh: lowercase labels, at most 248 characters. A certificate
+  // follows `xpanel-ctl tls plan`: also no reserved suffix, and 1 to 4 distinct public addresses.
+  const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+  const reserved = ['.invalid', '.localhost', '.local', '.test', '.example']
+  const hostname = (value) => value.length <= 248 && value.includes('.') && !address(value) &&
+    value.split('.').every((part) => label.test(part))
+  const publicHostname = (value) => hostname(value) && !reserved.some((suffix) => value.endsWith(suffix))
+  const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
+  const ipv6 = (value) => {
+    if (!value.includes(':') || value.includes('%')) return null
+    let host
+    try { host = new URL(`http://[${value}]/`).hostname.slice(1, -1) } catch { return null }
+    const [head, tail = ''] = host.split('::')
+    const left = head ? head.split(':') : []
+    const right = tail ? tail.split(':') : []
+    const fill = host.includes('::') ? 8 - left.length - right.length : 0
+    return [...left, ...Array(fill).fill('0'), ...right].map((part) => parseInt(part, 16))
+  }
+  const publicAddress = (value) => {
+    if (ipv4.test(value)) {
+      const [a, b] = value.split('.').map(Number)
+      return !(a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224)
+    }
+    const seg = ipv6(value)
+    if (!seg || seg.length !== 8) return false
+    const unspecified = seg.every((s) => s === 0)
+    const loopback = seg.slice(0, 7).every((s) => s === 0) && seg[7] === 1
+    const mapped = seg.slice(0, 5).every((s) => s === 0) && seg[5] === 0xffff
+    return !(unspecified || loopback || mapped || (seg[0] & 0xfe00) === 0xfc00 || (seg[0] & 0xffc0) === 0xfe80 ||
+      (seg[0] & 0xff00) === 0xff00)
+  }
+  const path = /^\/[A-Za-z0-9._/-]{1,255}$/
+  const version = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/
+  const address = (value) => ipv4.test(value) || ipv6(value) !== null
+  const args = []
+  const errors = []
+  const refuse = (field, placeholder) => { errors.push(field); args.push(placeholder) }
+  if (choices.mode === 'convert') {
+    args.push('--migrate-in-place')
+    if (choices.cleanupAfterVerify) args.push('--cleanup-after-verify')
+    if (choices.noAutoRollback) args.push('--no-auto-rollback')
+  }
+  // The page builds the plan of a conversion; docs/CONVERT.md leads through the conversion itself.
+  if (choices.dryRun || choices.mode === 'convert') args.push('--dry-run')
+  if (!model.engines.some((e) => e.engine === choices.engine)) errors.push('engine')
+  else if (choices.engine !== model.defaultEngine) args.push(`--engine=${choices.engine}`)
+  if (!model.phpVersions.some((p) => p.version === choices.php)) errors.push('php')
+  else if (choices.php !== model.defaultPhp) args.push(`--php=${choices.php}`)
+  if (choices.mail) args.push('--with-mail')
+  if (choices.dns) {
+    args.push('--with-dns')
+    if (address(choices.dnsAddress.trim())) args.push(`--dns-address=${choices.dnsAddress.trim()}`)
+    else refuse('dnsAddress', '--dns-address=ADDRESS')
+  }
+  if (choices.ftp) args.push('--with-ftp')
+  if (choices.mariadb) args.push('--with-mariadb')
+  if (choices.modsecurity) args.push('--with-modsecurity')
+  // The command without any option asks for the name on its setup page. With options an install and the plan of a
+  // conversion need it, and a dry run goes without it.
+  const name = choices.hostname.trim()
+  if ((choices.tls ? publicHostname : hostname)(name)) args.push(`--management-hostname=${name}`)
+  else if (name || choices.tls || choices.mode === 'convert' || (args.length && !args.includes('--dry-run'))) refuse('hostname', '--management-hostname=NAME')
+  if (choices.tls) {
+    const addresses = choices.addresses.split(/[\s,]+/).filter(Boolean)
+    if (addresses.length >= 1 && addresses.length <= 4 && new Set(addresses).size === addresses.length &&
+      addresses.every(publicAddress)) args.push(...addresses.map((a) => `--management-address=${a}`))
+    else refuse('addresses', '--management-address=ADDRESS')
+    if (choices.acceptAcmeTerms) args.push('--accept-acme-terms')
+    else errors.push('acceptAcmeTerms')
+  }
+  const pinned = choices.version.trim()
+  if (pinned) {
+    if (version.test(pinned)) args.push(`--version=${pinned}`)
+    else refuse('version', '--version=VERSION')
+  }
+  const key = choices.archiveKey.trim()
+  if (key) {
+    if (path.test(key) && !key.split('/').includes('..')) args.push(`--archive-key=${key}`)
+    else refuse('archiveKey', '--archive-key=FILE')
+  }
+  const base = pinned && version.test(pinned) ? `${model.releasesUrl}/download/v${pinned}` : `${model.releasesUrl}/latest/download`
+  const options = args.length ? ` ${args.join(' ')}` : ''
+  return {
+    args,
+    errors,
+    oneLine: `curl --proto '=https' --tlsv1.2 -fsSL ${base}/xpanel-install.sh | sudo bash${args.length ? ` -s --${options}` : ''}`,
+    steps: [
+      `curl --proto '=https' --tlsv1.2 -fsSLO ${base}/xpanel-install.sh`,
+      `curl --proto '=https' --tlsv1.2 -fsSLO ${base}/SHA256SUMS`,
+      'sha256sum --check --ignore-missing SHA256SUMS',
+      `sudo bash xpanel-install.sh${options}`,
+    ],
+  }
+}
+// The form of the install page. MODEL and buildCommand come before this, from scripts/site/install.mjs.
+const byId = (id) => document.getElementById(id)
+const CHECKS = ['dryRun', 'mail', 'dns', 'ftp', 'mariadb', 'modsecurity', 'tls', 'acceptAcmeTerms']
+const TEXTS = ['hostname', 'dnsAddress', 'addresses', 'version', 'archiveKey']
+const form = byId('options')
+
+// A word that still has to be filled in stands out in the command.
+function show(id, command, complete) {
+  const block = byId(id)
+  block.querySelector('code').replaceChildren(...command.split(/(?<==)(NAME|ADDRESS|VERSION|FILE)\b/).map((part, index) => {
+    if (index % 2 === 0) return document.createTextNode(part)
+    const mark = document.createElement('mark')
+    mark.textContent = part
+    return mark
+  }))
+  block.querySelector('.copy').disabled = !complete
+}
+
+function update() {
+  const choices = { mode: form.elements.mode.value, engine: MODEL.defaultEngine, php: byId('php').value }
+  for (const id of CHECKS) choices[id] = byId(id).checked
+  for (const id of TEXTS) choices[id] = byId(id).value
+  byId('dryRun').closest('.choice').hidden = choices.mode === 'convert'
+  byId('dns-field').hidden = !choices.dns
+  byId('tls-fields').hidden = !choices.tls
+  const { errors, oneLine, steps } = buildCommand(MODEL, choices)
+  for (const id of TEXTS) {
+    // A field nobody typed in yet is missing, not wrong.
+    const wrong = errors.includes(id) && choices[id].trim() !== ''
+    byId(id).setAttribute('aria-invalid', String(wrong))
+    byId(`${id}-error`).hidden = !wrong
+  }
+  byId('needed').hidden = errors.length === 0
+  byId('needed-fields').replaceChildren(...errors.map((id) => {
+    const link = document.createElement('a')
+    link.href = `#${id}`
+    link.textContent = form.querySelector(`label[for="${id}"]`).textContent
+    return link
+  }))
+  show('oneLine', oneLine, errors.length === 0)
+  show('steps', steps.join('\n'), errors.length === 0)
+}
+
+// The old panel's server runs these services, so the conversion guide installs them all.
+byId('convert').addEventListener('change', () => { for (const id of ['mail', 'dns', 'ftp', 'mariadb']) byId(id).checked = true })
+byId('needed-fields').addEventListener('click', (event) => {
+  const field = event.target.closest('a')
+  if (!field) return
+  event.preventDefault()
+  const input = byId(field.hash.slice(1))
+  input.closest('details')?.setAttribute('open', '')
+  input.focus()
+  input.scrollIntoView({ block: 'center' })
+})
+form.addEventListener('input', update)
+form.addEventListener('change', update)
+form.addEventListener('submit', (event) => event.preventDefault())
+update()

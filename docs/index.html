@@ -4,268 +4,40 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>xPanel: open-source web hosting control panel</title>
-<meta name="description" content="xPanel runs the websites, mail, databases and domains of a Linux server you own. Free and open source, with migration from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel.">
+<meta name="description" content="Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.">
 <link rel="canonical" href="https://xpanel.atyaf.co/">
 <link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/">
 <link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/">
 <link rel="alternate" hreflang="x-default" href="https://xpanel.atyaf.co/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="xPanel">
+<meta property="og:locale" content="en_US">
 <meta property="og:title" content="xPanel: open-source web hosting control panel">
-<meta property="og:description" content="xPanel runs the websites, mail, databases and domains of a Linux server you own. Free and open source, with migration from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel.">
+<meta property="og:description" content="Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.">
 <meta property="og:url" content="https://xpanel.atyaf.co/">
-<meta property="og:image" content="https://xpanel.atyaf.co/site/share.png">
+<meta property="og:image" content="https://xpanel.atyaf.co/site/share-en.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0A6A5F" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#07423C" media="(prefers-color-scheme: dark)">
 <link rel="icon" type="image/svg+xml" href="site/mark.svg">
-<style>
-@font-face { font-family: 'IBM Plex Sans'; font-weight: 400; font-display: swap; src: url('site/fonts/IBMPlexSans-Regular.woff2') format('woff2'); }
-@font-face { font-family: 'IBM Plex Sans'; font-weight: 600; font-display: swap; src: url('site/fonts/IBMPlexSans-SemiBold.woff2') format('woff2'); }
-@font-face { font-family: 'IBM Plex Sans Arabic'; font-weight: 400; font-display: swap; src: url('site/fonts/IBMPlexSansArabic-Regular.woff2') format('woff2'); }
-@font-face { font-family: 'IBM Plex Sans Arabic'; font-weight: 600; font-display: swap; src: url('site/fonts/IBMPlexSansArabic-SemiBold.woff2') format('woff2'); }
-@font-face { font-family: 'IBM Plex Mono'; font-weight: 400; font-display: swap; src: url('site/fonts/IBMPlexMono-Regular.woff2') format('woff2'); }
-:root {
-  color-scheme: light dark;
-  --bg: #F4F6FA;
-  --surface: #FFFFFF;
-  --subtle: #F8FAFC;
-  --sunken: #EEF2F6;
-  --text: #0B1220;
-  --text-2: #334155;
-  --muted: #526074;
-  --line: #E2E8F0;
-  --line-strong: #64748B;
-  --focus: #0A6A5F;
-  --accent: #0A6A5F;
-  --accent-fill: #0A6A5F;
-  --accent-fill-hover: #075249;
-  --accent-soft: #E1F2EE;
-  --accent-line: #9BD2C6;
-  --on-accent: #FFFFFF;
-  --ok: #047857;
-  --ok-soft: #ECFDF5;
-  --ok-line: #A7F3D0;
-  --warn: #9A4506;
-  --warn-soft: #FFFBEB;
-  --warn-line: #FDE68A;
-  --bad: #B91C1C;
-  --bad-fill: #B91C1C;
-  --bad-soft: #FEF2F2;
-  --bad-line: #FECACA;
-  --info: #1A51C2;
-  --info-soft: #EFF5FF;
-  --info-line: #BFDBFE;
-  --code: #0B1220;
-  --code-text: #E2E8F0;
-  --code-muted: #94A3B8;
-  --font-en: 'IBM Plex Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
-  --font-ar: 'IBM Plex Sans Arabic', 'IBM Plex Sans', system-ui, sans-serif;
-  --font-mono: 'IBM Plex Mono', 'IBM Plex Sans Arabic', ui-monospace, Consolas, 'Liberation Mono', sans-serif;
-  --radius-control: 8px;
-  --radius-card: 12px;
-  --target: 44px;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #090D16;
-    --surface: #111827;
-    --subtle: #161F31;
-    --sunken: #0D1321;
-    --text: #F1F5F9;
-    --text-2: #CBD5E1;
-    --muted: #94A3B8;
-    --line: #1E293B;
-    --line-strong: #64748B;
-    --focus: #4FE0C2;
-    --accent: #4FE0C2;
-    --accent-fill: #0D7369;
-    --accent-fill-hover: #0A5D55;
-    --accent-soft: rgba(79, 224, 194, 0.14);
-    --accent-line: rgba(79, 224, 194, 0.34);
-    --on-accent: #FFFFFF;
-    --ok: #34D399;
-    --ok-soft: rgba(52, 211, 153, 0.14);
-    --ok-line: rgba(52, 211, 153, 0.34);
-    --warn: #FBBF24;
-    --warn-soft: rgba(251, 191, 36, 0.14);
-    --warn-line: rgba(251, 191, 36, 0.34);
-    --bad: #F87171;
-    --bad-fill: #B91C1C;
-    --bad-soft: rgba(248, 113, 113, 0.14);
-    --bad-line: rgba(248, 113, 113, 0.34);
-    --info: #7EB0FF;
-    --info-soft: rgba(126, 176, 255, 0.14);
-    --info-line: rgba(126, 176, 255, 0.32);
-    --code: #060A12;
-    --code-text: #E2E8F0;
-    --code-muted: #94A3B8;
-  }
-}
-:root { --field: #0A6A5F; --field-line: rgba(255, 255, 255, 0.38); --on-field: #FFFFFF; --gutter: 20px; }
-@media (prefers-color-scheme: dark) { :root { --field: #07423C; } }
-@media (min-width: 768px) { :root { --gutter: 32px; } }
-*, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-body { margin: 0; background: var(--bg); color: var(--text); font: 400 17px/28px var(--font-en); }
-html[lang="ar"] body { font-family: var(--font-ar); line-height: 31px; }
-a { color: var(--accent); text-underline-offset: 4px; }
-:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
-h1, h2, h3, p, dl, dd, ol, ul, figure, fieldset, pre { margin: 0; padding: 0; }
-h1, h2 { font-weight: 600; text-wrap: balance; }
-h1 { font-size: clamp(34px, 5.2vw, 60px); line-height: 1.12; letter-spacing: -0.02em; }
-h2 { font-size: clamp(26px, 3.2vw, 36px); line-height: 1.22; letter-spacing: -0.01em; }
-h3 { font-size: 18px; line-height: 28px; font-weight: 600; }
-html[lang="ar"] :is(h1, h2) { letter-spacing: 0; }
-html[lang="ar"] h1 { line-height: 1.32; }
-html[lang="ar"] h2 { line-height: 1.42; }
-p { max-inline-size: 66ch; text-wrap: pretty; }
-img { display: block; max-inline-size: 100%; block-size: auto; }
-.wrap { max-inline-size: calc(1160px + 2 * var(--gutter)); margin-inline: auto; padding-inline: var(--gutter); }
-.sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.skip { position: absolute; inset-inline-start: 16px; inset-block-start: -64px; z-index: 1; padding: 8px 16px; background: var(--surface); }
-.skip:focus { inset-block-start: 8px; }
-
-.top, .cover { background: var(--field); color: var(--on-field); }
-:is(.top, .cover) :focus-visible { outline-color: var(--on-field); }
-.top .wrap { display: flex; flex-wrap: wrap; align-items: center; column-gap: 28px; padding-block: 12px; }
-.top a { display: inline-flex; align-items: center; min-block-size: 44px; color: inherit; text-decoration: none; }
-.top a:hover { text-decoration: underline; }
-.brand { gap: 12px; font-size: 21px; font-weight: 600; }
-.top nav { display: flex; flex-wrap: wrap; column-gap: 24px; }
-.language { margin-inline-start: auto; }
-@media (max-width: 640px) { .top nav { order: 1; inline-size: 100%; justify-content: space-between; column-gap: 12px; } }
-
-.opening { display: grid; gap: 24px; padding-block: 40px; }
-@media (min-width: 960px) { .opening { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: 64px; align-items: end; padding-block: 64px 56px; } }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; }
-.opening-side { display: grid; gap: 24px; }
-.actions a { display: inline-flex; align-items: center; min-block-size: 48px; font-weight: 600; }
-.button { padding-inline: 24px; border-radius: var(--radius-control); background: var(--accent-fill); color: var(--on-accent); text-decoration: none; }
-.button:hover { background: var(--accent-fill-hover); }
-.cover .button { background: #FFFFFF; color: #075249; }
-.cover .button:hover { background: #E1F2EE; }
-.cover .quiet { color: inherit; }
-
-.cover { background: linear-gradient(var(--field) calc(100% - 180px), var(--bg) calc(100% - 180px)); }
-.window { position: relative; }
-.window::before { content: ""; position: absolute; inset-block: 0; inset-inline: var(--gutter); border-radius: 16px; background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 24px 48px -24px rgba(5, 40, 36, 0.45); }
-.window > * { position: relative; }
-.address { display: flex; flex-wrap: wrap; direction: ltr; align-items: center; gap: 8px 4px; border: 0; padding: 16px 16px 12px; font: 400 clamp(17px, 2.3vw, 26px)/1.4 var(--font-mono); }
-.host { padding-inline-start: 4px; color: var(--muted); }
-.ports { display: flex; gap: 4px; }
-.ports label { position: relative; cursor: pointer; }
-.ports input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-.ports label > span { display: grid; place-items: center; min-block-size: 44px; padding-inline: 12px; border-radius: var(--radius-control); color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 6px; }
-.ports label:hover > span { background: var(--accent-soft); }
-.ports input:checked + span { background: var(--accent-fill); color: var(--on-accent); text-decoration: none; }
-.ports input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 2px; }
-.portal { display: none; }
-.window:has([value="account"]:checked) .portal-account,
-.window:has([value="server"]:checked) .portal-server,
-.window:has([value="mail"]:checked) .portal-mail { display: block; }
-.portal figcaption { padding: 0 20px 16px; color: var(--text-2); }
-.portal figcaption strong { font-weight: 600; color: var(--text); }
-.portal figcaption strong + strong { margin-inline-end: 8px; }
-.portal img { inline-size: 100%; border-block-start: 1px solid var(--line); border-end-start-radius: 16px; border-end-end-radius: 16px; }
-
-section.wrap, .band > .wrap { padding-block: 56px; }
-@media (min-width: 960px) { section.wrap, .band > .wrap { padding-block: 88px; } }
-.band { background: var(--surface); border-block: 1px solid var(--line); }
-section h2 + p, section h2 + .features { margin-block-start: 16px; }
-.intro { color: var(--text-2); }
-
-.story { display: grid; gap: 32px; }
-.story img { inline-size: 100%; border: 1px solid var(--line); border-radius: 12px; }
-.story-text { display: grid; gap: 16px; }
-.story-text h2 + p { margin: 0; }
-.story-text p + p { color: var(--text-2); }
-.story + .story { padding-block-start: 0; }
-@media (min-width: 960px) {
-  .story { grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); column-gap: 64px; align-items: center; }
-  .story-turned { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); }
-  .story-turned .story-text { order: 1; }
-}
-.story-turned + section { padding-block-start: 0; }
-.features { display: grid; gap: 32px 48px; }
-section h2 + .features { margin-block-start: 32px; }
-@media (min-width: 600px) { .features { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (min-width: 960px) { .features { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-.features dt { font-size: 18px; font-weight: 600; }
-.features dd { margin-block-start: 4px; color: var(--text-2); }
-
-table { inline-size: 100%; border-collapse: collapse; }
-th, td { padding: 12px 0; border-block-end: 1px solid var(--line); text-align: start; vertical-align: top; font-weight: 400; }
-th + td, td + td, th + th { padding-inline-start: 24px; }
-thead th { color: var(--muted); font-size: 15px; }
-tbody th { font-weight: 600; }
-tbody tr:last-child > * { border-block-end: 0; }
-.split { display: grid; gap: 32px; }
-@media (min-width: 960px) { .split { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: 64px; } }
-.split p { color: var(--text-2); }
-td { font-variant-numeric: tabular-nums; }
-.moves { margin-block-start: 32px; }
-.moves .system { display: inline-block; margin-inline-end: 24px; }
-.moves th:first-child { inline-size: 26%; }
-.moves td:nth-child(2), .moves th:nth-child(2) { inline-size: 18%; }
-.note { margin-block-start: 24px; color: var(--text-2); }
-@media (max-width: 640px) {
-  .moves thead th:nth-child(2), .moves td:nth-child(2) { padding-inline-start: 12px; }
-  .moves th:first-child { inline-size: 34%; }
-  .moves td:nth-child(2), .moves th:nth-child(2) { inline-size: 22%; }
-  th + td, td + td, th + th { padding-inline-start: 12px; }
-}
-
-.before { display: grid; gap: 32px; }
-@media (min-width: 960px) { .before { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: 64px; } }
-.before ol { display: grid; gap: 24px; list-style: none; counter-reset: step; }
-.before li { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 16px; counter-increment: step; }
-.before li::before { content: counter(step); grid-row: 1 / 3; font-size: 32px; line-height: 40px; font-weight: 600; color: var(--accent); }
-.before li strong { font-size: 18px; font-weight: 600; }
-.before li span { grid-column: 2; color: var(--text-2); }
-
-.code { margin-block-start: 24px; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--code); color: var(--code-text); }
-.code-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 8px 8px 20px; border-block-end: 1px solid rgba(226, 232, 240, 0.2); color: var(--code-muted); font-size: 15px; }
-[dir="rtl"] .code-bar { padding: 8px 20px 8px 8px; }
-.code button { min-block-size: 44px; min-inline-size: 88px; padding-inline: 16px; border: 0; border-radius: var(--radius-control); background: #FFFFFF; color: #075249; font: inherit; font-weight: 600; cursor: pointer; }
-.code button:hover { background: #E1F2EE; }
-.code :focus-visible { outline-color: #FFFFFF; outline-offset: -4px; }
-pre { padding: 20px; font: 400 16px/28px var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
-pre code { font: inherit; }
-.needs { margin-block-start: 32px; align-items: start; }
-.needs ul { margin-block-start: 8px; padding-inline-start: 20px; color: var(--text-2); }
-.needs li + li { margin-block-start: 8px; }
-@media (min-width: 960px) { .needs { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); } .needs .actions { justify-content: flex-end; } }
-
-footer { display: grid; gap: 16px; padding-block: 48px; color: var(--text-2); }
-footer nav { display: flex; flex-wrap: wrap; column-gap: 24px; }
-footer nav a { display: inline-flex; align-items: center; min-block-size: 44px; }
-.marks { font-size: 15px; line-height: 26px; color: var(--muted); }
-
-#license { inline-size: min(600px, calc(100vw - 2 * var(--gutter))); max-block-size: calc(100dvh - 48px); padding: 24px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); }
-#license::backdrop { background: rgba(9, 13, 22, 0.6); }
-#license form { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-block-end: 8px; }
-#license h2 { font-size: 24px; line-height: 34px; }
-#license button { flex: none; inline-size: 44px; block-size: 44px; border: 0; border-radius: var(--radius-control); background: none; color: var(--text-2); font: inherit; font-size: 26px; line-height: 1; cursor: pointer; }
-#license button:hover { background: var(--bg); }
-#license h3 { margin-block: 24px 8px; }
-#license ul { display: grid; gap: 8px; padding-inline-start: 20px; color: var(--text-2); }
-#license .marks { margin-block-start: 24px; padding-block-start: 16px; border-block-start: 1px solid var(--line); }
-#license .links { display: flex; flex-wrap: wrap; column-gap: 24px; }
-#license .links a { display: inline-flex; align-items: center; min-block-size: 44px; }
-</style>
+<link rel="preload" href="site/fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="site/fonts/IBMPlexSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site/site.css?8be63607">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/","url":"https://xpanel.atyaf.co/","name":"xPanel: open-source web hosting control panel","description":"Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.","inLanguage":"en","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"}},{"@type":"WebSite","@id":"https://xpanel.atyaf.co/#website","url":"https://xpanel.atyaf.co/","name":"xPanel","inLanguage":["en","ar"],"publisher":{"@id":"https://xpanel.atyaf.co/#founder"}},{"@type":"Person","@id":"https://xpanel.atyaf.co/#founder","name":"Mahmoud Matar","url":"https://www.linkedin.com/in/mahmoudps","worksFor":{"@type":"Organization","name":"Atyaf for Technology","url":"https://atyaf.co"}},{"@type":"SoftwareApplication","@id":"https://xpanel.atyaf.co/#software","name":"xPanel","url":"https://xpanel.atyaf.co/","description":"Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.","applicationCategory":"UtilitiesApplication","applicationSubCategory":"Web hosting control panel","operatingSystem":"Ubuntu, Debian, AlmaLinux, Rocky Linux, CentOS Stream","softwareVersion":"0.1.283","datePublished":"2026-12-30","downloadUrl":"https://github.com/mahmoudps/xpanel/releases/latest","releaseNotes":"https://github.com/mahmoudps/xpanel/releases","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://www.gnu.org/licenses/agpl-3.0.html","inLanguage":["en","ar"],"screenshot":"https://xpanel.atyaf.co/site/server-en-light-wide.webp","featureList":["Websites","Domains, DNS and certificates","Mail","Files and backups","Databases","Accounts, plans and resellers","The server","Automation"],"sameAs":"https://github.com/mahmoudps/xpanel","author":{"@id":"https://xpanel.atyaf.co/#founder"}}]}</script>
 </head>
 <body>
 <a class="skip" href="#content">Skip to the content</a>
 <header class="top">
 <div class="wrap">
 <a class="brand" href="./" aria-label="xPanel home page"><img src="site/mark-on-color.svg" alt="" width="32" height="32"><bdi lang="en" dir="ltr">xPanel</bdi></a>
-<nav aria-label="Sections">
-<a href="#features">Features</a>
-<a href="#systems">Systems</a>
-<a href="#moving">Moving</a>
-<a href="#install">Install</a>
+<nav aria-label="Pages">
+<a href="features/">Features</a>
+<a href="security/">Security</a>
+<a href="moving/">Moving</a>
+<a href="compare/">Compare</a>
+<a href="install/">Install</a>
 </nav>
 <a class="language" id="language" href="ar/" lang="ar" hreflang="ar" data-locale="ar">العربية</a>
 </div>
@@ -273,14 +45,14 @@ footer nav a { display: inline-flex; align-items: center; min-block-size: 44px; 
 <main id="content">
 <section class="cover">
 <div class="wrap opening">
-<h1>Your whole hosting server in one open-source panel</h1>
+<h1>Your whole hosting server in one <span class="whole">open-source</span> panel</h1>
 <div class="opening-side">
-<p>xPanel runs the websites, mail, databases and domains of a Linux server you own. It is free under the AGPL-3.0 license, released, and running in production.</p>
-<p class="actions"><a class="button" href="#install">Install xPanel</a> <a class="quiet" href="https://github.com/mahmoudps/xpanel">See the source code</a></p>
+<p class="lead">Websites, mail, databases, domains, backups and protection, on a Linux server you own. xPanel is free and sets no limit on accounts.</p>
+<p class="actions"><a class="button" href="#install">Install xPanel</a> <a class="quiet" href="features/">See all features</a></p>
 </div>
 </div>
 <div class="wrap window">
-<fieldset class="address">
+<fieldset class="ports-bar">
 <legend class="sr-only">Portal shown in the picture</legend>
 <span class="host" dir="ltr">https://panel.example.com:</span>
 <span class="ports" dir="ltr">
@@ -292,77 +64,217 @@ footer nav a { display: inline-flex; align-items: center; min-block-size: 44px; 
 <figure class="portal portal-account">
 <figcaption><strong><bdi dir="ltr">xPanel</bdi></strong> <strong>For account owners</strong> <span>The websites, files, databases, mail and statistics of one account.</span></figcaption>
 <picture>
-<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/account-en-dark-phone.webp" width="390" height="640">
-<source media="(max-width: 640px)" srcset="site/account-en-light-phone.webp" width="390" height="640">
-<source media="(prefers-color-scheme: dark)" srcset="site/account-en-dark-wide.webp" width="1280" height="800">
-<img src="site/account-en-light-wide.webp" alt="The xPanel home page of a hosting account, with its tools grouped by task" width="1280" height="800" loading="lazy">
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/account-en-dark-phone.webp" width="390" height="620">
+<source media="(max-width: 640px)" srcset="site/account-en-light-phone.webp" width="390" height="620">
+<source media="(prefers-color-scheme: dark)" srcset="site/account-en-dark-wide.webp" width="1200" height="750">
+<img src="site/account-en-light-wide.webp" alt="The xPanel home page of a hosting account, with its tools grouped by task" width="1200" height="750" loading="lazy" decoding="async">
 </picture>
 </figure>
 <figure class="portal portal-server">
-<figcaption><strong><bdi dir="ltr">xWHM</bdi></strong> <strong>For the server's administrator and resellers</strong> <span>The accounts, plans, services, security and backups of the whole server.</span></figcaption>
+<figcaption><strong><bdi dir="ltr">xWHM</bdi></strong> <strong>For the server's administrator and resellers</strong> <span>The accounts, plans, services, protection and backups of the whole server.</span></figcaption>
 <picture>
-<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/server-en-dark-phone.webp" width="390" height="640">
-<source media="(max-width: 640px)" srcset="site/server-en-light-phone.webp" width="390" height="640">
-<source media="(prefers-color-scheme: dark)" srcset="site/server-en-dark-wide.webp" width="1280" height="800">
-<img src="site/server-en-light-wide.webp" alt="The accounts page of xWHM, with the domain, plan and disk use of each account" width="1280" height="800" fetchpriority="high">
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/server-en-dark-phone.webp" width="390" height="620">
+<source media="(max-width: 640px)" srcset="site/server-en-light-phone.webp" width="390" height="620">
+<source media="(prefers-color-scheme: dark)" srcset="site/server-en-dark-wide.webp" width="1200" height="750">
+<img src="site/server-en-light-wide.webp" alt="xWHM, where the administrator looks after every account of the server" width="1200" height="750" fetchpriority="high">
 </picture>
 </figure>
 <figure class="portal portal-mail">
 <figcaption><strong><bdi dir="ltr">xMail</bdi></strong> <strong>For mailbox users</strong> <span>Mail, calendar and contacts in the browser.</span></figcaption>
 <picture>
-<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/mail-en-dark-phone.webp" width="390" height="640">
-<source media="(max-width: 640px)" srcset="site/mail-en-light-phone.webp" width="390" height="640">
-<source media="(prefers-color-scheme: dark)" srcset="site/mail-en-dark-wide.webp" width="1280" height="800">
-<img src="site/mail-en-light-wide.webp" alt="The inbox of a mailbox in xMail" width="1280" height="800" loading="lazy">
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/mail-en-dark-phone.webp" width="390" height="620">
+<source media="(max-width: 640px)" srcset="site/mail-en-light-phone.webp" width="390" height="620">
+<source media="(prefers-color-scheme: dark)" srcset="site/mail-en-dark-wide.webp" width="1200" height="750">
+<img src="site/mail-en-light-wide.webp" alt="The inbox of a mailbox in xMail, with one message open" width="1200" height="750" loading="lazy" decoding="async">
 </picture>
 </figure>
 </div>
 </section>
-<section class="wrap story" id="features">
-<div class="story-text">
-<h2>A firewall of its own for each website</h2>
-<p>It first watches how visitors use the website, and only then stops what does not fit. You see every request it stopped, and allow a harmless one with a click.</p>
-<p>Flood limits, protection of sign-in cookies and the OWASP rules are part of it.</p>
-</div>
-<picture>
-<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/firewall-en-dark-phone.webp" width="390" height="640">
-<source media="(max-width: 640px)" srcset="site/firewall-en-light-phone.webp" width="390" height="640">
-<source media="(prefers-color-scheme: dark)" srcset="site/firewall-en-dark-wide.webp" width="1000" height="700">
-<img src="site/firewall-en-light-wide.webp" alt="The website firewall page of xWHM, with a protection level for each website" width="1000" height="700" loading="lazy">
-</picture>
+<section class="wrap">
+<ul class="facts">
+<li><strong>Free, without limits</strong><span>No price in the license, and no limit for accounts, websites or servers.</span></li>
+<li><strong>13 Linux systems</strong><span>Ubuntu, Debian, AlmaLinux, Rocky Linux and CentOS Stream.</span></li>
+<li><strong>6 panels to move from</strong><span>cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel.</span></li>
+<li><strong>Protection included</strong><span>Firewalls, a website cleaner, a repair center and backups are part of it.</span></li>
+</ul>
 </section>
-<section class="wrap story story-turned">
+<section class="deep" id="difference">
+<div class="wrap">
+<h2>What makes the difference</h2>
+<p class="intro">Four jobs that often need a separate tool. Here they are part of the panel.</p>
+<div class="lead-story">
 <div class="story-text">
-<h2>Find and repair faults from one page</h2>
-<p>The repair center looks at databases, packages, files, DNS, disk space, websites and mail. It says what is wrong, how pressing it is and what the repair will change.</p>
-<p>Repairs that can be taken back have an undo for 30 days.</p>
+<h3>A firewall that learns each website</h3>
+<p>For at least three days it watches how visitors use a website. Then it stops what does not fit, says why in plain words, and lets you allow a harmless request with a click.</p>
 </div>
+<ul class="side-points">
+<li><strong>Attack mode</strong><span>While an attack lasts, a new visitor solves a small task in the browser before the website opens. It ends by itself.</span></li>
+<li><strong>Flood limits</strong><span>Three levels, with every number in sight and open to change.</span></li>
+<li><strong>OWASP rules included</strong><span>They come with the release. An exception covers one field of one page and no more.</span></li>
+</ul>
+</div>
+<figure class="shot shot-firewall">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/waf</p>
 <picture>
-<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/repair-en-dark-phone.webp" width="390" height="640">
-<source media="(max-width: 640px)" srcset="site/repair-en-light-phone.webp" width="390" height="640">
-<source media="(prefers-color-scheme: dark)" srcset="site/repair-en-dark-wide.webp" width="1000" height="700">
-<img src="site/repair-en-light-wide.webp" alt="The repair center of xWHM, with the findings of each area" width="1000" height="700" loading="lazy">
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/firewall-en-dark-phone.webp" width="390" height="620">
+<source media="(max-width: 640px)" srcset="site/firewall-en-light-phone.webp" width="390" height="620">
+<source media="(prefers-color-scheme: dark)" srcset="site/firewall-en-dark-wide.webp" width="1200" height="780">
+<img src="site/firewall-en-light-wide.webp" alt="The website firewall of xWHM, with what it stopped during the last day" width="1200" height="780" loading="lazy" decoding="async">
 </picture>
+</figure>
+</div>
+</section>
+<section class="wrap pair">
+<article>
+<h3>Harmful code out, the clean file back</h3>
+<p>The site cleaner compares WordPress and its plugins with the files of their publisher, shows every changed line, and puts the original back. It also names how they got in.</p>
+<figure class="shot shot-cleaner">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/cleaner</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/cleaner-en-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="site/cleaner-en-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="site/cleaner-en-dark-wide.webp" width="576" height="560">
+<img src="site/cleaner-en-light-wide.webp" alt="A changed file of a WordPress website in the site cleaner, with the lines that were added" width="576" height="560" loading="lazy" decoding="async">
+</picture>
+</figure>
+</article>
+<article>
+<h3>Faults named, then repaired</h3>
+<p>The repair center looks at databases, packages, files, DNS, disk space, websites and mail. It says what each repair will change, and most can be undone for 30 days.</p>
+<figure class="shot shot-repair">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/monitoring/repair</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/repair-en-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="site/repair-en-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="site/repair-en-dark-wide.webp" width="576" height="560">
+<img src="site/repair-en-light-wide.webp" alt="The repair center of xWHM, with the findings of each area" width="576" height="560" loading="lazy" decoding="async">
+</picture>
+</figure>
+</article>
+</section>
+<section class="wrap story">
+<div class="story-text">
+<h3>No account takes the whole database</h3>
+<p>Set how many connections an account may hold and how long a query may run. See which queries are slow and where an index is missing.</p>
+<p class="more"><a href="security/">How the protection works</a></p>
+</div>
+<figure class="shot shot-database">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/databases/use</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/database-en-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="site/database-en-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="site/database-en-dark-wide.webp" width="720" height="560">
+<img src="site/database-en-light-wide.webp" alt="The database use page of xWHM, with the share of each account and its limits" width="720" height="560" loading="lazy" decoding="async">
+</picture>
+</figure>
+</section>
+<section class="band">
+<div class="wrap story story-turned">
+<div class="story-text">
+<h2>Bring your accounts, passwords included</h2>
+<p>xPanel reads the other server over SSH, shows what will move, copies it, and compares each website with its source. Nothing is installed on the old server.</p>
+<ul class="stack">
+<li><strong>Passwords go on working</strong><span>Accounts, mailboxes, FTP and databases keep theirs wherever this server can check the stored form. The plan names the others.</span></li>
+<li><strong>Mail stays signed</strong><span>The DKIM key of a domain moves with it.</span></li>
+<li><strong>A switch with a way back</strong><span>For cPanel a written plan leads through the switch, and through the way back.</span></li>
+</ul>
+<p class="more"><a href="moving/">How moving works</a></p>
+</div>
+<figure class="shot shot-move">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/move-server</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/move-en-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="site/move-en-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="site/move-en-dark-wide.webp" width="720" height="600">
+<img src="site/move-en-light-wide.webp" alt="A move in xWHM, with every account of the other server, its size and its state" width="720" height="600" loading="lazy" decoding="async">
+</picture>
+</figure>
+</div>
+</section>
+<section class="mirror">
+<div class="wrap">
+<h2>Arabic and English, each in its own direction</h2>
+<p class="intro">All three portals and the installer come in both languages. The Arabic pages are laid out from right to left, in light and dark, on a computer and on a phone.</p>
+</div>
+<div class="mirrored" role="img" aria-label="The same page of xWHM twice: in English with its menu on the left, and in Arabic with its menu on the right" dir="ltr">
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/overview-en-dark-phone.webp" width="390" height="620">
+<source media="(max-width: 640px)" srcset="site/overview-en-light-phone.webp" width="390" height="620">
+<source media="(prefers-color-scheme: dark)" srcset="site/overview-en-dark-wide.webp" width="600" height="560">
+<img src="site/overview-en-light-wide.webp" alt="" width="600" height="560" loading="lazy" decoding="async">
+</picture>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="site/overview-ar-dark-phone.webp" width="390" height="620">
+<source media="(max-width: 640px)" srcset="site/overview-ar-light-phone.webp" width="390" height="620">
+<source media="(prefers-color-scheme: dark)" srcset="site/overview-ar-dark-wide.webp" width="600" height="560">
+<img src="site/overview-ar-light-wide.webp" alt="" width="600" height="560" loading="lazy" decoding="async">
+</picture>
+</div>
+</section>
+<section class="wrap story">
+<div class="story-text">
+<h2>What you click is also a command</h2>
+<p>More than <bdi dir="ltr">1,300</bdi> commands, an HTTP API for each portal, and SDKs for TypeScript and Python. An answer comes as JSON.</p>
+</div>
+<div class="code">
+<div class="code-bar"><fieldset class="calls"><legend class="sr-only">Way to call it</legend><label><input type="radio" name="call" value="command" checked><span>Command line</span></label><label><input type="radio" name="call" value="http"><span>HTTP API</span></label><label><input type="radio" name="call" value="python"><span>Python</span></label></fieldset><button type="button" class="copy" data-copied="Copied" data-failed="Select the command and copy it">Copy</button><span class="sr-only" role="status"></span></div>
+<pre dir="ltr" tabindex="0" class="call call-command" aria-label="Terminal"><code>xwhmapi account create olive domain=olive-bakery.example \
+  plan=Business password=@- &lt; password.txt</code></pre>
+<pre dir="ltr" tabindex="0" class="call call-http" aria-label="Terminal"><code>curl https://panel.example.com:2087/api/accounts \
+  -H &quot;Authorization: Bearer $XPANEL_TOKEN&quot; \
+  --json @olive.json</code></pre>
+<pre dir="ltr" tabindex="0" class="call call-python" aria-label="Terminal"><code>from xpanel_sdk import Client
+
+api = Client(&quot;server&quot;, &quot;https://panel.example.com:2087&quot;, token)
+api.call(&quot;accounts.create&quot;, body={&quot;username&quot;: &quot;olive&quot;, &quot;password&quot;: password,
+    &quot;primaryDomain&quot;: &quot;olive-bakery.example&quot;, &quot;planId&quot;: plan})</code></pre>
+</div>
+</section>
+<section class="band">
+<div class="wrap split">
+<div class="story-text">
+<h2>Updates that step back by themselves</h2>
+<p>Every release is signed. A new version is installed beside the old one and the state of the server is saved first. When a check fails, the old version comes back without your help.</p>
+</div>
+<div class="news">
+<h2>New in the last two releases</h2>
+<h3><bdi dir="ltr">0.1.283</bdi> <time datetime="2026-12-30"><bdi dir="ltr">2026-12-30</bdi></time></h3>
+<ul class="points"><li>Site cleaner, with undo for 30 days</li><li>Repair center for the whole server</li><li>Limits for what an account takes from MariaDB</li><li>Slow queries, with the missing index</li><li>Block lists and the end of domain registrations, looked up every night</li></ul>
+<h3><bdi dir="ltr">0.1.282</bdi> <time datetime="2026-12-30"><bdi dir="ltr">2026-12-30</bdi></time></h3>
+<ul class="points"><li>Website firewall that learns each website</li><li>Attack mode with a check of the browser</li><li>Flood limits, countries and lists</li><li>Test an address: which gate stops it, and why</li><li>Connection with Cloudflare</li></ul>
+<p class="more"><a href="https://github.com/mahmoudps/xpanel/releases">All releases</a></p>
+</div>
+</div>
 </section>
 <section class="wrap">
-<h2>What else is in it</h2>
-<dl class="features">
-<div><dt>Website cleaner</dt><dd>Finds harmful code, compares WordPress with its publisher's files and puts the clean ones back. The originals stay for 30 days.</dd></div>
-<div><dt>Isolated accounts</dt><dd>Each account has a system user, PHP processes, and memory, processor and disk limits of its own.</dd></div>
-<div><dt>Fair database use</dt><dd>Limits what one account can take from MariaDB, and shows the slow queries.</dd></div>
-<div><dt>Backups</dt><dd>Full and incremental, on the server or on S3 storage. A lost server can be brought back from them on a new one.</dd></div>
-<div><dt>Safe updates</dt><dd>Every release is signed. A new one is installed beside the old, which comes back by itself when a check fails.</dd></div>
-<div><dt>Mail that arrives</dt><dd>DKIM signatures, checks of SPF and DMARC, spam filters, and a look at the block lists.</dd></div>
-<div><dt>PHP per website</dt><dd>Several PHP versions side by side, with the version and settings chosen for each website.</dd></div>
-<div><dt>Automation</dt><dd>More than 1,300 commands, an HTTP API for each portal, and SDKs for TypeScript and Python.</dd></div>
-<div><dt>Arabic and English</dt><dd>Both languages in all three portals, with a true right-to-left layout, in light and dark.</dd></div>
-</dl>
+<h2>And the work of every day</h2>
+<ul class="items">
+<li><strong>Websites</strong><span>PHP version for each website, staging copies, deployment from Git, Node.js and Python applications.</span></li>
+<li><strong>Mail</strong><span>Mailboxes, forwarders, filters, lists and spam protection, with calendars and contacts on every device.</span></li>
+<li><strong>Domains and DNS</strong><span>Zone editor, DNSSEC, a DNS cluster, and certificates that renew by themselves.</span></li>
+<li><strong>Files</strong><span>File manager, FTP, Web Disk, Git and a terminal in the browser.</span></li>
+<li><strong>Backups</strong><span>Full and incremental, on S3 storage, SFTP or FTP. One file or one database can be restored alone.</span></li>
+<li><strong>Plans and resellers</strong><span>Plans with limits, resellers with rights of their own, and your logo and colors.</span></li>
+</ul>
+<p class="more"><a href="features/">All features</a></p>
 </section>
-<section class="band" id="systems">
-<div class="wrap split">
+<section class="band" id="install">
+<div class="wrap">
+<h2>Install it on a new server</h2>
+<p class="intro">Run this as root. It checks the signature of the release, then opens a setup page in your browser.</p>
+<div class="code">
+<div class="code-bar"><span>Terminal</span><button type="button" class="copy" data-copied="Copied" data-failed="Select the command and copy it">Copy</button><span class="sr-only" role="status"></span></div>
+<pre dir="ltr" tabindex="0" aria-label="Terminal"><code>curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash</code></pre>
+</div>
+<p class="actions"><a class="button" href="install/">Choose options and build the command</a> <a class="quiet" href="https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md">Installation guide</a></p>
+<div class="split needs">
 <div>
-<h2>Supported systems</h2>
-<p>xPanel was installed and updated on each of these 13 systems, with SELinux enforcing on the last three families.</p>
+<h3>What the server needs</h3>
+<ul>
+<li>Ubuntu, Debian, AlmaLinux, Rocky Linux or CentOS Stream in one of the versions below, on x86_64</li>
+<li>1 GB of memory for the panel, 2 GB with mail. Your websites need their own on top.</li>
+<li>A public address, a DNS name for the panel, and ports <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> open</li>
+</ul>
 </div>
 <table>
 <thead><tr><th scope="col">System</th><th scope="col">Versions</th></tr></thead>
@@ -375,63 +287,22 @@ footer nav a { display: inline-flex; align-items: center; min-block-size: 44px; 
 </tbody>
 </table>
 </div>
+</div>
 </section>
-<section class="wrap" id="moving">
-<h2>Bring your accounts with you</h2>
-<p class="intro">In labs that reproduce real servers, ten websites of different kinds were moved from each panel. Each one was then compared with its source: pages, files, database rows, mail and DNS.</p>
-<table class="moves">
-<thead><tr><th scope="col">From</th><th scope="col">To a new server</th><th scope="col">Converted in place</th></tr></thead>
-<tbody>
-<tr><th scope="row"><bdi dir="ltr">cPanel</bdi></th><td>Yes</td><td>Plan only</td></tr>
-<tr><th scope="row"><bdi dir="ltr">Plesk</bdi></th><td>Yes</td><td>Plan only</td></tr>
-<tr><th scope="row"><bdi dir="ltr">DirectAdmin</bdi></th><td>Yes</td><td><span class="system"><bdi dir="ltr">AlmaLinux 9</bdi></span></td></tr>
-<tr><th scope="row"><bdi dir="ltr">HestiaCP</bdi></th><td>Yes</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12, 13</bdi></span></td></tr>
-<tr><th scope="row"><bdi dir="ltr">CyberPanel</bdi></th><td>Yes</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">AlmaLinux 8, 9, 10</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 8</bdi></span></td></tr>
-<tr><th scope="row"><bdi dir="ltr">aaPanel</bdi></th><td>Yes</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 9</bdi></span></td></tr>
-<tr><th scope="row">A server without a panel</th><td>Yes</td><td>Plan only</td></tr>
-<tr><th scope="row">Another xPanel server</th><td>Yes, live</td><td>Not needed</td></tr>
-</tbody>
-</table>
-<p class="note">A conversion in place keeps the old panel until you remove it, and one command brings it back. The <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/CONVERT.md">conversion guide</a> lists the versions that were tried.</p>
-</section>
-<section class="wrap before">
-<div>
-<h2>Before you move a server</h2>
-<p>xPanel is open source, so you can check it before you trust it. Every server is different: the plan is yours to write.</p>
-</div>
-<ol>
-<li><strong>Study the project</strong><span>The code, the guides and the <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/STATUS.md">state</a> of each trial are public.</span></li>
-<li><strong>Write a plan that fits your server</strong><span>List the accounts, sizes, PHP versions, mail and DNS, and choose the hour of the switch.</span></li>
-<li><strong>Take full backups</strong><span>Keep them outside the server, and try to restore one.</span></li>
-<li><strong>Start with one small website</strong><span>Install xPanel on a new server, move the website and compare it with its source.</span></li>
-<li><strong>Move the rest</strong><span>Adopt the release once the first website runs as it did before.</span></li>
-</ol>
-</section>
-<section class="band" id="install">
-<div class="wrap">
-<h2>Install</h2>
-<p class="intro">Run this as root on a new server dedicated to xPanel. It checks the signature of the release, then opens a setup page in your browser.</p>
-<div class="code">
-<div class="code-bar"><span id="code-title">Terminal</span><button type="button" id="copy" data-copied="Copied" data-failed="Select the command and copy it">Copy</button></div>
-<pre id="command" dir="ltr" tabindex="0" aria-labelledby="code-title"><code>curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash</code></pre>
-</div>
-<p class="sr-only" id="copy-state" role="status"></p>
-<div class="split needs">
-<div>
-<h3>What the server needs</h3>
-<ul>
-<li>One of the 13 systems above, on x86_64, with root access</li>
-<li>The panel itself aims for 1 processor core and 1 GB of memory; websites and mail need more</li>
-<li>Ports <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> open</li>
-</ul>
-</div>
-<p class="actions"><a class="button" href="install/?lang=en">Choose options and build the command</a> <a class="quiet" href="https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md">Installation guide</a></p>
-</div>
+<section class="wrap split" id="questions">
+<h2>Questions before you start</h2>
+<div class="questions">
+<details><summary>Is it really free?</summary><p>Yes. The license is AGPL-3.0: no price, no count of accounts and no key to enter. A commercial license is there for a company that wants to keep its own changes closed or remove the Atyaf line.</p></details>
+<details><summary>May I sell hosting with it?</summary><p>Yes. Plans, resellers and your own logo are built in, and the license allows it.</p></details>
+<details><summary>Is it ready for customers?</summary><p>It runs in production, and releases are tried in labs that reproduce real servers. The <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/STATUS.md">state page</a> says what was tried and what was not. Start with one small website all the same.</p></details>
+<details><summary>Can it take the place of the panel I have, on the same server?</summary><p>For HestiaCP, CyberPanel, DirectAdmin and aaPanel yes, on the systems named on the <a href="moving/">moving page</a>. From cPanel and Plesk you move the accounts to a new server.</p></details>
+<details><summary>Where do I get help?</summary><p>Ask or report a fault under <a href="https://github.com/mahmoudps/xpanel/issues">Issues</a> on GitHub. Report a security problem in private, as the <a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">security policy</a> says.</p></details>
+<p class="more"><a href="questions/">All questions and answers</a></p>
 </div>
 </section>
 </main>
 <footer class="wrap">
-<p>xPanel is designed, engineered and maintained by <a href="https://www.linkedin.com/in/mahmoudps">Mahmoud Matar</a>, founder of <a href="https://atyaf.co">Atyaf for Technology</a>.</p>
+<p>Created by <a href="https://www.linkedin.com/in/mahmoudps">Mahmoud Matar</a>, founder of <a href="https://atyaf.co">Atyaf for Technology</a></p>
 <nav aria-label="Project links">
 <a href="https://github.com/mahmoudps/xpanel">GitHub</a>
 <a href="https://github.com/mahmoudps/xpanel/releases">Releases</a>
@@ -441,7 +312,7 @@ footer nav a { display: inline-flex; align-items: center; min-block-size: 44px; 
 <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">Commercial license</a>
 <a href="https://github.com/mahmoudps/xpanel/blob/main/TRADEMARKS.md">Name and logo</a>
 </nav>
-<p class="marks">cPanel, Plesk, DirectAdmin and the other names belong to their owners. xPanel is not affiliated with them.</p>
+<p class="marks">The pictures show xPanel 0.1.283 on a test server with sample accounts. cPanel, Plesk, DirectAdmin and the other names belong to their owners. xPanel is not affiliated with them.</p>
 </footer>
 <dialog id="license" aria-labelledby="license-title">
 <form method="dialog"><h2 id="license-title">License and rights</h2><button aria-label="Close">×</button></form>
@@ -455,39 +326,6 @@ footer nav a { display: inline-flex; align-items: center; min-block-size: 44px; 
 <p class="marks">xPanel comes with no warranty, to the extent the law allows. This is a summary: the license text decides.</p>
 <p class="links"><a href="https://xpanel.atyaf.co">Website</a> <a href="https://github.com/mahmoudps/xpanel">Source code</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">License text</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">Commercial license</a></p>
 </dialog>
-<script>
-// The browser half of the website. The page is complete without it; this copies the command, opens the license window and remembers the language.
-const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
-const store = {
-  get() { try { return localStorage.getItem(LOCALE_STORAGE_KEY) } catch { return null } },
-  set(locale) { try { localStorage.setItem(LOCALE_STORAGE_KEY, locale) } catch { /* storage refused */ } },
-}
-const language = document.getElementById('language')
-const wanted = store.get() ?? (navigator.language || '').split('-')[0]
-// The address without a language opens in the visitor's own; the link in the header changes it for good.
-if (document.documentElement.lang === 'en' && wanted === 'ar') location.replace(language.href + location.hash)
-language.addEventListener('click', () => store.set(language.dataset.locale))
-
-const copy = document.getElementById('copy')
-const label = copy.textContent
-let timer = 0
-copy.addEventListener('click', async () => {
-  let said = copy.dataset.copied
-  try { await navigator.clipboard.writeText(document.getElementById('command').textContent) } catch { said = copy.dataset.failed }
-  copy.textContent = said
-  document.getElementById('copy-state').textContent = said
-  clearTimeout(timer)
-  timer = setTimeout(() => { copy.textContent = label; document.getElementById('copy-state').textContent = '' }, 2500)
-})
-
-// Without this the link opens the license text itself; a click that asks for a new tab still does.
-const license = document.getElementById('license')
-document.getElementById('license-open').addEventListener('click', (event) => {
-  if (event.ctrlKey || event.metaKey || event.shiftKey) return
-  event.preventDefault()
-  license.showModal()
-})
-license.addEventListener('click', (event) => { if (event.target === license) license.close() })
-</script>
+<script src="site/site.js?8ac81eb6" defer></script>
 </body>
 </html>

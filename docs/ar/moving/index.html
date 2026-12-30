@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>انقل حسابات الاستضافة إلى xPanel</title>
+<meta name="description" content="كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.">
+<link rel="canonical" href="https://xpanel.atyaf.co/ar/moving/">
+<link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/moving/">
+<link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/moving/">
+<link rel="alternate" hreflang="x-default" href="https://xpanel.atyaf.co/moving/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="xPanel">
+<meta property="og:locale" content="ar_AR">
+<meta property="og:title" content="انقل حسابات الاستضافة إلى xPanel">
+<meta property="og:description" content="كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.">
+<meta property="og:url" content="https://xpanel.atyaf.co/ar/moving/">
+<meta property="og:image" content="https://xpanel.atyaf.co/site/share-ar.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0A6A5F" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#07423C" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/svg+xml" href="../../site/mark.svg">
+<link rel="preload" href="../../site/fonts/Tajawal-Medium.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="../../site/fonts/Tajawal-Bold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../../site/site.css?8be63607">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/ar/moving/","url":"https://xpanel.atyaf.co/ar/moving/","name":"انقل حسابات الاستضافة إلى xPanel","description":"كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.","inLanguage":"ar","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/ar/"},{"@type":"ListItem","position":2,"name":"انقل حسابات الاستضافة إلى xPanel"}]}}]}</script>
+</head>
+<body>
+<a class="skip" href="#content">انتقل إلى المحتوى</a>
+<header class="top">
+<div class="wrap">
+<a class="brand" href="../../ar/" aria-label="xPanel، الصفحة الرئيسية"><img src="../../site/mark-on-color.svg" alt="" width="32" height="32"><bdi lang="en" dir="ltr">xPanel</bdi></a>
+<nav aria-label="الصفحات">
+<a href="../../ar/features/">المميزات</a>
+<a href="../../ar/security/">الحماية</a>
+<a href="../../ar/moving/" aria-current="page">النقل</a>
+<a href="../../ar/compare/">المقارنة</a>
+<a href="../../ar/install/">التثبيت</a>
+</nav>
+<a class="language" id="language" href="../../moving/" lang="en" hreflang="en" data-locale="en">English</a>
+</div>
+</header>
+<main id="content">
+<section class="cover">
+<div class="wrap opening">
+<h1>انقل دون تخمين</h1>
+<p class="lead">ترى ما سينتقل قبل أن ينتقل، ثم ترى مقارنة كل موقع بمصدره.</p>
+</div>
+</section>
+<section class="wrap">
+<h2>ثلاث طرق</h2>
+<ul class="ways">
+<li><strong>إلى خادم جديد</strong><span>تقرأ xPanel الخادم القديم عبر SSH وتنسخ الحسابات. ويبقى القديم يخدم الزوار حتى تحوّل أنت.</span><span class="from">من cPanel وPlesk وDirectAdmin وHestiaCP وCyberPanel وaaPanel، ومن خادم بلا لوحة</span></li>
+<li><strong>على الخادم نفسه</strong><span>تبقى الملفات وقواعد البيانات والبريد على قرصها، وتحل xPanel محل اللوحة القديمة. وأمر واحد يعيد القديمة ما دمت لم تُزلها.</span><span class="from">من HestiaCP وCyberPanel وDirectAdmin وaaPanel، على الأنظمة أدناه</span></li>
+<li><strong>بين خادمي xPanel</strong><span>تُؤخذ نسخة أولى والحساب يعمل. ثم يتوقف قليلاً، وتلحق به آخر التغييرات، وينتقل الزوار إلى الخادم الجديد.</span><span class="from">من xPanel</span></li>
+</ul>
+</section>
+<section class="band">
+<div class="wrap story">
+<div>
+<h2>كيف يسير النقل</h2>
+<ol class="steps">
+<li><strong>القراءة</strong><span>تعرض xPanel حسابات الخادم القديم بنطاقاتها وأحجامها وإصدارات PHP وقواعد بياناتها وبريدها.</span></li>
+<li><strong>مراجعة الخطة</strong><span>تعرض ما ينتقل وما يتعارض وما يبقى عليك عمله. ولم يتغيّر شيء بعد.</span></li>
+<li><strong>النسخ</strong><span>حساباً بعد حساب. واللوحة تحفظ الدور، فتستطيع إغلاق الصفحة.</span></li>
+<li><strong>المقارنة</strong><span>يُفتح كل موقع هنا وعند مصدره، ويذكر التقرير كل فرق.</span></li>
+<li><strong>جلب آخر التغييرات</strong><span>الملفات التي تغيّرت منذ النسخ، وقواعد بيانات حديثة.</span></li>
+<li><strong>التحويل</strong><span>يشير DNS إلى هذا الخادم. ومع cPanel تمرّر الخطة الزوار والبريد أيضاً، وفيها طريق الرجوع.</span></li>
+</ol>
+</div>
+<figure class="shot shot-report">
+<p class="address" dir="ltr">https://panel.example.com:2087/whm/move-server</p>
+<picture>
+<source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../../site/report-ar-dark-phone.webp" width="390" height="560">
+<source media="(max-width: 640px)" srcset="../../site/report-ar-light-phone.webp" width="390" height="560">
+<source media="(prefers-color-scheme: dark)" srcset="../../site/report-ar-dark-wide.webp" width="720" height="600">
+<img src="../../site/report-ar-light-wide.webp" alt="سجل حساب منقول في xWHM، وفيه كل خطوة ووقتها" width="720" height="600" loading="lazy" decoding="async">
+</picture>
+</figure>
+</div>
+</section>
+<section class="wrap split">
+<div class="story-text">
+<h2>ما الذي ينتقل</h2>
+<p>تُقرأ المسارات والأسماء والإصدارات من سجلات اللوحة القديمة نفسها ومن إعدادات خدماتها.</p>
+</div>
+<ul class="points"><li>المواقع بمجلداتها وإصدارات PHP وتحويلاتها وملفات ⁦.htaccess⁩</li><li>قواعد بيانات MariaDB وPostgreSQL ومستخدموها</li><li>صناديق البريد برسائلها وتحويلاتها ومرشّحاتها وردود الإجازة</li><li>نطاقات DNS والشهادات ومفاتيح DKIM</li><li>حسابات FTP، والمهام المجدولة التي تنتظر حتى التحويل</li><li>تطبيقات Node.js وPython وRuby</li><li>الخطط وإعدادات مختارة للخادم من cPanel</li></ul>
+</section>
+<section class="band">
+<div class="wrap">
+<h2>من أي لوحة، وعلى أي نظام</h2>
+<p class="intro">في مختبرات تحاكي الخوادم الحقيقية نُقلت من كل لوحة عشرة مواقع من أنواع مختلفة وقورنت بمصدرها.</p>
+<table class="moves">
+<thead><tr><th scope="col">من</th><th scope="col">إلى خادم جديد</th><th scope="col">على الخادم نفسه</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi dir="ltr">cPanel</bdi></th><td>نعم</td><td>تعرض الخطة فقط</td></tr>
+<tr><th scope="row"><bdi dir="ltr">Plesk</bdi></th><td>نعم</td><td>تعرض الخطة فقط</td></tr>
+<tr><th scope="row"><bdi dir="ltr">DirectAdmin</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">AlmaLinux 9</bdi></span></td></tr>
+<tr><th scope="row"><bdi dir="ltr">HestiaCP</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12, 13</bdi></span></td></tr>
+<tr><th scope="row"><bdi dir="ltr">CyberPanel</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">AlmaLinux 8, 9, 10</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 8</bdi></span></td></tr>
+<tr><th scope="row"><bdi dir="ltr">aaPanel</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 9</bdi></span></td></tr>
+<tr><th scope="row">خادم بلا لوحة</th><td>نعم</td><td>تعرض الخطة فقط</td></tr>
+<tr><th scope="row">خادم xPanel آخر</th><td>نعم، وهو يعمل</td><td>لا حاجة إليه</td></tr>
+</tbody>
+</table>
+<p class="note">يذكر <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/CONVERT.md">دليل التحويل</a> إصدارات اللوحات التي حُوّلت.</p>
+</div>
+</section>
+<section class="wrap split">
+<div class="story-text">
+<h2>قبل أن تبدأ</h2>
+<p>لكل خادم وضعه، والخطة تكتبها أنت.</p>
+</div>
+<ol class="steps">
+<li><strong>اطّلع على المشروع</strong><span>الكود والأدلة و<a href="https://github.com/mahmoudps/xpanel/blob/main/docs/STATUS.md">نتائج التجارب</a> كلها منشورة.</span></li>
+<li><strong>اكتب خطة لخادمك</strong><span>الحسابات والأحجام وإصدارات PHP والبريد وDNS وساعة التحويل.</span></li>
+<li><strong>خذ نسخة احتياطية كاملة</strong><span>احفظها خارج الخادم، وجرّب استعادة جزء منها.</span></li>
+<li><strong>ابدأ بموقع صغير واحد</strong><span>قارنه بمصدره قبل أن تكمل.</span></li>
+<li><strong>انقل الباقي</strong><span>بعد أن يعمل الأول كما كان.</span></li>
+</ol>
+</section>
+<section class="band" id="install">
+<div class="wrap">
+<h2>ثبّتها على خادم جديد</h2>
+<p class="intro">نفّذ هذا الأمر بصلاحية root. يتحقق من توقيع الإصدار، ثم يفتح صفحة إعداد في متصفحك.</p>
+<div class="code">
+<div class="code-bar"><span>الطرفية</span><button type="button" class="copy" data-copied="تم النسخ" data-failed="حدّد الأمر وانسخه">نسخ</button><span class="sr-only" role="status"></span></div>
+<pre dir="ltr" tabindex="0" aria-label="الطرفية"><code>curl --proto '=https' --tlsv1.2 -fsSL https://github.com/mahmoudps/xpanel/releases/latest/download/xpanel-install.sh | sudo bash</code></pre>
+</div>
+<p class="actions"><a class="button" href="../../ar/install/">اختر الخيارات وابنِ الأمر</a> <a class="quiet" href="https://github.com/mahmoudps/xpanel/blob/main/docs/INSTALL.md">دليل التثبيت</a></p>
+<div class="split needs">
+<div>
+<h3>ما يحتاجه الخادم</h3>
+<ul>
+<li>Ubuntu أو Debian أو AlmaLinux أو Rocky Linux أو CentOS Stream بأحد الإصدارات أدناه، وبمعمارية x86_64</li>
+<li>1 غيغابايت من الذاكرة للوحة، و2 غيغابايت مع البريد. وتحتاج مواقعك إلى ذاكرتها فوق ذلك.</li>
+<li>عنوان عام، واسم DNS للوحة، والمنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة</li>
+</ul>
+</div>
+<table>
+<thead><tr><th scope="col">النظام</th><th scope="col">الإصدارات</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi dir="ltr">Ubuntu</bdi></th><td><bdi dir="ltr">22.04, 24.04, 26.04</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Debian</bdi></th><td><bdi dir="ltr">12, 13</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">AlmaLinux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Rocky Linux</bdi></th><td><bdi dir="ltr">8, 9, 10</bdi></td></tr>
+<tr><th scope="row"><bdi dir="ltr">CentOS Stream</bdi></th><td><bdi dir="ltr">9, 10</bdi></td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+</main>
+<footer class="wrap">
+<p>ابتكار <a href="https://www.linkedin.com/in/mahmoudps">محمود مطر</a>، مؤسس <a href="https://atyaf.co">أطياف للتكنولوجيا</a></p>
+<nav aria-label="روابط المشروع">
+<a href="https://github.com/mahmoudps/xpanel">GitHub</a>
+<a href="https://github.com/mahmoudps/xpanel/releases">الإصدارات</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/docs/OPERATIONS.md">دليل التشغيل</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">أبلغ عن مشكلة أمنية</a>
+<a id="license-open" href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">رخصة AGPL-3.0</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">الرخصة التجارية</a>
+<a href="https://github.com/mahmoudps/xpanel/blob/main/TRADEMARKS.md">الاسم والشعار</a>
+</nav>
+<p class="marks">الصور من xPanel 0.1.283 على خادم تجربة بحسابات تجريبية. أسماء cPanel وPlesk وDirectAdmin وغيرها ملك لأصحابها، ولا تتبع لها xPanel.</p>
+</footer>
+<dialog id="license" aria-labelledby="license-title">
+<form method="dialog"><h2 id="license-title">الترخيص والحقوق</h2><button aria-label="إغلاق">×</button></form>
+<p>xPanel مشروع مفتوح المصدر. © 2026 محمود مطر، منشور برخصة GNU AGPL-3.0.</p>
+<h3>يحق لك</h3>
+<ul><li>تشغيل xPanel على أي عدد من الخوادم، لك أو لعملائك، مجانًا.</li><li>قراءة الشيفرة المصدرية وتعديلها.</li><li>مشاركة النسخة الأصلية أو نسخة معدّلة.</li></ul>
+<h3>يجب عليك</h3>
+<ul><li>إبقاء إشعارات حقوق النشر وسطر «⁦xPanel · Technology by Atyaf⁩».</li><li>توضيح تعديلاتك، ونشر شيفرتها بالرخصة نفسها عندما تشارك نسختك أو تتيحها لغيرك عبر الشبكة.</li></ul>
+<h3>بإذن مكتوب فقط</h3>
+<ul><li>استعمال اسم xPanel أو شعاره لنسخة معدّلة.</li><li>إزالة سطر أطياف، أو إبقاء شيفرة نسخة تقدّمها لغيرك مغلقة. وهذا يحتاج رخصة تجارية.</li></ul>
+<p class="marks">يأتي xPanel بلا أي ضمان، في حدود ما يسمح به القانون. هذا ملخّص، والمرجع هو نص الرخصة.</p>
+<p class="links"><a href="https://xpanel.atyaf.co">الموقع</a> <a href="https://github.com/mahmoudps/xpanel">الشيفرة المصدرية</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">نص الرخصة</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">الرخصة التجارية</a></p>
+</dialog>
+<script src="../../site/site.js?8ac81eb6" defer></script>
+</body>
+</html>
