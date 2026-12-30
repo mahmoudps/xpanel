@@ -89,10 +89,13 @@
     "guide": "Installation guide"
   },
   "footer": {
-    "about": "xPanel is designed, engineered and maintained by {founder}, founder of {company}.",
-    "founder": "Mahmoud Matar",
-    "company": "Atyaf for Technology",
-    "links": "Project links",
+    "createdBy": "Created by {creator}",
+    "creator": "Mahmoud Matar",
+    "project": "Project",
+    "legal": "Legal",
+    "technologyBy": "Technology by {company}",
+    "company": "Atyaf",
+    "copyright": "© 2026 Mahmoud Matar. Released under the AGPL-3.0 license.",
     "guide": "Operations guide",
     "releases": "Releases",
     "security": "Report a security problem",

@@ -89,10 +89,13 @@
     "guide": "دليل التثبيت"
   },
   "footer": {
-    "about": "صمّم xPanel وهندسها ويشرف على تطويرها {founder}، مؤسس {company}.",
-    "founder": "محمود مطر",
-    "company": "أطياف للتكنولوجيا",
-    "links": "روابط المشروع",
+    "createdBy": "تأسيس وتصميم وهندسة {creator}",
+    "creator": "محمود مطر",
+    "project": "المشروع",
+    "legal": "الحقوق والرخص",
+    "technologyBy": "تقنية من {company}",
+    "company": "أطياف",
+    "copyright": "© 2026 محمود مطر. منشور برخصة AGPL-3.0.",
     "guide": "دليل التشغيل",
     "releases": "الإصدارات",
     "security": "أبلغ عن مشكلة أمنية",

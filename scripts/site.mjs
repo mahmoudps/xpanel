@@ -221,17 +221,32 @@ ${Object.keys(messages.before).filter((key) => typeof messages.before[key] === '
 </section>
 </main>
 <footer class="wrap">
-<p>${t('footer.about', { founder: link('https://www.linkedin.com/in/mahmoudps', t('footer.founder')), company: link('https://atyaf.co', t('footer.company')) })}</p>
-<nav aria-label="${t('footer.links')}">
+<div class="foot">
+<div>
+<p class="brand"><img src="${base}site/mark.svg" alt="" width="40" height="40" loading="lazy"><bdi lang="en" dir="ltr">xPanel</bdi></p>
+<p>${t('footer.createdBy', { creator: link('https://www.linkedin.com/in/mahmoudps', t('footer.creator')) })}</p>
+</div>
+<nav aria-labelledby="foot-project">
+<h2 id="foot-project">${t('footer.project')}</h2>
 ${link(REPOSITORY, t('nav.source'))}
 ${link(`${REPOSITORY}/releases`, t('footer.releases'))}
 ${link(file('docs/OPERATIONS.md'), t('footer.guide'))}
 ${link(file('SECURITY.md'), t('footer.security'))}
+</nav>
+<nav aria-labelledby="foot-legal">
+<h2 id="foot-legal">${t('footer.legal')}</h2>
 ${link(file('LICENSE'), t('footer.license'))}
 ${link(file('COMMERCIAL-LICENSE.md'), t('footer.commercial'))}
 ${link(file('TRADEMARKS.md'), t('footer.name'))}
 </nav>
-<p class="marks">${t('footer.marks')}</p>
+</div>
+<div class="foot end">
+<div class="marks">
+<p>${t('footer.copyright')}</p>
+<p>${t('footer.marks')}</p>
+</div>
+<p class="company"><img src="${base}site/atyaf-mark.svg" alt="" width="32" height="32" loading="lazy"><span>${t('footer.technologyBy', { company: link('https://atyaf.co', t('footer.company')) })}</span></p>
+</div>
 </footer>
 <script>
 ${readFileSync(join(SOURCE, 'site.js'), 'utf8').trim()}
