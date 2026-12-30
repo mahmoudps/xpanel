@@ -339,7 +339,6 @@
     "footerText": "Footer text",
     "defaultTheme": "Default theme",
     "defaultDensity": "Default density",
-    "hideDefaultPoweredbyFooterBadge": "Hide default powered-by footer badge",
     "customBrandLogo": "Custom brand logo",
     "pngJpegUp512Kib": "PNG or JPEG, up to 512 KiB.",
     "uploaded": "Uploaded",

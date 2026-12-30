@@ -202,7 +202,6 @@ pub(crate) fn asset_put(store: &StateStore, params: &Value) -> Result<Value> {
         company_name: existing.company_name,
         product_name: existing.product_name,
         footer_text: existing.footer_text,
-        hide_powered_by: existing.hide_powered_by,
         support_url: existing.support_url,
         support_email: existing.support_email,
         default_theme: existing.default_theme,

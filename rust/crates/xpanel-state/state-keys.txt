@@ -303,7 +303,6 @@ headers
 height
 heloHostname
 hiddenHomes
-hidePoweredBy
 hits
 holds
 holdsVisitors +

@@ -871,6 +871,16 @@ pub const PHP_SOURCE_FILES: [&str; 7] = [
     "scripts/php-source/security.patch",
 ];
 
+/// The terms of xPanel and of the programs and fonts inside it. The AGPL and those licenses ask that
+/// everyone who receives the release receives them too, so no release is made without one of them.
+pub const LICENSE_FILES: [&str; 5] = [
+    "COMMERCIAL-LICENSE.md",
+    "LICENSE",
+    "NOTICE",
+    "THIRD-PARTY-NOTICES.md",
+    "TRADEMARKS.md",
+];
+
 pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt> {
     if !is_valid_semver_strict(&options.version) {
         return Err(LifecycleError::usage(
@@ -1081,6 +1091,15 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
             let raw = fs::read(&p).map_err(|e| LifecycleError::io(format!("read {rel}"), e))?;
             files.insert(rel.to_string(), (normalize_text_lf(rel, raw), mode));
         }
+    }
+    for rel in LICENSE_FILES {
+        let raw = fs::read(source_root.join(rel)).map_err(|e| {
+            LifecycleError::prerequisite(
+                "LICENSE_FILE_MISSING",
+                format!("a release must carry {rel}: {e}"),
+            )
+        })?;
+        files.insert(rel.to_string(), (normalize_text_lf(rel, raw), 0o644));
     }
 
     // 6. VERSION, the setting names this release knows, and SBOM provenance.

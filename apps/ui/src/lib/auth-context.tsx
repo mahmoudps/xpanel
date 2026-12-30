@@ -37,7 +37,6 @@ export const DEFAULT_AUTH_CONTEXT: AuthContextResponse = {
     companyName: '',
     productName: '',
     footerText: '',
-    hidePoweredBy: false,
     defaultTheme: 'light',
     defaultDensity: 'comfortable',
     logoUrl: null,

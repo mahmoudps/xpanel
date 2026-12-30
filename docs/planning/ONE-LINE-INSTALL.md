@@ -20,7 +20,7 @@ from the options an operator picks. Section 6 lists what the release publisher s
   x86_64 only (`linux-x64`, glibc 2.34 floor, `scripts/build-release-binaries.sh`).
 - **A release** (`xpanel-ctl release package`, `rust/crates/xpanel-lifecycle/src/release.rs`) is two files:
   `xpanel-release-X.Y.Z.tar.gz`, which holds `rust/bin/*`, `apps/ui/dist/`, `deploy/systemd/`, the
-  `INSTALLER_SCRIPTS` and `release-manifest.json`; and the publisher manifest `xpanel-release-X.Y.Z.manifest.json`.
+  `INSTALLER_SCRIPTS`, the `LICENSE_FILES` and `release-manifest.json`; and the publisher manifest `xpanel-release-X.Y.Z.manifest.json`.
 - **Two keys authenticate it.** The publisher manifest carries an Ed25519 signature over
   `xpanel-release-v1:<version>:<schema>:<archive sha256>:<unpacked bytes>`, checked against the public keys in
   `release-keys.json`. Inside the archive, `release-manifest.json` lists every file with its digest and mode and is
