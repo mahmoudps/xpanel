@@ -221,33 +221,26 @@ ${Object.keys(messages.before).filter((key) => typeof messages.before[key] === '
 </section>
 </main>
 <footer class="wrap">
-<div class="foot">
-<div>
-<p class="brand"><img src="${base}site/mark.svg" alt="" width="40" height="40" loading="lazy"><bdi lang="en" dir="ltr">xPanel</bdi></p>
-<p class="credit">${t('footer.createdBy', { creator: link('https://www.linkedin.com/in/mahmoudps', t('footer.creator')) })}</p>
-</div>
-<nav aria-labelledby="foot-project">
-<h2 id="foot-project">${t('footer.project')}</h2>
+<p>${t('footer.about', { founder: link('https://www.linkedin.com/in/mahmoudps', t('footer.founder')), company: link('https://atyaf.co', t('footer.company')) })}</p>
+<nav aria-label="${t('footer.links')}">
 ${link(REPOSITORY, t('nav.source'))}
 ${link(`${REPOSITORY}/releases`, t('footer.releases'))}
 ${link(file('docs/OPERATIONS.md'), t('footer.guide'))}
 ${link(file('SECURITY.md'), t('footer.security'))}
-</nav>
-<nav aria-labelledby="foot-legal">
-<h2 id="foot-legal">${t('footer.legal')}</h2>
-${link(file('LICENSE'), t('footer.license'))}
+<a id="license-open" href="${file('LICENSE')}">${t('footer.license')}</a>
 ${link(file('COMMERCIAL-LICENSE.md'), t('footer.commercial'))}
 ${link(file('TRADEMARKS.md'), t('footer.name'))}
 </nav>
-</div>
-<div class="foot end">
-<div class="marks">
-<p>${t('footer.copyright')}</p>
-<p>${t('footer.marks')}</p>
-</div>
-<p class="credit"><img src="${base}site/atyaf-mark.svg" alt="" width="32" height="32" loading="lazy"><span>${t('footer.technologyBy', { company: link('https://atyaf.co', t('footer.company')) })}</span></p>
-</div>
+<p class="marks">${t('footer.marks')}</p>
 </footer>
+<dialog id="license" aria-labelledby="license-title">
+<form method="dialog"><h2 id="license-title">${t('license.title')}</h2><button aria-label="${t('license.close')}">×</button></form>
+<p>${t('license.lead')}</p>
+${[['may', 'mayRun', 'mayChange', 'mayShare'], ['must', 'mustKeep', 'mustPublish'], ['permission', 'permissionName', 'permissionClosed']].map(([title, ...items]) => `<h3>${t(`license.${title}`)}</h3>
+<ul>${items.map((item) => `<li>${t(`license.${item}`)}</li>`).join('')}</ul>`).join('\n')}
+<p class="marks">${t('license.warranty')}</p>
+<p class="links">${link(ADDRESS, t('license.website'))} ${link(REPOSITORY, t('license.sourceCode'))} ${link(file('LICENSE'), t('license.text'))} ${link(file('COMMERCIAL-LICENSE.md'), t('license.commercial'))}</p>
+</dialog>
 <script>
 ${readFileSync(join(SOURCE, 'site.js'), 'utf8').trim()}
 </script>

@@ -238,25 +238,22 @@ pre code { font: inherit; }
 .needs li + li { margin-block-start: 8px; }
 @media (min-width: 960px) { .needs { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); } .needs .actions { justify-content: flex-end; } }
 
-footer { padding-block: 48px; color: var(--text-2); }
-.foot { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 24px; }
-.foot > :first-child, .foot.end > * { grid-column: 1 / -1; }
-.foot .brand { display: flex; align-items: center; margin-block-end: 8px; color: var(--text); }
-.foot h2 { font-size: 17px; line-height: 28px; font-weight: 600; color: var(--text); }
-.foot nav a { display: flex; align-items: center; min-block-size: 44px; color: inherit; text-decoration: none; }
-.foot nav a:hover { color: var(--accent); text-decoration: underline; }
-.foot.end { align-items: center; margin-block-start: 32px; padding-block-start: 24px; border-block-start: 1px solid var(--line); }
-.foot .credit { font-size: 19px; line-height: 32px; }
-.foot .credit:has(img) { display: flex; align-items: center; gap: 12px; }
-.foot .credit a { color: var(--text); font-weight: 600; text-decoration: none; }
-.foot .credit a:hover { color: var(--accent); text-decoration: underline; }
-@media (min-width: 700px) {
-  .foot { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); }
-  .foot > :first-child, .foot.end > * { grid-column: auto; }
-  .foot .marks { grid-column: span 2; }
-  .foot nav a { min-block-size: 36px; }
-}
+footer { display: grid; gap: 16px; padding-block: 48px; color: var(--text-2); }
+footer nav { display: flex; flex-wrap: wrap; column-gap: 24px; }
+footer nav a { display: inline-flex; align-items: center; min-block-size: 44px; }
 .marks { font-size: 15px; line-height: 26px; color: var(--muted); }
+
+#license { inline-size: min(600px, calc(100vw - 2 * var(--gutter))); max-block-size: calc(100dvh - 48px); padding: 24px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); }
+#license::backdrop { background: rgba(9, 13, 22, 0.6); }
+#license form { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-block-end: 8px; }
+#license h2 { font-size: 24px; line-height: 34px; }
+#license button { flex: none; inline-size: 44px; block-size: 44px; border: 0; border-radius: var(--radius-control); background: none; color: var(--text-2); font: inherit; font-size: 26px; line-height: 1; cursor: pointer; }
+#license button:hover { background: var(--bg); }
+#license h3 { margin-block: 24px 8px; }
+#license ul { display: grid; gap: 8px; padding-inline-start: 20px; color: var(--text-2); }
+#license .marks { margin-block-start: 24px; padding-block-start: 16px; border-block-start: 1px solid var(--line); }
+#license .links { display: flex; flex-wrap: wrap; column-gap: 24px; }
+#license .links a { display: inline-flex; align-items: center; min-block-size: 44px; }
 </style>
 </head>
 <body>
@@ -434,35 +431,32 @@ footer { padding-block: 48px; color: var(--text-2); }
 </section>
 </main>
 <footer class="wrap">
-<div class="foot">
-<div>
-<p class="brand"><img src="site/mark.svg" alt="" width="40" height="40" loading="lazy"><bdi lang="en" dir="ltr">xPanel</bdi></p>
-<p class="credit">Created by <a href="https://www.linkedin.com/in/mahmoudps">Mahmoud Matar</a></p>
-</div>
-<nav aria-labelledby="foot-project">
-<h2 id="foot-project">Project</h2>
+<p>xPanel is designed, engineered and maintained by <a href="https://www.linkedin.com/in/mahmoudps">Mahmoud Matar</a>, founder of <a href="https://atyaf.co">Atyaf for Technology</a>.</p>
+<nav aria-label="Project links">
 <a href="https://github.com/mahmoudps/xpanel">GitHub</a>
 <a href="https://github.com/mahmoudps/xpanel/releases">Releases</a>
 <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/OPERATIONS.md">Operations guide</a>
 <a href="https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md">Report a security problem</a>
-</nav>
-<nav aria-labelledby="foot-legal">
-<h2 id="foot-legal">Legal</h2>
-<a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">AGPL-3.0 license</a>
+<a id="license-open" href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">AGPL-3.0 license</a>
 <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">Commercial license</a>
 <a href="https://github.com/mahmoudps/xpanel/blob/main/TRADEMARKS.md">Name and logo</a>
 </nav>
-</div>
-<div class="foot end">
-<div class="marks">
-<p>© 2026 Mahmoud Matar. Released under the AGPL-3.0 license.</p>
-<p>cPanel, Plesk, DirectAdmin and the other names belong to their owners. xPanel is not affiliated with them.</p>
-</div>
-<p class="credit"><img src="site/atyaf-mark.svg" alt="" width="32" height="32" loading="lazy"><span>Technology by <a href="https://atyaf.co">Atyaf</a></span></p>
-</div>
+<p class="marks">cPanel, Plesk, DirectAdmin and the other names belong to their owners. xPanel is not affiliated with them.</p>
 </footer>
+<dialog id="license" aria-labelledby="license-title">
+<form method="dialog"><h2 id="license-title">License and rights</h2><button aria-label="Close">×</button></form>
+<p>xPanel is open source. © 2026 Mahmoud Matar, released under the GNU AGPL-3.0 license.</p>
+<h3>You may</h3>
+<ul><li>Run xPanel on any number of servers, for yourself or your customers, at no cost.</li><li>Read the source code and change it.</li><li>Share the original version or a changed one.</li></ul>
+<h3>You must</h3>
+<ul><li>Keep the copyright notices and the line “xPanel · Technology by Atyaf”.</li><li>Mark your changes, and publish their source code under the same license when you share your version or let others use it over a network.</li></ul>
+<h3>Only with written permission</h3>
+<ul><li>Give a changed version the name xPanel or its logo.</li><li>Remove the Atyaf line, or keep the source code of a version you offer to others closed. This needs a commercial license.</li></ul>
+<p class="marks">xPanel comes with no warranty, to the extent the law allows. This is a summary: the license text decides.</p>
+<p class="links"><a href="https://xpanel.atyaf.co">Website</a> <a href="https://github.com/mahmoudps/xpanel">Source code</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">License text</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">Commercial license</a></p>
+</dialog>
 <script>
-// The browser half of the website. The page is complete without it; this copies the command and remembers the language.
+// The browser half of the website. The page is complete without it; this copies the command, opens the license window and remembers the language.
 const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
 const store = {
   get() { try { return localStorage.getItem(LOCALE_STORAGE_KEY) } catch { return null } },
@@ -485,6 +479,15 @@ copy.addEventListener('click', async () => {
   clearTimeout(timer)
   timer = setTimeout(() => { copy.textContent = label; document.getElementById('copy-state').textContent = '' }, 2500)
 })
+
+// Without this the link opens the license text itself; a click that asks for a new tab still does.
+const license = document.getElementById('license')
+document.getElementById('license-open').addEventListener('click', (event) => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey) return
+  event.preventDefault()
+  license.showModal()
+})
+license.addEventListener('click', (event) => { if (event.target === license) license.close() })
 </script>
 </body>
 </html>

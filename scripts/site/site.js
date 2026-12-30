@@ -1,4 +1,4 @@
-// The browser half of the website. The page is complete without it; this copies the command and remembers the language.
+// The browser half of the website. The page is complete without it; this copies the command, opens the license window and remembers the language.
 const LOCALE_STORAGE_KEY = 'xpanel_ui_locale'
 const store = {
   get() { try { return localStorage.getItem(LOCALE_STORAGE_KEY) } catch { return null } },
@@ -21,3 +21,12 @@ copy.addEventListener('click', async () => {
   clearTimeout(timer)
   timer = setTimeout(() => { copy.textContent = label; document.getElementById('copy-state').textContent = '' }, 2500)
 })
+
+// Without this the link opens the license text itself; a click that asks for a new tab still does.
+const license = document.getElementById('license')
+document.getElementById('license-open').addEventListener('click', (event) => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey) return
+  event.preventDefault()
+  license.showModal()
+})
+license.addEventListener('click', (event) => { if (event.target === license) license.close() })
