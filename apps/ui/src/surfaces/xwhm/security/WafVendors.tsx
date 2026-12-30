@@ -24,6 +24,7 @@ interface VendorsView {
   readonly policy: { readonly crsDisabledFiles: readonly string[]; readonly vendors: readonly Vendor[] }
   readonly files: Readonly<Record<string, readonly string[]>>
   readonly crsFiles: readonly string[]
+  readonly crsVersion: string
 }
 
 /** The rule set of the distribution's package. It updates with the system and is not removed here. */
@@ -59,15 +60,15 @@ export function WafVendors() {
   const packaged: Vendor = {
     id: PACKAGED,
     name: 'OWASP CRS',
-    description: translate(locale, 'xwhmSecurity.wafVendors.installedModsecuritySystemPackages'),
+    description: translate(locale, 'xwhmSecurity.wafVendors.comesWithPanel'),
     docsUrl: null,
     metadataUrl: '',
-    version: '—',
+    version: data.crsVersion,
     enabled: data.policy.crsDisabledFiles.length < data.crsFiles.length,
     autoUpdate: false,
     disabledFiles: data.policy.crsDisabledFiles,
   }
-  const sets = data.crsFiles.length > 0 ? [packaged, ...data.policy.vendors] : data.policy.vendors
+  const sets = [packaged, ...data.policy.vendors]
   const filesIn = (id: string) => (id === PACKAGED ? data.crsFiles : data.files[id] ?? [])
 
   const change = async (id: string, next: Partial<Vendor>) => {

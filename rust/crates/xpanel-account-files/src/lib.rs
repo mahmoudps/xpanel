@@ -3,11 +3,14 @@
 //! and `renameat2(RENAME_NOREPLACE)` inside per-account systemd cgroup v2 slices.
 
 pub mod error;
+pub mod harmful;
 pub mod ops_archive;
 pub mod ops_basic;
+pub mod ops_scan;
 pub mod ops_trash;
 pub mod ops_tree;
 pub mod path;
+pub mod php_tokens;
 pub mod syscall;
 
 use std::io::{self, Read};
@@ -30,6 +33,7 @@ use crate::ops_basic::{
     op_browse, op_chmod, op_copy, op_get_bytes, op_list, op_mkdir, op_move, op_put_bytes, op_read,
     op_write, op_write_checked,
 };
+use crate::ops_scan::{op_check_originals, op_digest, op_scan_tree};
 use crate::ops_trash::{op_empty_trash, op_list_trash, op_purge_trash, op_restore, op_trash};
 use crate::ops_tree::op_digest_tree;
 use crate::syscall::{
@@ -134,6 +138,9 @@ pub fn run_operation(
             &mut ArchiveProgress::new(&mut io::stderr(), &STOP_REQUESTED),
         ),
         "digest-tree" => op_digest_tree(home_dirfd, uid, req, max_file_mode),
+        "digest" => op_digest(home_dirfd, uid, req),
+        "scan-tree" => op_scan_tree(home_dirfd, uid, req),
+        "check-originals" => op_check_originals(home_dirfd, uid, req),
         "trash" => op_trash(home_dirfd, uid, req),
         "list-trash" => op_list_trash(home_dirfd, uid, max_list_entries),
         "restore" => op_restore(home_dirfd, uid, req, max_file_mode, max_dir_mode),

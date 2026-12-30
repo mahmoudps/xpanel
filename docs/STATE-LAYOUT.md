@@ -295,6 +295,16 @@ The choices of the sensors and the connections to Cloudflare are saved in `serve
 lies outside the state root: `/var/lib/xpanel/protection` holds an hourly history of 30 days and, under `sites/`, what
 each sensor measured. Both are readable by root alone, and a server without them starts to measure again.
 
+Three more tools keep their choices in the state root and their findings outside it, readable by root alone. A server
+without the findings looks again. `/var/lib/xpanel/svc/reputation.json` holds the last answers of the block lists and the
+registries, and has no choices.
+
+| Choices | Findings and copies |
+|---|---|
+| `server/security-tools/site-cleaner.json` | `/var/lib/xpanel/svc/cleaner/`: one file for each account under `rows/`, and the sums of the publishers under `originals/`. What was taken out of a website lies in `.xpanel-quarantine/<id>` of its home for 30 days |
+| `server/repair-center.json` | `/var/lib/xpanel/svc/repair/`: what was found and done, and for 30 days what a repair changed |
+| `server/panel/db-use.json` | `/var/lib/xpanel/svc/db-use.json`: what MariaDB counted until the last night |
+
 Apache's main file is xPanel's on every system (`/etc/apache2/apache2.conf`, `/etc/httpd/conf/httpd.conf`), written
 by the installer: on Debian and Ubuntu it is the distribution's own without its comments, so its site folder is read
 whatever the server held before, a panel's file that reads no `sites-enabled` included.

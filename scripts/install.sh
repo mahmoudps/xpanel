@@ -445,7 +445,7 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns-server pdns-backend-bind bind9-utils bind9-dnsutils)
   # Its scripts call update-inetd, which it does not ask for: a server with xinetd lacks it.
   [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd update-inetd)
-  [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(libnginx-mod-http-modsecurity modsecurity-crs)
+  [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(libnginx-mod-http-modsecurity)
 else
   BOOTSTRAP_PACKAGES=(dnf-plugins-core acl policycoreutils-python-utils openssl zstd python3-dnf-plugin-post-transaction-actions logrotate)
   REPOSITORY_SOURCES=(crb)

@@ -37,6 +37,12 @@ it('never offers the words for an empty log to copy', () => {
   expect(html).toMatch(/<button[^>]*disabled/)
 })
 
+it('numbers a part of a file from its place and says which lines go out', () => {
+  const html = render(<CodeBlock title="Lines 41 to 42 of 90" code={'keep\ntake'} part={{ first: 41, marked: new Set([1]), change: 'out', word: 'goes out:' }} />)
+  expect(html).toMatch(/data-line="41"><span>keep/)
+  expect(html).toMatch(/data-line="42" data-marked="out"><span><span class="sr-only">goes out: <\/span>take/)
+})
+
 it('has one frame for code: only a live terminal and an editor paint their own', () => {
   const own = Object.entries(sources).filter(([path, source]) => !path.includes('.test.') && /<pre\b|\bbg-code\b/.test(source)).map(([path]) => path.replace(/^.*\//, ''))
   expect(own.sort()).toEqual(['CodeBlock.tsx', 'FileManagerPage.tsx', 'TerminalPage.tsx', 'TerminalPage.tsx'])

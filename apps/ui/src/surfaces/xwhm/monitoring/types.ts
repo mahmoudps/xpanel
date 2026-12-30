@@ -194,66 +194,6 @@ export interface SupportSummaryPayload {
     | { readonly state: 'not-configured' }
 }
 
-export interface RepairDiagnostic {
-  readonly id: string
-  readonly area: 'packages' | 'services' | 'configuration'
-  readonly state: 'ok' | 'problem' | 'unavailable'
-  readonly cause: string
-  readonly evidence: string
-  readonly repair: {
-    readonly id: string
-    readonly available: boolean
-    readonly reason?: string
-    readonly kind: 'job' | 'existing-workflow'
-    readonly href?: string
-  }
-}
-
-export interface RepairReport {
-  readonly observedAt: string
-  readonly family: 'debian' | 'rhel'
-  readonly revision: string
-  readonly diagnostics: readonly RepairDiagnostic[]
-}
-
-export interface RepairPreview {
-  readonly repairId: string
-  readonly source: string
-  readonly state: 'ready' | 'unavailable'
-  readonly reason?: string
-  readonly install: readonly string[]
-  readonly remove: readonly string[]
-  readonly configure: readonly string[]
-  readonly counts: { readonly install: number; readonly remove: number; readonly configure: number }
-  readonly removalFingerprint: string
-  readonly evidence: string
-}
-
-export interface ConfigurationHealthView {
-  readonly state: 'read' | 'unavailable'
-  readonly observedAt: string
-  readonly revision: string | null
-  readonly generation: { readonly id: number; readonly checksum: string } | null
-  readonly desired: { readonly revision: number } | null
-  readonly drift: 'clean' | 'drift' | 'unavailable'
-  readonly manifest: 'linked' | 'missing' | 'unavailable'
-  readonly managedFiles: number | null
-  readonly targets: readonly {
-    readonly token: string
-    readonly path: string
-    readonly reason: 'missing' | 'content_mismatch' | 'metadata_mismatch'
-    readonly expectedChecksum: string
-    readonly observedChecksum: string | null
-  }[]
-  readonly tests: readonly {
-    readonly name: string
-    readonly state: 'passed' | 'failed' | 'unavailable'
-    readonly exitCode: number | null
-  }[]
-  readonly canRepair: boolean
-  readonly repairReason: string
-}
-
 export type PerformanceWindow = '1h' | '24h' | '7d'
 export type PerformanceMetric = 'cpuPercent' | 'memoryMb' | 'load1' | 'processes' | 'diskMb'
 

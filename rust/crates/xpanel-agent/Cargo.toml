@@ -30,6 +30,7 @@ ipnet.workspace = true
 libc.workspace = true
 mail-builder.workspace = true
 mail-parser.workspace = true
+md-5.workspace = true
 nix.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

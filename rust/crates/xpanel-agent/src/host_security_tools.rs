@@ -1429,28 +1429,12 @@ async fn change_waf_rules(
 /// The live edge: the module, the CRS and whether the running nginx.conf carries the WAF lists
 /// and ModSecurity (read from the file, never from saved state).
 fn waf_status(state: &AgentAppState) -> Value {
-    let paths = crate::waf::modsec_paths(state.os.family);
-    let probe = crate::waf::HostProbe;
     let main = xpanel_os::profiles::profile_for_supported_os(&state.os)
         .ok()
         .and_then(|p| fs::read_to_string(format!("{}/nginx.conf", p.paths.nginx_root)).ok());
-    let crs_dir = Some(paths.crs_dir).filter(|d| crate::waf::Probe::dir(&probe, d));
-    let crs_version = crs_dir
-        .and_then(|_| fs::read_to_string(paths.crs_setup).ok())
-        .and_then(|t| {
-            t.lines().take(12).find_map(|l| {
-                let at = l.find(" ver.")? + 5;
-                let v: String = l[at..]
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit() || *c == '.')
-                    .collect();
-                (v.split('.').count() == 3).then_some(v)
-            })
-        });
     json!({
         "observedAt": now_iso_utc(),
         "modsecurity": modsecurity_state(state).unwrap_or(Value::Null),
-        "crs": { "dir": crs_dir, "version": crs_version },
         "active": {
             "lists": main.as_ref().map(|m| m.contains("# xPanel WAF: server-wide lists")),
             "modsecurity": main.as_deref().map(crate::waf::nginx_uses_rules),

@@ -18,7 +18,8 @@
       "accountUnsuspended": "إعادة تفعيل حساب",
       "accountDeleted": "حذف حساب",
       "sslRenewal": "تقرير تجديد الشهادات",
-      "mailOutboundHold": "حجز البريد الصادر"
+      "mailOutboundHold": "حجز البريد الصادر",
+      "accountWeeklyReport": "التقرير الأسبوعي للعملاء"
     },
     "mailNotice": "إرسال هذا الإشعار بالبريد",
     "mailNoticeTo": "يُرسل إلى بريد التواصل الخاص بالحساب، بلغة اللوحة الافتراضية. الحساب المنقول من خادم آخر لا يصله شيء.",

@@ -68,6 +68,7 @@ const EVENT_LABELS: Record<string, string> = {
   'account.deleted': 'xwhmServer.notifications.eventLabels.accountDeleted',
   'ssl.renewal': 'xwhmServer.notifications.eventLabels.sslRenewal',
   'mail.outbound_hold': 'xwhmServer.notifications.eventLabels.mailOutboundHold',
+  'account.weekly_report': 'xwhmServer.notifications.eventLabels.accountWeeklyReport',
 }
 
 function eventLabel(locale: LocaleCode, event: string): string {

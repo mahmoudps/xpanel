@@ -1,12 +1,14 @@
 //! MariaDB maintenance on an account's own databases: check, repair and charset change.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 
 use crate::error::xpanel_err;
 use xpanel_os::db::{quote_ident, quote_string};
 
-use crate::executor::LinuxHostExecutor;
+use crate::executor::{CommandResult, LinuxHostExecutor};
 use crate::ports::AccountRecord;
 
 const MAX_TABLES: usize = 1000;
@@ -286,11 +288,11 @@ pub async fn is_empty(exec: &LinuxHostExecutor, database: &str) -> bool {
 pub(crate) const ADMIN_CNF: &str = "/etc/xpanel/mariadb-admin.cnf";
 /// Dumps pass through the agent with no size cap, but must finish before the API (295 s) gives
 /// up on the request.
-const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(280);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(280);
 
 /// The bound of one dump or load. A restore that came with a longer bound for its commands (an
 /// import or a server transfer, which no request waits on) keeps it for its databases too.
-fn transfer_timeout(exec: &LinuxHostExecutor) -> std::time::Duration {
+fn transfer_timeout(exec: &LinuxHostExecutor) -> Duration {
     exec.timeout.max(TRANSFER_TIMEOUT)
 }
 
@@ -411,10 +413,10 @@ pub async fn import_dump(
     Ok(json!({ "database": db, "importedFrom": rel_path }))
 }
 
-/// The client argv that loads a dump. The client runs as root: a dump must not run shell, file
+/// The client argv of [`OwnLogin`]. The client runs as root: a dump must not run shell, file
 /// or pager commands (`\!`, `source`, `tee`) or send local files (`LOAD DATA LOCAL INFILE`), and
 /// `--sandbox`, where the client has it, refuses every client command that reaches the system.
-pub fn load_argv(client: &str, cnf: &str, db: &str, sandbox: bool) -> Vec<String> {
+fn own_argv(client: &str, cnf: &str, db: &str, sandbox: bool, more: &[&str]) -> Vec<String> {
     let mut argv = vec![
         client.to_owned(),
         format!("--defaults-extra-file={cnf}"),
@@ -426,6 +428,7 @@ pub fn load_argv(client: &str, cnf: &str, db: &str, sandbox: bool) -> Vec<String
         argv.push("--sandbox".to_owned());
     }
     argv.push(format!("--database={db}"));
+    argv.extend(more.iter().map(|option| (*option).to_owned()));
     argv
 }
 
@@ -533,11 +536,131 @@ impl Drop for Loading {
     }
 }
 
+/// A sign-in that reaches one database of an account and nothing else: the database's definer
+/// user, with a password for this time. What an account keeps in its database may be code of its
+/// own, so everything that reads or writes in there does it through this, never as the
+/// administrator. The user stays, locked, while a view, routine, trigger or event of the database
+/// runs as it; a database without any loses it again.
+pub(crate) struct OwnLogin<'a> {
+    exec: &'a LinuxHostExecutor,
+    db: String,
+    target: String,
+    cnf: String,
+    _loading: Loading,
+}
+
+impl<'a> OwnLogin<'a> {
+    /// `db` is the name of a database the panel holds for an account.
+    pub(crate) async fn open(exec: &'a LinuxHostExecutor, db: &str) -> Result<Self> {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let loading = Loading::claim(db)?;
+        let definer = xpanel_os::db::definer_user(db);
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        let login = Self {
+            exec,
+            db: db.to_owned(),
+            target: format!("{}@'localhost'", quote_string(&definer)?),
+            cnf: format!("/run/xpanel-database-{}.cnf", uuid::Uuid::new_v4().simple()),
+            _loading: loading,
+        };
+        let target = &login.target;
+        exec.run_mariadb(&format!(
+            "CREATE USER IF NOT EXISTS {target};\n\
+             ALTER USER {target} IDENTIFIED BY {} ACCOUNT UNLOCK;\n\
+             GRANT ALL PRIVILEGES ON {}.* TO {target};",
+            quote_string(&password)?,
+            quote_ident(&xpanel_os::validate::db_grant_pattern(db)?)?
+        ))
+        .await?;
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&login.cnf)
+            .and_then(|mut f| {
+                f.write_all(format!("[client]\nuser={definer}\npassword={password}\n").as_bytes())
+            });
+        if let Err(e) = written {
+            login.close().await?;
+            return Err(xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()));
+        }
+        Ok(login)
+    }
+
+    /// The client signed in to the database, with `more` options.
+    async fn client(&self, more: &[&str]) -> Result<Vec<String>> {
+        let client = client_bin(&["/usr/bin/mariadb", "/usr/bin/mysql"])?;
+        let help = [client.to_owned(), "--help".to_owned()];
+        let help = self.exec.run_command(&help).await?;
+        let sandbox = help.stdout.contains("--sandbox");
+        Ok(own_argv(client, &self.cnf, &self.db, sandbox, more))
+    }
+
+    /// Runs statements and returns what they print, without the names of the columns.
+    pub(crate) async fn run(&self, sql: &str) -> Result<String> {
+        let argv = self.client(&PLAIN).await?;
+        let done = self
+            .exec
+            .run_command_input(&argv, None, Some(sql.as_bytes()))
+            .await?;
+        self.answered(done).map(|done| done.stdout)
+    }
+
+    /// Reads one statement row by row, however much it answers; a row has at most `longest` bytes.
+    pub(crate) async fn rows(
+        &self,
+        sql: &str,
+        longest: usize,
+        row: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<()> {
+        let mut argv = self.client(&PLAIN).await?;
+        argv.extend(["--quick".to_owned(), format!("--execute={sql}")]);
+        let patient = LinuxHostExecutor {
+            timeout: Duration::from_secs(150),
+            max_output_bytes: longest,
+            ..self.exec.clone()
+        };
+        let done = patient.run_command_lines_as(&argv, None, row).await?;
+        self.answered(done).map(drop)
+    }
+
+    fn answered(&self, done: CommandResult) -> Result<CommandResult> {
+        if done.ok {
+            return Ok(done);
+        }
+        let code = if done.stderr.contains("ERROR 1146 ") {
+            ErrorCode::NotFound
+        } else {
+            ErrorCode::PreconditionFailed
+        };
+        Err(load_error(&self.db, xpanel_err(code, done.stderr.trim())))
+    }
+
+    /// Ends the sign-in.
+    pub(crate) async fn close(self) -> Result<()> {
+        let _ = std::fs::remove_file(&self.cnf);
+        retire_definer(self.exec, &self.db, &self.target).await
+    }
+}
+
+impl Drop for OwnLogin<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.cnf);
+    }
+}
+
+const PLAIN: [&str; 4] = [
+    "--batch",
+    "--raw",
+    "--skip-column-names",
+    "--init-command=SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'",
+];
+
 /// Loads SQL from `reader` (run as `reader_user`, or root) into one of the account's databases.
-/// The load runs as the database's definer user, which reaches this one database only, so
-/// statements aimed at other databases fail. The user stays, locked, while a view, routine,
-/// trigger or event of the database runs as it; a database without any loses it again. `source`
-/// is the name the database had where the dump was written.
+/// The load runs with [`OwnLogin`], so statements aimed at other databases fail. `source` is the
+/// name the database had where the dump was written.
 pub async fn load_into_database(
     exec: &LinuxHostExecutor,
     acc: &AccountRecord,
@@ -547,40 +670,11 @@ pub async fn load_into_database(
     reader: &[String],
     reader_user: Option<&str>,
 ) -> Result<String> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-
     let db = owned_database(acc, databases, database)?;
-    let _loading = Loading::claim(&db)?;
-    let token = uuid::Uuid::new_v4().simple().to_string();
-    let definer = xpanel_os::db::definer_user(&db);
-    let password = uuid::Uuid::new_v4().simple().to_string();
-    let target = format!("{}@'localhost'", quote_string(&definer)?);
     let edits = drop_old_name(source, &db) + &foreign_dump_edits(exec).await?;
-    exec.run_mariadb(&format!(
-        "CREATE USER IF NOT EXISTS {target};\n\
-         ALTER USER {target} IDENTIFIED BY {} ACCOUNT UNLOCK;\n\
-         GRANT ALL PRIVILEGES ON {}.* TO {target};",
-        quote_string(&password)?,
-        quote_ident(&xpanel_os::validate::db_grant_pattern(&db)?)?
-    ))
-    .await?;
-    let cnf = format!("/run/xpanel-import-{token}.cnf");
+    let own = OwnLogin::open(exec, &db).await?;
     let result = async {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&cnf)
-            .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
-        f.write_all(format!("[client]\nuser={definer}\npassword={password}\n").as_bytes())
-            .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
-        drop(f);
-        let client = client_bin(&["/usr/bin/mariadb", "/usr/bin/mysql"])?;
-        let help = exec
-            .run_command(&[client.to_owned(), "--help".to_owned()])
-            .await?;
-        let load = load_argv(client, &cnf, &db, help.stdout.contains("--sandbox"));
+        let load = own.client(&[]).await?;
         exec.run_pipeline(
             &edited(reader, &edits),
             reader_user,
@@ -591,10 +685,9 @@ pub async fn load_into_database(
         .await
     }
     .await;
-    let _ = std::fs::remove_file(&cnf);
-    let cleanup = retire_definer(exec, &db, &target).await;
+    let closed = own.close().await;
     result.map_err(|e| load_error(&db, e))?;
-    cleanup?;
+    closed?;
     Ok(db)
 }
 
@@ -850,7 +943,7 @@ CREATE FUNCTION f() RETURNS INT RETURN 1 ;;
 
     #[test]
     fn a_dump_loads_sandboxed_without_local_files_or_shell_commands() {
-        let argv = super::load_argv("/usr/bin/mariadb", "/run/x.cnf", "alice_db", true);
+        let argv = super::own_argv("/usr/bin/mariadb", "/run/x.cnf", "alice_db", true, &[]);
         assert_eq!(
             argv,
             [
@@ -863,8 +956,15 @@ CREATE FUNCTION f() RETURNS INT RETURN 1 ;;
                 "--database=alice_db",
             ]
         );
-        let plain = super::load_argv("/usr/bin/mysql", "/run/x.cnf", "alice_db", false);
+        let plain = super::own_argv(
+            "/usr/bin/mysql",
+            "/run/x.cnf",
+            "alice_db",
+            false,
+            &["--batch"],
+        );
         assert!(!plain.contains(&"--sandbox".to_owned()));
+        assert_eq!(plain.last().unwrap(), "--batch");
         assert!(plain.contains(&"--binary-mode".to_owned()));
         assert!(plain.contains(&"--local-infile=0".to_owned()));
     }

@@ -1,6 +1,7 @@
 // The forms of the xWHM service, security and server pages in the built interface, on synthetic data offline: the
 // header saves only the form on the screen, every form has its own save, an edit outlives a change of the tab, a
-// firewall prefix list is never replaced unseen, the firewall and the WAF are set by dragging, levels and one press, the SSH form saves as one and asks before it closes a way in, every
+// firewall prefix list is never replaced unseen, the firewall and the WAF are set by dragging, levels and one press, websites are cleaned file by file, the server is repaired
+// line by line and taken back, the block lists are asked on request and name each address they hold, the SSH form saves as one and asks before it closes a way in, every
 // changed page template is saved, the quotas start where the page says, an S3 key for backups is saved and cleared from
 // the screen, and a DNS report reads every zone.
 import assert from 'node:assert/strict'
@@ -8,6 +9,10 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { headerAlertReplies } from './fixtures/header-alerts.mjs'
 import { completeReply } from './fixtures/reply-data.mjs'
+import { databaseUse, slowQueries } from './fixtures/database-use.mjs'
+import { repairView } from './fixtures/repair-center.mjs'
+import { mailQuality, reputation } from './fixtures/reputation.mjs'
+import { cleanerFile, cleanerSite, cleanerTrace, cleanerView } from './fixtures/site-cleaner.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const dist = resolve(root, 'apps/ui/dist')
@@ -23,8 +28,10 @@ const TEXT = Object.fromEntries(['en', 'ar'].map((language) => {
   const { common: shell, table } = catalog(`${language}.json`)
   const { templates } = catalog(`xwhmAccounts/${language}.json`)
   const { setupServer, backupDestinations } = catalog(`xwhmServer/${language}.json`)
-  const { dnsZones } = catalog(`xwhmMail/${language}.json`)
-  return [language, { ...catalog(`xwhmSecurity/${language}.json`), shell, table, templates, setupServer, backupDestinations, dnsZones }]
+  const { dnsZones, reputation: standing } = catalog(`xwhmMail/${language}.json`)
+  const { repairCenter } = catalog(`xwhmMonitoring/${language}.json`)
+  const { dbUse } = catalog(`xwhmSoftware/${language}.json`)
+  return [language, { ...catalog(`xwhmSecurity/${language}.json`), shell, table, templates, setupServer, backupDestinations, dnsZones, standing, repairCenter, dbUse }]
 }))
 
 /** `replies` answers a call by method and path; any other read gets a complete generated reply. */
@@ -630,6 +637,184 @@ async function dnsReportReadsEveryZone(browser, language, width) {
   await context.close()
 }
 
+async function websitesAreCleaned(browser, language, width) {
+  const { cleaner: text } = TEXT[language]
+  const { domain } = cleanerSite
+  const denyRules = [{ name: 'no-programs', directory: '/cache', extensions: ['php'] }]
+  const { context, page, sent } = await open(browser, language, width, {
+    'GET /api/server/sec/cleaner': cleanerView,
+    'GET /api/server/sec/cleaner/site': request => ({ json: new URL(request.url()).searchParams.get('domain') === domain ? cleanerSite
+      : { ...cleanerSite, domain: 'site-05.example', state: 'clean', found: [], honest: [], originals: [], last: null } }),
+    'GET /api/server/sec/cleaner/file': request => ({ json: cleanerFile(new URL(request.url()).searchParams.get('id')) }),
+    'GET /api/server/sec/cleaner/trace': cleanerTrace,
+    // As the server does: only the domains of one account come with the revision a change is made on.
+    'GET /api/domains': request => ({ json: { ...(new URL(request.url()).search === '?workspace=1&accountId=a1' ? { revision: revision('d') } : {}), domains: [{ id: 'd1', accountId: 'a1', name: domain, kind: 'primary', site: { visitorLogOff: true, denyRules } }] } }),
+  })
+  const main = page.getByRole('main')
+  const press = name => main.getByRole('button', { name, exact: true }).click()
+  const last = key => sent.filter(one => one.key === key).at(-1)?.body
+  await page.goto(`${origin}/whm/security/cleaner`)
+
+  // The website that needs a hand most is open, and each of its files shows what goes out before anything is pressed.
+  await expect(main.getByRole('heading', { name: domain, exact: true })).toBeVisible()
+  await expect(main.locator('[data-marked=out]')).toHaveCount(1)
+  await main.getByRole('button', { name: /^wp-includes\/load\.php/ }).click()
+  await main.getByRole('radio', { name: text.afterCleaning, exact: true }).check({ force: true })
+  await expect(main.locator('[data-marked=out]')).toHaveCount(0)
+  await press(text.cleanFile)
+  await expect.poll(() => last('POST /api/server/sec/cleaner/clean')).toEqual({ domain, ids: ['f2'] })
+  await press(text.notHarmful)
+  await expect.poll(() => last('POST /api/server/sec/cleaner/keep')).toEqual({ domain, id: 'f2', honest: true })
+  await press(text.cleanWebsite)
+  await expect.poll(() => last('POST /api/server/sec/cleaner/clean')).toEqual({ domain })
+  await main.getByText(new RegExp(`^${text.groupKept}`)).click()
+  await main.getByRole('button', { name: /footer\.php/ }).click()
+  await press(text.putBack)
+  await expect.poll(() => last('POST /api/server/sec/cleaner/restore')).toEqual({ domain, id: 'o1' })
+
+  // What closes the way in is done from here; the rules the website has stay beside the new one.
+  await press(`${text.doIt}: ${text.stepUpdate.replace('{name}', 'Contact')}`)
+  await expect.poll(() => last('POST /api/server/sec/cleaner/update')).toEqual({ domain, install: '', slug: 'contact' })
+  await press(`${text.doIt}: ${text.stepMedia}`)
+  await expect.poll(() => last('PATCH /api/domains/d1')).toEqual({
+    expectedRevision: revision('d'),
+    site: { visitorLogOff: true, denyRules: [...denyRules, { name: 'no-programs-2', directory: '/wp-content/uploads', extensions: ['php', 'phtml', 'phar'] }] },
+  })
+
+  // A search names the websites it finds, and the address keeps the open one.
+  await main.getByRole('searchbox').fill('site-05')
+  await main.getByRole('button', { name: `site-05.example: ${text.stateClean}`, exact: true }).click()
+  await expect(main.getByText(text.nothingFound, { exact: true })).toBeVisible()
+  assert.equal(new URL(page.url()).searchParams.get('site'), 'site-05.example')
+
+  await press(text.checkNow)
+  await expect.poll(() => last('POST /api/server/sec/cleaner/check')).toEqual({})
+  await press(text.nightWork)
+  await page.getByRole('dialog').getByRole('switch', { name: text.cleanNightly }).click()
+  await expect.poll(() => last('PUT /api/server/sec/cleaner')).toEqual({ policy: { nightly: true, clean: true }, expectedRevision: cleanerView.revision })
+  await context.close()
+}
+
+async function serverIsRepaired(browser, language, width) {
+  const { repairCenter: text } = TEXT[language]
+  const { context, page, sent } = await open(browser, language, width, { 'GET /api/server/repair/areas': repairView })
+  const main = page.getByRole('main')
+  const press = name => main.getByRole('button', { name, exact: true }).click()
+  const area = name => main.getByRole('group', { name: text.areas, exact: true }).getByRole('button', { name: new RegExp(name) })
+  const last = key => sent.filter(one => one.key === key).at(-1)?.body
+  await page.goto(`${origin}/whm/monitoring/repair`)
+
+  // The area that customers feel is open, and its repair starts with one press.
+  await expect(area(text.databases)).toHaveAttribute('aria-pressed', 'true')
+  await press(text.repair)
+  await expect.poll(() => last('POST /api/server/repair/apply')).toEqual({ area: 'databases', steps: ['table-repair:shop_main.orders'] })
+
+  // A line that is left out is not done.
+  await area(text.folders).click()
+  await main.getByRole('checkbox', { name: new RegExp(text.closeOpenFiles) }).uncheck()
+  await press(text.repair)
+  await expect.poll(() => last('POST /api/server/repair/apply')).toEqual({ area: 'folders', steps: ['files-owner:cedar'] })
+  assert.equal(new URL(page.url()).searchParams.get('area'), 'folders')
+
+  // What leaves for good is asked about first, and is named.
+  await area(text.space).click()
+  await press(text.freeSpace)
+  const dialog = page.getByRole('alertdialog').or(page.getByRole('dialog'))
+  await expect(dialog).toContainText(text.logsWeb)
+  await dialog.getByRole('button', { name: text.freeSpace, exact: true }).click()
+  await expect.poll(() => last('POST /api/server/repair/apply')).toEqual({
+    area: 'space', steps: ['logs:web', 'package-cache:', 'kernels:', 'trash:cedar', 'trash:harbor'],
+  })
+
+  // A repair is taken back, and the nightly work is saved by its switch.
+  await main.getByRole('button', { name: new RegExp(`^${text.undo}`) }).click()
+  await expect.poll(() => last('POST /api/server/repair/undo')).toEqual({ id: 'done0' })
+  await main.getByRole('switch', { name: text.repairFolders }).click()
+  await expect.poll(() => last('POST /api/server/repair/night')).toEqual({
+    policy: { ...repairView.night, folders: true }, expectedRevision: repairView.nightRevision,
+  })
+  await press(text.checkAgain)
+  await expect.poll(() => last('POST /api/server/repair/check')).toEqual({ area: 'space' })
+  await press(text.checkNow)
+  await expect.poll(() => last('POST /api/server/repair/check')).toEqual({})
+  await context.close()
+}
+
+async function databasesAreLimited(browser, language, width) {
+  const { dbUse: text, shell } = TEXT[language]
+  const settings = { values: { 'sql.slowQueryLog': false, 'sql.longQueryTime': 2 }, revision: revision('s') }
+  const { context, page, sent } = await open(browser, language, width, {
+    'GET /api/server/databases/use': databaseUse,
+    'GET /api/server/databases/slow-queries': { ...slowQueries, state: 'off', seconds: null, since: null, rows: [] },
+    'GET /api/server/tweak-settings': settings,
+  })
+  const main = page.getByRole('main')
+  const dialog = page.getByRole('dialog').or(page.getByRole('alertdialog'))
+  const last = key => sent.filter(one => one.key === key).at(-1)?.body
+  const limitsOf = account => main.getByRole('row').filter({ hasText: account }).getByRole('button', { name: text.setLimits, exact: true }).click()
+  await page.goto(`${origin}/whm/databases/use`)
+
+  // The limits of every account leave those of single accounts as they are.
+  await main.getByRole('textbox', { name: text.connections, exact: true }).fill('80')
+  await main.getByRole('button', { name: shell.save, exact: true }).click()
+  await expect.poll(() => last('PUT /api/server/databases/use')).toEqual({
+    policy: { ...databaseUse.policy, connections: 80 }, expectedRevision: databaseUse.revision,
+  })
+
+  // An account gets limits of its own, and goes back to those of every account.
+  await limitsOf('cedar')
+  await dialog.getByRole('radio', { name: text.ownLimits, exact: true }).check()
+  await dialog.getByRole('textbox', { name: text.queryTime, exact: true }).fill('60')
+  await dialog.getByRole('button', { name: shell.save, exact: true }).click()
+  await expect.poll(() => last('POST /api/server/databases/use/account')).toEqual({ account: 'cedar', connections: 50, seconds: 60 })
+  await expect(dialog).toHaveCount(0)
+  await limitsOf('harbor')
+  await dialog.getByRole('radio', { name: text.likeEveryone, exact: true }).check()
+  await dialog.getByRole('button', { name: shell.save, exact: true }).click()
+  await expect.poll(() => last('POST /api/server/databases/use/account')).toEqual({ account: 'harbor', own: false })
+  await expect(dialog).toHaveCount(0)
+
+  // Recording asks first, since MariaDB restarts, and changes no other setting of the server.
+  await main.getByRole('button', { name: text.record, exact: true }).click()
+  await expect(dialog).toContainText(text.recordEffect)
+  assert.equal(last('PUT /api/server/tweak-settings'), undefined)
+  await dialog.getByRole('button', { name: text.record, exact: true }).click()
+  await expect.poll(() => last('PUT /api/server/tweak-settings')).toEqual({
+    values: { ...settings.values, 'sql.slowQueryLog': true }, expectedRevision: settings.revision,
+  })
+  await context.close()
+}
+
+async function blockListsAreAsked(browser, language, width) {
+  const { standing: text } = TEXT[language]
+  let asked = false
+  const { context, page, sent } = await open(browser, language, width, {
+    'GET /api/server/mail-quality': mailQuality,
+    'GET /api/server/sec/reputation': () => ({ json: asked ? reputation : { checkedAt: null, addresses: [], domains: [], withoutDate: 0 } }),
+    'POST /api/server/sec/reputation/check': () => { asked = true; return { json: {} } },
+  })
+  const main = page.getByRole('main')
+  await page.goto(`${origin}/whm/email/quality`)
+  await main.getByRole('tab', { name: text.tab, exact: true }).click()
+  await expect(main.getByText(text.notAsked, { exact: true })).toBeVisible()
+  await main.getByRole('button', { name: text.askNow, exact: true }).click()
+
+  // The listed address comes first, with a way to every list that holds it, and the tab counts it.
+  await expect(main.getByRole('tab', { name: text.tabWarned.replace('{count}', '1'), exact: true })).toBeVisible()
+  assert.deepEqual(sent.filter(one => one.key.endsWith('/reputation/check')).map(one => one.body), [{}])
+  const links = main.getByRole('link', { name: text.removeAt })
+  await expect(links).toHaveCount(2)
+  assert.ok((await links.evaluateAll(all => all.map(one => one.href))).every(href => href.startsWith('https://')))
+
+  // The nearest end stands on top, and the search finds a domain by its account.
+  const ends = main.getByRole('region', { name: text.domains, exact: true }).getByRole('listitem')
+  await expect(ends).toHaveCount(reputation.domains.length)
+  await expect(ends.first()).toContainText('bakery.example')
+  await main.getByRole('searchbox').fill('shopco')
+  await expect(ends).toHaveCount(1)
+  await context.close()
+}
+
 const browser = await chromium.launch()
 try {
   await Promise.all(['en', 'ar'].flatMap(language => [1440, 390].map(async (width) => {
@@ -637,6 +822,10 @@ try {
     await stackIsSavedByItsOwnButton(browser, language, width)
     await savedListIsNeverReplacedUnseen(browser, language, width)
     await protectionIsSetByHand(browser, language, width)
+    await websitesAreCleaned(browser, language, width)
+    await serverIsRepaired(browser, language, width)
+    await databasesAreLimited(browser, language, width)
+    await blockListsAreAsked(browser, language, width)
     await sshFormSavesAsOne(browser, language, width)
     await everyChangedTemplateIsSaved(browser, language, width)
     await quotasStartWhereThePageSays(browser, language, width)

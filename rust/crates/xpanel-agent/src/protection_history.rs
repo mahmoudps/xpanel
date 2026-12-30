@@ -337,6 +337,19 @@ impl History {
         Ok(())
     }
 
+    /// The attacks stopped at each website in the `hours` before `now`.
+    pub fn stopped(&self, now: OffsetDateTime, hours: i64) -> BTreeMap<String, u64> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sites = BTreeMap::new();
+        for ago in 0..hours {
+            let hour = self.hour(&hour_name(now - Duration::hours(ago)));
+            for row in hour.waf.into_iter().filter(|row| row.stopped) {
+                *sites.entry(row.site).or_default() += row.hits;
+            }
+        }
+        sites
+    }
+
     pub fn read(&self, now: OffsetDateTime, query: &Query) -> Result<Answer> {
         let hours = query.hours.unwrap_or(24);
         let ago = query.ago.unwrap_or(0);

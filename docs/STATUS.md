@@ -1,6 +1,6 @@
 # Project status
 
-Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. The latest public release is `0.1.282` (2026-12-30); the staging server runs it and takes each new release through `xpanel-ctl upgrade`.
+Status: **prelaunch; NO-GO for production**. No accepted completion percentage is asserted. Passing tests, available renderers and capability definitions measure different things and must not be added together as product completion. The latest public release is `0.1.283` (2026-12-30); the staging server runs it and takes each new release through `xpanel-ctl upgrade`.
 
 ## Implemented architecture
 
@@ -22,7 +22,7 @@ Counted from the current Pure-Rust + `apps/ui/` source, without treating a rende
 | Rust workspace crates (`rust/crates/*`) | 17 | Pure-Rust backend, CLI, lifecycle, setup page, Apache module and confined host helpers |
 | Production Rust executables (`rust/bin/*`) | 14 | 10 required (`xpanel-api`, `xpanel-agent`, `xpanel-lifecycle`, `xpanel-ctl`, `xpanel-cli`, `xpanel-mcp`, `xpanel-boxtrapper`, `xpanel-list-gate`, `xpanel-host-task`, `xpanel-bind-guard`) + 2 optional (`xpanel-account-files`, `xpanel-terminal-pty`); `xpanel-setup` serves the setup page of a new server and `xpanel-sendmail` sends the mail of the accounts' programs; beside them the Apache module `mod_xpanel_https.so` |
 | Catalog tool definitions (`catalog_manifest.json`) | 602 | 538 in scope, of which 5 are not implemented and carry the reason (`unimplementedToolReasons`); 64 `out-of-scope` |
-| Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 205 | 69 xPanel, 117 xWHM, 19 xMail |
+| Canonical UI pages (`apps/ui/src/surfaces/*/routes.ts`) | 207 | 69 xPanel, 119 xWHM, 19 xMail |
 
 In `rust/crates/xpanel-core/src/catalog.rs`, unverified or host-gated tools stay closed/disabled unless host admission and prerequisites agree (`qualify_host_tools` is demotion-only: a probe cannot promote `researched`, `implemented`, or `integrated` to `verified`).
 

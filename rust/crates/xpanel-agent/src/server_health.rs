@@ -615,7 +615,7 @@ pub(crate) fn monotonic_secs() -> u64 {
 
 /// The ids of the services that should run and do not: a unit started at boot that is down, unless
 /// a socket or timer that starts it on demand is active.
-async fn stopped_services(
+pub(crate) async fn stopped_services(
     executor: &LinuxHostExecutor,
     rows: &[HostServiceStatus],
 ) -> BTreeSet<String> {
@@ -670,7 +670,7 @@ fn port_holder(shown: &str, port: u16) -> Option<(String, u32)> {
 
 /// The services of `rows` that do not run while another program listens on their port, with who
 /// that is.
-async fn held_ports(
+pub(crate) async fn held_ports(
     executor: &LinuxHostExecutor,
     rows: &[HostServiceStatus],
     stopped: &BTreeSet<String>,

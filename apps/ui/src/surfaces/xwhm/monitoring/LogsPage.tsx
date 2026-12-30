@@ -57,6 +57,8 @@ function databaseLogNote(locale: LocaleCode, view: DatabaseLogView | null | unde
       return translate(locale, 'xwhmMonitoring.logs.databaseServerDidNotAnswer')
     case 'slow_log_not_in_a_file':
       return translate(locale, 'xwhmMonitoring.logs.serverWritesSlowQueriesTable')
+    case 'slow_log_not_opened':
+      return translate(locale, 'xwhmMonitoring.logs.serverDidNotOpenSlowLog')
     case 'log_path_not_reviewed':
       return translate(locale, 'xwhmMonitoring.logs.serverWritesLogOutsideFolders')
     default:

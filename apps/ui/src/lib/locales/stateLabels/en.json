@@ -333,6 +333,7 @@
   "select_one_account_filter_scope": "Choose one account to check its filters",
   "server_unreachable": "The database server did not answer",
   "slow_log_not_in_a_file": "The slow query log is not written to a file",
+  "slow_log_not_opened": "The database server could not open its slow query log",
   "special_mode_bits": "Special file permissions are removed",
   "symlink_into_home": "The link now points inside the new home folder",
   "version_unreadable": "The version could not be read",

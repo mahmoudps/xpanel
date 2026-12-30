@@ -88,7 +88,7 @@ pub fn is_host(v: &str) -> bool {
     labels_ok(v, true)
 }
 
-fn bare(name: &str) -> String {
+pub(crate) fn bare(name: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
 }
 

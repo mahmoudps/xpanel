@@ -54,6 +54,8 @@ pub const DEFAULT_TLS_CERT: &str = "/etc/xpanel/ssl/default/fullchain.pem";
 pub const DEFAULT_TLS_KEY: &str = "/etc/xpanel/ssl/default/privkey.pem";
 
 pub const MODSEC_MAIN_PATH: &str = "/etc/xpanel/modsecurity/main.conf";
+/// The OWASP rules the panel brings, with the lists they read.
+pub const OWASP_DIR: &str = "/etc/nginx/xpanel-owasp";
 pub const MODSEC_CUSTOM_RULES_PATH: &str = "/etc/xpanel/modsecurity/custom-rules.conf";
 pub const MODSEC_VENDOR_DIR: &str = "/etc/xpanel/modsecurity/vendors";
 pub const MODSEC_AUDIT_LOG: &str = "/var/log/xpanel/nginx/modsec_audit.log";
@@ -782,9 +784,6 @@ pub fn render_waf_http(
 
     if let Some(m) = modsec {
         assert_safe_abs_path(&m.engine_conf, "ModSecurity engine config")?;
-        if let Some(crs) = &m.crs_dir {
-            assert_safe_abs_path(crs, "OWASP CRS directory")?;
-        }
         // Each hosted site turns the engine on for itself: the panel's own listeners share this
         // nginx, and their requests (file saves, SQL) must not pass through the rules.
         lines.push(format!("modsecurity_rules_file {MODSEC_MAIN_PATH};"));
@@ -937,9 +936,6 @@ ctl:ruleRemoveById=920130,ctl:ruleRemoveById=920140\"";
 
 pub fn render_modsecurity_main(m: &ModsecuritySettings) -> Result<RenderedFile> {
     assert_safe_abs_path(&m.engine_conf, "ModSecurity engine config")?;
-    if let Some(crs) = &m.crs_dir {
-        assert_safe_abs_path(crs, "OWASP CRS directory")?;
-    }
     let mut lines = vec![
         "# Managed by xPanel: ModSecurity rules for Nginx".to_string(),
         LARGE_BODY_RULE.to_string(),
@@ -954,6 +950,9 @@ pub fn render_modsecurity_main(m: &ModsecuritySettings) -> Result<RenderedFile> 
         // nginx holds the upload limit. The packaged limit would refuse every larger body; now the
         // engine reads that much of it and lets the rest pass.
         "SecRequestBodyLimitAction ProcessPartial".to_string(),
+        // The head of an answer is sent before its body is judged: a rule could only cut the page
+        // off, and the visitor would see an empty one.
+        "SecResponseBodyAccess Off".to_string(),
         // The packaged setting reports this server to the ModSecurity project.
         "SecStatusEngine Off".to_string(),
         "SecAuditEngine RelevantOnly".to_string(),
@@ -962,27 +961,12 @@ pub fn render_modsecurity_main(m: &ModsecuritySettings) -> Result<RenderedFile> 
         "SecAuditLogParts ABHZ".to_string(),
         format!("SecAuditLog {MODSEC_AUDIT_LOG}"),
     ]);
-    // A rule set with every file off loads nothing, its setup included: another set then may.
-    let crs_used = m.crs_files.as_ref().is_none_or(|files| !files.is_empty());
-    if let (Some(crs), Some(setup), true) = (&m.crs_dir, &m.crs_setup, crs_used) {
-        lines.push(format!(
-            "Include {}",
-            assert_include_glob(setup, "include path")?
-        ));
-        if let Some(files) = &m.crs_files {
-            for name in files {
-                let sf = safe_rule_file(name)?;
-                lines.push(format!(
-                    "Include {}",
-                    assert_include_glob(&format!("{crs}/rules/{sf}"), "include path")?
-                ));
-            }
-        } else {
-            lines.push(format!(
-                "Include {}",
-                assert_include_glob(&format!("{crs}/rules/*.conf"), "include path")?
-            ));
-        }
+    // With every file off the setup stays out too: another edition may bring its own.
+    if !m.owasp_files.is_empty() {
+        lines.push(format!("Include {OWASP_DIR}/crs-setup.conf"));
+    }
+    for name in &m.owasp_files {
+        lines.push(format!("Include {OWASP_DIR}/{}", safe_rule_file(name)?));
     }
     if let Some(vendors) = &m.vendor_files {
         let mut named = "";
@@ -3555,13 +3539,11 @@ mod site_protection_tests {
 mod modsecurity_tests {
     use super::*;
 
-    fn settings(crs_files: Option<Vec<String>>) -> ModsecuritySettings {
+    fn settings() -> ModsecuritySettings {
         ModsecuritySettings {
             engine_conf: "/etc/nginx/modsecurity.conf".to_owned(),
-            crs_dir: Some("/usr/share/modsecurity-crs".to_owned()),
-            crs_setup: Some("/etc/modsecurity/crs/crs-setup.conf".to_owned()),
+            owasp_files: vec!["REQUEST-901.conf".to_owned(), "REQUEST-942.conf".to_owned()],
             rule_engine: ModsecurityRuleEngine::DetectionOnly,
-            crs_files,
             vendor_files: None,
             custom_rules: None,
         }
@@ -3569,7 +3551,7 @@ mod modsecurity_tests {
 
     #[test]
     fn the_engine_runs_for_hosted_sites_only() {
-        let http = render_waf_http(None, Some(&settings(None))).unwrap();
+        let http = render_waf_http(None, Some(&settings())).unwrap();
         assert!(http.contains(&format!("modsecurity_rules_file {MODSEC_MAIN_PATH};")));
         // The panel's own listeners inherit what stands at the top level.
         assert!(!http.contains("modsecurity on;"));
@@ -3589,33 +3571,36 @@ mod modsecurity_tests {
 
     #[test]
     fn the_rules_load_in_the_order_the_engine_needs() {
-        let text = render_modsecurity_main(&settings(None)).unwrap().content;
+        let text = render_modsecurity_main(&settings()).unwrap().content;
         let at = |part: &str| {
             text.find(part)
                 .unwrap_or_else(|| panic!("{part} is missing"))
         };
         assert!(at("id:430100") < at("Include /etc/nginx/modsecurity.conf"));
         assert!(at("Include /etc/nginx/modsecurity.conf") < at("SecRuleEngine DetectionOnly"));
-        assert!(at("crs-setup.conf") < at("/usr/share/modsecurity-crs/rules/*.conf"));
-        // With every file off the set's setup stays out too, so another edition can load its own.
-        let off = render_modsecurity_main(&settings(Some(vec![]))).unwrap();
-        assert!(!off.content.contains("crs"));
+        assert!(at("Include /etc/nginx/modsecurity.conf") < at("SecResponseBodyAccess Off"));
+        assert!(at("SecRuleEngine DetectionOnly") < at("crs-setup.conf"));
+        assert!(at("crs-setup.conf") < at("/etc/nginx/xpanel-owasp/REQUEST-901.conf"));
+        let mut off = settings();
+        off.owasp_files.clear();
+        let off = render_modsecurity_main(&off).unwrap();
+        assert!(!off.content.contains("owasp"));
     }
 
     #[test]
     fn a_vendor_update_with_the_same_file_names_changes_the_rendered_file() {
         let of = |digest: &str| {
             let file = |name: &str| crate::types::VendorRuleFile {
-                vendor: "owasp".to_owned(),
+                vendor: "example".to_owned(),
                 archive_sha256: digest.to_owned(),
                 file: name.to_owned(),
             };
-            let mut settings = settings(None);
+            let mut settings = settings();
             settings.vendor_files = Some(vec![file("a.conf"), file("b.conf")]);
             render_modsecurity_main(&settings).unwrap().content
         };
         assert_ne!(of("aa"), of("bb"));
-        assert_eq!(of("aa").matches("# owasp aa\n").count(), 1);
+        assert_eq!(of("aa").matches("# example aa\n").count(), 1);
     }
 }
 

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
@@ -18,6 +18,7 @@ use crate::crypto_util::sha256_hex;
 use crate::error::xpanel_err;
 use crate::executor::{HostAction, LinuxHostExecutor};
 use crate::host_call::{self as call, HostCall, argv, invalid, refused, revision, saved};
+use crate::owasp_rules;
 use crate::ports::{LiveEventScope, now_iso_millis_utc};
 use crate::routes::AgentAppState;
 
@@ -82,8 +83,29 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
         .route(&format!("{BASE}/remove"), call::post(remove))
 }
 
+impl Vendors {
+    /// The shipped OWASP rules stay out as a whole when their first file is left out, whatever
+    /// names an earlier edition had, and while a vendor's edition of the same rules is on: the
+    /// engine starts with one of them only.
+    pub(crate) fn settled(mut self, probe: &dyn crate::waf::Probe) -> Self {
+        let first = owasp_rules::FIRST_FILE.to_owned();
+        let elsewhere = self.vendors.iter().any(|v| {
+            v.enabled
+                && !v.disabled_files.contains(&first)
+                && probe
+                    .rule_files(&format!("{MODSEC_VENDOR_DIR}/{}", v.id))
+                    .contains(&first)
+        });
+        if elsewhere || self.crs_disabled_files.contains(&first) {
+            self.crs_disabled_files = owasp_rules::rule_files();
+        }
+        self
+    }
+}
+
 fn load(state: &AgentAppState) -> Result<Vendors> {
-    Ok(saved(state, FILE)?.unwrap_or_default())
+    let saved: Vendors = saved(state, FILE)?.unwrap_or_default();
+    Ok(saved.settled(&crate::waf::HostProbe))
 }
 
 pub(crate) fn rule_files(directory: &Path) -> Vec<String> {
@@ -99,32 +121,37 @@ pub(crate) fn rule_files(directory: &Path) -> Vec<String> {
     names
 }
 
-/// The rule files of every set that loads, the distribution's first as `crs`.
-fn active_sets(state: &AgentAppState, all: &Vendors) -> Vec<(String, Vec<PathBuf>)> {
-    let set = |directory: PathBuf, off: &[String]| -> Vec<PathBuf> {
-        rule_files(&directory)
-            .into_iter()
-            .filter(|name| !off.contains(name))
-            .map(|name| directory.join(name))
-            .collect()
+/// The rule texts of every set that loads, the shipped one first as `crs`.
+fn active_sets(all: &Vendors) -> Vec<(String, Vec<String>)> {
+    let shipped = if all
+        .crs_disabled_files
+        .contains(&owasp_rules::rule_files()[0])
+    {
+        Vec::new()
+    } else {
+        owasp_rules::texts().map(str::to_owned).collect()
     };
-    let crs = set(crs_rules(state), &all.crs_disabled_files);
     let vendors = all.vendors.iter().filter(|v| v.enabled).map(|v| {
         let directory = Path::new(MODSEC_VENDOR_DIR).join(&v.id);
-        (v.id.clone(), set(directory, &v.disabled_files))
+        let texts = rule_files(&directory)
+            .into_iter()
+            .filter(|name| !v.disabled_files.contains(name))
+            .filter_map(|name| std::fs::read_to_string(directory.join(name)).ok())
+            .collect();
+        (v.id.clone(), texts)
     });
-    std::iter::once(("crs".to_owned(), crs))
+    std::iter::once(("crs".to_owned(), shipped))
         .chain(vendors)
         .collect()
 }
 
 /// The engine refuses to start when two rules have one number, so two editions of one rule set
 /// cannot be on together. The refusal names them.
-fn refuse_overlap(sets: &[(String, Vec<PathBuf>)]) -> Result<()> {
+fn refuse_overlap(sets: &[(String, Vec<String>)]) -> Result<()> {
     let mut owner: BTreeMap<u32, &str> = BTreeMap::new();
-    for (id, files) in sets {
-        for text in files.iter().filter_map(|f| std::fs::read_to_string(f).ok()) {
-            for number in modsec_rule_ids(&text) {
+    for (id, texts) in sets {
+        for text in texts {
+            for number in modsec_rule_ids(text) {
                 let first = *owner.entry(number).or_insert(id);
                 if first != id {
                     let mut e = refused(
@@ -149,8 +176,8 @@ pub(crate) async fn start_engine(
     actor: &str,
 ) -> std::result::Result<(), String> {
     let mut all = load(state).map_err(|e| e.message)?;
-    if refuse_overlap(&active_sets(state, &all)).is_err() {
-        all.crs_disabled_files = rule_files(&crs_rules(state));
+    if refuse_overlap(&active_sets(&all)).is_err() {
+        all.crs_disabled_files = owasp_rules::rule_files();
         call::save(state, FILE, &all).map_err(|e| e.message)?;
     }
     state
@@ -161,11 +188,7 @@ pub(crate) async fn start_engine(
         .map_err(|e| e.message)
 }
 
-fn crs_rules(state: &AgentAppState) -> PathBuf {
-    Path::new(crate::waf::modsec_paths(state.os.family).crs_dir).join("rules")
-}
-
-fn shown(state: &AgentAppState, all: &Vendors) -> Value {
+fn shown(all: &Vendors) -> Value {
     let files: BTreeMap<&str, Vec<String>> = all
         .vendors
         .iter()
@@ -178,13 +201,14 @@ fn shown(state: &AgentAppState, all: &Vendors) -> Value {
         "revision": revision(all),
         "policy": all,
         "files": files,
-        "crsFiles": rule_files(&crs_rules(state)),
+        "crsFiles": owasp_rules::rule_files(),
+        "crsVersion": owasp_rules::VERSION,
         "observedAt": now_iso_millis_utc(),
     })
 }
 
 async fn view(op: HostCall) -> Result<Value> {
-    Ok(shown(&op.state, &load(&op.state)?))
+    Ok(shown(&load(&op.state)?))
 }
 
 /// Switches: what is on, what updates by itself, and which files stay out. What a vendor is, and
@@ -209,9 +233,9 @@ async fn update(op: HostCall) -> Result<Value> {
         vendor.auto_update = sent.auto_update;
         vendor.disabled_files = sent.disabled_files.clone();
     }
-    refuse_overlap(&active_sets(&op.state, &next))?;
+    refuse_overlap(&active_sets(&next))?;
     op.save_and_apply(FILE, &previous, &next).await?;
-    Ok(shown(&op.state, &next))
+    Ok(shown(&next))
 }
 
 fn not_valid() -> XpanelError {
@@ -370,7 +394,7 @@ fn finish(metadata: Metadata) -> Result<Metadata> {
 }
 
 /// HTTPS from a public address, without a redirect: the request runs as root for a saved URL.
-async fn fetch(url: &str, max: u64) -> Result<Vec<u8>> {
+pub(crate) async fn fetch(url: &str, max: u64) -> Result<Vec<u8>> {
     let target = https(url).ok_or_else(|| invalid("vendor_url", "an https address is required"))?;
     let host = target.host_str().unwrap_or("").to_owned();
     let port = target.port_or_known_default().unwrap_or(443);
@@ -408,6 +432,8 @@ async fn fetch(url: &str, max: u64) -> Result<Vec<u8>> {
         "60",
         "--max-filesize",
         &max.to_string(),
+        "--write-out",
+        "%{http_code}",
         "--resolve",
         &format!("{host}:{port}:{shown}"),
         "--output",
@@ -420,8 +446,13 @@ async fn fetch(url: &str, max: u64) -> Result<Vec<u8>> {
         .await?;
     let body = std::fs::read(&output).unwrap_or_default();
     if !done.ok || body.is_empty() || body.len() as u64 > max {
+        let missing = done.stdout.trim() == "404";
         return Err(refused(
-            ErrorCode::ServiceUnavailable,
+            if missing {
+                ErrorCode::NotFound
+            } else {
+                ErrorCode::ServiceUnavailable
+            },
             "vendor_unreachable",
             "the vendor could not be reached or refused the download",
         ));
@@ -637,7 +668,7 @@ async fn put(
     let before = current_files(&id);
     let applied = match write_files(&op.state, &id, &files)
         .await
-        .and_then(|()| refuse_overlap(&active_sets(&op.state, &next)))
+        .and_then(|()| refuse_overlap(&active_sets(&next)))
     {
         Ok(()) => op.save_and_apply(FILE, previous, &next).await,
         Err(e) => Err(e),
@@ -683,7 +714,7 @@ async fn install(op: HostCall) -> Result<Value> {
     let (metadata, archive) = download(&url).await?;
     let id = metadata.id.clone();
     let next = put(&op, &previous, &url, metadata, &archive).await?;
-    let mut view = shown(&op.state, &next);
+    let mut view = shown(&next);
     view["id"] = json!(id);
     Ok(view)
 }
@@ -704,7 +735,7 @@ async fn remove(op: HostCall) -> Result<Value> {
     op.save_and_apply(FILE, &previous, &next).await?;
     // The web server no longer includes them.
     let _ = std::fs::remove_dir_all(Path::new(MODSEC_VENDOR_DIR).join(&id));
-    let mut view = shown(&op.state, &next);
+    let mut view = shown(&next);
     view["id"] = json!(id);
     Ok(view)
 }
@@ -827,17 +858,51 @@ mod tests {
 
     #[test]
     fn two_sets_with_one_rule_number_are_refused_by_name() {
-        let dir = crate::test_dir::TestDir::new("waf-overlap");
-        let file = |name: &str, id: u32| {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("SecAction \"id:{id},pass\"\n")).unwrap();
-            vec![path]
+        let set = |id: &str, number: u32| {
+            let text = format!("SecAction \"id:{number},pass\"\n");
+            (id.to_owned(), vec![text])
         };
-        let (a, b) = (file("a.conf", 901001), file("b.conf", 901001));
-        let other = file("c.conf", 7);
-        let set = |id: &str, files: &Vec<PathBuf>| (id.to_owned(), files.clone());
-        assert!(refuse_overlap(&[set("crs", &a), set("ex", &other)]).is_ok());
-        let e = refuse_overlap(&[set("crs", &a), set("owasp3", &b)]).unwrap_err();
+        assert!(refuse_overlap(&[set("crs", 901001), set("ex", 7)]).is_ok());
+        let e = refuse_overlap(&[set("crs", 901001), set("owasp3", 901001)]).unwrap_err();
         assert_eq!(e.detail["sets"], json!(["crs", "owasp3"]));
+    }
+
+    #[test]
+    fn another_edition_of_the_same_rules_keeps_the_shipped_one_out() {
+        struct Disk(bool);
+        impl crate::waf::Probe for Disk {
+            fn file(&self, _: &str) -> bool {
+                false
+            }
+            fn rule_files(&self, _: &str) -> Vec<String> {
+                let own = vec!["a.conf".to_owned()];
+                if self.0 {
+                    vec![owasp_rules::FIRST_FILE.to_owned()]
+                } else {
+                    own
+                }
+            }
+        }
+        let vendor = |enabled: bool| -> Vendors {
+            let vendor = json!({ "id": "owasp3", "name": "", "description": "", "version": "1",
+                "enabled": enabled, "autoUpdate": false, "disabledFiles": [] });
+            serde_json::from_value(json!({ "vendors": [vendor] })).unwrap()
+        };
+        let left_out = |v: Vendors, disk| v.settled(&Disk(disk)).crs_disabled_files.len();
+        assert_eq!(
+            left_out(vendor(true), true),
+            owasp_rules::rule_files().len()
+        );
+        assert_eq!(left_out(vendor(false), true), 0);
+        assert_eq!(left_out(vendor(true), false), 0);
+        // The whole set was off under the names of an earlier edition.
+        let before = Vendors {
+            crs_disabled_files: vec![
+                owasp_rules::FIRST_FILE.to_owned(),
+                "REQUEST-910-IP-REPUTATION.conf".to_owned(),
+            ],
+            ..Vendors::default()
+        };
+        assert!(refuse_overlap(&active_sets(&before.settled(&Disk(false)))).is_ok());
     }
 }

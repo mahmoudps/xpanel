@@ -253,6 +253,10 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
         .merge(crate::server_logs::routes())
         .merge(crate::source_builds::routes())
         .merge(crate::cloudflare_waf::routes())
+        .merge(crate::db_use::routes())
+        .merge(crate::repair_areas::routes())
+        .merge(crate::reputation::routes())
+        .merge(crate::site_cleaner::routes())
         .merge(crate::site_cookies::routes())
         .merge(crate::waf_sensor::routes())
         .merge(crate::waf_vendors::routes())
@@ -391,6 +395,7 @@ mod tests {
             // The engine name is a variable there: every service path has a handler.
             || rest.starts_with("services/")
             || body("async fn server_sec_post(").contains(&literal)
+            || body("async fn server_software_post(").contains(&literal)
             || rest == "flood"
             || rest == "flood/reset"
     }
@@ -412,9 +417,12 @@ mod tests {
 
     /// Whether a dispatcher has a branch for a path, written as a literal or as its prefix.
     fn has_arm(source: &str, method: &str, rest: &str) -> bool {
+        if let Some((_, action)) = rest.strip_prefix('{').and_then(|r| r.split_once('}')) {
+            return source.contains(&format!("strip_suffix(\"{action}\")"));
+        }
         let path = regex::escape(rest.split("/{").next().unwrap());
         let arm = regex::Regex::new(&format!(
-            r#"(?s)"{path}/?"\)?(?:\s*\|\s*\(?(?:"[A-Z]+", )?"[^"]+"\)?)*\s*(?:if method == "(\w+)"\s*)?=>|strip_prefix\("{path}/"\)|sub == "{path}" \{{"#
+            r#"(?s)"{path}/?"\)?(?:\s*\|\s*\(?(?:"[A-Z]+", )?"[^"]+"\)?)*\s*(?:if method == "(\w+)"\s*)?=>|strip_prefix\("{path}/"\)|(?:sub|rest) == "{path}" \{{"#
         ))
         .unwrap();
         arm.captures_iter(source)

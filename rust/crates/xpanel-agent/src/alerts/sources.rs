@@ -412,6 +412,36 @@ pub fn job_readings(
     (out, newest)
 }
 
+/// Websites in which the site cleaner found something new after `after` and up to `now`.
+pub(crate) fn cleaner_readings(
+    notices: &[crate::site_cleaner::Notice],
+    after: &str,
+    now: &str,
+    accounts: &BTreeMap<String, AlertAccount>,
+) -> (Vec<Reading>, String) {
+    let due = |n: &&crate::site_cleaner::Notice| n.at.as_str() > after && n.at.as_str() <= now;
+    let mut newest = after.to_owned();
+    let mut out = Vec::new();
+    for notice in notices.iter().filter(due) {
+        newest = newest.max(notice.at.clone());
+        let account = accounts.get(&notice.account).cloned();
+        let name = account
+            .as_ref()
+            .map_or("", |a| a.username.as_str())
+            .to_owned();
+        out.push(Reading::Event(Finding {
+            account,
+            matches: notice.files.iter().take(MAX_MATCHES).cloned().collect(),
+            evidence: evidence(&format!(
+                "the site cleaner found {} harmful files in the websites of {name}",
+                notice.files.len()
+            )),
+            ..Finding::new("malware-found", Severity::Critical, name)
+        }));
+    }
+    (out, newest)
+}
+
 /// Staged panel releases not yet tried; an unread ledger gives no reading.
 pub fn update_readings(ledger: Option<&crate::updater::UpdaterLedger>) -> Vec<Reading> {
     let Some(ledger) = ledger else {
@@ -438,6 +468,94 @@ pub fn update_readings(ledger: Option<&crate::updater::UpdaterLedger>) -> Vec<Re
             account: None,
         }],
     }
+}
+
+/// What the repair center found that customers feel now, as area and thing.
+pub(crate) fn repair_readings(needs: &[(&'static str, String)]) -> Vec<Reading> {
+    let Some((area, _)) = needs.first() else {
+        return vec![Reading::Clear {
+            rule: "repair-needed",
+            account: None,
+        }];
+    };
+    let named = needs.iter().map(|(area, what)| format!("{area}: {what}"));
+    vec![Reading::Firing(Finding {
+        matches: named.take(MAX_MATCHES).collect(),
+        evidence: evidence(&format!("the repair center found {} things", needs.len())),
+        ..Finding::new("repair-needed", Severity::Warning, *area)
+    })]
+}
+
+/// The addresses mail leaves from that a block list holds; nothing before the first look.
+pub(crate) fn listed_readings(listed: Option<Vec<String>>) -> Vec<Reading> {
+    let Some(mut listed) = listed else {
+        return vec![];
+    };
+    if listed.is_empty() {
+        return vec![Reading::Clear {
+            rule: "address-listed",
+            account: None,
+        }];
+    }
+    let names = evidence(&format!("on a block list: {}", listed.join(", ")));
+    listed.truncate(MAX_MATCHES);
+    vec![Reading::Firing(Finding {
+        matches: listed,
+        evidence: names,
+        ..Finding::new("address-listed", Severity::Warning, "")
+    })]
+}
+
+/// Domains whose registration ends within `threshold` days, per account. One that ended long ago
+/// is somebody's decision and no news.
+pub(crate) fn domain_readings(
+    snapshot: &StateSnapshot,
+    ends: &BTreeMap<String, OffsetDateTime>,
+    threshold: Option<f64>,
+    now: OffsetDateTime,
+) -> Vec<Reading> {
+    let Some(days) = threshold else {
+        return vec![];
+    };
+    let mut near: BTreeMap<&str, Vec<(f64, &str)>> = BTreeMap::new();
+    for domain in &snapshot.domains {
+        let Some(end) = ends.get(&domain.name) else {
+            continue;
+        };
+        let left = ((*end - now).as_seconds_f64() / 86_400.0 * 10.0).round() / 10.0;
+        if (-30.0..days).contains(&left) {
+            let of = near.entry(domain.account_id.as_str()).or_default();
+            of.push((left, &domain.name));
+        }
+    }
+    let mut out = Vec::new();
+    for acc in &snapshot.accounts {
+        let account = account_of(acc);
+        let Some(mut names) = near.remove(account.id.as_str()) else {
+            out.push(Reading::Clear {
+                rule: "account-domain",
+                account: Some(account.id),
+            });
+            continue;
+        };
+        names.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.push(Reading::Firing(Finding {
+            account: Some(account),
+            value: names.first().map(|n| n.0),
+            threshold: Some(days),
+            evidence: format!(
+                "the registration of {} domains ends within {days} days",
+                names.len()
+            ),
+            matches: names
+                .iter()
+                .take(MAX_MATCHES)
+                .map(|n| n.1.to_owned())
+                .collect(),
+            ..Finding::new("account-domain", Severity::Warning, "")
+        }));
+    }
+    out
 }
 
 /// Disk used against the plan limit, per account; `None` usage is an unread account.
@@ -686,6 +804,56 @@ mod tests {
                 Reading::Clear { .. } => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_listed_address_fires_and_an_unasked_list_says_nothing() {
+        assert!(listed_readings(None).is_empty());
+        assert!(matches!(
+            listed_readings(Some(vec![]))[..],
+            [Reading::Clear { account: None, .. }]
+        ));
+        let out = listed_readings(Some(vec!["192.0.2.25".into()]));
+        assert_eq!(firing(&out)[0].matches, ["192.0.2.25"]);
+    }
+
+    #[test]
+    fn a_domain_near_its_end_fires_for_its_own_account_only() {
+        let account = |id: &str| {
+            json!({ "id": id, "username": id, "uid": 1001, "gid": 1001, "home": "/home/x",
+                "primaryDomain": "x.test", "planId": "p1", "ownerId": null, "status": "active",
+                "suspendReason": null, "contactEmail": "x@x.test", "ipv4": "192.0.2.1",
+                "shell": "none", "createdAt": "2026-01-01T00:00:00Z" })
+        };
+        let domain = |account: &str, name: &str| {
+            json!({ "id": name, "accountId": account, "name": name, "kind": "addon",
+                "docRoot": "/home/x/public_html", "siteType": "php" })
+        };
+        let snapshot: StateSnapshot = serde_json::from_value(json!({
+            "accounts": [account("a1"), account("a2")],
+            "domains": [
+                domain("a1", "later.test"), domain("a1", "soon.test"), domain("a1", "given-up.test"),
+                domain("a2", "far.test"), domain("a2", "unknown.test"),
+            ],
+        }))
+        .unwrap();
+        let now = time::macros::datetime!(2026-10-01 0:00 UTC);
+        let ends = [
+            ("later.test", 20),
+            ("soon.test", 5),
+            ("given-up.test", -90),
+            ("far.test", 200),
+        ]
+        .map(|(name, days)| (name.to_owned(), now + time::Duration::days(days)))
+        .into();
+        let out = domain_readings(&snapshot, &ends, Some(30.0), now);
+        let [Reading::Firing(near), Reading::Clear { account, .. }] = &out[..] else {
+            panic!("one account is warned and one is clear");
+        };
+        assert_eq!(near.matches, ["soon.test", "later.test"]);
+        assert_eq!(near.value, Some(5.0));
+        assert_eq!(account.as_deref(), Some("a2"));
+        assert!(domain_readings(&snapshot, &ends, None, now).is_empty());
     }
 
     #[test]
@@ -1016,5 +1184,50 @@ mod tests {
         ));
         assert!(disk_reading(&a, None, Some(mib), Some(90.0)).is_empty());
         assert!(disk_reading(&a, Some(Limit::Bounded(10)), None, Some(90.0)).is_empty());
+    }
+
+    #[test]
+    fn the_repair_center_tells_until_nothing_is_left() {
+        let needs = [
+            ("databases", "shop.orders".to_owned()),
+            ("sites", "a.example".to_owned()),
+        ];
+        let read = repair_readings(&needs);
+        let [Reading::Firing(found)] = &read[..] else {
+            panic!("one finding");
+        };
+        assert_eq!(
+            found.matches,
+            ["databases: shop.orders", "sites: a.example"]
+        );
+        assert!(matches!(
+            repair_readings(&[])[..],
+            [Reading::Clear {
+                rule: "repair-needed",
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn a_new_finding_of_the_site_cleaner_is_told_once() {
+        let notice = |at: &str| crate::site_cleaner::Notice {
+            account: "gone".to_owned(),
+            at: at.to_owned(),
+            files: vec!["www/a.php".to_owned()],
+        };
+        let all = [
+            notice("2026-12-30T02:10:00.000Z"),
+            notice("2026-12-30T09:00:00.000Z"),
+        ];
+        let read = |after: &str| {
+            cleaner_readings(&all, after, "2026-12-30T03:00:00.000Z", &BTreeMap::new())
+        };
+        let (found, newest) = read("2026-12-30T02:00:00.000Z");
+        assert_eq!(
+            (found.len(), newest.as_str()),
+            (1, "2026-12-30T02:10:00.000Z")
+        );
+        assert!(read(&newest).0.is_empty());
     }
 }

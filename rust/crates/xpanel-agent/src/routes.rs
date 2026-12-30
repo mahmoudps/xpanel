@@ -836,6 +836,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
             get(account_database_insights_handler),
         )
         .route(
+            "/accounts/{username}/slow-queries",
+            get(account_slow_queries_handler),
+        )
+        .route(
             "/accounts/{username}/databases/inspect",
             get(account_databases_inspect_handler),
         )
@@ -9646,6 +9650,29 @@ async fn account_database_insights_handler(
     )
     .await?;
     let payload = crate::account_database_insights::view(&state, &acc)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &payload))
+}
+
+async fn account_slow_queries_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(username): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let acc = require_account_or_mailbox_scope(
+        &state,
+        peer.as_deref(),
+        &headers,
+        &uri,
+        &username,
+        "db.insights",
+    )
+    .await?;
+    let payload = crate::db_use::account_slow_queries(&state, &acc.account.username)
         .await
         .map_err(|e| RouteError::from_err(e, &uri))?;
     Ok(json_no_store(StatusCode::OK, &payload))

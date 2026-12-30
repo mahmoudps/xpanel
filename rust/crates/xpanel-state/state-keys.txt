@@ -154,9 +154,6 @@ credentialRef
 credentialRevision
 cron
 cronJobs
-crsDir
-crsFiles
-crsSetup
 cursor
 customHeaders
 customRules
@@ -471,6 +468,7 @@ options
 origin
 os
 oversell
+owaspFiles +
 owner
 ownerId
 ownerKind

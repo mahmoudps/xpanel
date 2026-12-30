@@ -13,7 +13,8 @@ use xpanel_core::i18n::{Locale, translator};
 use xpanel_core::{ErrorCode, Result, msgid};
 use xpanel_state::autossl::{AUTOSSL_POLICY_FILE, AUTOSSL_RUN_FILE, autossl_default_policy};
 use xpanel_state::notification_templates::{
-    ACCOUNT_EVENTS, CERTIFICATE_REPORT, OUTBOUND_HOLD, TEMPLATES_FILE, is_sent, render,
+    ACCOUNT_EVENTS, CERTIFICATE_REPORT, OUTBOUND_HOLD, TEMPLATES_FILE, WEEKLY_REPORT, is_sent,
+    render,
 };
 
 use crate::alerts::{AlertTransport, host_transport, panel_locale};
@@ -43,6 +44,8 @@ struct Cursors {
     jobs_at: Option<String>,
     backups_at: Option<String>,
     autossl_at: Option<String>,
+    /// The Monday the last weekly reports were for.
+    week: Option<String>,
     /// The trouble of a certificate each reader was last mailed about, as `<reader>:<domain>`.
     told: BTreeMap<String, String>,
 }
@@ -389,6 +392,12 @@ async fn run<T: AlertTransport>(
         mailed = mail_certificates(&server_dir, transport, server, &contacts, run, told).await;
     }
 
+    // The first pass only takes note of the week, so that no report comes for one that is over.
+    let week = crate::weekly_report::monday(now).to_string();
+    let last = cursors.week.replace(week.clone());
+    let new_week = last.is_some_and(|last| last < week)
+        && is_sent(templates(&server_dir).as_ref(), WEEKLY_REPORT);
+
     let mut queued = 0;
     for (event, data) in events {
         queued += queue_webhooks(&server_dir, event, data, now).await?;
@@ -396,11 +405,28 @@ async fn run<T: AlertTransport>(
     if cursors != before {
         atomic_write_json(&path, &cursors, 0o640)?;
     }
+    // After the cursors are saved: what stops the agent halfway never mails a customer twice.
+    let mut weekly = 0;
+    if let Some(snapshot) = snapshot.as_ref().filter(|_| new_week) {
+        let locale = panel_locale(&server_dir);
+        for (account, domain, to, report) in
+            crate::weekly_report::all(st, snapshot, locale, now).await
+        {
+            let values = [
+                ("account", account.as_str()),
+                ("domain", &domain),
+                ("report", &report),
+                ("server", server),
+            ];
+            let mailed = mail_notice(&server_dir, transport, WEEKLY_REPORT, &to, &values).await;
+            weekly += usize::from(mailed);
+        }
+    }
     let draw = || uuid::Uuid::new_v4().as_u128() as f64 / u128::MAX as f64;
     let reported = report_errors(&server_dir, transport, &errors, draw, now).await?;
     let delivered = deliver_webhooks(&server_dir, transport, now).await?;
     Ok(format!(
-        "{queued} webhooks queued, {delivered} delivered; {reported} errors reported; {mailed} certificate reports"
+        "{queued} webhooks queued, {delivered} delivered; {reported} errors reported; {mailed} certificate reports; {weekly} weekly reports"
     ))
 }
 

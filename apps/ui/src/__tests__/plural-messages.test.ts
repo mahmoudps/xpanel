@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { formatNumber } from '../lib/formatters.ts'
 import { loadNamespace, translate } from '../lib/i18n.tsx'
+import { replacePlurals } from '../lib/plural-messages.ts'
 import type { LocaleCode } from '../lib/types.ts'
 
 const plans = (locale: LocaleCode, count: string | number) =>
@@ -25,7 +26,8 @@ describe('counted messages', () => {
   })
 
   it('fill the other values of the message and leave a # outside the plural alone', () => {
-    expect(translate('en', 'xwhmMonitoring.repairCenter.generationIdFilesManagedFiles', { id: 7, files: 1 })).toBe('Generation #7 · 1 managed file')
+    expect(replacePlurals('Generation #{id}: {files, plural, one {# file} other {# files}}', (_name, forms) => (forms.get('other') ?? '').replace('#', '3')))
+      .toBe('Generation #{id}: 3 files')
     expect(translate('ar', 'xmailMail.moveBulkSuccess', { count: 2, folder: 'الأرشيف' })).toBe('تم نقل رسالتين إلى الأرشيف.')
   })
 })

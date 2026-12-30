@@ -15,6 +15,7 @@ import { SshPage } from './SshPage.tsx'
 import type { WorkspacePageProps } from './types.ts'
 
 // Load the large pages only when requested.
+const CleanerPage = lazy(async () => ({ default: (await import('./cleaner/CleanerPage.tsx')).CleanerPage }))
 const FirewallPage = lazy(async () => ({ default: (await import('./FirewallPage.tsx')).FirewallPage }))
 const PanelAccessPage = lazy(async () => ({ default: (await import('./PanelAccessPage.tsx')).PanelAccessPage }))
 const SignInPage = lazy(async () => ({ default: (await import('./SignInPage.tsx')).SignInPage }))
@@ -34,7 +35,7 @@ export const whmServiceSecurityPages: Record<string, ComponentType<WorkspacePage
   'ftp-log-analysis': FtpLogAnalysisPage,
   'default-index': DefaultIndexPage,
   'nginx-proxy': NginxProxyPage,
-  // Security (10)
+  // Security
   'security-advisor': SecurityAdvisorPage,
   firewall: FirewallPage,
   'intrusion-detection': IntrusionDetectionPage,
@@ -42,6 +43,7 @@ export const whmServiceSecurityPages: Record<string, ComponentType<WorkspacePage
   waf: WafPage,
   'account-isolation': AccountIsolationPage,
   antivirus: AntivirusPage,
+  'site-cleaner': CleanerPage,
   ssh: SshPage,
   'panel-access': PanelAccessPage,
   'sign-in': SignInPage,

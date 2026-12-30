@@ -2226,6 +2226,25 @@ fn render_mariadb_dropin(os: &SupportedOs, state_root: Option<&Path>) -> Rendere
     root_file(path, format!("{}\n", lines.join("\n")), 0o644)
 }
 
+/// The folder of the slow log, where the package of the server does not bring it: without it the
+/// server says once that it cannot open the log and records nothing.
+fn missing_log_folder(dropin: &str, os: &SupportedOs) -> Option<HostAction> {
+    let mut options = dropin.lines().filter_map(|l| l.split_once(" = "));
+    let (_, log) = options.find(|(name, _)| *name == "slow_query_log_file")?;
+    let folder = Path::new(log).parent().filter(|f| !f.exists())?;
+    let group = if os.family == OsFamily::Rhel {
+        "mysql"
+    } else {
+        "adm"
+    };
+    Some(HostAction::EnsureDir {
+        path: folder.display().to_string(),
+        mode: 0o2750,
+        owner: "mysql".to_owned(),
+        group: group.to_owned(),
+    })
+}
+
 fn render_account_slice_file(
     acc: &AccountRecord,
     res: &ResourceLimits,
@@ -4157,7 +4176,7 @@ fn push_postfix_managed_blocks(
 
 /// The outbound source of every domain under the saved mail IP mode: the server default, the
 /// account's or the domain's own address, then any per-domain override.
-fn outbound_routes(
+pub(crate) fn outbound_routes(
     snapshot: &StateSnapshot,
     cfg: &MailIpConfig,
     hostname: &str,
@@ -5495,6 +5514,17 @@ kernel.kptr_restrict = 2\n",
                 group: "root".to_string(),
             });
             push_rendered(&mut files, render_modsecurity_main(modsec)?, "root", "root");
+            if !modsec.owasp_files.is_empty() {
+                pre_actions.push(HostAction::EnsureDir {
+                    path: xpanel_os::web::OWASP_DIR.to_string(),
+                    mode: 0o755,
+                    owner: "root".to_string(),
+                    group: "root".to_string(),
+                });
+                for file in crate::owasp_rules::rendered() {
+                    push_rendered(&mut files, file, "root", "root");
+                }
+            }
             if let Some(custom) =
                 render_modsecurity_custom_rules(modsec.custom_rules.as_deref().unwrap_or(&[]))?
             {
@@ -5786,12 +5816,14 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
         // MariaDB config drop-in
         if Path::new(MARIADB_SERVER_BINARY).exists() {
             let dropin = render_mariadb_dropin(os, state_root);
-            // A running server reads its options only when it starts.
+            let folder = missing_log_folder(&dropin.content, os);
+            // A running server reads its options and opens its logs only when it starts.
             let verb = match fs::read_to_string(&dropin.path) {
-                Ok(text) if text == dropin.content => "start",
+                Ok(text) if text == dropin.content && folder.is_none() => "start",
                 _ => "restart",
             };
             files.push(dropin);
+            post_actions.extend(folder);
             post_actions.push(HostAction::Exec {
                 argv: vec![
                     MARIADB_SERVER_BINARY.to_string(),
@@ -6762,10 +6794,10 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
 
 #[cfg(test)]
 mod mariadb_settings_tests {
-    use super::render_mariadb_dropin;
+    use super::{HostAction, missing_log_folder, render_mariadb_dropin};
 
     #[test]
-    fn a_saved_default_collation_and_mode_reach_the_server_and_an_unset_one_does_not() {
+    fn the_saved_options_reach_the_server_and_its_log_gets_a_folder() {
         let root = std::env::temp_dir().join(format!("xpanel-sql-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("server")).unwrap();
         let os = xpanel_os::SupportedOs {
@@ -6795,6 +6827,18 @@ mod mariadb_settings_tests {
             ]
         );
         assert!(lines(r#"{"sql.defaultCollation":""}"#).is_empty());
+        let folder = root.join("logs");
+        let dropin = format!(
+            "slow_query_log = 1\nslow_query_log_file = {}/slow.log\n",
+            folder.display()
+        );
+        let made = missing_log_folder(&dropin, &os);
+        assert!(
+            matches!(made, Some(HostAction::EnsureDir { path, .. }) if path == folder.display().to_string())
+        );
+        std::fs::create_dir(&folder).unwrap();
+        assert!(missing_log_folder(&dropin, &os).is_none());
+        assert!(missing_log_folder("[mysqld]\n", &os).is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

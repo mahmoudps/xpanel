@@ -1,4 +1,4 @@
-//! Embedded catalog manifest and loader (`205` canonical pages,
+//! Embedded catalog manifest and loader (`207` canonical pages,
 //! `602` catalog tools / `533` qualification-eligible tools, disposition lookup, and visibility rules).
 
 use crate::authz::ResellerAcl;

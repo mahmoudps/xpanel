@@ -15,6 +15,7 @@ import {
 // Load the large container and PHP pages only when requested.
 const ContainerEnginePage = lazy(async () => ({ default: (await import('./container-pages.tsx')).ContainerEnginePage }))
 const ContainersPage = lazy(async () => ({ default: (await import('./container-pages.tsx')).ContainersPage }))
+const DatabaseUsePage = lazy(() => import('./DatabaseUsePage.tsx'))
 const PhpPage = lazy(async () => ({ default: (await import('./php-page.tsx')).PhpPage }))
 
 export type { WorkspacePageProps } from './shared.tsx'
@@ -48,6 +49,7 @@ export const whmDbSoftwarePages: Record<string, ComponentType<WorkspacePageProps
   phpmyadmin: PhpMyAdminPage,
   'database-tuning': DatabaseTuningPage,
   'database-processes': DatabaseProcessesPage,
+  'database-use': DatabaseUsePage,
   'database-servers': DatabaseServersPage,
   'database-upgrade': DatabaseUpgradePage,
   redis: RedisPage,

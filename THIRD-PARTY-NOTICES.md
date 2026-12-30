@@ -10,8 +10,9 @@ Generated from `Cargo.lock` and `pnpm-lock.yaml` of release 0.1.278. Regenerate 
 2. [Rust crates](#2-rust-crates)
 3. [npm packages bundled into the web interface](#3-npm-packages-bundled-into-the-web-interface)
 4. [Fonts: IBM Plex (SIL Open Font License 1.1)](#4-fonts-ibm-plex-sil-open-font-license-11)
-5. [Operating-system services](#5-operating-system-services)
-6. [License texts](#6-license-texts)
+5. [Firewall rules: OWASP Core Rule Set (Apache License 2.0)](#5-firewall-rules-owasp-core-rule-set-apache-license-20)
+6. [Operating-system services](#6-operating-system-services)
+7. [License texts](#7-license-texts)
 
 ## 1. MPL-2.0 source availability
 
@@ -30,7 +31,7 @@ The MPL-2.0 npm packages in the lockfile (`lightningcss` and its platform binari
 
 `Cargo.lock` lists 296 external crates besides the 17 xPanel workspace crates. On Linux, 250 are runtime dependencies (compiled into the binaries or used by them), 16 are used only when building, and 30 are only for other operating systems or WebAssembly and are not built for Linux. All are listed below.
 
-"Role" is for Linux (`x86_64-unknown-linux-gnu`). "Notices" refers to the numbered license texts in section 6.
+"Role" is for Linux (`x86_64-unknown-linux-gnu`). "Notices" refers to the numbered license texts in section 7.
 
 | Crate | Version | License | Role | Notices |
 |---|---|---|---|---|
@@ -391,11 +392,17 @@ xPanel ships 11 IBM Plex web font files, unmodified, in `apps/ui/public/fonts/pl
 - Font notice: [text 229](#text-229)
 - SIL Open Font License 1.1: [text 230](#text-230)
 
-## 5. Operating-system services
+## 5. Firewall rules: OWASP Core Rule Set (Apache License 2.0)
+
+xPanel carries the OWASP Core Rule Set 4.25.3, `coreruleset-4.25.3-minimal.tar.gz` as the project published it on <https://github.com/coreruleset/coreruleset/releases/tag/v4.25.3>. Copyright (c) 2006-2020 Trustwave and contributors, Copyright (c) 2021-2026 CRS project. It is licensed under the Apache License 2.0; the archive holds the license text and the notices of its authors.
+
+xPanel writes the rules to `/etc/nginx/xpanel-owasp` with one change: rule 901181, which engines before ModSecurity 3.0.16 cannot read, is left out, and the rules it names do not read XML attributes, which is what that rule does by default.
+
+## 6. Operating-system services
 
 xPanel configures and controls hosting services such as nginx, Apache, Postfix, Dovecot, PowerDNS, MariaDB and Pure-FTPd. The installer installs them from the operating system's own packages. They run as separate programs and are not part of the xPanel binaries, so their licenses apply to them, not to xPanel.
 
-## 6. License texts
+## 7. License texts
 
 Identical texts are stored once and referenced by number from the tables above.
 

@@ -28,7 +28,6 @@ export interface WafView {
   readonly observation?: {
     readonly observedAt: string
     readonly modsecurity: { readonly state: 'verified' | 'off' | 'host_gated'; readonly message?: string } | null
-    readonly crs: { readonly dir: string | null; readonly version: string | null }
     readonly active: { readonly lists: boolean | null; readonly modsecurity: boolean | null; readonly engine: RuleEngine | null }
   } | null
 }

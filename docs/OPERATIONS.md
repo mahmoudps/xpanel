@@ -331,6 +331,21 @@ ZEN, SpamCop and PSBL (IPv6 addresses in ZEN only). Each answer is `pass`, `warn
 answer the large public ones, or that the resolver changes the answer; use a resolver of your own for it. **Mail quality** in xWHM shows the same results for all
 domains. It does not replace a message to an inbox at Gmail, Outlook and Yahoo.
 
+### Reputation
+
+*Email → Mail quality → Reputation* asks the same block lists every night about each public address mail leaves from,
+and the registry of each hosted domain when its registration ends (over RDAP; at most 200 domains a night, those near
+their end every night and the others once a week). Many country registries publish no date: the page says how many
+domains that leaves out. A listed address and a registration that ends within 30 days open an alert; the days are one of
+its limits.
+
+Take an address off a list only after what sent the unwanted mail is stopped, or it comes back.
+
+```bash
+xwhmapi reputation show
+xwhmapi reputation check
+```
+
 ### Large accounts
 
 A fetch over SSH reads the list of the home first and then its files in portions of up to 4 GiB or 50,000 entries, each
@@ -914,6 +929,27 @@ reached.
 `90-xpanel-order.conf` in the drop-in folder of Postfix's unit starts Postfix after Dovecot, which tells it who may
 send. A mail program that connects before Dovecot answers makes Postfix hold the port back for a minute.
 
+### What a website may take from MariaDB
+
+*Database services → Database use* sets how many connections a database user may hold at once and how long one of its
+queries may run, for every account or for one. MariaDB enforces both itself: a website that asks for more waits or shows
+a database error, and the others keep working. Without a limit set there, no user is touched. The limits hold for each
+database user, are set again within five minutes when something changed them, and do not cover PostgreSQL. A long
+import by a customer counts as a query too.
+
+- **Measure** turns `userstat` on in MariaDB, without a restart. The counts begin anew every night.
+- **Slow queries** come from MariaDB's slow query log, whose switch is also in the tweak settings. Turning it on restarts
+  MariaDB once, and makes the folder of the log where the package does not bring it. The values of a query are left out
+  before it is shown. *An index is missing* stands beside a query that read at least 10,000 rows and more than a hundred
+  times what it returned. A customer sees those of the own account under *Database insights*.
+
+```bash
+xwhmapi database use
+xwhmapi database limits connections:=50 seconds:=300
+xwhmapi database limit cedar connections:=120 seconds:=null
+xwhmapi database slow-queries
+```
+
 ### OpenLiteSpeed as the web engine
 
 Its workers run as `nobody` for every site, so each account gives that user read access to its document roots through access lists (package `acl`), which new files inherit: only passage through the home and the folders above a root. Owner, group and mode stay, other accounts still have no access, and a file only its owner can read is not served. The mode for others does not matter, so a file with mode `640` is served. The first time, the agent walks the whole tree of each root. After a switch back to Apache the entries stay and have no use; `setfacl -RP -x u:nobody,d:u:nobody -- <folder>` as the account removes them.
@@ -1035,14 +1071,18 @@ the status pages never pass the rules.
    nothing, and no website has a sensor.
 2. Open xWHM → Security → Web application firewall → *Rules*. Start with **Watch**, read the events,
    then choose **Stop attacks**.
-3. On Debian and Ubuntu the OWASP Core Rule Set comes with the package. On Enterprise Linux add a rule
-   set by its address. Two sets that use the same rule numbers cannot run together: nginx would refuse
-   the configuration, so the panel refuses the second set and names both. When your own set is there
-   before you install the package, the packaged set starts switched off.
+3. The OWASP Core Rule Set comes with the panel in its long-term edition, 4.25.3, the same on every
+   system; an update of the panel brings the next one. Add the rules of another publisher by their
+   address. Two sets that use the same rule numbers cannot run together: nginx would refuse the
+   configuration, so the panel refuses the second set and names both. While another edition of the
+   OWASP rules is on, the one of the panel stays switched off.
+
+The engine judges requests, not answers: nginx has sent the head of an answer before its body can be
+judged, so a rule could only cut the page off. The site cleaner looks for what an intruder left behind.
 
 The engine reads the first part of a large request body and lets the rest pass, so an upload is not
-refused for its size. The rules take about 25 MB of memory in the nginx master process, up to 70 MB
-after a reload. To remove the package, switch the firewall off first.
+refused for its size. The rules take about 21 MB of memory in the nginx master process and as much in each worker, up to
+twice that after a reload, and 2 to 3 ms of work for each request. To remove the package, switch the firewall off first.
 
 **Events.** Each event names the rule, the part of the request it matched, the page, the visitor and what was done.
 *Allow this rule* in an event turns the rule off in that field of that page first; on the page or on the whole website
@@ -1101,11 +1141,32 @@ Connecting
 record of the website goes through Cloudflare. *Disconnect* removes the rule and puts back the settings that were
 changed from here.
 
+### Websites with harmful code
+
+*Security center → Site cleaner* looks every night at the files that changed and once a week at all of them. It reads the
+first 2 MB of PHP files, `.htaccess` and `.user.ini` and the first 64 KB of a picture, and compares WordPress and the plugins
+of its directory with the sums their publisher gives. JavaScript and HTML files are not read. It works as the account, never
+as root, and reads and changes the database of a WordPress as a user of that database alone. A website it cannot read
+keeps its earlier findings, and the others are checked all the same. A file over 256 MB is shown and left to a person.
+
+**Clean** brings the publisher's original back, takes the added lines out, or moves the file out of the website. Whatever
+it changed stays for 30 days in `.xpanel-quarantine/` of the home and can be put back. Before and after, it asks for a few
+pages of the website; if one of them fails afterwards, the change is taken back. *How they got in* reads the visitor log of
+the website and names what closes the way: the update of WordPress or of the plugin, and new secret keys, which sign
+everybody out. The password of the website's database is not changed.
+
+```bash
+xwhmapi cleaner sites
+xwhmapi cleaner check
+xwhmapi cleaner clean shop.example
+```
+
 ## Alerting
 
 Alerts cover security (SSH and panel sign-ins, lockouts, SSH bans, malware, two-factor changes) and monitoring
 (load, memory, swap, disks, inodes, services, configuration drift, certificates, reboots, bandwidth, backups, failed
-jobs and upgrades, mail waiting to go out, account disk and bandwidth). The design is in [the alerting note](planning/ALERTING.md).
+jobs and upgrades, mail waiting to go out, a sending address on a block list, account disk and bandwidth, domain
+registrations that end soon). The design is in [the alerting note](planning/ALERTING.md).
 
 - **Where.** xWHM → Monitoring → Alerts for root (every alert) and resellers (their accounts' alerts); xPanel →
   General → Alerts for account owners (their own account). Each page has Inbox, Rules, Channels, Delivery log and
@@ -1200,6 +1261,10 @@ present: nothing that happened before the first pass is told.
 - **Notices** (xWHM → Notifications) go to the contact address of an account, in the panel's default language: account
   created, suspended, active again, deleted, and outgoing mail held. Each is off until root turns it on. An account that comes
   from another server gets none for the steps of the move.
+- **Weekly report.** Every Monday from 08:00 UTC, once root turns it on under Notifications: first what the account has to
+  act on (harmful files, registrations and certificates that end soon, WordPress and plugins with a newer version), then
+  the attacks stopped, the files taken out, the last good backup and the disk space. The first
+  one comes on the Monday after it is turned on. A server that was off on Monday sends it when it is back.
 - **Certificate report.** The AutoSSL settings say who gets it: the administrator (failures, unless changed) and the
   contact address of each account for its own domains (nobody, unless changed). *Failures* are orders that failed;
   *problems* adds domains that cannot get one yet, such as a domain that points elsewhere; *all events* adds the new
@@ -1224,6 +1289,30 @@ Each tool saves one file under `/var/lib/xpanel/state/server/` and shows what th
 - **frp** is one pinned release, checked against its digest. The token is in `frp.json` (root only) and reaches the service as a systemd credential.
 - **Secondary DNS.** Compare zones, beside each peer in DNS clustering, asks the peer for the version of every zone and shows which ones are behind, missing or refused.
 - **Cloudflare accounts** need a user API token (`cfut_…`, or an older token of 40 characters). An account API token (`cfat_…`) is refused.
+
+## Repair center
+
+*System health → Repair center* looks at eight areas: databases, system packages, files of the accounts, DNS, disk space,
+the panel, websites and mail. Each finding is one step with its own switch. A step keeps what it changes, looks again
+afterwards and is written down; those that can be taken back have **Undo** for 30 days.
+
+- **At night** it looks at every area. Security updates, wrong owners and disk space are repaired by night only where
+  their switch is on. The server is never restarted by it. Sign-in, mail and system logs, the trash of an account and
+  archives inside websites are never removed at night.
+- **Tables.** The night asks only for tables that a crash left open. **Check** reads every table, the small ones first.
+  Some versions of MariaDB stop when they read a damaged InnoDB page, and systemd starts them again after 30 seconds:
+  ask for that check when a short pause is fine. A dump or the files of a table are kept before its repair.
+- **DNS.** A record is offered for removal only when public name servers say twice that its target does not exist. An
+  address outside this server that does not answer is not a finding.
+- **Space.** An archive found inside a website goes to the trash of its account. Everything else listed there is gone
+  afterwards, so the page asks first.
+
+```bash
+xwhmapi repair show
+xwhmapi repair check
+xwhmapi repair run databases
+xwhmapi repair undo <id>
+```
 
 ## Diagnostics
 

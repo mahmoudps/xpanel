@@ -263,5 +263,32 @@
       "mariaAdmin": "MariaDB administration connected",
       "pgRunning": "PostgreSQL server running"
     }
+  },
+  "slow": {
+    "account": "Account",
+    "addIndex": "An index on the columns it searches by lets it read only the rows it needs.",
+    "askLess": "An index would not help much. Ask for fewer rows, or let the website keep the result for a while.",
+    "database": "Database",
+    "indexMissing": "An index is missing",
+    "last": "Last time",
+    "longerThan": "{count, plural, one {Queries that took longer than # second} other {Queries that took longer than # seconds}}",
+    "none": "No slow queries",
+    "noneWhy": "No query took long enough to be written down.",
+    "notRecorded": "Slow queries are not recorded",
+    "notRecordedAccount": "Your host can turn this on.",
+    "notRecordedServer": "Turn this on to see which queries slow websites down and what makes them faster.",
+    "one": "Slow query",
+    "open": "Open",
+    "query": "Query",
+    "reads": "It reads {read, plural, one {# row} other {# rows}} to return {sent, plural, one {# row} other {# rows}}.",
+    "seconds": "{count} s",
+    "since": "since",
+    "times": "Times",
+    "title": "Slow queries",
+    "together": "Together",
+    "typical": "Usually",
+    "unread": "The slow query log could not be read",
+    "unreadWhy": "MariaDB does not answer, or it writes the log to a place the panel does not read.",
+    "worst": "Longest"
   }
 }

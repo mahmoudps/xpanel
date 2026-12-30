@@ -101,6 +101,12 @@ async fn account_readings(
         book.threshold("account-certificate"),
         now,
     ));
+    out.extend(sources::domain_readings(
+        snapshot,
+        &crate::reputation::ends(),
+        book.threshold("account-domain"),
+        now,
+    ));
     out
 }
 
@@ -290,6 +296,17 @@ async fn read_sources(
         (Ok(_), Ok(_), None) => cursors.jobs_at = Some(at.clone()),
         _ => tracing::warn!("alert source jobs unread"),
     }
+    match (snapshot, cursors.cleaner_at.clone()) {
+        (Some(snapshot), Some(after)) => {
+            let notices = crate::site_cleaner::notices(snapshot);
+            let accounts = sources::accounts_by_id(snapshot);
+            let (found, newest) = sources::cleaner_readings(&notices, &after, &at, &accounts);
+            readings.extend(found);
+            cursors.cleaner_at = Some(newest);
+        }
+        (_, None) => cursors.cleaner_at = Some(at.clone()),
+        (None, Some(_)) => {}
+    }
     if conditions {
         let report = crate::server_health::evaluate(st).await;
         readings.extend(sources::health_readings(&report.checks, book));
@@ -302,6 +319,8 @@ async fn read_sources(
         let updater: std::result::Result<Option<crate::updater::UpdaterLedger>, _> =
             read_json_if_exists(Path::new(crate::updater::UPDATER_LEDGER));
         readings.extend(sources::update_readings(updater.ok().flatten().as_ref()));
+        readings.extend(sources::repair_readings(&crate::repair_areas::needs()));
+        readings.extend(sources::listed_readings(crate::reputation::listed()));
         if let Some(snapshot) = snapshot {
             readings.extend(account_readings(st, snapshot, book, now).await);
             if book.enabled("account-app") {

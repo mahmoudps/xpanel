@@ -30,13 +30,11 @@ use crate::waf_vendors::Vendors;
 pub const RULES_STATE: &str = "server/security-tools/waf-rules.json";
 const MAX_RULES: usize = 500;
 
-/// Where each OS family installs the nginx connector, its engine configuration and a rule set.
+/// Where each OS family installs the nginx connector and its engine configuration.
 pub struct ModsecPaths {
     pub nginx_module: &'static str,
     /// The first one that exists. The connector ships one that is written for it.
     pub engine_conf: &'static [&'static str],
-    pub crs_dir: &'static str,
-    pub crs_setup: &'static str,
 }
 
 pub fn modsec_paths(family: OsFamily) -> ModsecPaths {
@@ -47,14 +45,10 @@ pub fn modsec_paths(family: OsFamily) -> ModsecPaths {
                 "/etc/nginx/modsecurity.conf",
                 "/etc/modsecurity/modsecurity.conf",
             ],
-            crs_dir: "/usr/share/modsecurity-crs",
-            crs_setup: "/etc/modsecurity/crs/crs-setup.conf",
         },
         OsFamily::Rhel => ModsecPaths {
             nginx_module: "/usr/lib64/nginx/modules/ngx_http_modsecurity_module.so",
             engine_conf: &["/etc/nginx/modsecurity.conf"],
-            crs_dir: "/usr/share/mod_modsecurity_crs",
-            crs_setup: "/etc/httpd/modsecurity.d/crs-setup.conf",
         },
     }
 }
@@ -62,7 +56,6 @@ pub fn modsec_paths(family: OsFamily) -> ModsecPaths {
 /// What the host offers ModSecurity; tests answer with fixed paths.
 pub trait Probe {
     fn file(&self, path: &str) -> bool;
-    fn dir(&self, path: &str) -> bool;
     /// `*.conf` names in a directory, in load order.
     fn rule_files(&self, dir: &str) -> Vec<String>;
 }
@@ -72,9 +65,6 @@ pub struct HostProbe;
 impl Probe for HostProbe {
     fn file(&self, path: &str) -> bool {
         std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
-    }
-    fn dir(&self, path: &str) -> bool {
-        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
     }
     fn rule_files(&self, dir: &str) -> Vec<String> {
         crate::waf_vendors::rule_files(Path::new(dir))
@@ -128,15 +118,6 @@ pub(crate) fn modsecurity_for(
                     "message": "the ModSecurity settings file is missing; install the package again" }),
         );
     };
-    let crs = probe.dir(paths.crs_dir) && probe.file(paths.crs_setup);
-    let crs_disabled = &vendors.crs_disabled_files;
-    let crs_files = (crs && !crs_disabled.is_empty()).then(|| {
-        probe
-            .rule_files(&format!("{}/rules", paths.crs_dir))
-            .into_iter()
-            .filter(|n| !crs_disabled.contains(n))
-            .collect()
-    });
     let vendor_files: Vec<VendorRuleFile> = vendors
         .vendors
         .iter()
@@ -167,10 +148,11 @@ pub(crate) fn modsecurity_for(
     (
         Some(ModsecuritySettings {
             engine_conf: (*engine_conf).to_owned(),
-            crs_dir: crs.then(|| paths.crs_dir.to_owned()),
-            crs_setup: crs.then(|| paths.crs_setup.to_owned()),
+            owasp_files: crate::owasp_rules::rule_files()
+                .into_iter()
+                .filter(|name| !vendors.crs_disabled_files.contains(name))
+                .collect(),
             rule_engine,
-            crs_files,
             vendor_files: (!vendor_files.is_empty()).then_some(vendor_files),
             custom_rules: (!custom.is_empty()).then_some(custom),
         }),
@@ -258,6 +240,7 @@ pub fn read_edge_waf(
     let rules = read_state::<Value>(root, RULES_STATE)?.unwrap_or(Value::Null);
     let vendors: Vendors =
         read_state(root, &server_file(crate::waf_vendors::FILE))?.unwrap_or_default();
+    let vendors = vendors.settled(probe);
     let (modsec, modsecurity) =
         modsecurity_for(waf.modsecurity, os.family, probe, &rules, &vendors);
     let cookies_guarded = xpanel_os::profiles::guards_cookies(&os.version_id);
@@ -481,10 +464,7 @@ mod tests {
         };
         let sites = ["own.example", "off.example", "moved.example", "new.example"]
             .map(|name| (name.to_owned(), "a".to_owned()));
-        let probe = Fake {
-            files: vec![],
-            dirs: vec![],
-        };
+        let probe = Fake { files: vec![] };
         let new_system = os(xpanel_os::SupportedOsId::Ubuntu, OsFamily::Debian, "24.04");
         let edge = read_edge_waf(&dir, &new_system, &probe, &sites).unwrap();
         let of = |name: &str| {
@@ -508,18 +488,14 @@ mod tests {
 
     struct Fake {
         files: Vec<&'static str>,
-        dirs: Vec<&'static str>,
     }
 
     impl Probe for Fake {
         fn file(&self, path: &str) -> bool {
             self.files.contains(&path)
         }
-        fn dir(&self, path: &str) -> bool {
-            self.dirs.contains(&path)
-        }
         fn rule_files(&self, _dir: &str) -> Vec<String> {
-            vec!["REQUEST-901.conf".to_owned(), "REQUEST-942.conf".to_owned()]
+            vec!["a.conf".to_owned(), "b.conf".to_owned()]
         }
     }
 
@@ -530,10 +506,7 @@ mod tests {
     #[test]
     fn modsecurity_needs_the_module_and_an_engine_configuration() {
         let rules = json!({ "engine": "On", "deployedEngine": "DetectionOnly", "staged": [], "deployed": [rule(10001)] });
-        let none = Fake {
-            files: vec![],
-            dirs: vec![],
-        };
+        let none = Fake { files: vec![] };
         let (settings, state) =
             modsecurity_for(true, OsFamily::Debian, &none, &rules, &Vendors::default());
         assert!(settings.is_none());
@@ -542,7 +515,6 @@ mod tests {
 
         let module_only = Fake {
             files: vec!["/usr/lib/nginx/modules/ngx_http_modsecurity_module.so"],
-            dirs: vec![],
         };
         let (_, state) = modsecurity_for(
             true,
@@ -554,10 +526,10 @@ mod tests {
         assert_eq!(state["reason"], json!("modsecurity-engine-config-missing"));
 
         let vendors: Vendors = serde_json::from_value(json!({
-            "crsDisabledFiles": ["REQUEST-942.conf"],
+            "crsDisabledFiles": ["REQUEST-944-APPLICATION-ATTACK-JAVA.conf"],
             "vendors": [
                 { "id": "ex", "name": "Example", "description": "", "version": "1",
-                  "enabled": true, "autoUpdate": false, "disabledFiles": ["REQUEST-901.conf"] },
+                  "enabled": true, "autoUpdate": false, "disabledFiles": ["a.conf"] },
                 { "id": "off", "name": "Off", "description": "", "version": "1",
                   "enabled": false, "autoUpdate": false, "disabledFiles": [] },
             ],
@@ -567,22 +539,21 @@ mod tests {
             files: vec![
                 "/usr/lib/nginx/modules/ngx_http_modsecurity_module.so",
                 "/etc/modsecurity/modsecurity.conf",
-                "/etc/modsecurity/crs/crs-setup.conf",
             ],
-            dirs: vec!["/usr/share/modsecurity-crs"],
         };
         let (settings, state) = modsecurity_for(true, OsFamily::Debian, &host, &rules, &vendors);
         assert_eq!(state["state"], json!("verified"));
         let s = settings.unwrap();
         assert_eq!(s.engine_conf, "/etc/modsecurity/modsecurity.conf");
         assert_eq!(s.rule_engine, ModsecurityRuleEngine::DetectionOnly);
-        assert_eq!(s.crs_files, Some(vec!["REQUEST-901.conf".to_owned()]));
+        assert_eq!(s.owasp_files.len(), 17);
+        assert_eq!(s.owasp_files[0], crate::owasp_rules::FIRST_FILE);
         assert_eq!(s.custom_rules.as_ref().map(Vec::len), Some(1));
         let loaded = s.vendor_files.unwrap();
         assert!(
             loaded
                 .iter()
-                .all(|f| f.vendor == "ex" && f.file == "REQUEST-942.conf")
+                .all(|f| f.vendor == "ex" && f.file == "b.conf")
         );
         assert_eq!(loaded.len(), 1);
 

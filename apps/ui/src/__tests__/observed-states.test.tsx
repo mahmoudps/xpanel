@@ -69,7 +69,6 @@ const waf = (saved: boolean, active: boolean | null) => ({
   observation: {
     observedAt: '2026-12-22T00:00:00.000Z',
     modsecurity: active ? { state: 'verified' } : { state: 'host_gated', message: gated },
-    crs: { dir: null, version: null },
     active: { lists: false, modsecurity: active, engine: active ? 'On' : null },
   },
 })

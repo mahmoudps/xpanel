@@ -57,7 +57,7 @@ describe('SPA route manifest parity with rust/crates/xpanel-core/src/catalog_man
   const catalogDispositions = manifest.pageDispositions
   const manifests: readonly SurfaceRouteManifest[] = [xpanelManifest, xwhmManifest, xmailManifest]
 
-  it('covers 100% of the 205 canonical pages across xpanel, xwhm, and xmail with zero duplicates or orphans', () => {
+  it('covers 100% of the 207 canonical pages across xpanel, xwhm, and xmail with zero duplicates or orphans', () => {
     expect(catalogSurfaces.map(s => s.surface)).toEqual(['xpanel', 'xwhm', 'xmail'])
 
     const catalogPages = catalogSurfaces.flatMap(surface =>
@@ -65,18 +65,18 @@ describe('SPA route manifest parity with rust/crates/xpanel-core/src/catalog_man
         section.pages.map(page => ({ surface: surface.surface, section, page })),
       ),
     )
-    expect(catalogPages).toHaveLength(205)
+    expect(catalogPages).toHaveLength(207)
 
     const spaPages = manifests.flatMap(manifest =>
       manifest.sections.flatMap(section =>
         section.pages.map(page => ({ surface: manifest.surface, section, page })),
       ),
     )
-    expect(spaPages).toHaveLength(205)
-    expect(manifests.map(m => m.sections.flatMap(s => s.pages).length)).toEqual([69, 117, 19])
+    expect(spaPages).toHaveLength(207)
+    expect(manifests.map(m => m.sections.flatMap(s => s.pages).length)).toEqual([69, 119, 19])
 
     const allSpaRoutes = spaPages.map(entry => entry.page.route)
-    expect(new Set(allSpaRoutes).size).toBe(205)
+    expect(new Set(allSpaRoutes).size).toBe(207)
 
     for (const manifest of manifests) {
       const catSurface = catalogSurfaces.find(s => s.surface === manifest.surface)
@@ -112,7 +112,7 @@ describe('SPA route manifest parity with rust/crates/xpanel-core/src/catalog_man
     }
   })
 
-  it('resolves default home routes and bilingual EN/AR nav translation keys for all 205 pages and 27 sections', () => {
+  it('resolves default home routes and bilingual EN/AR nav translation keys for all 207 pages and 27 sections', () => {
     expect(getDefaultHomeRoute('xpanel')).toBe('/home')
     expect(getDefaultHomeRoute('xwhm')).toBe('/whm')
     expect(getDefaultHomeRoute('xmail')).toBe('/mail/inbox')

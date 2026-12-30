@@ -99,10 +99,16 @@ function candidatePaths(node) {
 }
 
 const published = new Set()
+const operations = []
 for (const surface of ['account', 'server', 'mailbox']) {
   const { paths } = JSON.parse(readFileSync(resolve(ROOT, `packages/sdk/openapi/${surface}.json`), 'utf8'))
   for (const [path, methods] of Object.entries(paths)) {
-    for (const method of Object.keys(methods)) published.add(`${method.toUpperCase()} ${path.replace(/\{[^}]*\}/g, '{param}')}`)
+    // `{rest}` at the end takes every segment that follows, any other name takes one.
+    const route = new RegExp(`^${path.replace(/\{rest\}$/, '.+').replace(/\{[^}]*\}/g, '[^/]+')}$`)
+    for (const method of Object.keys(methods)) {
+      published.add(`${method.toUpperCase()} ${path.replace(/\{[^}]*\}/g, '{param}')}`)
+      operations.push([method.toUpperCase(), route])
+    }
   }
 }
 
@@ -178,6 +184,16 @@ function replyRows([key, readers]) {
     .filter(([, described]) => !known.has(JSON.stringify(described)))]
 }
 
+/** What the pages call with their own session only and no token may: sign-in, two-factor and mailbox passwords, the
+ *  handoffs, the assistants, the account trash, and the two summaries that show the sessions of who is signed in. */
+const SESSION_ONLY = /^\/api\/(auth\/|handoff\/|webmail\/security|webmail\/mailing-lists\/admin|server\/account-trash$|server\/assistant|server\/ops-assistant|account\/home$|account\/security\/summary$|(server\/panel|account)\/developer\/call$)/
+const unserved = new Set()
+const served = (method, path) => {
+  // A call whose last word is chosen at run time, as in `campaigns/${verb}`, is served by the operations for those words.
+  const open = new RegExp(`^${method} ${path.replaceAll('{param}', '[^ ]+')}$`)
+  return operations.some(([name, route]) => name === method && route.test(path)) || [...published].some(key => open.test(key))
+}
+
 const sent = new Map()
 const replies = new Map()
 const add = (map, key, items) => map.set(key, [...(map.get(key) ?? []), ...items])
@@ -189,7 +205,11 @@ for (const file of program.getSourceFileNames()) {
       const method = METHODS[node.expression.text]
       const body = method !== 'GET' && node.arguments[1] ? checker.getTypeAtLocation(node.arguments[1]) : undefined
       const reply = replyOf(node)
-      for (const path of body || reply ? pathsOf(node.arguments[0]) : []) {
+      const paths = pathsOf(node.arguments[0])
+      const routes = paths.map(path => path.split('?')[0]).filter(route => route.startsWith('/api/') && !SESSION_ONLY.test(route))
+      // A path built from a choice names combinations nobody calls: one that is served is enough.
+      if (routes.length && !routes.some(route => served(method, route))) unserved.add(`${method} ${routes.join(' or ')}`)
+      for (const path of body || reply ? paths : []) {
         const [route, query = ''] = path.split('?')
         const key = `${method} ${route}`
         if (body && published.has(key)) add(sent, key, union(body).filter(t => t.flags & TypeFlags.Object))
@@ -228,6 +248,10 @@ for (const [name, rows] of outputs) {
     console.error(`${name} is out of date: run pnpm --filter @xpanel/ui api-bodies`)
     stale = true
   }
+}
+if (unserved.size) {
+  console.error(`No published operation serves these calls. Add them to rust/crates/xpanel-cli/src/functions.rs:\n${[...unserved].sort().join('\n')}`)
+  stale = true
 }
 if (stale) process.exit(1)
 const [[, requests], [, answers]] = outputs

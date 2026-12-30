@@ -817,6 +817,42 @@ where
         .map_err(|err| Stopped::Transport(CliTransportError::new(err.to_string())))
 }
 
+/// Adds every setting of the object at `pointer` that was not given, as it is saved.
+fn keep_saved(
+    command: &CliCommand,
+    params: &mut OrderedParams,
+    answer: &Value,
+    from: &str,
+    pointer: &str,
+) -> Result<(), CliUsageError> {
+    let saved = answer
+        .pointer(pointer)
+        .and_then(Value::as_object)
+        .ok_or_else(|| CliUsageError::new(format!("{from} has no {pointer} now")))?;
+    let names = || saved.keys().cloned().collect::<Vec<_>>().join(", ");
+    let (noun, verb) = (command.noun, command.verb);
+    let keys = params.entries.iter().map(|(key, _)| key);
+    let given: Vec<&String> = keys.filter(|key| *key != "expectedRevision").collect();
+    if given.is_empty() {
+        return Err(CliUsageError::new(format!(
+            "{noun} {verb} changes one or more of {}",
+            names()
+        )));
+    }
+    if let Some(other) = given.iter().find(|key| !saved.contains_key(**key)) {
+        return Err(CliUsageError::new(format!(
+            "{noun} {verb} has no setting {other}; it has {}",
+            names()
+        )));
+    }
+    for (key, value) in saved {
+        if !params.has(key) {
+            params.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(())
+}
+
 /// Looks up what the command [`Take`]s and answers its call with the parameters it is filled with.
 async fn look_up<I, T, Fut>(
     lookup: Lookup,
@@ -919,48 +955,20 @@ where
             }
             Take::Saved { from, pointer } => {
                 let answer = read(CliApiMethod::Get, from, &params).await?;
-                let saved = answer
-                    .pointer(pointer)
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| CliUsageError::new(format!("{from} has no {pointer} now")))?;
-                let names = || {
-                    saved
-                        .keys()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                if params
-                    .entries
-                    .iter()
-                    .all(|(key, _)| key == "expectedRevision")
-                {
-                    return Err(CliUsageError::new(format!(
-                        "{} {} changes one or more of {}",
-                        command.noun,
-                        command.verb,
-                        names()
-                    ))
-                    .into());
-                }
-                if let Some((other, _)) = params
-                    .entries
-                    .iter()
-                    .find(|(key, _)| key != "expectedRevision" && !saved.contains_key(key))
-                {
-                    return Err(CliUsageError::new(format!(
-                        "{} {} has no setting {other}; it has {}",
-                        command.noun,
-                        command.verb,
-                        names()
-                    ))
-                    .into());
-                }
-                for (key, value) in saved {
-                    if !params.has(key) {
-                        params.insert(key.clone(), value.clone());
-                    }
-                }
+                keep_saved(command, &mut params, &answer, from, pointer)?;
+            }
+            Take::Policy {
+                from,
+                pointer,
+                revision,
+            } => {
+                let answer = read(CliApiMethod::Get, from, &params).await?;
+                keep_saved(command, &mut params, &answer, from, pointer)?;
+                let given = params.take("expectedRevision");
+                let policy: serde_json::Map<String, Value> = params.entries.drain(..).collect();
+                params.insert("policy".to_owned(), Value::Object(policy));
+                let read_with = answer.pointer(revision).cloned().unwrap_or(Value::Null);
+                params.insert("expectedRevision".to_owned(), given.unwrap_or(read_with));
             }
             Take::Password => {
                 let given = |(key, value): &(String, Value)| {
@@ -2148,6 +2156,46 @@ pub(crate) mod tests {
         );
     }
 
+    /// Nightly work is one policy: what was not given goes back as it is saved.
+    #[tokio::test]
+    async fn the_nightly_work_is_changed_one_setting_at_a_time() {
+        let run = async |argv: &[&str]| {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let transport = |call: CliCall| {
+                sent.lock().unwrap().push((call.path, call.body));
+                std::future::ready(Ok(CliResponse {
+                    status: 200,
+                    content_type: "application/json".to_string(),
+                    body: json!({ "revision": "r1", "policy": { "nightly": true, "clean": false },
+                        "nightRevision": "r2", "night": { "check": true, "updates": false } })
+                    .to_string()
+                    .into_bytes(),
+                }))
+            };
+            let mut io = MockIo::new(None, None);
+            let code = run_cli_api(CliApiCommand::Xwhmapi, &s(argv), &mut io, transport).await;
+            (code, sent.lock().unwrap().pop())
+        };
+        let (code, last) = run(&["cleaner", "night", "clean:=true"]).await;
+        let (path, body) = last.unwrap();
+        assert_eq!((code, path.as_str()), (EXIT_OK, "/api/server/sec/cleaner"));
+        assert_eq!(
+            body.map(Value::Object),
+            Some(json!({ "policy": { "nightly": true, "clean": true }, "expectedRevision": "r1" }))
+        );
+        let (code, last) = run(&["repair", "night", "updates:=true"]).await;
+        let (path, body) = last.unwrap();
+        assert_eq!((code, path.as_str()), (EXIT_OK, "/api/server/repair/night"));
+        assert_eq!(
+            body.map(Value::Object),
+            Some(json!({ "policy": { "check": true, "updates": true }, "expectedRevision": "r2" }))
+        );
+        // A name it does not have is told, and nothing is sent but the reading.
+        let (code, last) = run(&["repair", "night", "update:=true"]).await;
+        assert_ne!(code, EXIT_OK);
+        assert!(last.unwrap().1.is_none());
+    }
+
     /// A change of the schedule sends the settings that were not given as they are saved.
     #[tokio::test]
     async fn a_schedule_change_keeps_the_other_settings_and_takes_no_unknown_name() {
@@ -2235,8 +2283,8 @@ pub(crate) mod tests {
 
     #[test]
     fn catalog_has_complete_unique_entries() {
-        assert_eq!(XUAPI_FUNCTIONS.len(), 335);
-        assert_eq!(XWHMAPI_FUNCTIONS.len(), 884);
+        assert_eq!(XUAPI_FUNCTIONS.len(), 347);
+        assert_eq!(XWHMAPI_FUNCTIONS.len(), 975);
         for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
             let list = functions_for(cmd);
             let mut names = HashSet::new();

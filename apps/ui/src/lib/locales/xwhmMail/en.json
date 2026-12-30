@@ -1054,5 +1054,32 @@
     "liveDovecotQuota": "Live Dovecot quota",
     "imapFolders": "IMAP folders",
     "noFoldersObserved": "No folders observed."
+  },
+  "reputation": {
+    "tab": "Reputation",
+    "tabWarned": "Reputation ({count})",
+    "addresses": "Addresses your mail leaves from",
+    "addressesHint": "Other mail servers refuse mail from an address on a block list. The lists are asked every night.",
+    "onLists": "On {count, plural, one {# block list} other {# block lists}}",
+    "onNone": "On no block list",
+    "partlyKnown": "Not all lists answered",
+    "whatToDo": "Stop what sent the unwanted mail first: look at the held senders and the mail queue. Then ask each list to take the address off.",
+    "removeAt": "Ask for removal at",
+    "noAnswer": "No answer from:",
+    "askNow": "Ask the lists now",
+    "askedAt": "Asked",
+    "asked": "The block lists were asked",
+    "askFailed": "The block lists could not be asked",
+    "notAsked": "Nobody asked the lists yet",
+    "notAskedHint": "They are asked tonight by themselves. You can also ask them now.",
+    "noPublic": "No public address sends mail",
+    "noPublicHint": "Block lists hold only addresses the internet can see.",
+    "domains": "End of the domain registrations",
+    "domainsHint": "A domain that ends stops its website and its mail. The date comes from its registry.",
+    "ended": "Ended",
+    "inDays": "In {days, plural, one {# day} other {# days}}",
+    "noDates": "No date is known yet",
+    "noDatesHint": "The registries are asked every night. Those of many countries publish no date.",
+    "withoutDate": "Without a published date: {count}. Watch these at your registrar."
   }
 }

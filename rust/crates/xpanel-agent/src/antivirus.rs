@@ -706,6 +706,18 @@ async fn reported_path(
         })
 }
 
+/// The folder of the home that holds what was taken out of the websites; no website serves it.
+pub(crate) async fn quarantine_folder(state: &AgentAppState, acc: &AccountRecord) -> Result<()> {
+    let folder = AccountFileRequest::Mkdir {
+        path: QUARANTINE_DIR.to_owned(),
+        mode: 0o700,
+    };
+    match helper(state, acc, folder).await {
+        Err(e) if e.code != ErrorCode::Conflict => Err(e),
+        _ => Ok(()),
+    }
+}
+
 pub async fn quarantine(state: &AgentAppState, body: &Value, actor: &str) -> Result<Value> {
     let acc = account_by_username(state, body.get("account").and_then(Value::as_str))?;
     let path = body
@@ -739,20 +751,7 @@ pub async fn quarantine(state: &AgentAppState, body: &Value, actor: &str) -> Res
         })
         .and_then(|e| e["mode"].as_u64())
         .ok_or_else(|| unchanged(ErrorCode::NotFound, "the infected file is no longer there"))?;
-    match helper(
-        state,
-        &acc,
-        AccountFileRequest::Mkdir {
-            path: QUARANTINE_DIR.to_owned(),
-            mode: 0o700,
-        },
-    )
-    .await
-    {
-        Ok(_) => {}
-        Err(e) if e.code == ErrorCode::Conflict => {}
-        Err(e) => return Err(e),
-    }
+    quarantine_folder(state, &acc).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let held = format!("{QUARANTINE_DIR}/{id}");
     helper(

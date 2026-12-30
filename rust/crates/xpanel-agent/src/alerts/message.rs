@@ -41,9 +41,12 @@ pub fn rule_title(id: &str) -> &'static str {
         "job-failed" => "Background job failed",
         "mail-queue" => "Mail queue growing",
         "update-available" => "Panel update available",
+        "repair-needed" => "Repair needed",
+        "address-listed" => "Mail address on a block list",
         "account-disk" => "Account disk space",
         "account-bandwidth" => "Account bandwidth limit reached",
         "account-certificate" => "Account certificates expiring",
+        "account-domain" => "Domain registrations ending",
         "account-app" => "Application or container stopped",
         _ => "Alert",
     }

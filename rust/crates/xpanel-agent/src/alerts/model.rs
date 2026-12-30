@@ -245,6 +245,8 @@ pub struct Cursors {
     /// Unix seconds, as the ban ledger records them.
     pub bans_since: Option<i64>,
     pub backups_at: Option<String>,
+    #[serde(default)]
+    pub cleaner_at: Option<String>,
     pub conditions_at: Option<String>,
 }
 
@@ -256,6 +258,7 @@ impl Cursors {
             &mut self.lockouts_at,
             &mut self.jobs_at,
             &mut self.backups_at,
+            &mut self.cleaner_at,
         ] {
             *cursor = cursor.take().map(|c| c.min(at.clone()));
         }

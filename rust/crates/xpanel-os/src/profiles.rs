@@ -200,7 +200,7 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     if os.version_id != "22.04" {
         packages.insert(
             PackageRole::Modsecurity,
-            str_vec(&["libnginx-mod-http-modsecurity", "modsecurity-crs"]),
+            str_vec(&["libnginx-mod-http-modsecurity"]),
         );
     }
     packages.insert(

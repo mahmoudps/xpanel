@@ -18,7 +18,8 @@
       "accountUnsuspended": "Account reactivated",
       "accountDeleted": "Account deleted",
       "sslRenewal": "Certificate renewal report",
-      "mailOutboundHold": "Outgoing mail held"
+      "mailOutboundHold": "Outgoing mail held",
+      "accountWeeklyReport": "Weekly report to customers"
     },
     "mailNotice": "Mail this notice",
     "mailNoticeTo": "It goes to the contact address of the account, in the default language of the panel. An account that moves here from another server gets none.",

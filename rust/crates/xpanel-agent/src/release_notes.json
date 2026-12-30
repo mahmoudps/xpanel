@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.1.283",
+    "notes": [
+      "The site cleaner looks for harmful code in websites every night. It shows a file before and after, puts the publisher's original back, and keeps what it changed for 30 days.",
+      "For each website it names how the intruder came in and what closes the way: an update, programs stopped in the folder of the pictures, new secret keys.",
+      "The repair center shows on one page what is wrong with databases, packages, folders, DNS records, disk space, the panel, websites and mail, and repairs it with one press.",
+      "The repair center and the site cleaner change nothing at night until you switch that on.",
+      "Every account, or one of them, can have a limit of database connections and of seconds for one statement. The page shows who uses the database now.",
+      "Slow queries are shown for the server and for each account, with the ones that miss an index.",
+      "Mail quality shows the block lists that hold an address of the server and the domains whose registration ends soon. Both have an alert.",
+      "A report by e-mail once a week names what each account has to act on. You switch it on under Notifications.",
+      "The OWASP rules of the website firewall come with the panel, so switching them on needs no download.",
+      "Every one of these has a command: cleaner, repair, database and reputation in xwhmapi. Every request of the interface is now an operation of the API and SDK."
+    ]
+  },
+  {
     "version": "0.1.282",
     "notes": [
       "The firewall page shows every gate a connection passes, what each refused, by time, address, country, port and website, and tests one address on request.",

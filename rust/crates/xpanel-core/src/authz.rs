@@ -567,6 +567,7 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         | "/api/account/sec/cloudflare/zone"
         | "/api/account/announcements"
         | "/api/account/database-insights"
+        | "/api/account/slow-queries"
         | "/api/account/ftp/sessions"
         | "/api/account/ftp/monthly-report"
         | "/api/account/optimize"
@@ -1982,7 +1983,10 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             &[],
         ));
     }
-    if pathname == "/api/account/database-insights" {
+    if matches!(
+        pathname,
+        "/api/account/database-insights" | "/api/account/slow-queries"
+    ) {
         return Ok(p(
             "database-insights",
             None,
@@ -2865,6 +2869,7 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
 
     let route_group = if pathname.starts_with("/api/databases")
         || pathname.starts_with("/api/account/database")
+        || pathname == "/api/account/slow-queries"
     {
         Some(("mysql-databases", "databases"))
     } else if pathname.starts_with("/api/mail")
@@ -3005,7 +3010,13 @@ mod tests {
         ("git", &["/api/account/git"]),
         ("phpmyadmin", &["/api/account/database-engines/phpmyadmin"]),
         ("mariadb", &["/api/databases", "/api/databases/users"]),
-        ("database-insights", &["/api/account/database-insights"]),
+        (
+            "database-insights",
+            &[
+                "/api/account/database-insights",
+                "/api/account/slow-queries",
+            ],
+        ),
         (
             "remote-database-access",
             &["/api/account/database-remote-access"],

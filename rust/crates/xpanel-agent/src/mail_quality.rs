@@ -584,6 +584,32 @@ fn is_listed(answer: &[String]) -> Option<bool> {
     (!answer.iter().any(refused)).then_some(!answer.is_empty())
 }
 
+/// What the block lists say about one address.
+#[derive(Default)]
+pub(crate) struct Listings {
+    pub listed: Vec<&'static str>,
+    pub unread: Vec<&'static str>,
+    lost: Option<Answer>,
+}
+
+pub(crate) async fn listings(dns: &mut Lookups<'_>, ip: &IpAddr) -> Listings {
+    let mut said = Listings::default();
+    for (list, _) in BLOCK_LISTS.iter().filter(|(_, v6)| *v6 || ip.is_ipv4()) {
+        match dns.dig("A", &listed_as(ip, list)).await {
+            Answer::Records(answer) => match is_listed(&answer) {
+                Some(true) => said.listed.push(*list),
+                Some(false) => {}
+                None => said.unread.push(*list),
+            },
+            a => {
+                said.lost = Some(a);
+                said.unread.push(*list);
+            }
+        }
+    }
+    said
+}
+
 async fn check_block_lists(dns: &mut Lookups<'_>, t: &Target) -> Value {
     if t.sending.is_empty() {
         return verdict("unknown", "no_server_address", String::new());
@@ -591,19 +617,10 @@ async fn check_block_lists(dns: &mut Lookups<'_>, t: &Target) -> Value {
     let (mut listed, mut unread) = (Vec::new(), Vec::new());
     let mut lost = None;
     for ip in &t.sending {
-        for (list, _) in BLOCK_LISTS.iter().filter(|(_, v6)| *v6 || ip.is_ipv4()) {
-            match dns.dig("A", &listed_as(ip, list)).await {
-                Answer::Records(answer) => match is_listed(&answer) {
-                    Some(true) => listed.push(format!("{ip}: {list}")),
-                    Some(false) => {}
-                    None => unread.push(*list),
-                },
-                a => {
-                    lost = Some(a);
-                    unread.push(*list);
-                }
-            }
-        }
+        let said = listings(dns, ip).await;
+        listed.extend(said.listed.iter().map(|list| format!("{ip}: {list}")));
+        unread.extend(said.unread);
+        lost = said.lost.or(lost);
     }
     unread.dedup();
     if !listed.is_empty() {

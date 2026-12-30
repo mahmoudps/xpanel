@@ -756,23 +756,42 @@ main:has(.ds-skeleton) + .ds-footer {
 .ds-code-lines {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  counter-reset: line;
 }
 
 .ds-code-lines > span {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
-  counter-increment: line;
 }
 
 .ds-code-lines > span::before {
-  content: counter(line);
+  content: attr(data-line);
   margin-inline-end: var(--ds-space-16);
   padding-inline-end: var(--ds-space-12);
   border-inline-end: 1px solid color-mix(in oklab, var(--code-muted) 30%, transparent);
   color: var(--code-muted);
   text-align: end;
+}
+
+/* What a change takes out of a file, or puts into it: the colour, and a sign in the space before the line. */
+.ds-code-lines > span[data-marked] {
+  position: relative;
+  background-color: color-mix(in oklab, var(--bad-fill) 45%, transparent);
+}
+
+.ds-code-lines > span[data-marked='in'] {
+  background-color: color-mix(in oklab, var(--ok) 35%, transparent);
+}
+
+.ds-code-lines > span[data-marked] > span::before {
+  content: '\2212';
+  position: absolute;
+  inset-inline-start: -12px;
+  user-select: none;
+}
+
+.ds-code-lines > span[data-marked='in'] > span::before {
+  content: '+';
 }
 
 /* Cards & Forms (Strict 8/16/24/32 Spacing Compliance) */
@@ -899,9 +918,19 @@ main:has(.ds-skeleton) + .ds-footer {
       max-block-size: 280px;
     }
 
+    /* A plan is what its page is for. */
+    .ds-columns > :not(:only-child) .ds-scroll:has(> .ds-plan:not([data-plain])) {
+      max-block-size: 640px;
+    }
+
     /* The field and 280px of list, however few items a search leaves: what stands below it does not move. */
     .ds-scroll-list {
       min-block-size: 332px;
+    }
+
+    /* Tiles take little room, so theirs is as tall as they are. */
+    .ds-scroll-list:has(.ds-tiles) {
+      min-block-size: 0;
     }
 
     .ds-columns {
@@ -2513,6 +2542,17 @@ button.ds-gate[aria-pressed='true'] .ds-gate__node {
   color: var(--muted);
 }
 
+.ds-door[data-state='bad'] {
+  border-color: var(--bad-line);
+  background-color: var(--bad-soft);
+}
+
+.ds-door[data-state='bad'] > span:first-child {
+  border-color: var(--bad-line);
+  background-color: var(--surface);
+  color: var(--bad);
+}
+
 .ds-door[data-state='look'] {
   border-color: var(--warn-line);
   background-color: var(--warn-soft);
@@ -2551,6 +2591,31 @@ button.ds-gate[aria-pressed='true'] .ds-gate__node {
   font-weight: 500;
 }
 
+.ds-door[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* The areas of the repair center: always the same eight, named by words. */
+.ds-doors[data-areas] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.ds-doors[data-areas] strong {
+  font-family: inherit;
+  text-wrap: balance;
+}
+
+.ds-doors[data-areas] em {
+  font-weight: 400;
+}
+
+@media (max-width: 64rem) {
+  .ds-doors[data-areas] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* On a phone a door is one row: what it is on one side, for whom on the other. */
 @media (max-width: 40rem) {
   .ds-door {
@@ -2566,6 +2631,93 @@ button.ds-gate[aria-pressed='true'] .ds-gate__node {
     margin: 0;
     text-align: end;
   }
+}
+
+@media (max-width: 40rem) {
+  .ds-doors[data-areas] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
+
+/* The lines of a plan: a box to leave each out, what it does, and its number at the end. */
+.ds-plan {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ds-plan > li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding-block: 12px;
+}
+
+.ds-plan[data-plain] > li {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.ds-plan > li + li {
+  border-block-start: 1px solid var(--line);
+}
+
+.ds-plan > li > :first-child:not(div) {
+  align-self: start;
+  margin-block-start: 2px;
+}
+
+.ds-plan > li > strong {
+  color: var(--text);
+  font-size: 14px;
+  line-height: var(--ds-lh-14);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-plan > li > .ds-share {
+  grid-column: 2 / -1;
+}
+
+/* The disk: in use, soon freed, free. */
+.ds-disk {
+  display: block;
+  inline-size: 100%;
+  block-size: 12px;
+  border-radius: var(--radius-pill-val);
+  background-color: var(--sunken);
+}
+
+.ds-disk:dir(rtl) {
+  transform: scaleX(-1);
+}
+
+.ds-disk [data-part='used'] {
+  fill: var(--accent-fill);
+}
+
+.ds-disk [data-part='freed'] {
+  fill: var(--accent-line);
+}
+
+.ds-disk__key {
+  inline-size: 12px;
+  block-size: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background-color: var(--sunken);
+}
+
+.ds-disk__key[data-part='used'] {
+  border-color: var(--accent-fill);
+  background-color: var(--accent-fill);
+}
+
+.ds-disk__key[data-part='freed'] {
+  border-color: var(--accent-line);
+  background-color: var(--accent-line);
 }
 
 /* What was decided about something, gate by gate. */
@@ -2627,6 +2779,201 @@ button.ds-gate[aria-pressed='true'] .ds-gate__node {
 .ds-steps > li[data-state='skipped'] > i {
   background-color: var(--sunken);
   color: var(--muted);
+}
+
+.ds-steps > li[data-state='seen'] > i {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Many things of one kind, each a tile with the colour and the sign of its state; a search names them. */
+.ds-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  gap: 6px;
+  /* Room for the ring of the open tile inside a scrolling region. */
+  padding: 4px;
+}
+
+.ds-tiles[data-named] {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+}
+
+.ds-tiles button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 36px;
+  aspect-ratio: 1;
+  border: 1px solid var(--ok-line);
+  border-radius: var(--radius-control-val);
+  background-color: var(--ok-soft);
+  color: var(--ok);
+}
+
+.ds-tiles[data-named] button {
+  justify-content: flex-start;
+  aspect-ratio: auto;
+  padding-inline: 12px;
+  font-size: 14px;
+  line-height: var(--ds-lh-14);
+}
+
+.ds-tiles [data-state='infected'] {
+  border-color: var(--bad-fill);
+  background-color: var(--bad-fill);
+  color: var(--on-accent);
+}
+
+.ds-tiles [data-state='look'] {
+  border-color: var(--warn-line);
+  background-color: var(--warn-soft);
+  color: var(--warn);
+}
+
+.ds-tiles [data-state='cleaned'] {
+  border-color: var(--accent-line);
+  background-color: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ds-tiles [data-state='unchecked'] {
+  border-color: var(--line);
+  background-color: var(--sunken);
+  color: var(--muted);
+}
+
+.ds-tiles button[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+}
+
+@media (pointer: coarse) {
+  .ds-tiles {
+    grid-template-columns: repeat(auto-fill, minmax(var(--ds-touch-min), 1fr));
+  }
+}
+
+.ds-tiles__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.ds-tiles__legend > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ds-tiles__legend svg {
+  color: var(--ok);
+}
+
+.ds-tiles__legend [data-state='infected'] > svg {
+  color: var(--bad);
+}
+
+.ds-tiles__legend [data-state='look'] > svg {
+  color: var(--warn);
+}
+
+.ds-tiles__legend [data-state='cleaned'] > svg {
+  color: var(--accent);
+}
+
+.ds-tiles__legend [data-state='unchecked'] > svg {
+  color: var(--muted);
+}
+
+/* A list of files and the open one beside it, edge to edge in its card. */
+.ds-files {
+  display: grid;
+}
+
+.ds-files__head {
+  padding: var(--ds-space-16) var(--ds-space-16) 0;
+}
+
+.ds-files__list {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-inline-size: 0;
+  padding: 8px;
+  border-block-end: 1px solid var(--line);
+}
+
+.ds-files__list > * > button {
+  inline-size: 100%;
+}
+
+.ds-files__list > * > button + button {
+  margin-block-start: 4px;
+}
+
+.ds-files__list summary {
+  padding: 8px;
+  border-radius: var(--radius-control-val);
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: var(--ds-lh-14);
+  cursor: pointer;
+}
+
+.ds-files__list summary:hover {
+  background-color: var(--subtle);
+}
+
+.ds-files__list button {
+  display: grid;
+  min-inline-size: 0;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control-val);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: var(--ds-lh-13);
+  text-align: start;
+}
+
+.ds-files__list button > bdi {
+  color: var(--text);
+}
+
+.ds-files__list button:hover {
+  background-color: var(--subtle);
+}
+
+.ds-files__list button[aria-pressed='true'] {
+  border-color: var(--accent-line);
+  background-color: var(--accent-soft);
+}
+
+.ds-files__one {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  min-inline-size: 0;
+  padding: var(--ds-space-16);
+}
+
+@container page (min-width: 800px) {
+  .ds-files__head {
+    padding: var(--ds-space-24) var(--ds-space-24) 0;
+  }
+
+  .ds-files {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  }
+
+  .ds-files__list {
+    max-block-size: 560px;
+    overflow-y: auto;
+    border-block-end: 0;
+    border-inline-end: 1px solid var(--line);
+  }
 }
 
 /* Explorer: the filters, columns over time, and the ranked values of one side of the data. */

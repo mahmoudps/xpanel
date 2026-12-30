@@ -121,6 +121,16 @@ fn dns_check(
     graded("ok", "matches")
 }
 
+/// The site that serves a name: an alias is served by its parent.
+fn serving<'a>(snap: &'a StateSnapshot, domain: &'a DomainRecord) -> Option<&'a DomainRecord> {
+    match domain.kind {
+        DomainKind::Alias => snap.domains.iter().find(|d| {
+            Some(&d.id) == domain.parent_id.as_ref() && d.account_id == domain.account_id
+        }),
+        _ => Some(domain),
+    }
+}
+
 /// The local port that answers for the site, or why this server cannot ask it.
 fn probe_port(
     acc: &AccountRecord,
@@ -150,6 +160,28 @@ fn probe_port(
     }
 }
 
+/// The local port that answers for the site, when this server can ask it.
+pub(crate) fn port(
+    snap: &StateSnapshot,
+    acc: &AccountRecord,
+    domain: &DomainRecord,
+) -> Option<u16> {
+    let backend_port = snap.server.as_ref().map_or(0, |s| s.settings.backend_port);
+    probe_port(acc, domain, serving(snap, domain), backend_port).ok()
+}
+
+/// What the site answers for its first page; nothing when it cannot be asked or does not answer.
+pub(crate) async fn answer(
+    snap: &StateSnapshot,
+    acc: &AccountRecord,
+    domain: &DomainRecord,
+) -> Option<u16> {
+    let port = port(snap, acc, domain)?;
+    crate::htaccess_editor::probe_site(&domain.name, port)
+        .await
+        .ok()
+}
+
 fn http_check(status: std::result::Result<u16, &'static str>) -> Value {
     match status {
         Err(cause) => check("http", "unavailable", cause, json!({})),
@@ -164,7 +196,7 @@ fn http_check(status: std::result::Result<u16, &'static str>) -> Value {
     }
 }
 
-fn certificate_check(
+pub(crate) fn certificate_check(
     domain: &DomainRecord,
     serving: &DomainRecord,
     snap: &StateSnapshot,
@@ -243,12 +275,7 @@ async fn domain_row(
     domain: &DomainRecord,
     now_ms: i64,
 ) -> Value {
-    let serving = match domain.kind {
-        DomainKind::Alias => snap.domains.iter().find(|d| {
-            Some(&d.id) == domain.parent_id.as_ref() && d.account_id == domain.account_id
-        }),
-        _ => Some(domain),
-    };
+    let serving = serving(snap, domain);
     let bound = |own: &Option<String>, of: fn(&DomainRecord) -> &Option<String>| {
         own.clone().or_else(|| serving.and_then(|s| of(s).clone()))
     };

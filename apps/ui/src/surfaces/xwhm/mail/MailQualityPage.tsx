@@ -35,6 +35,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx';
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { Reputation, type ReputationView } from './Reputation.tsx'
 import './messages.ts'
 
 interface QualityDomainRow {
@@ -92,6 +93,21 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
     return { quality, ips };
   });
   const { loading, reload: loadData } = qualityResource;
+  const reputation = useLiveResource((signal) => apiGet<ReputationView>('/api/server/sec/reputation', { signal }), { everyMs: 60_000 });
+  const listed = (reputation.data?.addresses ?? []).filter((row) => row.listed.length > 0).length;
+  const [asking, setAsking] = useState(false);
+  const askLists = async () => {
+    setAsking(true);
+    try {
+      await apiPost('/api/server/sec/reputation/check', {});
+      pushToast({ tone: 'ok', title: t('xwhmMail.reputation.asked') });
+      await reputation.reload();
+    } catch (err) {
+      pushToast({ tone: 'bad', title: t('xwhmMail.reputation.askFailed'), description: extractErrorMessage(err, locale).message });
+    } finally {
+      setAsking(false);
+    }
+  };
   const error = qualityResource.error ? extractErrorMessage(qualityResource.error, locale).message : null;
   const quality = qualityResource.data?.quality ?? null;
   const [checkResults, setCheckResults] = useState<Record<string, QualityDomainResult>>({});
@@ -395,6 +411,21 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
                   emptyTitle={translate(locale, 'xwhmMail.mailQuality.noHostedDomains')}
                   emptyDescription={translate(locale, 'xwhmMail.mailQuality.domainsAddedAccountsAppearHere')}
                 />
+              ),
+            },
+            {
+              value: 'reputation',
+              label: listed > 0 ? t('xwhmMail.reputation.tabWarned', { count: formatNumber(listed, locale) }) : t('xwhmMail.reputation.tab'),
+              content: reputation.data ? (
+                <Reputation data={reputation.data} checking={asking} onCheck={() => void askLists()} />
+              ) : reputation.error ? (
+                <ErrorState
+                  title={translate(locale, 'xwhmMail.mailQuality.unableLoadMailQualityInventory')}
+                  message={extractErrorMessage(reputation.error, locale).message}
+                  onRetry={() => void reputation.reload()}
+                />
+              ) : (
+                <TableSkeleton rows={4} columns={2} />
               ),
             },
             {

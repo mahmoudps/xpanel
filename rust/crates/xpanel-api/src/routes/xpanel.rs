@@ -327,6 +327,7 @@ pub fn router() -> Router<AppState> {
             "/api/account/database-insights",
             get(account_database_insights),
         )
+        .route("/api/account/slow-queries", get(account_slow_queries))
         .route(
             "/api/account/databases/inspect",
             get(account_databases_inspect),
@@ -6415,6 +6416,34 @@ async fn account_database_insights(
             Some(&caller),
             Method::GET,
             &format!("/accounts/{}/database-insights{suffix}", account.username),
+            None,
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn account_slow_queries(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/account/slow-queries",
+        "database.insights",
+    )
+    .await?;
+    state
+        .assert_account_features(&caller, &account, &["database-insights"])
+        .await?;
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/accounts/{}/slow-queries", account.username),
             None,
         )
         .await?;

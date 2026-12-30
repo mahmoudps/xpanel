@@ -16,12 +16,20 @@ export interface CodeBlockProps {
   readonly empty?: string
   /** Keeps the end in sight while the text grows, until the reader scrolls up. */
   readonly follow?: boolean
+  /** Some lines of a longer file: where they begin, and those that a change takes out or puts in, counted from 0. */
+  readonly part?: {
+    readonly first: number
+    readonly marked: ReadonlySet<number>
+    readonly change: 'in' | 'out'
+    /** What a screen reader says before a marked line. */
+    readonly word: string
+  }
 }
 
 const SHELL = /^(bash|sh)$/
 const languageOf = (code: string) => (isCommand(code) ? 'bash' : /^SET /.test(code) ? 'SQL' : '')
 
-export function CodeBlock({ title, code, language = languageOf(code), copyable = true, wrap, empty, follow = false }: CodeBlockProps) {
+export function CodeBlock({ title, code, language = languageOf(code), copyable = true, wrap, empty, follow = false, part }: CodeBlockProps) {
   const { dir, t } = useI18n()
   const heading = useId()
   const [state, setState] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle')
@@ -30,7 +38,8 @@ export function CodeBlock({ title, code, language = languageOf(code), copyable =
   const Icon = shell ? SquareTerminal : FileCode2
   // Each line keeps its line break; the one that ends a file starts no line of its own.
   const lines = code.split(/(?<=\n)/, 1001)
-  const numbered = !shell && lines.length > 1 && lines.length <= 1000
+  const numbered = part !== undefined || (!shell && lines.length > 1 && lines.length <= 1000)
+  const first = part?.first ?? 1
   const request = useRef(0)
   const view = useRef<HTMLPreElement>(null)
   const following = useRef(follow)
@@ -98,11 +107,18 @@ export function CodeBlock({ title, code, language = languageOf(code), copyable =
           onScroll={follow ? ({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => {
             following.current = scrollHeight - scrollTop - clientHeight < 16
           } : undefined}
-          className={`flex max-h-96 min-w-0 overflow-auto px-4 py-3 text-start font-mono text-[13px] leading-6 [tab-size:2] [unicode-bidi:isolate] focus-visible:-outline-offset-2 ${wraps ? 'whitespace-pre-wrap wrap-anywhere' : 'whitespace-pre [overflow-wrap:normal]'}`}
+          className={`flex ${part ? '@min-[50rem]/page:max-h-96' : 'max-h-96'} min-w-0 overflow-auto px-4 py-3 text-start font-mono text-[13px] leading-6 [tab-size:2] [unicode-bidi:isolate] focus-visible:-outline-offset-2 ${wraps ? 'whitespace-pre-wrap wrap-anywhere' : 'whitespace-pre [overflow-wrap:normal]'}`}
         >
           {shell && <span aria-hidden="true" className="me-3 shrink-0 text-code-muted select-none">{isCommand(code) ? '#' : '$'}</span>}
           <code lang="en" dir="ltr" className={`font-mono select-text ${wraps ? 'min-w-0 flex-1' : 'shrink-0'} ${numbered ? 'ds-code-lines' : ''}`.trim()}>
-            {numbered ? lines.map((line, index) => <span key={index}><span>{line}</span></span>) : code}
+            {!numbered ? code : lines.map((line, index) => {
+              const marked = part?.marked.has(index)
+              return (
+                <span key={index} data-line={first + index} data-marked={marked ? part?.change : undefined}>
+                  <span>{marked && <span className="sr-only">{part?.word} </span>}{line}</span>
+                </span>
+              )
+            })}
           </code>
         </pre>
       )}

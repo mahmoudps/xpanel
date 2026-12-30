@@ -22,7 +22,7 @@ use crate::state_store::{atomic_write_json, read_json_if_exists};
 
 pub const INTERVAL_SECS: u64 = 900;
 /// After the UTC day's rollovers.
-const NIGHTLY_HOUR: u8 = 2;
+pub(crate) const NIGHTLY_HOUR: u8 = 2;
 const LEDGER: &str = "/var/lib/xpanel/svc/nightly.json";
 const CHECK_PATH: &str = "/var/lib/xpanel/svc/package-check.json";
 const RELEASE_ROOT: &str = "/opt/xpanel/current";
@@ -63,6 +63,19 @@ async fn change_log(_: HostCall) -> Result<Value> {
     Ok(json!({ "entries": entries }))
 }
 
+/// The hour of the nightly work, today or tomorrow.
+pub(crate) fn next_night(now: OffsetDateTime) -> String {
+    let tonight = now
+        .replace_time(time::Time::MIDNIGHT)
+        .saturating_add(time::Duration::hours(i64::from(NIGHTLY_HOUR)));
+    let next = if tonight > now {
+        tonight
+    } else {
+        tonight + time::Duration::DAY
+    };
+    crate::schedulers::iso(next)
+}
+
 fn read_manifest(root: &Path) -> Option<Manifest> {
     let raw = fs::read(root.join("release-manifest.json")).ok()?;
     serde_json::from_slice(&raw).ok()
@@ -70,7 +83,7 @@ fn read_manifest(root: &Path) -> Option<Manifest> {
 
 /// `GET /host/services/package-check`: the last check of the installed release; `state` is
 /// `not_run` before the first one. The result of an earlier release says nothing about this one.
-async fn view(_: HostCall) -> Result<Value> {
+pub(crate) async fn view(_: HostCall) -> Result<Value> {
     let last: Option<PackageCheck> = read_json_if_exists(Path::new(CHECK_PATH))?;
     let installed = read_manifest(Path::new(RELEASE_ROOT)).map(|m| m.version);
     Ok(last
@@ -151,8 +164,12 @@ pub(crate) async fn tick(state: &Arc<AgentAppState>) -> Result<String> {
         "traceroute access",
         crate::host_access::reapply_traceroute(state),
     );
+    note("database use", crate::db_use::nightly(state).await);
     note("rule vendors", crate::waf_vendors::nightly(state).await);
+    note("site cleaner", crate::site_cleaner::nightly(state).await);
     note("package check", package_check().await);
+    note("repair center", crate::repair_areas::nightly(state).await);
+    note("reputation", crate::reputation::nightly(state).await);
     if failed.is_empty() {
         Ok("the nightly work is done".to_owned())
     } else {
@@ -164,6 +181,16 @@ pub(crate) async fn tick(state: &Arc<AgentAppState>) -> Result<String> {
 mod tests {
     use super::*;
     use crate::crypto_util::sha256_hex;
+
+    #[test]
+    fn the_next_night_is_never_in_the_past() {
+        let at = |text| {
+            let format = &time::format_description::well_known::Rfc3339;
+            next_night(OffsetDateTime::parse(text, format).unwrap())
+        };
+        assert_eq!(at("2026-12-30T01:59:00Z"), "2026-12-30T02:00:00Z");
+        assert_eq!(at("2026-12-30T02:00:00Z"), "2026-12-31T02:00:00Z");
+    }
 
     #[test]
     fn the_release_check_names_every_changed_and_missing_file() {

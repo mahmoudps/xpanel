@@ -2915,7 +2915,6 @@ mod tests {
         let set = protected(&p);
         assert!(set.contains("php8.3-fpm"));
         assert!(set.contains("systemd"));
-        assert!(!set.contains("modsecurity-crs"));
         for row in catalog_rows(&p, &["8.3".to_owned()]) {
             for n in row.packages.unwrap() {
                 assert!(valid_package_name(OsFamily::Debian, &n), "{n}");
@@ -2957,7 +2956,7 @@ mod tests {
         };
         assert_eq!(
             modsecurity(&noble()).unwrap(),
-            ["libnginx-mod-http-modsecurity", "modsecurity-crs"]
+            ["libnginx-mod-http-modsecurity"]
         );
         assert_eq!(
             modsecurity(&os(SupportedOsId::Rocky, "9.5")).unwrap(),

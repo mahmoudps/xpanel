@@ -737,12 +737,9 @@ pub struct VendorRuleFile {
 #[serde(rename_all = "camelCase")]
 pub struct ModsecuritySettings {
     pub engine_conf: String,
-    pub crs_dir: Option<String>,
-    /// The setup file of the rule set in `crs_dir`; its package keeps it under `/etc`.
-    pub crs_setup: Option<String>,
+    /// The files of the OWASP rules in use, in load order; none leaves their setup out too.
+    pub owasp_files: Vec<String>,
     pub rule_engine: ModsecurityRuleEngine,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crs_files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor_files: Option<Vec<VendorRuleFile>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

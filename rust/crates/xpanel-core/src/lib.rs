@@ -578,6 +578,18 @@ pub mod protocol {
         pub hold_open_ms: Option<u64>,
     }
 
+    /// `source` without `cuts`, which are in order and do not overlap.
+    pub fn without(source: &[u8], cuts: &[(usize, usize)]) -> Vec<u8> {
+        let mut kept = Vec::with_capacity(source.len());
+        let mut at = 0;
+        for (start, end) in cuts {
+            kept.extend_from_slice(&source[at..*start]);
+            at = *end;
+        }
+        kept.extend_from_slice(&source[at..]);
+        kept
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(tag = "op", rename_all = "kebab-case")]
     pub enum AccountFileRequest {
@@ -654,6 +666,29 @@ pub mod protocol {
             max_directories: u64,
             #[serde(rename = "maxBytes")]
             max_bytes: u64,
+        },
+        /// The SHA-256 of one regular file.
+        Digest {
+            path: String,
+        },
+        /// One slice of a search for what an intruder left; `after` is the `next` of the slice
+        /// before. Only files that changed at or after `since` (seconds) are read, and those in
+        /// `also`, which an earlier search found.
+        ScanTree {
+            path: String,
+            after: String,
+            since: i64,
+            also: Vec<String>,
+        },
+        /// One slice of a comparison with the MD5 sums of the files' publisher; `folders` hold
+        /// nothing but those files.
+        CheckOriginals {
+            path: String,
+            after: String,
+            since: i64,
+            also: Vec<String>,
+            sums: std::collections::BTreeMap<String, Vec<String>>,
+            folders: Vec<String>,
         },
         Compress {
             paths: Vec<String>,

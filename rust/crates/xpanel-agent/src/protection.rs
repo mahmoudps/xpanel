@@ -1,6 +1,7 @@
 //! The minute of the protection: it ends the attack mode in time and writes down what the firewall
 //! and the website rules refused. Beside it, the answer to "what happens to this address?".
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
@@ -302,6 +303,13 @@ async fn live_sets(
         held: of("flood"),
         by_hand: of("hand"),
     }
+}
+
+/// What was stopped at each website in the `hours` before `now`.
+pub(crate) async fn stopped(now: OffsetDateTime, hours: i64) -> BTreeMap<String, u64> {
+    tokio::task::spawn_blocking(move || HISTORY.stopped(now, hours))
+        .await
+        .unwrap_or_default()
 }
 
 pub(crate) async fn history(query: Query) -> Result<Answer> {

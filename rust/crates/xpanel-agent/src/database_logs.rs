@@ -100,7 +100,8 @@ fn field(line: &str, name: &str) -> Option<f64> {
 }
 
 /// MariaDB slow log entries, oldest first: `#` lines open an entry, `SET timestamp` carries its
-/// time, and the rest is the statement.
+/// time, and the rest is the statement. MariaDB writes a statement as it came, so one that holds
+/// such a line itself can show an entry that never ran; the list is read, nothing acts on it.
 fn mariadb_slow(text: &str) -> Vec<Value> {
     let mut entries: Vec<(Value, Vec<&str>)> = Vec::new();
     for line in text.lines().filter(|l| !l.is_empty()) {
@@ -324,6 +325,42 @@ fn newest(mut entries: Vec<Value>) -> (Vec<Value>, bool) {
     (entries, more)
 }
 
+/// The newest part of MariaDB's slow log, for those who look for what to make faster.
+pub(crate) enum SlowLog {
+    Off,
+    Unavailable,
+    /// The entries oldest first, and from how many seconds on a statement is written down.
+    Read {
+        seconds: Option<f64>,
+        entries: Vec<Value>,
+    },
+}
+
+const SLOW_LOG_BYTES: u64 = 4 * 1024 * 1024;
+
+pub(crate) async fn mariadb_slow_log(state: &AgentAppState) -> Result<SlowLog> {
+    let Some(settings) = mariadb_settings(state, true).await else {
+        return Ok(SlowLog::Unavailable);
+    };
+    if !settings.slow_enabled {
+        return Ok(SlowLog::Off);
+    }
+    let Some(path) = settings
+        .path
+        .filter(|path| settings.in_file && reviewed_log(path))
+    else {
+        return Ok(SlowLog::Unavailable);
+    };
+    let tail = read_tail(Path::new(&path), Engine::Mariadb.label(), SLOW_LOG_BYTES)?;
+    if !tail.exists {
+        return Ok(SlowLog::Unavailable);
+    }
+    Ok(SlowLog::Read {
+        seconds: settings.slow_seconds,
+        entries: mariadb_slow(&tail.text),
+    })
+}
+
 /// `GET /host/logs/database?engine=mariadb|postgresql&log=error|slow`.
 pub async fn view(state: &AgentAppState, engine: &str, log: &str) -> Result<Value> {
     let engine = match engine {
@@ -422,6 +459,11 @@ pub async fn view(state: &AgentAppState, engine: &str, log: &str) -> Result<Valu
         return unavailable(view, "log_path_not_reviewed");
     }
     let tail = read_tail(Path::new(&path), engine.label(), MAX_BYTES)?;
+    // MariaDB makes the file when it opens the log; one that could not be opened stays closed.
+    let recorded = view["recording"]["slowQueryLog"] == json!(true);
+    if slow && recorded && engine == Engine::Mariadb && !tail.exists {
+        return unavailable(view, "slow_log_not_opened");
+    }
     let (entries, more) = newest(parse(&tail.text));
     view["state"] = json!("read");
     view["source"] = json!("file");

@@ -46,7 +46,7 @@ it('gives the commands and settings of a note to copy, and keeps them out of the
     { code: 'no-limits', message: 'this command gives it some:', snippet: "xwhmapi account set-limits 'bob'" },
   ]} />)
   expect(html.match(/<section data-code-block/g)).toHaveLength(2)
-  expect(html).toContain('<span><span>[mysqld]\n</span></span><span><span>event_scheduler = ON</span></span></code>')
+  expect(html).toContain('<span data-line="1"><span>[mysqld]\n</span></span><span data-line="2"><span>event_scheduler = ON</span></span></code>')
   expect(html).toContain('>Terminal</span>')
   expect(html).toContain('>Details</span>')
   const [closed] = /<summary.*?<\/summary>/s.exec(html) ?? []

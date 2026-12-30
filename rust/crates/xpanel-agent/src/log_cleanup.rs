@@ -156,7 +156,7 @@ async fn journal_bytes(op: &HostCall) -> Option<u64> {
     parse_journal_usage(&format!("{}{}", done.stdout, done.stderr))
 }
 
-async fn rows(op: &HostCall) -> Result<Vec<Value>> {
+pub(crate) async fn rows(op: &HostCall) -> Result<Vec<Value>> {
     let mut rows: Vec<Value> = tokio::task::spawn_blocking(|| {
         CATEGORIES[..4]
             .iter()
@@ -192,7 +192,7 @@ fn empty_in_place(path: &Path) -> std::io::Result<()> {
         .set_len(0)
 }
 
-async fn clean(op: HostCall) -> Result<Value> {
+pub(crate) async fn clean(op: HostCall) -> Result<Value> {
     let chosen: Vec<String> = op.body["categories"]
         .as_array()
         .into_iter()

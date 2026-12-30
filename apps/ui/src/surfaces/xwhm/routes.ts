@@ -521,6 +521,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xwhm.database-processes"
         },
         {
+          "id": "database-use",
+          "name": "Database use",
+          "route": "/whm/databases/use",
+          "template": "settings",
+          "primaryAction": null,
+          "roles": [
+            "root"
+          ],
+          "disposition": "verified",
+          "summaryKey": "nav.pages.xwhm.database-use"
+        },
+        {
           "id": "database-servers",
           "name": "Database servers",
           "route": "/whm/databases/servers",
@@ -936,6 +948,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           ],
           "disposition": "verified",
           "summaryKey": "nav.pages.xwhm.antivirus"
+        },
+        {
+          "id": "site-cleaner",
+          "name": "Site cleaner",
+          "route": "/whm/security/cleaner",
+          "template": "settings",
+          "primaryAction": "Check now",
+          "roles": [
+            "root"
+          ],
+          "disposition": "verified",
+          "summaryKey": "nav.pages.xwhm.site-cleaner"
         },
         {
           "id": "ssh",

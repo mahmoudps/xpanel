@@ -85,6 +85,7 @@ const READ_BY_THE_API: &[(&str, &[&str])] = &[
             "cpanelUsers",
             "currentDomain",
             "domainIds",
+            "endpoint",
             "enhancement",
             "expiresHours",
             "goals",

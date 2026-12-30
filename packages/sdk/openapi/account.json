@@ -9557,6 +9557,74 @@
         "x-xpanel-scope": "mail:read"
       }
     },
+    "/api/account/email/connect-devices/send-instructions": {
+      "post": {
+        "operationId": "email_connect_devices_send_instructions",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  },
+                  "mailbox": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "email",
+                  "mailbox"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "mail:write"
+            ]
+          }
+        ],
+        "summary": "Email: connect devices send instructions",
+        "tags": [
+          "email"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "email-accounts",
+          "connect-devices"
+        ],
+        "x-xpanel-function": {
+          "fn": "connect_devices_send_instructions",
+          "module": "email"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "mail:write"
+      }
+    },
     "/api/account/email/connect-devices/{kind}": {
       "get": {
         "operationId": "email_connect_devices_get",
@@ -22299,6 +22367,142 @@
           "team"
         ],
         "x-xpanel-scope": "health:read"
+      }
+    },
+    "/api/account/slow-queries": {
+      "get": {
+        "operationId": "database_insights_slow_queries",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "observedAt": {
+                      "type": "string"
+                    },
+                    "rows": {
+                      "items": {
+                        "properties": {
+                          "account": {
+                            "type": "string"
+                          },
+                          "database": {
+                            "type": "string"
+                          },
+                          "indexMissing": {
+                            "type": "boolean"
+                          },
+                          "lastAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "query": {
+                            "type": "string"
+                          },
+                          "rowsRead": {
+                            "type": "number"
+                          },
+                          "rowsReturned": {
+                            "type": "number"
+                          },
+                          "times": {
+                            "type": "number"
+                          },
+                          "totalSeconds": {
+                            "type": "number"
+                          },
+                          "typicalSeconds": {
+                            "type": "number"
+                          },
+                          "worstSeconds": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "account",
+                          "database",
+                          "indexMissing",
+                          "lastAt",
+                          "query",
+                          "rowsRead",
+                          "rowsReturned",
+                          "times",
+                          "totalSeconds",
+                          "typicalSeconds",
+                          "worstSeconds"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "seconds": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "since": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "state": {
+                      "examples": [
+                        "off",
+                        "read",
+                        "unavailable"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "observedAt",
+                    "rows",
+                    "seconds",
+                    "since",
+                    "state"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "database-insights:read"
+            ]
+          }
+        ],
+        "summary": "Database insights: slow queries",
+        "tags": [
+          "database-insights"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "database-insights"
+        ],
+        "x-xpanel-function": {
+          "fn": "slow_queries",
+          "module": "database-insights"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "list-accounts",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "database-insights:read"
       }
     },
     "/api/account/ssh/keys": {
@@ -35367,6 +35571,531 @@
         "x-xpanel-scope": "domains:write"
       }
     },
+    "/api/domains/{domainId}/web-directives/error-pages": {
+      "get": {
+        "operationId": "web_features_error_pages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "capabilities": {
+                      "properties": {
+                        "canSave": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "canSave",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "conflict": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "context": {
+                      "properties": {
+                        "domainId": {
+                          "type": "string"
+                        },
+                        "domainName": {
+                          "type": "string"
+                        },
+                        "engine": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "domainId",
+                        "domainName",
+                        "engine",
+                        "path"
+                      ],
+                      "type": "object"
+                    },
+                    "document": {
+                      "properties": {
+                        "exists": {
+                          "type": "boolean"
+                        },
+                        "revision": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "exists",
+                        "revision"
+                      ],
+                      "type": "object"
+                    },
+                    "managed": {
+                      "properties": {
+                        "present": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "present"
+                      ],
+                      "type": "object"
+                    },
+                    "model": {},
+                    "system": {
+                      "items": {
+                        "properties": {
+                          "extensions": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "handler": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "extensions",
+                          "handler"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "capabilities",
+                    "context",
+                    "document",
+                    "model"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:read"
+            ]
+          }
+        ],
+        "summary": "Web features: error pages get",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "error-pages"
+        ],
+        "x-xpanel-function": {
+          "fn": "error_pages_get",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "list-accounts",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:read"
+      },
+      "put": {
+        "operationId": "web_features_error_pages_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "properties": {
+                      "entries": {
+                        "items": {
+                          "properties": {
+                            "code": {
+                              "type": "number"
+                            },
+                            "path": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "model"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:write"
+            ]
+          }
+        ],
+        "summary": "Web features: error pages update",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "error-pages"
+        ],
+        "x-xpanel-function": {
+          "fn": "error_pages_update",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:write"
+      }
+    },
+    "/api/domains/{domainId}/web-directives/handlers": {
+      "get": {
+        "operationId": "web_features_handlers_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "capabilities": {
+                      "properties": {
+                        "canSave": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "canSave",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "conflict": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "context": {
+                      "properties": {
+                        "domainId": {
+                          "type": "string"
+                        },
+                        "domainName": {
+                          "type": "string"
+                        },
+                        "engine": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "domainId",
+                        "domainName",
+                        "engine",
+                        "path"
+                      ],
+                      "type": "object"
+                    },
+                    "document": {
+                      "properties": {
+                        "exists": {
+                          "type": "boolean"
+                        },
+                        "revision": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "exists",
+                        "revision"
+                      ],
+                      "type": "object"
+                    },
+                    "managed": {
+                      "properties": {
+                        "present": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "present"
+                      ],
+                      "type": "object"
+                    },
+                    "model": {},
+                    "system": {
+                      "items": {
+                        "properties": {
+                          "extensions": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "handler": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "extensions",
+                          "handler"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "capabilities",
+                    "context",
+                    "document",
+                    "model"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:read"
+            ]
+          }
+        ],
+        "summary": "Web features: handlers get",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "apache-handlers"
+        ],
+        "x-xpanel-function": {
+          "fn": "handlers_get",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "list-accounts",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:read"
+      },
+      "put": {
+        "operationId": "web_features_handlers_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "properties": {
+                      "entries": {
+                        "items": {
+                          "properties": {
+                            "extensions": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "handler": {
+                              "examples": [
+                                "cgi-script",
+                                "default-handler",
+                                "server-parsed",
+                                "type-map"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "model"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:write"
+            ]
+          }
+        ],
+        "summary": "Web features: handlers update",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "apache-handlers"
+        ],
+        "x-xpanel-function": {
+          "fn": "handlers_update",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:write"
+      }
+    },
     "/api/domains/{domainId}/web-directives/hotlink": {
       "get": {
         "operationId": "web_features_hotlink_protection_get",
@@ -35718,6 +36447,946 @@
         ],
         "x-xpanel-function": {
           "fn": "hotlink_protection_update",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:write"
+      }
+    },
+    "/api/domains/{domainId}/web-directives/indexes": {
+      "get": {
+        "operationId": "web_features_indexes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "capabilities": {
+                      "properties": {
+                        "canSave": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "canSave",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "conflict": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "context": {
+                      "properties": {
+                        "domainId": {
+                          "type": "string"
+                        },
+                        "domainName": {
+                          "type": "string"
+                        },
+                        "engine": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "domainId",
+                        "domainName",
+                        "engine",
+                        "path"
+                      ],
+                      "type": "object"
+                    },
+                    "document": {
+                      "properties": {
+                        "exists": {
+                          "type": "boolean"
+                        },
+                        "revision": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "exists",
+                        "revision"
+                      ],
+                      "type": "object"
+                    },
+                    "managed": {
+                      "properties": {
+                        "present": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "present"
+                      ],
+                      "type": "object"
+                    },
+                    "model": {},
+                    "system": {
+                      "items": {
+                        "properties": {
+                          "extensions": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "handler": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "extensions",
+                          "handler"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "capabilities",
+                    "context",
+                    "document",
+                    "model"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:read"
+            ]
+          }
+        ],
+        "summary": "Web features: indexes get",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "indexes"
+        ],
+        "x-xpanel-function": {
+          "fn": "indexes_get",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "list-accounts",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:read"
+      },
+      "put": {
+        "operationId": "web_features_indexes_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "properties": {
+                      "listing": {
+                        "examples": [
+                          "disabled",
+                          "enabled",
+                          "inherit"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "model"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:write"
+            ]
+          }
+        ],
+        "summary": "Web features: indexes update",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "indexes"
+        ],
+        "x-xpanel-function": {
+          "fn": "indexes_update",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:write"
+      }
+    },
+    "/api/domains/{domainId}/web-directives/mime-types": {
+      "get": {
+        "operationId": "web_features_mime_types_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "capabilities": {
+                      "properties": {
+                        "canSave": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "canSave",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "conflict": {
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "context": {
+                      "properties": {
+                        "domainId": {
+                          "type": "string"
+                        },
+                        "domainName": {
+                          "type": "string"
+                        },
+                        "engine": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "domainId",
+                        "domainName",
+                        "engine",
+                        "path"
+                      ],
+                      "type": "object"
+                    },
+                    "document": {
+                      "properties": {
+                        "exists": {
+                          "type": "boolean"
+                        },
+                        "revision": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "exists",
+                        "revision"
+                      ],
+                      "type": "object"
+                    },
+                    "managed": {
+                      "properties": {
+                        "present": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "present"
+                      ],
+                      "type": "object"
+                    },
+                    "model": {},
+                    "system": {
+                      "items": {
+                        "properties": {
+                          "extensions": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "handler": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "extensions",
+                          "handler"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "capabilities",
+                    "context",
+                    "document",
+                    "model"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:read"
+            ]
+          }
+        ],
+        "summary": "Web features: mime types get",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "mime-types"
+        ],
+        "x-xpanel-function": {
+          "fn": "mime_types_get",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "list-accounts",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:read"
+      },
+      "put": {
+        "operationId": "web_features_mime_types_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "properties": {
+                      "entries": {
+                        "items": {
+                          "properties": {
+                            "extensions": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "type": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "model"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:write"
+            ]
+          }
+        ],
+        "summary": "Web features: mime types update",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "mime-types"
+        ],
+        "x-xpanel-function": {
+          "fn": "mime_types_update",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:write"
+      }
+    },
+    "/api/domains/{domainId}/web-directives/redirects": {
+      "get": {
+        "operationId": "web_features_redirects_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "capabilities": {
+                      "properties": {
+                        "canSave": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "canSave",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "conflict": {
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "line"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "context": {
+                      "properties": {
+                        "accountId": {
+                          "type": "string"
+                        },
+                        "domainId": {
+                          "type": "string"
+                        },
+                        "domainName": {
+                          "type": "string"
+                        },
+                        "engine": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "accountId",
+                        "domainId",
+                        "domainName",
+                        "engine",
+                        "path"
+                      ],
+                      "type": "object"
+                    },
+                    "document": {
+                      "properties": {
+                        "exists": {
+                          "type": "boolean"
+                        },
+                        "revision": {
+                          "type": "string"
+                        },
+                        "sizeBytes": {
+                          "type": "number"
+                        },
+                        "unmanagedLines": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "exists",
+                        "revision",
+                        "sizeBytes",
+                        "unmanagedLines"
+                      ],
+                      "type": "object"
+                    },
+                    "feature": {
+                      "examples": [
+                        "redirects"
+                      ],
+                      "type": "string"
+                    },
+                    "managed": {
+                      "type": "boolean"
+                    },
+                    "model": {
+                      "properties": {
+                        "entries": {
+                          "items": {
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "number"
+                              },
+                              "target": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "status",
+                              "target"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "entries"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "capabilities",
+                    "conflict",
+                    "context",
+                    "document",
+                    "feature",
+                    "managed",
+                    "model"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:read"
+            ]
+          }
+        ],
+        "summary": "Web features: redirects get",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "redirects"
+        ],
+        "x-xpanel-function": {
+          "fn": "redirects_get",
+          "module": "web-features"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "list-accounts",
+        "x-xpanel-roles": [
+          "user",
+          "team"
+        ],
+        "x-xpanel-scope": "files:read"
+      },
+      "put": {
+        "operationId": "web_features_redirects_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainId",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "expectedRevision": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "properties": {
+                      "entries": {
+                        "items": {
+                          "properties": {
+                            "path": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            },
+                            "target": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "expectedRevision",
+                  "model"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "capabilities": {
+                      "properties": {
+                        "canSave": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "canSave",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "conflict": {
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "code",
+                        "line"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "context": {
+                      "properties": {
+                        "accountId": {
+                          "type": "string"
+                        },
+                        "domainId": {
+                          "type": "string"
+                        },
+                        "domainName": {
+                          "type": "string"
+                        },
+                        "engine": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "accountId",
+                        "domainId",
+                        "domainName",
+                        "engine",
+                        "path"
+                      ],
+                      "type": "object"
+                    },
+                    "document": {
+                      "properties": {
+                        "exists": {
+                          "type": "boolean"
+                        },
+                        "revision": {
+                          "type": "string"
+                        },
+                        "sizeBytes": {
+                          "type": "number"
+                        },
+                        "unmanagedLines": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "exists",
+                        "revision",
+                        "sizeBytes",
+                        "unmanagedLines"
+                      ],
+                      "type": "object"
+                    },
+                    "feature": {
+                      "examples": [
+                        "redirects"
+                      ],
+                      "type": "string"
+                    },
+                    "managed": {
+                      "type": "boolean"
+                    },
+                    "model": {
+                      "properties": {
+                        "entries": {
+                          "items": {
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "number"
+                              },
+                              "target": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "status",
+                              "target"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "entries"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "capabilities",
+                    "conflict",
+                    "context",
+                    "document",
+                    "feature",
+                    "managed",
+                    "model"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "files:write"
+            ]
+          }
+        ],
+        "summary": "Web features: redirects update",
+        "tags": [
+          "web-features"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "aapanel-url-rewrite",
+          "redirects"
+        ],
+        "x-xpanel-function": {
+          "fn": "redirects_update",
           "module": "web-features"
         },
         "x-xpanel-idempotent": true,
@@ -37921,81 +39590,110 @@
                     ]
                   },
                   "site": {
-                    "properties": {
-                      "category": {
-                        "type": "string"
-                      },
-                      "denyRules": {
-                        "items": {
-                          "properties": {
-                            "directory": {
-                              "type": "string"
-                            },
-                            "extensions": {
-                              "items": {
-                                "type": "string"
-                              },
-                              "type": "array"
-                            },
-                            "name": {
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "type": "array"
-                      },
-                      "expiryReminder": {
+                    "anyOf": [
+                      {
                         "properties": {
-                          "address": {
+                          "category": {
                             "type": "string"
                           },
-                          "days": {
-                            "type": "number"
+                          "denyRules": {
+                            "items": {
+                              "properties": {
+                                "directory": {
+                                  "type": "string"
+                                },
+                                "extensions": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "expiryReminder": {
+                            "properties": {
+                              "address": {
+                                "type": "string"
+                              },
+                              "days": {
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "openBasedir": {
+                            "type": "boolean"
+                          },
+                          "runDirectory": {
+                            "type": "string"
+                          },
+                          "stoppedByOwner": {
+                            "type": "boolean"
+                          },
+                          "stoppedMessage": {
+                            "type": "string"
+                          },
+                          "traffic": {
+                            "properties": {
+                              "ipConnections": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "rateKbPerConnection": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "siteConnections": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "visitorLogOff": {
+                            "type": "boolean"
                           }
                         },
                         "type": "object"
                       },
-                      "openBasedir": {
-                        "type": "boolean"
-                      },
-                      "runDirectory": {
-                        "type": "string"
-                      },
-                      "stoppedByOwner": {
-                        "type": "boolean"
-                      },
-                      "stoppedMessage": {
-                        "type": "string"
-                      },
-                      "traffic": {
+                      {
                         "properties": {
-                          "ipConnections": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
-                          },
-                          "rateKbPerConnection": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
-                          },
-                          "siteConnections": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
+                          "denyRules": {
+                            "items": {
+                              "properties": {
+                                "directory": {
+                                  "type": "string"
+                                },
+                                "extensions": {
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
                           }
                         },
                         "type": "object"
-                      },
-                      "visitorLogOff": {
-                        "type": "boolean"
                       }
-                    },
-                    "type": "object"
+                    ]
                   }
                 },
                 "type": "object",

@@ -92,7 +92,7 @@ fn foreign(test: &str, id: &str, sub_ids: &[(u64, u64)]) -> Vec<String> {
 
 /// Paths under `root` not owned by the account. The probe mount point is skipped: systemd
 /// owns it, and a chown of it would not survive the next unit start.
-fn owner_match(root: &str, t: &RepairTarget) -> Vec<String> {
+pub(crate) fn owner_match(root: &str, t: &RepairTarget) -> Vec<String> {
     let probe = xpanel_os::web::account_probe_target(&t.home);
     let mut words: Vec<String> = [
         root, "-xdev", "-path", &probe, "-prune", "-o", "!", "-type", "l", "(", "-type", "d", "-o",

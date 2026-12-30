@@ -14948,14 +14948,20 @@ async fn server_repair_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let res = state
-        .forward_agent_json(
-            Some(&caller),
-            Method::POST,
-            &format!("/host/repair/{action}"),
-            Some(Value::Object(parsed)),
-        )
-        .await?;
+    let path = format!("/host/repair/{action}");
+    let body = Value::Object(parsed);
+    let res = match action.as_str() {
+        // It only reads what a repair would do.
+        "preview" => {
+            state
+                .forward_agent_json(Some(&caller), Method::POST, &path, Some(body))
+                .await?
+        }
+        _ => {
+            let audited = format!("server.repair.{action}");
+            host_change(&state, &caller, Method::POST, &path, body, &audited).await?
+        }
+    };
     agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 

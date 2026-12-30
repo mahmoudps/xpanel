@@ -157,7 +157,7 @@ test('the installer refuses ModSecurity on Ubuntu 22.04 before anything is insta
   assert.equal(dryRun(t, 'jammy', '8.3').status, 0)
   const noble = dryRun(t, 'ubuntu', '8.3', '--with-modsecurity')
   assert.equal(noble.status, 0, noble.stderr)
-  for (const name of ['libnginx-mod-http-modsecurity', 'modsecurity-crs']) assert.ok(noble.all.includes(name), name)
+  assert.ok(noble.all.includes('libnginx-mod-http-modsecurity'))
 })
 
 const packageJob = source.match(/^if \[\[ "\$PACKAGE_JOB" -eq 1 \]\]; then\n[\s\S]*?\n  exit 0\nfi\n/m)?.[0]

@@ -326,6 +326,8 @@ export function completeReply(surface, url, real, { mode, now }) {
   const at = reply.parts.lastIndexOf('{param}')
   const param = at < 0 ? null : decodeURIComponent(path.split('/')[at])
   const filled = fill(reply.schema, OF_THIS_MACHINE.test(path) ? undefined : real, '', { mode, now, limit, param, call: path, list: '', parent: '', i: 0, depth: 0, path: '' })
+  // A reply about one website names the website it was asked about.
+  if (typeof filled?.domain === 'string') filled.domain = asked.get('domain') ?? filled.domain
   const known = records('GET', path, filled, { mode, now })
   // The fixture's own folder is not one an administrator knows.
   return JSON.parse(JSON.stringify(known ? { ...filled, ...known } : filled).replace(/\/tmp\/xp-pw-\w+/g, '/var/lib/xpanel'))

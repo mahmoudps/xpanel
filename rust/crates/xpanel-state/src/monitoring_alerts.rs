@@ -148,7 +148,7 @@ pub const HEALTH_RULE_IDS: [&str; 10] = [
     "bandwidth",
 ];
 
-pub const RULES: [RuleSpec; 26] = [
+pub const RULES: [RuleSpec; 29] = [
     rule(
         "load",
         Monitoring,
@@ -318,6 +318,24 @@ pub const RULES: [RuleSpec; 26] = [
         false,
     ),
     rule(
+        "repair-needed",
+        Monitoring,
+        Condition,
+        Some(Warning),
+        None,
+        0,
+        false,
+    ),
+    rule(
+        "address-listed",
+        Monitoring,
+        Condition,
+        Some(Warning),
+        None,
+        0,
+        false,
+    ),
+    rule(
         "account-disk",
         Monitoring,
         Condition,
@@ -341,6 +359,15 @@ pub const RULES: [RuleSpec; 26] = [
         Condition,
         Some(Warning),
         Some(bound("days", false, 1.0, 30.0, 14.0)),
+        0,
+        true,
+    ),
+    rule(
+        "account-domain",
+        Monitoring,
+        Condition,
+        Some(Warning),
+        Some(bound("days", false, 1.0, 90.0, 30.0)),
         0,
         true,
     ),

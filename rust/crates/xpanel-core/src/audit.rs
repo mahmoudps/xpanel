@@ -742,6 +742,8 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "server.databases.tuning_rolled_back" => {
             Some("Rolled back «MariaDB» tuning drop-in configuration")
         }
+        "server.databases.use" => Some("Changed the database limits of every account"),
+        "server.databases.use.account" => Some("Changed the database limits of one account"),
         "server.ddns.updated" => Some("Changed the dynamic DNS check"),
         "server.ddns_record.created" => Some("Added a dynamic DNS record"),
         "server.ddns_record.removed" => Some("Removed a dynamic DNS record"),
@@ -912,6 +914,11 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "server.registered_apps.delete" => Some("Removed an application link"),
         "server.registered_apps.save" => Some("Saved an application link"),
         "server.remote_service_ips.saved" => Some("Saved remote service IPs"),
+        "server.repair.apply" => Some("Started a repair in the repair center"),
+        "server.repair.check" => Some("Started a check of the repair center"),
+        "server.repair.night" => Some("Changed the nightly work of the repair center"),
+        "server.repair.run" => Some("Started a repair of the system packages"),
+        "server.repair.undo" => Some("Took a repair back"),
         "server.resolvers.saved" => Some("Saved the server resolvers"),
         "server.roles.saved" => Some("Changed the server roles"),
         "server.root_password.change_requested" => Some("Requested a root password change"),
@@ -962,6 +969,16 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         }
         "server.security_tools.antivirus_quarantined" => {
             Some("Quarantined a flagged file from an account")
+        }
+        "server.security_tools.cleaner" => Some("Changed the nightly work of the site cleaner"),
+        "server.security_tools.cleaner.check" => Some("Started a check of the websites"),
+        "server.security_tools.cleaner.clean" => Some("Cleaned a website"),
+        "server.security_tools.cleaner.keep" => Some("Decided whether a found file is harmful"),
+        "server.security_tools.cleaner.keys" => Some("Gave a WordPress new secret keys"),
+        "server.security_tools.cleaner.restore" => Some("Put an original back into a website"),
+        "server.security_tools.cleaner.update" => Some("Updated a WordPress program"),
+        "server.security_tools.reputation.check" => {
+            Some("Asked the block lists about the addresses of this server")
         }
         "server.security_tools.cloudflare-waf.connect" => {
             Some("Connected the protection of a site with Cloudflare")

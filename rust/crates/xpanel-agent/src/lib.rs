@@ -50,6 +50,7 @@ pub mod db_redis;
 pub mod db_services;
 pub mod db_switch;
 pub mod db_tuning;
+mod db_use;
 pub mod ddns;
 pub mod default_site_requests;
 pub mod directory_privacy;
@@ -134,6 +135,7 @@ mod ops_health;
 mod ops_https;
 mod ops_maintenance;
 pub mod outbound_usage;
+mod owasp_rules;
 pub mod panel_binding;
 pub mod panel_snapshots;
 mod pear;
@@ -153,7 +155,9 @@ pub mod recovery;
 pub mod release_apply;
 pub mod release_packages;
 mod removed_backups;
+mod repair_areas;
 pub mod repair_center;
+mod reputation;
 pub mod root_identity;
 pub mod root_ssh_keys;
 pub mod routes;
@@ -168,12 +172,14 @@ pub mod service_detail;
 mod share_links;
 pub mod shell_jail;
 pub mod site_applications;
+mod site_cleaner;
 mod site_cookies;
 pub mod site_expiry;
 mod site_health;
 pub mod site_publisher;
 mod site_quota;
 pub mod site_software;
+mod slow_queries;
 mod source_builds;
 pub mod ssh_autoban;
 pub mod ssh_host;
@@ -206,6 +212,8 @@ pub mod web_stack;
 pub mod web_stats;
 mod web_status;
 pub mod website_backups;
+mod weekly_report;
+mod work_place;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -683,6 +691,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             state.clone(),
             shutdown_rx.clone(),
             |st| async move { db_quota::enforce(&st, "system:database-quota").await },
+        ),
+        spawn_scheduler(
+            "db-use",
+            db_use::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move { db_use::enforce(&st).await },
         ),
         spawn_scheduler(
             "database-snapshots",

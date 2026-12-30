@@ -330,7 +330,8 @@ media, web-application selectors) are not part of the base product and have no x
 | Security center | 8 | Web application firewall (`waf`) | `/whm/security/waf` | security |
 | Security center | 9 | Account isolation (`account-isolation`) | `/whm/security/isolation` | security |
 | Security center | 10 | Antivirus (`antivirus`) | `/whm/security/antivirus` | security |
-| Security center | 11 | Audit log (`audit-log`) | `/whm/audit` | home |
+| Security center | 11 | Site cleaner (`site-cleaner`) | `/whm/security/cleaner` | security |
+| Security center | 12 | Audit log (`audit-log`) | `/whm/audit` | home |
 | Server contacts | 1 | Notifications (`notifications`) | `/whm/panel/notifications` | panel |
 | Resellers | 1 | Resellers (`resellers`) | `/whm/resellers` | accounts |
 | Resellers | 2 | Reseller privileges (`reseller-privileges`) | `/whm/resellers/privileges` | accounts |
@@ -376,11 +377,12 @@ media, web-application selectors) are not part of the base product and have no x
 | Database services | 2 | Database users (`database-users`) | `/whm/databases/users` | databases |
 | Database services | 3 | phpMyAdmin (`phpmyadmin`) | `/whm/databases/phpmyadmin` | databases |
 | Database services | 4 | Database processes (`database-processes`) | `/whm/databases/processes` | databases |
-| Database services | 5 | Database tuning (`database-tuning`) | `/whm/databases/tuning` | databases |
-| Database services | 6 | Database servers (`database-servers`) | `/whm/databases/servers` | databases |
-| Database services | 7 | Database upgrade (`database-upgrade`) | `/whm/databases/upgrade` | databases |
-| Database services | 8 | Redis (`redis`) | `/whm/databases/redis` | databases |
-| Database services | 9 | MongoDB (`mongodb`) | `/whm/databases/mongodb` | databases |
+| Database services | 5 | Database use (`database-use`) | `/whm/databases/use` | databases |
+| Database services | 6 | Database tuning (`database-tuning`) | `/whm/databases/tuning` | databases |
+| Database services | 7 | Database servers (`database-servers`) | `/whm/databases/servers` | databases |
+| Database services | 8 | Database upgrade (`database-upgrade`) | `/whm/databases/upgrade` | databases |
+| Database services | 9 | Redis (`redis`) | `/whm/databases/redis` | databases |
+| Database services | 10 | MongoDB (`mongodb`) | `/whm/databases/mongodb` | databases |
 | IP functions | 1 | IP addresses (`ip-addresses`) | `/whm/server/ips` | server |
 | Software | 1 | PHP versions and handlers (`php`) | `/whm/software/php` | software |
 | Software | 2 | Software center (`software-catalog`) | `/whm/software/catalog` | software |

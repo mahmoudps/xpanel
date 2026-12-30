@@ -10,11 +10,12 @@ import { Skeleton, TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatStrip, type StatItem } from '../../../components/StatStrip.tsx'
 import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Tabs, type TabItem } from '../../../components/Tabs.tsx'
-import { ApiError } from '../../../lib/api-client.ts'
+import { apiGet, ApiError } from '../../../lib/api-client.ts'
 import { formatBytes, formatDateTime, formatNumber } from '../../../lib/formatters.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
 import { fetchDatabaseInsights } from './api.ts'
+import { SlowQueries, type SlowQueriesView } from './SlowQueries.tsx'
 import type {
   DatabaseInsightsDatabaseRow,
   DatabaseInsightsTableRow,
@@ -23,6 +24,8 @@ import type {
 } from './types.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import './messages.ts'
+
+const readSlow = (signal: AbortSignal) => apiGet<SlowQueriesView>('/api/account/slow-queries', { signal })
 
 const ENGINE_LABELS = { mariadb: 'MariaDB', postgresql: 'PostgreSQL' } as const
 
@@ -41,7 +44,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
   const pageTitle = tPage(surface, page.id, page.name)
   const sectionTitle = tSection(surface, section.id, section.name)
 
-  const [activeTab, setActiveTab] = useState<'tables' | 'databases' | 'users'>('tables')
+  const [activeTab, setActiveTab] = useState<'tables' | 'databases' | 'users' | 'slow'>('tables')
   const [pickedDb, setPickedDb] = useState('')
 
   const { data: insights, loading, error: loadError, reload: loadInsights } = useLiveResource(
@@ -384,6 +387,7 @@ export function DatabaseInsightsPage({ surface, section, page }: WorkspacePagePr
         />
       ),
     },
+    { value: 'slow', label: t('xpanelDatabases.slow.title'), content: <SlowQueries read={readSlow} /> },
   ]
 
   const omittedTotal = (insights?.omitted.databases ?? 0) + (insights?.omitted.users ?? 0)

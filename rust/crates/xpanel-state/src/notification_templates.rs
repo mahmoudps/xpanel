@@ -17,6 +17,7 @@ pub const TEMPLATES_FILE: &str = "notification-templates.json";
 /// The report of an AutoSSL run: the AutoSSL policy says who gets it, not a switch here.
 pub const CERTIFICATE_REPORT: &str = "ssl.renewal";
 pub const OUTBOUND_HOLD: &str = "mail.outbound_hold";
+pub const WEEKLY_REPORT: &str = "account.weekly_report";
 
 /// Each account change that is told outside the server: its webhook event, and the notice of its
 /// customer.
@@ -28,7 +29,7 @@ pub const ACCOUNT_EVENTS: [(&str, &str); 4] = [
 ];
 
 /// Event, label, the variables its text may use, and the product subject and body.
-const EVENTS: [(&str, &str, &[&str], &str, &str); 6] = [
+const EVENTS: [(&str, &str, &[&str], &str, &str); 7] = [
     (
         "account.provisioned",
         "Account created",
@@ -71,13 +72,21 @@ const EVENTS: [(&str, &str, &[&str], &str, &str); 6] = [
         "Outgoing mail from {target} is held",
         "{target} delivered {count} messages this {window}, over its limit of {limit}. Further messages stay on hold on {server} until an administrator releases them.",
     ),
+    (
+        WEEKLY_REPORT,
+        "Weekly report to customers",
+        &["account", "domain", "report", "server"],
+        "Your week at {domain}",
+        "The last seven days of the hosting account {account} on {server}:\n\n{report}",
+    ),
 ];
 
-const SAMPLE: [(&str, &str); 8] = [
+const SAMPLE: [(&str, &str); 9] = [
     ("account", "alice"),
     ("domain", "example.com"),
     ("server", "server.example.com"),
     ("summary", "example.com: renewed"),
+    ("report", "- Attacks stopped at your websites: 128"),
     ("target", "sales@example.com"),
     ("count", "250"),
     ("limit", "200"),

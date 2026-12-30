@@ -81,6 +81,7 @@ export function BlockedNow({ rows, fw, locked, change, onBlock, onReload }: Bloc
       {rows.length === 0
         ? <CardBody><EmptyState title={t('xwhmSecurity.protection.nobodyBlocked')} description={t('xwhmSecurity.protection.nobodyBlockedHint')} /></CardBody>
         : (
+          <CardBody>
           <ScrollRegion label={title} count={found.length} query={query} onQuery={setQuery}>
             <ul className="divide-y divide-line">
               {found.map(row => (
@@ -100,6 +101,7 @@ export function BlockedNow({ rows, fw, locked, change, onBlock, onReload }: Bloc
               ))}
             </ul>
           </ScrollRegion>
+          </CardBody>
         )}
     </Card>
   )

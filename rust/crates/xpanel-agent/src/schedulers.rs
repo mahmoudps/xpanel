@@ -30,6 +30,7 @@ pub const SCHEDULERS: &[(&str, u64)] = &[
     ("site-expiry", crate::site_expiry::SITE_EXPIRY_INTERVAL_SECS),
     ("mail-certificate", crate::mail_certificate::INTERVAL_SECS),
     ("db-quota", crate::db_quota::DB_QUOTA_INTERVAL_SECS),
+    ("db-use", crate::db_use::INTERVAL_SECS),
     (
         "database-snapshots",
         crate::database_snapshots::INTERVAL_SECS,

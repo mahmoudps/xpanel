@@ -25,6 +25,7 @@ notification channels with one pipeline.
 | Account disk quota | `repquota` per filesystem, limit from the plan (`account_health.rs`) | Condition per account, every 5 minutes |
 | Account bandwidth limit | `StoredAccount.bandwidth_limited_month` | Condition per account: sites show the limit page |
 | Account certificates | `state/<scope>/certificates/*.json` (`not_after`, `last_error`) | Condition per account: expiring or failing renewal |
+| Block lists and domain registrations | `/var/lib/xpanel/svc/reputation.json` (`reputation.rs`, every night) | Condition of the server: a sending address is listed. Condition per account: a registration ends soon |
 
 Not used yet, because nothing records them in a form a reader can trust: the ModSecurity audit log (written, never
 parsed), per-site log security analysis (on demand only), OS package updates (simulated on demand) and AutoSSL runs

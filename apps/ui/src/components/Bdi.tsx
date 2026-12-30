@@ -28,7 +28,12 @@ export function Bdi({ children, className, 'data-ds-ts': timestamp }: BdiProps) 
 
 /** A formatted date in a table: on one line beside its neighbours. */
 export function DateCell({ children }: { readonly children: string }) {
-  return <Bdi data-ds-ts="true" className="tabular-nums sm:whitespace-nowrap">{children}</Bdi>
+  // On a phone the line may break between the day and the time, never inside one of them.
+  return (
+    <Bdi data-ds-ts="true" className="tabular-nums sm:whitespace-nowrap">
+      {children.split(' ').map((part, at) => <Fragment key={at}>{at > 0 && ' '}<span className="whitespace-nowrap">{part}</span></Fragment>)}
+    </Bdi>
+  )
 }
 
 export interface IsolatedTextProps {
