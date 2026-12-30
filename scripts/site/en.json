@@ -708,7 +708,7 @@
     "close": "Close"
   },
   "footer": {
-    "about": "Created by {founder}, founder of {company}",
+    "about": "Developed by {founder}, founder of {company}",
     "founder": "Mahmoud Matar",
     "company": "Atyaf for Technology",
     "links": "Project links",

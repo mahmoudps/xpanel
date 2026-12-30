@@ -708,7 +708,7 @@
     "close": "إغلاق"
   },
   "footer": {
-    "about": "ابتكار {founder}، مؤسس {company}",
+    "about": "تطوير {founder}، مؤسس {company}",
     "founder": "محمود مطر",
     "company": "أطياف للتكنولوجيا",
     "links": "روابط المشروع",
