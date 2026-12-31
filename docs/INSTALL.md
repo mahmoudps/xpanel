@@ -43,7 +43,7 @@ sudo bash xpanel-install.sh --dry-run
 The steps are:
 
 1. **Server**: the system, memory, free space, account isolation, disk limits, ports and public address, measured. A point that would stop the install is named here, and nothing can be started until it is repaired.
-2. **Name and certificate**: the panel's name, taken from the server's own name when it has a public one, and whether it points here, looked up again and again. The Let's Encrypt terms are never accepted for you.
+2. **Name and certificate**: the panel's name, taken from the server's own name when it has a public one, and whether it points here, looked up again and again. A server without a domain takes its public IPv4 address instead. The Let's Encrypt terms are never accepted for you.
 3. **Services** and the PHP version, chosen by the measured memory and system.
 4. **Review**: every choice with a way back, the same install as one command, and an optional trial that runs the installer's dry run and changes nothing.
 5. **Install**: the stages, the share done by finished stages and handled packages, and the installer's own output. `/var/log/xpanel-setup.log` keeps it. At the end the page links to xWHM and shows the administrator's first password when asked, which the panel replaces at the first sign-in; if only the certificate is missing, it asks for it again.
@@ -62,10 +62,10 @@ Steps 3 to 5 below describe the same installation by hand, from release files yo
 | IPv6 | A kernel with IPv6; the server needs no IPv6 address. The installer refuses a kernel that starts with `ipv6.disable=1`. To switch IPv6 off, set `net.ipv6.conf.all.disable_ipv6=1` in `/etc/sysctl.d/` instead. |
 | Size | The control plane targets 1 vCPU and 1 GB of memory. This is an acceptance budget, not a measured guarantee; hosted services and accounts need more. See [standards](STANDARDS.md#resource-targets). |
 | `/home` | ext4, where the installer enables journaled user quota, or XFS mounted with `uquota` at boot. An account is created on a filesystem without user quota too, but its disk limit is then not in force: the answer of the change, the account list and **Site health** in xWHM say so until quotas are on (step 4 of [First start](#6-first-start)). Disk limits for single sites also need XFS mounted with `prjquota`; they are optional. |
-| Kernel | The installer makes sure every bootable kernel carries the quota format modules. On Ubuntu 22.04 and 24.04 it adds `linux-modules-extra` when needed. Ubuntu 26.04 and Debian ship these modules with every kernel. |
+| Kernel | The installer makes sure every bootable kernel carries the quota format modules. On Ubuntu 22.04 and 24.04 it adds `linux-modules-extra` when needed, with the meta-package that brings the modules of every later kernel. That one asks for the firmware of real devices, 625 MB on disk. On 24.04 the empty `linux-firmware-minimal` takes its place unless the server has the firmware already. Ubuntu 22.04 has no such package, so the firmware is installed there: without the meta-package the next kernel would start without disk quotas. Ubuntu 26.04 and Debian ship these modules with every kernel. |
 | SELinux | On Enterprise Linux, SELinux stays enforcing; the installer sets the ports, booleans and file contexts xPanel needs, and loads three small rule modules from `/etc/xpanel/*.cil`: the account probe connection, the OpenDKIM spool lookup, and the pipes the agent hands to systemd when it starts a confined helper. Version 8 with `--with-dns` gets a fourth, for the zones and DNSSEC keys of PowerDNS. |
-| Package updates | Many new servers run their own package update right after their first start. The installer waits up to 10 minutes for it and says what it waits for, then ends with the reason; run it again once the update ended. |
-| Package source | When a source of Debian or Ubuntu does not give every package, the installer asks for the missing ones up to 6 times, 30 seconds apart, then ends with their names and the reason. What arrived is kept, so a later run asks only for the rest. A source that gives no list, such as one of a program that is gone, is left out, and the end names it when a package is missing. On AlmaLinux, Rocky and CentOS Stream it is the same. |
+| Package updates | Many new servers run their own package update right after their first start. The installer waits up to 10 minutes for it and says what it waits for, then ends with the reason and the program that still holds the lock; run it again once the update ended. |
+| Package source | When a source of Debian or Ubuntu does not give every package, the installer asks for the missing ones up to 6 times, 30 seconds apart, then ends with their names and the reason. What arrived is kept in `/var/cache/apt/xpanel-install`, so a later run asks only for the rest. The folder is removed once every package is installed, and the server's own apt cache stays as it was. A source that gives no list, such as one of a program that is gone, is left out, and the end names it when a package is missing. On AlmaLinux, Rocky and CentOS Stream it is the same, except that dnf itself removes the packages it installed. |
 | Existing services | The xPanel API and agent must not be running. Existing DNS configuration and zones are preserved, and the installer refuses to take them over without a reviewed migration. An existing MariaDB data directory is kept; it must be running with local root socket access. |
 
 The live installer provisions Apache with `mpm-itk` behind nginx. It refuses other web engine or MPM choices, so no account ever shares an identity.
@@ -181,11 +181,11 @@ Ubuntu 26.04 on 2026-12-27:
   versions. The first of them brings Sury's `libpcre2` and `php-common`; PHP 8.5 goes on with its files. The next system
   update replaces its packages with Sury's newer 8.5 build.
 
-The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL, Redis, certbot, nftables, quota tools, the Web Disk and calendar servers, and the statistics engines. Ubuntu 26.04 and Debian 13 no longer package Webalizer, so AWStats is their statistics engine. Redis is installed as the program each account runs its own cache from; the server-wide Redis service of a new installation is off until the administrator starts it under Databases, and one the server had before stays as it was. The `--with-*` options add the optional services listed in [step 5](#5-install). Target hosts do **not** require Node.js, pnpm, or a C compiler; release archives carry compiled Rust binaries (`rust/bin/*`) and the prebuilt static SPA (`apps/ui/dist/`).
+The installer always installs the web stack (nginx, Apache, PHP-FPM), PostgreSQL, Redis, nftables, quota tools, the Web Disk and calendar servers, and the statistics engines. Ubuntu 26.04 and Debian 13 no longer package Webalizer, so AWStats is their statistics engine. Redis is installed as the program each account runs its own cache from; the server-wide Redis service of a new installation is off until the administrator starts it under Databases, and one the server had before stays as it was. The `--with-*` options add the optional services listed in [step 5](#5-install). Target hosts do **not** require Node.js, pnpm, or a C compiler; release archives carry compiled Rust binaries (`rust/bin/*`) and the prebuilt static SPA (`apps/ui/dist/`).
 
 ## 2. Plan DNS and the firewall
 
-Choose one management host name, for example `panel.example.com`, and point it at the server's management address before installing. The three products open there, each on its own port:
+Choose one management host name, for example `panel.example.com`, and point it at the server's management address before installing. Without a domain, use the server's public IPv4 address as the name ([an address instead of a name](#an-address-instead-of-a-name)). The three products open there, each on its own port:
 
 | Product | URL |
 |---|---|
@@ -194,6 +194,15 @@ Choose one management host name, for example `panel.example.com`, and point it a
 | xMail | `https://panel.example.com:2096` |
 
 Any other name of the server leads to these addresses on the same ports, the names of the hosted sites too: `https://site.example:2083` answers with the certificate of that site, so the browser shows no warning. With `/cpanel`, `/whm` or `/webmail` after it, `https://panel.example.com` leads to them without a port. Two more names are optional: `whm.panel.example.com` and `mail.panel.example.com` lead to xWHM and xMail without a port or a path once they point at the server; the next certificate then covers them too. [The ingress guide](../deploy/nginx/README.md#which-address-leads-where) lists every case.
+
+### An address instead of a name
+
+A server without a domain gives its public IPv4 address as the name, once more as the address:
+`--management-hostname=203.0.113.10 --management-address=203.0.113.10 --accept-acme-terms`. The panel opens at
+`https://203.0.113.10:2087` with a certificate that browsers trust. Let's Encrypt gives an address about six days, and the
+server renews it by itself, so port `80` stays open. An IPv6 address, a private address and an
+[in-place conversion](CONVERT.md) need a name. Move the panel to a name later in xWHM under **Service certificates**, or with
+`xwhmapi ssl panel name=panel.example.com acceptTerms:=true`.
 
 Make these ports reachable from the internet:
 
@@ -285,9 +294,9 @@ Run the same command as root without `--dry-run`. Consider running it in a trans
 | `--with-dns --dns-address=IP` | PowerDNS with the BIND backend on an address assigned to this host |
 | `--with-ftp` | Pure-FTPd |
 | `--with-mariadb` | MariaDB with protected local administrator access |
-| `--with-modsecurity` | ModSecurity for nginx. The OWASP Core Rule Set comes with the panel, the same long-term edition on every system. The software center installs the same packages later, from the same system profile. Refused on Ubuntu 22.04 before anything is installed ("ModSecurity for nginx is not packaged for Ubuntu 22.04"): jammy builds `libmodsecurity3` but no nginx connector, `libnginx-mod-http-modsecurity`, in jammy, jammy-updates, jammy-security or `ppa:ondrej/php` (read 2026-12-21), and the ondrej nginx PPA no longer exists. The software center lists ModSecurity there as unavailable and refuses to install it. Enterprise Linux 8 builds no nginx connector either and is refused the same way. |
-| `--management-hostname=NAME` | Required: the name the panel answers on, `panel.example.com` in [step 2](#2-plan-dns-and-the-firewall). Without it the installer refuses before it changes the host. Given alone, the panel is installed and started, `xwhmapi` works as root on the server, and ports `2083`, `2087` and `2096` answer after `xpanel-ctl tls apply` with the three options of the next row. `--migrate-in-place` requires it as well ([CONVERT.md](CONVERT.md#2-before-you-start)) |
-| `--management-hostname`, `--management-address`, `--accept-acme-terms` | The management TLS step, all three together: a Let's Encrypt certificate for the management name and the nginx ingress. Repeat `--management-address` for each address. By passing `--accept-acme-terms` you accept the certificate authority's terms. |
+| `--with-modsecurity` | ModSecurity for nginx. The OWASP Core Rule Set comes with the panel, the same long-term edition on every system. The software center installs the same packages later, from the same system profile. Refused on Ubuntu 22.04 before anything is installed ("ModSecurity for nginx is not packaged for Ubuntu 22.04"): jammy builds `libmodsecurity3` but no nginx connector, `libnginx-mod-http-modsecurity`, in jammy, jammy-updates, jammy-security or `ppa:ondrej/php` (read 2026-12-21), and the ondrej nginx PPA no longer exists. The software center lists ModSecurity there as unavailable and refuses to install it. Enterprise Linux 8 and 10 have no nginx connector either (EPEL 9 builds `nginx-mod-modsecurity`, EPEL 8 and 10 do not, read 2026-12-31) and are refused the same way. |
+| `--management-hostname=NAME` | Required: the name the panel answers on, `panel.example.com` in [step 2](#2-plan-dns-and-the-firewall), or the server's public IPv4 address when it has no domain. Without it the installer refuses before it changes the host. Given alone, the panel is installed and started, `xwhmapi` works as root on the server, and ports `2083`, `2087` and `2096` answer after `xpanel-ctl tls apply` with the three options of the next row. `--migrate-in-place` requires it as well ([CONVERT.md](CONVERT.md#2-before-you-start)) |
+| `--management-hostname`, `--management-address`, `--accept-acme-terms` | The management TLS step, all three together: a Let's Encrypt certificate for the management name or address and the nginx ingress. Repeat `--management-address` for each address. By passing `--accept-acme-terms` you accept the certificate authority's terms. |
 
 The installer runs in numbered phases and records each one in `/var/lib/xpanel/install-journal.json.log`. It:
 

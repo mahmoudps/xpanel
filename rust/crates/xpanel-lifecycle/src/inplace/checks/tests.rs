@@ -1711,6 +1711,94 @@ fn calendars_that_hold_nothing_are_not_compared() {
 }
 
 /// A module that went with the old panel's packages refuses every login that needs it.
+/// Once the panel has its certificate, nginx leads every other name and the bare address to the
+/// panel's own: asked by address, a conversion with a certificate failed its own check and went back.
+#[test]
+fn a_portal_is_asked_by_the_name_and_the_port_the_panel_has() {
+    let config = json!({"schemaVersion": 1, "hostname": "panel.example.com",
+        "addresses": ["192.0.2.10"], "acceptAcmeTerms": true});
+    let access = json!({"schemaVersion": 1, "ports": {"xpanel": 2083, "xwhm": 3087, "xmail": 2096},
+        "hosts": {"xpanel": null, "xwhm": null, "xmail": "mail.example.net"}});
+    for broken in [false, true] {
+        let mut fx = Fixture::new();
+        fx.file("/etc/xpanel/management-tls.json", &config.to_string())
+            .file("/etc/xpanel/management-access.json", &access.to_string());
+        fx.answer(&["hostname", "-I"], "192.0.2.10\n");
+        fx.answer_with(&["curl"], move |args, _| {
+            let url = args.last().map(String::as_str).unwrap_or_default();
+            if url.starts_with("http://127.0.0.1:12") {
+                return ok("{\"ok\":true}\n200");
+            }
+            let known = [
+                ("panel.example.com", 2083),
+                ("panel.example.com", 3087),
+                ("mail.example.net", 2096),
+            ];
+            let asked = known.iter().any(|(name, port)| {
+                url == format!("https://{name}:{port}/api/health")
+                    && arg_after(args, "--resolve") == Some(&format!("{name}:{port}:192.0.2.10"))
+            });
+            match (asked, broken) {
+                (true, false) => ok("{\"ok\":true}\n200"),
+                (true, true) => ok("\n502"),
+                _ => ok("\n307"),
+            }
+        });
+        let plan = plan_of(Vec::new(), Vec::new());
+        let after = probe(&fx, &plan, Pass::After).expect("probe");
+        for subject in ["xPanel on 2083", "xWHM on 3087", "xMail on 2096"] {
+            let portal = find(&after, "portal", subject);
+            let (state, detail) = (portal.state, portal.detail.as_deref());
+            if broken {
+                assert_eq!(state, CheckState::Failed);
+                assert!(detail.is_some_and(|d| d.ends_with("answered 502")));
+            } else {
+                assert_eq!((state, detail), (CheckState::Passed, None), "{subject}");
+            }
+        }
+    }
+}
+
+/// The run was verified, and at the next sign-in no command was found.
+#[test]
+fn a_shell_that_finds_no_program_after_the_conversion_is_named() {
+    for (finds, state) in [(true, CheckState::Passed), (false, CheckState::Failed)] {
+        let mut fx = Fixture::new();
+        fx.file("/etc/profile", "");
+        fx.answer(&["timeout"], "");
+        let plan = plan_of(Vec::new(), Vec::new());
+        let before = probe(&fx, &plan, Pass::Before).expect("probe");
+        assert_eq!(
+            find(&before, "shell", "/etc/profile").state,
+            CheckState::Passed
+        );
+        assert!(!before.iter().any(|c| c.subject == "/etc/bashrc"));
+        if !finds {
+            fx.first(&["timeout"], failed());
+        }
+        let now = probe(&fx, &plan, Pass::After).expect("probe");
+        let after = compare(Pass::After, &before, now);
+        let shell = find(&after, "shell", "/etc/profile");
+        assert_eq!((shell.state, shell.critical), (state, false));
+    }
+}
+
+/// The question itself, asked of the shell that is here.
+#[test]
+fn a_shell_whose_settings_empty_the_path_finds_no_program() {
+    let dir = crate::test_dir::TestDir::new("xpanel-shell");
+    for (settings, finds) in [("PATH=$PATH:/x\n", true), ("PATH=$(false)\n", false)] {
+        let file = dir.join("profile");
+        std::fs::write(&file, settings).expect("write");
+        let argv = shell_question(file.to_str().expect("a path"));
+        let out = std::process::Command::new(argv[0])
+            .args(&argv[1..])
+            .status()
+            .expect("bash");
+        assert_eq!(out.success(), finds, "{settings}");
+    }
+}
+
 #[test]
 fn a_login_module_that_is_missing_fails_the_verification() {
     let fx = Fixture::new();
@@ -2077,7 +2165,7 @@ fn an_api_that_refuses_every_change_is_not_healthy() {
     let read = |answer: &'static str| {
         let mut host = Fixture::new();
         host.answer_with(&["curl"], move |_, _| ok(answer));
-        health(&host, "http://127.0.0.1:12083/api/health")
+        health(&host, "http://127.0.0.1:12083/api/health", None)
     };
     assert_eq!(read("{\"ok\":true}\n200"), Some(("200".to_owned(), true)));
     let quarantined = "{\"ok\":true,\"lifecycle\":\"quarantined\",\"writable\":false}\n200";

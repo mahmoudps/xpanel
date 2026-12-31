@@ -163,6 +163,15 @@ impl LifecycleError {
         }
     }
 
+    /// What went wrong without its code: the code is for the log, the words are for a reader.
+    pub fn reason(&self) -> String {
+        let text = self.to_string();
+        match text.strip_prefix(&format!("{}: ", self.code())) {
+            Some(reason) => reason.to_owned(),
+            None => text,
+        }
+    }
+
     pub fn code(&self) -> &str {
         match self {
             Self::Completed { code, .. }

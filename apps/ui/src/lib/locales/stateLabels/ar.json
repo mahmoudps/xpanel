@@ -455,5 +455,15 @@
   "unsupported": "غير مدعوم",
   "written": "كُتب",
   "superseded": "استُبدل",
-  "tested": "تم فحصه"
+  "tested": "تم فحصه",
+  "index_unreachable": "تعذّرت قراءة قائمة الإصدارات",
+  "index_not_published": "لم تُنشر قائمة إصدارات بعد",
+  "index_signer_untrusted": "قائمة الإصدارات غير موقّعة بمفتاح موثوق",
+  "index_invalid": "قائمة الإصدارات غير صالحة",
+  "index_older": "قائمة الإصدارات أقدم من آخر قائمة قُبلت",
+  "index_not_stored": "تعذّر حفظ قائمة الإصدارات",
+  "release_not_offered": "لا يوجد إصدار أحدث منشور بهذا الرقم",
+  "release_staged": "الإصدار موجود على هذا الخادم",
+  "fetch_running": "يجري جلب إصدار الآن",
+  "disk_space": "لا تكفي المساحة الحرة على القرص"
 }

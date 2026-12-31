@@ -132,6 +132,25 @@ pub(crate) fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
 }
 
+/// A folder of root's own for the time of one job; it goes with all it holds when dropped.
+pub(crate) struct Scratch(pub(crate) std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn scratch(name: &str) -> Result<Scratch> {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = std::path::Path::new("/var/lib/xpanel").join(format!("{name}-{}", new_id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&path)
+        .map_err(|e| XpanelError::new(ErrorCode::ServiceUnavailable, e.to_string()))?;
+    Ok(Scratch(path))
+}
+
 /// An optional one-line text field without control characters.
 pub(crate) fn plain_text(body: &Value, field: &str, max: usize) -> Result<String> {
     let text = body[field].as_str().unwrap_or("").trim();

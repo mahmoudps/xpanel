@@ -642,8 +642,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_openlitespeed_generation_renders_lsphp_sites_tests_the_config_and_runs_no_fpm() {
+    /// An account with one PHP site on an OpenLiteSpeed server.
+    fn one_site() -> crate::ports::StateSnapshot {
         use crate::ports::{
             AccountRecord, DomainPhpConfig, DomainRecord, ExtendedAccountFields, FeatureListRecord,
             PlanRecord, ServerRecord, ServerSettingsRecord, StateSnapshot,
@@ -654,7 +654,7 @@ mod tests {
             ResourceLimits, ShellAccess, SiteType,
         };
         let b = Limit::Bounded;
-        let snap = StateSnapshot {
+        StateSnapshot {
             server: Some(ServerRecord {
                 settings: ServerSettingsRecord {
                     hostname: "srv.example.test".to_string(),
@@ -738,7 +738,13 @@ mod tests {
                     shell: ShellAccess::None,
                     created_at: "2026-01-01T00:00:00Z".to_string(),
                 },
-                extra: ExtendedAccountFields::default(),
+                extra: ExtendedAccountFields {
+                    limits: serde_json::from_value(
+                        serde_json::json!({ "caps": { "phpWorkers": 6 } }),
+                    )
+                    .expect("limits"),
+                    ..Default::default()
+                },
             }],
             domains: vec![DomainRecord {
                 id: "55555555-5555-4555-8555-555555555555".to_string(),
@@ -754,7 +760,10 @@ mod tests {
                 php: Some(DomainPhpConfig {
                     handler: PhpHandler::Fpm,
                     version: "8.3".to_string(),
-                    fpm: xpanel_os::FpmSettings::default(),
+                    fpm: xpanel_os::FpmSettings {
+                        max_children: 8,
+                        ..Default::default()
+                    },
                     ini: BTreeMap::new(),
                     disabled_functions: Vec::new(),
                 }),
@@ -772,14 +781,65 @@ mod tests {
                 site: None,
             }],
             ..Default::default()
-        };
-        let os = SupportedOs {
+        }
+    }
+
+    fn ubuntu() -> SupportedOs {
+        SupportedOs {
             family: OsFamily::Debian,
             id: SupportedOsId::Ubuntu,
             version_id: "24.04".to_string(),
             major: 24,
             codename: "noble".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_pool_is_as_large_as_the_largest_of_its_sites_asks_for() {
+        let mut snap = one_site();
+        let mut shop = snap.domains[0].clone();
+        shop.id = "66666666-6666-4666-8666-666666666666".to_string();
+        shop.name = "shop.example.test".to_string();
+        shop.kind = xpanel_core::DomainKind::Addon;
+        shop.doc_root = "/home/alice/shop".to_string();
+        let mut size = |sites: [u32; 2], engine| {
+            for (site, workers) in [&mut snap.domains[0], &mut shop].into_iter().zip(sites) {
+                site.php.as_mut().unwrap().fpm.max_children = workers;
+            }
+            snap.domains.truncate(1);
+            snap.domains.push(shop.clone());
+            snap.server.as_mut().unwrap().settings.engine = engine;
+            let compiled = crate::reconciler::compile_desired_generation_for_root(
+                &snap,
+                &ubuntu(),
+                None,
+                None,
+            )
+            .expect("compile");
+            let (path, key) = match engine {
+                Engine::Openlitespeed => ("/usr/local/lsws/conf/httpd_config.conf", "maxConns"),
+                _ => (
+                    "/etc/xpanel/accounts/alice/php-fpm/8.3.pool.conf",
+                    "pm.max_children =",
+                ),
+            };
+            let file = compiled.files.iter().find(|f| f.path == path).unwrap();
+            let mut lines = file.content.lines().map(str::trim);
+            let of_alice = lines.find_map(|l| l.strip_prefix(key)).unwrap();
+            of_alice.trim().parse::<u32>().unwrap()
         };
+        for engine in [Engine::Apache, Engine::Openlitespeed] {
+            assert_eq!(size([3, 5], engine), 5, "{engine:?}");
+            assert_eq!(size([5, 3], engine), 5, "{engine:?}");
+            // The account's own limit holds the pool, whatever its sites ask for.
+            assert_eq!(size([3, 9], engine), 6, "{engine:?}");
+        }
+    }
+
+    #[test]
+    fn an_openlitespeed_generation_renders_lsphp_sites_tests_the_config_and_runs_no_fpm() {
+        let snap = one_site();
+        let os = ubuntu();
         let compiled =
             crate::reconciler::compile_desired_generation_for_root(&snap, &os, None, None)
                 .expect("compile");
@@ -797,7 +857,8 @@ mod tests {
             "  map                     alice.example.test alice.example.test, www.alice.example.test",
             "extprocessor lsphp-alice-83 {",
             "  extUser                 alice",
-            "  maxConns                4",
+            // The account's own limit: the plan's is 4, and the site was saved with 8.
+            "  maxConns                6",
             "virtualhost alice.example.test {",
         ] {
             assert!(

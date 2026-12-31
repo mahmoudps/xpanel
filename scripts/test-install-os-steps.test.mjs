@@ -65,8 +65,8 @@ const bootstrap = readFileSync(fileURLToPath(new URL('./xpanel-install.sh', impo
 const [waiting, waitingToo] = [source, bootstrap].map((text) => text.match(/^missing_downloads\(\) \{\n[\s\S]*?\nread_package_lists\(\) \{\n[\s\S]*?\n\}\n/m)?.[0])
 const holds = process.platform === 'linux' && ['apt-get', 'python3'].every((tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0)
 
-/** Runs apt_get, with a limit of `limit` seconds, on an apt folder of its own whose `lock` another program holds for `held` seconds. */
-async function lockedApt(lock, held, limit, args) {
+/** Runs `command`, with a limit of `limit` seconds, on an apt folder of its own whose `lock` another program holds for `held` seconds. */
+async function lockedApt(lock, held, limit, command) {
   const script = `set -euo pipefail
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
 mkdir -p "$root"/etc/apt/{apt.conf.d,preferences.d,sources.list.d,trusted.gpg.d} "$root"/var/{lib/apt/lists,cache/apt/archives,lib/dpkg}/partial "$root"/var/lib/dpkg/updates
@@ -77,7 +77,7 @@ python3 -c 'import fcntl,sys,time
 f = open(sys.argv[1], "a"); fcntl.lockf(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(float(sys.argv[2]))' "$root/${lock}" ${held} > "$root/holder" &
 until [[ -s "$root/holder" ]]; do sleep 0.05; done
 ${waiting.replaceAll('600', String(limit)).replace('sleep 5', 'sleep 0.2')}
-status=0; apt_get ${args} || status=$?
+status=0; (${command}) || status=$?
 kill %1 2> /dev/null || true
 exit $status`
   const shell = spawn('bash', ['-c', script])
@@ -118,13 +118,39 @@ test('both installers run every package command through the wait for its lock', 
 test('a package command waits for the lock of another one, says so, and ends with a reason at the limit', { skip: !holds }, async () => {
   // apt-get waits for dpkg's lock by itself, for the package lists' never.
   await Promise.all([['var/lib/dpkg/lock-frontend', 'check'], ['var/lib/apt/lists/lock', 'update']].map(async ([lock, args]) => {
-    const [waited, ended] = await Promise.all([lockedApt(lock, 1.2, 20, args), lockedApt(lock, 20, 1, args)])
+    const [waited, ended] = await Promise.all([lockedApt(lock, 1.2, 20, `apt_get ${args}`), lockedApt(lock, 20, 1, `apt_get ${args}`)])
     assert.equal(waited.status, 0, waited.said)
     assert.match(waited.said, /Waiting for .*Could not get lock .*It is held by process \d+/)
     assert.doesNotMatch(waited.said, /still holds its lock/)
     assert.equal(ended.status, 100, ended.said)
     assert.match(ended.said, /ERROR: another package job still holds its lock after .* Run this again once it ended\./)
   }))
+})
+
+test('a package change that seems cut off is left to the program at work, which is named at the limit', { skip: !holds }, async () => {
+  const finishing = source.match(/^finish_package_change\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  assert.ok(finishing, 'finish_package_change is missing from install.sh')
+  // An unpacked package is what dpkg shows of another program's work, and of a run that was cut off.
+  // The dpkg of Ubuntu 26.04 names the program that holds the lock; the ones before it say only "another process".
+  const finish = (held, limit, needs = '') => lockedApt('var/lib/dpkg/lock-frontend', held, limit, `
+mkdir "$root/var/lib/dpkg/info"; touch "$root/var/lib/dpkg/info/half.list"
+printf '%s\\n' 'Package: half' 'Status: install ok unpacked' 'Architecture: all' 'Version: 1' 'Maintainer: a <a@a.test>' 'Description: a' ${needs && `'Depends: ${needs}'`} > "$root/var/lib/dpkg/status"
+die() { echo "ERROR: $*" >&2; exit 1; }
+package_held_daemons() { :; }
+dpkg() { { command dpkg --admindir="$root/var/lib/dpkg" --force-not-root --log=/dev/null "$@" 2>&1 >&3 | sed 's/locked by [^ ]* process/locked by another process/' >&2; } 3>&1; }
+${finishing.replaceAll('/var/lib/dpkg', '$root/var/lib/dpkg')}
+finish_package_change && grep '^Status' "$root/var/lib/dpkg/status"`)
+  const [waited, ended, broken] = await Promise.all([finish(1.2, 20), finish(20, 1), finish(0, 20, 'absent')])
+  assert.equal(waited.status, 0, waited.said)
+  assert.match(waited.said, /^Waiting for another package job to end: dpkg: error: dpkg frontend lock was locked by another process with pid \d+ \(python3\)$/m)
+  assert.match(waited.said, /^Status: install ok installed$/m)
+  assert.doesNotMatch(waited.said, /ERROR/)
+  assert.notEqual(ended.status, 0)
+  assert.match(ended.said.trim().split('\n').at(-1), /^ERROR: another package job still holds its lock after .* Run this again once it ended\. .* with pid \d+ \(python3\)$/)
+  assert.doesNotMatch(ended.said, /cut off/)
+  // What waiting does not mend keeps its own reason.
+  assert.equal(broken.status, 1, broken.said)
+  assert.equal(broken.said.trim().split('\n').at(-1), 'ERROR: dpkg could not end a package change that was cut off.')
 })
 
 /** Runs `command` where apt-get writes `errors` and ends with 100 the first `failing` times it is asked for what is not a list. */
@@ -246,7 +272,8 @@ apt_get() {
   esac
 }
 printf whole > ${cache}/one.deb; printf spoil > ${cache}/two.deb
-${testing.replaceAll('/var/cache/apt/archives', cache)}
+PACKAGE_DOWNLOADS=${cache}
+${testing}
 test_downloads one two`], { encoding: 'utf8' })
   const mended = run('whole')
   assert.deepEqual([mended.status, mended.stdout, mended.stderr], [0, 'download\n', 'The package file two.deb is spoiled, downloading it again.\n'])
@@ -255,6 +282,65 @@ test_downloads one two`], { encoding: 'utf8' })
   assert.match(broken.stdout, /^die A package arrived spoiled twice\./m)
   // Files that could not be compared did not pass.
   assert.equal(run('refused').status, 1)
+})
+
+test('the downloads of the installation go at its end, and what the server had in the cache stays', { skip: process.platform !== 'linux' }, (t) => {
+  const installing = source.match(/^ {2}apt_get install -y --no-install-recommends (?:-o Dpkg[\s\S]*?)(?=^ {2}if \(\(new_redis\)\))/m)?.[0]
+  assert.ok(installing, 'install.sh does not end its package installs before it looks at Redis')
+  // Nothing brings a package after its folder is gone.
+  const rest = source.slice(source.indexOf(installing) + installing.length).split('\nelse\n', 2)[1]
+  assert.doesNotMatch(rest, /apt_get /)
+  const cache = mkdtempSync(join(tmpdir(), 'xpanel-archives-'))
+  t.after(() => rmSync(cache, { recursive: true, force: true }))
+  mkdirSync(join(cache, 'archives'))
+  writeFileSync(join(cache, 'archives/before.deb'), '')
+  const run = (status) => spawnSync('bash', ['-c', `set -euo pipefail
+die() { echo "$*"; exit 1; }
+systemctl() { :; }
+offered_sites_php() { echo php8.1-fpm; }
+apt-get() {
+  local folder; folder="$(grep -o 'Dir::Cache::archives=[^ ]*' <<< "$*")"; mkdir -p "\${folder#*=}"
+  touch "\${folder#*=}/\${!#}.deb"; echo "\${folder##*/} \${!#}"; return ${status}
+}
+PACKAGES=(nginx) held_daemons=() package_status=0
+${waiting.replace('/var/cache/apt/xpanel-install', join(cache, 'xpanel-install'))}
+${installing}`], { encoding: 'utf8' })
+  const left = () => ['archives/before.deb', 'xpanel-install/nginx.deb'].map((file) => existsSync(join(cache, file)))
+  // One that is run again finds what arrived.
+  assert.equal(run(100).stdout, 'xpanel-install nginx\nThe package install failed: apt-get ended with status 100.\n')
+  assert.deepEqual(left(), [true, true])
+  const done = run(0)
+  assert.deepEqual([done.status, done.stdout], [0, 'xpanel-install nginx\nxpanel-install php8.1-fpm\n'])
+  assert.deepEqual([...left(), existsSync(join(cache, 'xpanel-install'))], [true, false, false])
+})
+
+test('the quota modules come without the firmware of real devices where Ubuntu has a package that stands for it', { skip: process.platform !== 'linux' }, () => {
+  const ensure = source.match(/^ensure_kernel_quota_format\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  assert.ok(ensure, 'ensure_kernel_quota_format is missing from install.sh')
+  const run = ({ installed = 'linux-image-virtual', offered = '1.0', lacks = true } = {}) => spawnSync('bash', ['-c', `set -euo pipefail
+QUOTA_EXTRA_MODULES=1 RESUME_PREPARED=0 KERNEL_SNAPSHOT=""
+die() { echo "die $*"; exit 1; }
+bootable_kernel_releases() { echo 6.8.0-1-generic; }
+kernel_lacks_quota_format() { ${lacks}; }
+assert_bootable_kernel_quota_format() { echo checked; }
+dpkg-query() {
+  if [[ "\${!#}" == 'linux-image-virtual*' ]]; then for name in ${installed}; do [[ $name != linux-image-virtual* ]] || echo "ii  $name"; done
+  elif [[ " ${installed} " == *" \${!#} "* ]]; then printf 'ii '; else return 1; fi
+}
+apt-cache() { if [[ "$2" == linux-firmware-minimal ]]; then printf '  Candidate: %s\n' '${offered}'; else echo '  Candidate: 6.8.0'; fi; }
+apt_get() { echo "$*"; }
+${ensure}
+ensure_kernel_quota_format`], { encoding: 'utf8' }).stdout.trim().split('\n')
+  const brings = (...names) => [`install -y --no-install-recommends ${names.join(' ')}`, 'checked']
+  const modules = 'linux-modules-extra-6.8.0-1-generic'
+  assert.deepEqual(run(), brings(modules, 'linux-image-extra-virtual', 'linux-firmware-minimal'))
+  assert.deepEqual(run({ installed: 'linux-image-virtual-hwe-24.04', lacks: false }), brings('linux-image-extra-virtual-hwe-24.04', 'linux-firmware-minimal'))
+  // Ubuntu 22.04 has no such package.
+  assert.deepEqual(run({ offered: '(none)' }), brings(modules, 'linux-image-extra-virtual'))
+  // The two exclude each other: a server that has the firmware keeps it.
+  assert.deepEqual(run({ installed: 'linux-image-virtual linux-firmware' }), brings(modules, 'linux-image-extra-virtual'))
+  // A server that has another kernel's package has its firmware by that.
+  assert.deepEqual(run({ installed: 'linux-image-generic' }), brings(modules))
 })
 
 const [dnfWait, dnfWaitToo] = [source, bootstrap].map((text) => text.match(/^dnf_command\(\) \{\n[\s\S]*?\n\}\n/m)?.[0])

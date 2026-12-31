@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_core::validation::is_public_ip;
+use xpanel_core::{ErrorCode, Result, StoredMessage, XpanelError};
 use xpanel_lifecycle::tls::{
     ManagementAccess, ManagementAccessHosts, ManagementAccessPorts, PATH_ACCESS, PATH_ACCESS_NEXT,
     PATH_CONFIG, validate_management_access, validate_management_tls_config,
@@ -31,6 +32,7 @@ use xpanel_os::types::Certificate;
 use crate::error::{host_gated, xpanel_err, xpanel_err_detail};
 use crate::executor::CommandResult;
 use crate::firewall_plan::PanelPorts;
+use crate::host_jobs::{JobPlan, JobStep};
 use crate::ports::{StateSnapshot, is_valid_domain_name};
 use crate::routes::AgentAppState;
 use crate::selinux;
@@ -434,6 +436,68 @@ async fn label_ports<H: BindingHost>(host: &H, ports: &[u16]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The order of a certificate for `body.name`: a name that points to this server, or an address of
+/// it. `saved` is the panel's TLS configuration, `own` the server's public addresses.
+fn certificate_argv(body: &Value, saved: Option<&str>, own: &[String]) -> Result<Vec<String>> {
+    let invalid = |message: &str| refused(ErrorCode::Validation, message, "panel_certificate");
+    let name = body["name"].as_str().unwrap_or_default().trim();
+    let name = name.to_ascii_lowercase();
+    if body["acceptTerms"] != true {
+        return Err(invalid(
+            "accept the terms of service of Let's Encrypt to get the certificate",
+        ));
+    }
+    let saved = saved.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let saved = saved.and_then(|v| serde_json::from_value(v["addresses"].clone()).ok());
+    let mut addresses: Vec<String> = saved.unwrap_or_else(|| own.to_vec());
+    if own.contains(&name) && !addresses.contains(&name) {
+        addresses.insert(0, name.clone());
+    }
+    addresses.truncate(4);
+    let config = validate_management_tls_config(&json!({
+        "schemaVersion": 1, "hostname": name, "addresses": addresses, "acceptAcmeTerms": true,
+    }))
+    .map_err(|_| {
+        invalid("enter a full name that points to this server, such as panel.example.com, or the public IPv4 address of this server")
+    })?;
+    let mut argv = [crate::inplace_migration::CTL, "tls", "apply"]
+        .map(str::to_owned)
+        .to_vec();
+    argv.push(format!("--management-hostname={}", config.hostname));
+    let addresses = config.addresses.iter();
+    argv.extend(addresses.map(|a| format!("--management-address={a}")));
+    argv.push("--accept-acme-terms".to_owned());
+    Ok(argv)
+}
+
+/// `POST /host/panel-access/certificate`: orders a certificate for the panel's name or address and
+/// moves the panel there once it is issued. A refused order leaves the panel where it is.
+pub async fn request_certificate(
+    state: &AgentAppState,
+    body: &Value,
+    actor: &str,
+) -> Result<Value> {
+    ensure_not_applying(state).await?;
+    let pool = crate::autossl::open_store(state).get_ip_pool()?;
+    let own = pool
+        .into_iter()
+        .map(|ip| ip.public_address.unwrap_or(ip.address));
+    let own: Vec<String> = own.filter(|address| is_public_ip(address)).collect();
+    let argv = certificate_argv(body, state.read(PATH_CONFIG).await.as_deref(), &own)?;
+    let title = || StoredMessage::new("Order the certificate of the panel", json!({}));
+    let plan = JobPlan {
+        kind: "panel.certificate".to_owned(),
+        summary: title(),
+        account_id: None,
+        detail: json!({ "name": body["name"] }),
+        steps: vec![JobStep::new("panel-certificate", title(), argv, 720)],
+        on_failure: vec![],
+        verify: None,
+    };
+    let job = state.jobs.submit(plan, actor).await?;
+    Ok(json!({ "job": job }))
 }
 
 /// `POST /host/panel-access/apply`: checks the binding, opens its ports, stages it and starts
@@ -873,6 +937,39 @@ mod tests {
         );
         let mode_text = h.files.lock().unwrap()[PATH_ACCESS_NEXT].clone();
         assert!(mode_text.contains("\"schemaVersion\": 1"), "{mode_text}");
+    }
+
+    #[test]
+    fn the_panel_gets_a_certificate_for_its_name_or_for_an_address_of_the_server() {
+        let own = ["203.0.113.9".to_owned()];
+        let saved = r#"{"hostname":"panel.example.com","addresses":["203.0.113.7"]}"#;
+        let ask = |name: &str, saved: Option<&str>| {
+            let body = json!({ "name": name, "acceptTerms": true });
+            certificate_argv(&body, saved, &own).map(|argv| argv[3..].join(" "))
+        };
+        assert_eq!(
+            ask(" Panel.Example.com", Some(saved)).unwrap(),
+            "--management-hostname=panel.example.com --management-address=203.0.113.7 --accept-acme-terms"
+        );
+        assert_eq!(
+            ask("203.0.113.9", Some(saved)).unwrap(),
+            "--management-hostname=203.0.113.9 --management-address=203.0.113.9 --management-address=203.0.113.7 --accept-acme-terms"
+        );
+        assert_eq!(
+            ask("203.0.113.9", None).unwrap(),
+            "--management-hostname=203.0.113.9 --management-address=203.0.113.9 --accept-acme-terms"
+        );
+        for other in [
+            "203.0.113.8",
+            "panel",
+            "",
+            "--x.example.com",
+            "a.example.com b",
+        ] {
+            assert!(ask(other, Some(saved)).is_err(), "{other}");
+        }
+        let unread = json!({ "name": "panel.example.com" });
+        assert!(certificate_argv(&unread, Some(saved), &own).is_err());
     }
 
     #[tokio::test]

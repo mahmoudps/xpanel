@@ -1,8 +1,8 @@
-//! The panel update preferences: whether a staged release installs itself, how far it may move
+//! The panel update preferences: whether a published release installs itself, how far it may move
 //! from the running version, and the daily time it may start.
 //!
 //! A signed release names no channel, so the tier is a bound on the version number and nothing
-//! more.
+//! more. The signed release index marks the releases that fix a security problem.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,7 +35,10 @@ pub enum Tier {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
+    /// Every release the tier admits.
     Automatic,
+    /// Only the releases the signed index marks as a security fix.
+    Security,
     #[default]
     Manual,
 }
@@ -45,7 +48,7 @@ pub enum Mode {
 pub struct UpdatePreferences {
     pub tier: Tier,
     pub updates: Mode,
-    /// Days a release of another major version waits after the host first saw it staged.
+    /// Days a release of another major version waits after the host first saw it.
     pub major_delay_days: u16,
 }
 
@@ -72,11 +75,13 @@ pub fn version(text: &str) -> Option<Version> {
     parts.next().is_none().then_some(out)
 }
 
-/// The newest of `staged` an automatic update may take now. A version in `tried` already ran or
-/// was started here, so a rollback or a failed upgrade stays as the operator left it.
+/// The newest of `releases` an automatic update may take now. `security` names those that fix a
+/// security problem. A version in `tried` already ran or was started here: after a rollback or a
+/// failed upgrade nothing is taken before a newer one, or every night would try the next older one.
 pub fn select<'a>(
     current: &str,
-    staged: &'a [String],
+    releases: &'a [String],
+    security: &BTreeSet<String>,
     prefs: &UpdatePreferences,
     first_seen: &BTreeMap<String, String>,
     tried: &BTreeSet<String>,
@@ -89,9 +94,9 @@ pub fn select<'a>(
             .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
             .is_some_and(|at| now - at >= time::Duration::days(prefs.major_delay_days.into()))
     };
-    staged
+    releases
         .iter()
-        .filter(|v| !tried.contains(*v))
+        .filter(|v| prefs.updates != Mode::Security || security.contains(*v))
         .filter_map(|v| Some((version(v)?, v.as_str())))
         .filter(|(to, v)| {
             let admitted = match prefs.tier {
@@ -103,6 +108,7 @@ pub fn select<'a>(
         })
         .max()
         .map(|(_, v)| v)
+        .filter(|v| !tried.contains(*v))
 }
 
 /// Whether the schedule fired within the start window and the updater has not run since.
@@ -122,23 +128,32 @@ mod tests {
         let now = datetime!(2026-12-20 03:30 UTC);
         let staged = ["1.2.9", "1.3.0", "2.0.0", "1.2.3", "3.0.0-rc1"].map(String::from);
         let seen = BTreeMap::from([("2.0.0".to_owned(), "2026-12-18T03:30:00Z".to_owned())]);
-        let pick = |tier, major_delay_days, tried: &[&str]| {
+        let choose = |updates, tier, major_delay_days, tried: &[&str]| {
             let prefs = UpdatePreferences {
                 tier,
-                updates: Mode::Automatic,
+                updates,
                 major_delay_days,
             };
             let tried = tried.iter().map(|v| v.to_string()).collect();
-            select("1.2.3", &staged, &prefs, &seen, &tried, now).map(str::to_owned)
+            let fixes = ["1.2.9".to_owned(), "2.0.0".to_owned()].into();
+            select("1.2.3", &staged, &fixes, &prefs, &seen, &tried, now).map(str::to_owned)
         };
+        let pick = |tier, days, tried: &[&str]| choose(Mode::Automatic, tier, days, tried);
         assert_eq!(pick(Tier::LongTerm, 0, &[]).as_deref(), Some("1.2.9"));
         assert_eq!(pick(Tier::Stable, 0, &[]).as_deref(), Some("1.3.0"));
         assert_eq!(pick(Tier::Current, 0, &[]).as_deref(), Some("2.0.0"));
         // The major release waits its days; the newest of the same major goes meanwhile.
         assert_eq!(pick(Tier::Current, 3, &[]).as_deref(), Some("1.3.0"));
         assert_eq!(pick(Tier::Current, 2, &[]).as_deref(), Some("2.0.0"));
-        // A release already tried here is the operator's to start.
+        // A release already tried here is the operator's to start, and an older one does not
+        // take its place.
         assert_eq!(pick(Tier::LongTerm, 0, &["1.2.9"]), None);
+        assert_eq!(pick(Tier::Stable, 0, &["1.3.0"]), None);
+        // Security fixes only: 1.3.0 is newer and fixes nothing.
+        let fix = |tier, days| choose(Mode::Security, tier, days, &[]);
+        assert_eq!(fix(Tier::Stable, 0).as_deref(), Some("1.2.9"));
+        assert_eq!(fix(Tier::Current, 0).as_deref(), Some("2.0.0"));
+        assert_eq!(fix(Tier::Current, 3).as_deref(), Some("1.2.9"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { KeyRound, RefreshCw, ShieldCheck } from 'lucide-react'
+import { BadgeCheck, KeyRound, RefreshCw, ShieldCheck } from 'lucide-react'
 import {
   Bdi,
   Button,
@@ -150,6 +150,12 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
   }
   const [chosenDomain, setSelectedDomain] = useState('')
   const selectedDomain = chosenDomain || (workspace?.domains[0]?.name ?? '')
+  const [panelOpen, setPanelOpen] = useState(false)
+  // This page is open at the panel's name.
+  const [panelName, setPanelName] = useState(window.location.hostname)
+  const [termsAccepted, setTermsAccepted] = useState(false)
+  const panelJob = useJobRun()
+  const panelMoves = panelName !== '' && panelName !== window.location.hostname
   const [fullchainPem, setFullchainPem] = useState('')
   const [privateKeyPem, setPrivateKeyPem] = useState('')
 
@@ -221,6 +227,25 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       pushToast({
         tone: 'bad',
         title: t('xwhmSecurity.serviceCertificates.certificateInstallationFailed'),
+        description: describeApiError(err, locale).message,
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handlePanelCertificate = async () => {
+    setSaving(true)
+    try {
+      const started = await apiPost<JobStarted>('/api/server/panel-access/certificate', { name: panelName, acceptTerms: termsAccepted })
+      setPanelOpen(false)
+      await panelJob.follow(Promise.resolve(started))
+      pushToast({ tone: 'ok', title: t('xwhmSecurity.serviceCertificates.panelCertificateIssued'), description: panelName })
+      await loadData()
+    } catch (err) {
+      pushToast({
+        tone: 'bad',
+        title: t('xwhmSecurity.serviceCertificates.panelCertificateFailed'),
         description: describeApiError(err, locale).message,
       })
     } finally {
@@ -346,6 +371,12 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
           onSelect: () => void handleRunAutoSsl(),
         },
         {
+          id: 'panel-certificate',
+          label: t('xwhmSecurity.serviceCertificates.panelCertificate'),
+          icon: <BadgeCheck className="size-4" aria-hidden="true" />,
+          onSelect: () => setPanelOpen(true),
+        },
+        {
           id: 'refresh',
           label: t('common.refresh'),
           icon: <RefreshCw className="size-4" aria-hidden="true" />,
@@ -354,6 +385,7 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
       ]}
     >
       {autoSslJob.job && <JobProgress job={autoSslJob.job} />}
+      {panelJob.job && <JobProgress job={panelJob.job} />}
       <Tabs
         value={tab}
         onValueChange={(next) => setTab(next as 'endpoints' | 'tls')}
@@ -427,6 +459,52 @@ export function ServiceCertificatesPage(props: WorkspacePageProps) {
           },
         ]}
       />
+
+      <Drawer
+        open={panelOpen}
+        onOpenChange={setPanelOpen}
+        title={t('xwhmSecurity.serviceCertificates.panelCertificate')}
+        description={t('xwhmSecurity.serviceCertificates.panelCertificateText')}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setPanelOpen(false)} disabled={saving}>
+              {t('common.cancel')}
+            </Button>
+            <Button variant="primary" loading={saving} disabled={!panelName || !termsAccepted} onClick={() => void handlePanelCertificate()}>
+              {t('xwhmSecurity.serviceCertificates.requestCertificate')}
+            </Button>
+          </>
+        }
+      >
+        <div className="ds-form">
+          <Field label={t('xwhmSecurity.serviceCertificates.panelName')} hint={t('xwhmSecurity.serviceCertificates.panelNameHint')} required>
+            {({ id, describedBy }) => (
+              <Input
+                id={id}
+                aria-describedby={describedBy}
+                value={panelName}
+                maxLength={248}
+                technicalLtr
+                onChange={(e) => setPanelName(e.target.value.trim().toLowerCase())}
+              />
+            )}
+          </Field>
+          {panelMoves && (
+            <p role="status" className="rounded-control border border-warn-line bg-warn-soft p-4 text-[13px] leading-(--ds-lh-13) text-text wrap-anywhere">
+              {t('xwhmSecurity.serviceCertificates.panelMoves', { name: `\u2066https://${panelName}${window.location.port ? `:${window.location.port}` : ''}\u2069` })}
+            </p>
+          )}
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 text-[14px] leading-(--ds-lh-14)">
+            <input type="checkbox" className="size-5 shrink-0 accent-accent" checked={termsAccepted} onChange={(e) => setTermsAccepted(e.target.checked)} />
+            <span>
+              {t('xwhmSecurity.serviceCertificates.acceptTerms')}{' '}
+              <a className="text-accent underline underline-offset-4" href="https://letsencrypt.org/repository/" target="_blank" rel="noopener noreferrer">
+                {t('xwhmSecurity.serviceCertificates.readTerms')}<span className="sr-only"> {t('shell.opensInNewTab')}</span>
+              </a>
+            </span>
+          </label>
+        </div>
+      </Drawer>
 
       <Drawer
         open={installOpen}

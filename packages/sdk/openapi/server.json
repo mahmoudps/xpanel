@@ -3433,7 +3433,7 @@
             ]
           }
         ],
-        "summary": "Accounts: certificates create",
+        "summary": "Order a certificate; give domain=example.com, or domain='*.example.com' to cover every subdomain",
         "tags": [
           "accounts"
         ],
@@ -65739,6 +65739,367 @@
         "x-xpanel-scope": "server:write"
       }
     },
+    "/api/server/panel-access/certificate": {
+      "post": {
+        "operationId": "server_panel_access_certificate",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "acceptTerms": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "acceptTerms",
+                  "name"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "accountId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "actor": {
+                          "type": "string"
+                        },
+                        "cancelRequested": {
+                          "type": "boolean"
+                        },
+                        "cancellable": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "failure": {
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "detail": {
+                              "type": "object"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message",
+                            "status"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "logBytes": {
+                          "type": "number"
+                        },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "state"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "startedAt",
+                            "steps",
+                            "updatedAt"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "progress": {
+                          "type": "number"
+                        },
+                        "referenceCode": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "result": {},
+                        "startedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "queued",
+                            "running",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "items": {
+                            "properties": {
+                              "durationMs": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "exitCode": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "finishedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "startedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "state": {
+                                "examples": [
+                                  "failed",
+                                  "pending",
+                                  "running",
+                                  "skipped",
+                                  "succeeded",
+                                  "unknown"
+                                ],
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "titleValues": {
+                                "type": "object"
+                              }
+                            },
+                            "required": [
+                              "exitCode",
+                              "id",
+                              "state",
+                              "title"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "summaryValues": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "verification": {
+                          "properties": {
+                            "detail": {
+                              "type": "object"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "detail",
+                            "ok"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "accountId",
+                        "actor",
+                        "cancelRequested",
+                        "cancellable",
+                        "createdAt",
+                        "error",
+                        "failure",
+                        "failureClass",
+                        "finishedAt",
+                        "id",
+                        "kind",
+                        "logBytes",
+                        "meter",
+                        "progress",
+                        "referenceCode",
+                        "result",
+                        "startedAt",
+                        "status",
+                        "steps",
+                        "summary",
+                        "summaryValues",
+                        "updatedAt",
+                        "verification"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Order the panel's certificate: name=panel.example.com, or name=ADDRESS without a domain, and acceptTerms:=true",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "panel_access_certificate",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
     "/api/server/panel-access/entrance": {
       "post": {
         "operationId": "server_panel_access_entrance_generate",
@@ -97306,7 +97667,8 @@
                         "updates": {
                           "examples": [
                             "automatic",
-                            "manual"
+                            "manual",
+                            "security"
                           ],
                           "type": "string"
                         }
@@ -97336,7 +97698,8 @@
                     "updates": {
                       "examples": [
                         "automatic",
-                        "manual"
+                        "manual",
+                        "security"
                       ],
                       "type": "string"
                     }
@@ -97399,7 +97762,8 @@
                   "updates": {
                     "examples": [
                       "automatic",
-                      "manual"
+                      "manual",
+                      "security"
                     ],
                     "type": "string"
                   }
@@ -97440,7 +97804,8 @@
                         "updates": {
                           "examples": [
                             "automatic",
-                            "manual"
+                            "manual",
+                            "security"
                           ],
                           "type": "string"
                         }
@@ -97470,7 +97835,8 @@
                     "updates": {
                       "examples": [
                         "automatic",
-                        "manual"
+                        "manual",
+                        "security"
                       ],
                       "type": "string"
                     }
@@ -97646,6 +98012,70 @@
                       ],
                       "type": "object"
                     },
+                    "channel": {
+                      "properties": {
+                        "checkedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "nextCheckAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "releases": {
+                          "items": {
+                            "properties": {
+                              "date": {
+                                "type": "string"
+                              },
+                              "security": {
+                                "type": "boolean"
+                              },
+                              "staged": {
+                                "type": "boolean"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "date",
+                              "security",
+                              "staged",
+                              "version"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "state": {
+                          "examples": [
+                            "not_checked",
+                            "read",
+                            "unavailable"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "checkedAt",
+                        "nextCheckAt",
+                        "reason",
+                        "releases",
+                        "state"
+                      ],
+                      "type": "object"
+                    },
                     "current": {
                       "properties": {
                         "revision": {
@@ -97659,16 +98089,50 @@
                     },
                     "lastUpgrade": {
                       "properties": {
-                        "status": {
-                          "type": "string"
-                        },
-                        "toVersion": {
+                        "actor": {
                           "type": [
                             "string",
                             "null"
                           ]
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "fromVersion": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "toVersion": {
+                          "type": "string"
                         }
                       },
+                      "required": [
+                        "actor",
+                        "createdAt",
+                        "error",
+                        "finishedAt",
+                        "fromVersion",
+                        "id",
+                        "status",
+                        "toVersion"
+                      ],
                       "type": [
                         "object",
                         "null"
@@ -97769,7 +98233,7 @@
             ]
           }
         ],
-        "summary": "Show the installed xPanel version and the release on offer",
+        "summary": "Show the installed xPanel version and the releases on offer",
         "tags": [
           "server"
         ],
@@ -97784,6 +98248,197 @@
         ],
         "x-xpanel-root-only": true,
         "x-xpanel-scope": "server:read"
+      }
+    },
+    "/api/server/upgrade/check": {
+      "post": {
+        "operationId": "server_upgrade_check",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "checkedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "nextCheckAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "releases": {
+                      "items": {
+                        "properties": {
+                          "date": {
+                            "type": "string"
+                          },
+                          "security": {
+                            "type": "boolean"
+                          },
+                          "staged": {
+                            "type": "boolean"
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "date",
+                          "security",
+                          "staged",
+                          "version"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "state": {
+                      "examples": [
+                        "not_checked",
+                        "read",
+                        "unavailable"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "checkedAt",
+                    "nextCheckAt",
+                    "reason",
+                    "releases",
+                    "state"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Read the signed release index now",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "upgrade_check",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
+      }
+    },
+    "/api/server/upgrade/fetch": {
+      "post": {
+        "operationId": "server_upgrade_fetch",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "version": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "version"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "server:write"
+            ]
+          }
+        ],
+        "summary": "Bring a published release to this server, the newest one unless named",
+        "tags": [
+          "server"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-function": {
+          "fn": "upgrade_fetch",
+          "module": "server"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-roles": [
+          "root"
+        ],
+        "x-xpanel-root-only": true,
+        "x-xpanel-scope": "server:write"
       }
     },
     "/api/server/upgrade/packages": {
@@ -98119,18 +98774,103 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "history": {
+                      "items": {
+                        "properties": {
+                          "actor": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "error": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "finishedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "fromVersion": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "toVersion": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "actor",
+                          "createdAt",
+                          "error",
+                          "finishedAt",
+                          "fromVersion",
+                          "id",
+                          "status",
+                          "toVersion"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "latest": {
                       "properties": {
-                        "status": {
-                          "type": "string"
-                        },
-                        "toVersion": {
+                        "actor": {
                           "type": [
                             "string",
                             "null"
                           ]
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "fromVersion": {
+                          "type": "string"
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "toVersion": {
+                          "type": "string"
                         }
                       },
+                      "required": [
+                        "actor",
+                        "createdAt",
+                        "error",
+                        "finishedAt",
+                        "fromVersion",
+                        "id",
+                        "status",
+                        "toVersion"
+                      ],
                       "type": [
                         "object",
                         "null"

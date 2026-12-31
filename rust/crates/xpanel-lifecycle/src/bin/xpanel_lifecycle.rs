@@ -306,16 +306,7 @@ fn execute_upgrade_binding(paths: &LifecyclePaths, binding: &UpgradeBinding) {
         Ok(message) => save_job(paths, id, JobStatus::Succeeded, Some(&message), None),
         Err(err) => {
             eprintln!("xpanel-lifecycle: the upgrade job {id} failed: {err}");
-            let text = err.to_string();
-            // The code is for the log; the job shows the reason in the reader's language.
-            let reason = text.strip_prefix(&format!("{}: ", err.code()));
-            save_job(
-                paths,
-                id,
-                JobStatus::Failed,
-                None,
-                Some(reason.unwrap_or(&text)),
-            );
+            save_job(paths, id, JobStatus::Failed, None, Some(&err.reason()));
         }
     }
 }

@@ -2,7 +2,7 @@
 //! PHP-FPM per-account pools/masters, `.user.ini`, and `.htaccess` isolation/translation.
 
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::OnceLock;
 use xpanel_core::telemetry::BYTES_PER_MB;
 use xpanel_core::{
@@ -737,7 +737,7 @@ pub fn apache_config_test(os: &XpanelOsProfile) -> Result<ConfigTest> {
     let ctl = assert_safe_abs_path(&os.paths.apache_ctl, "apachectl")?;
     Ok(ConfigTest {
         name: "apache".to_string(),
-        argv: vec![ctl.to_string(), "configtest".to_string()],
+        argv: vec![ctl.to_string(), "-t".to_string()],
     })
 }
 
@@ -1512,6 +1512,21 @@ pub fn error_level_value(expr: &str) -> Result<String> {
     Ok(acc.to_string())
 }
 
+/// Adds a site to the PHP pools of its account, one for each PHP version: a pool has the values of
+/// its first site and the processes of the one that asks for the most.
+pub fn share_php_pool(pools: &mut BTreeMap<String, PhpSettings>, site: PhpSettings) {
+    match pools.entry(site.version.clone()) {
+        Entry::Vacant(pool) => {
+            pool.insert(site);
+        }
+        Entry::Occupied(mut pool) => {
+            if site.fpm.max_children > pool.get().fpm.max_children {
+                pool.get_mut().fpm = site.fpm;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OlsPhpOptions {
     pub isolation: PhpIsolationOptions,
@@ -1867,15 +1882,12 @@ pub fn render_ols_account(
     assert_ols_engine(settings)?;
     let sites = backend_sites(group_sites(account, domains)?);
     let mut vhosts = Vec::with_capacity(sites.len());
-    let mut apps: BTreeMap<String, &PhpSettings> = BTreeMap::new();
+    let mut apps: BTreeMap<String, PhpSettings> = BTreeMap::new();
     for site in &sites {
         let d = &site.group.main;
         vhosts.push(ols_render_group(account, site, os, opts).map_err(|e| of_site(&d.name, e))?);
-        if d.site_type == SiteType::Php
-            && site_mode(account, d, opts.now_ms) == SiteMode::Backend
-            && !apps.contains_key(&d.php.version)
-        {
-            apps.insert(d.php.version.clone(), &d.php);
+        if d.site_type == SiteType::Php && site_mode(account, d, opts.now_ms) == SiteMode::Backend {
+            share_php_pool(&mut apps, d.php.clone());
         }
     }
     let mut procs = Vec::with_capacity(apps.len());

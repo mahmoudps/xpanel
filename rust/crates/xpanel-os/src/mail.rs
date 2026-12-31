@@ -500,6 +500,20 @@ pub fn listen_settings(main_cf: &str) -> [Option<&str>; 2] {
     })
 }
 
+/// The addresses and ports of master.cf. A reload opens the new ones before it closes the old, so
+/// a port that moves from the loopback address to every address stops Postfix.
+pub fn listen_services(master_cf: &str) -> Vec<&str> {
+    master_cf
+        .lines()
+        .filter(|line| !line.starts_with(|c: char| c == '#' || c.is_whitespace()))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let service = words.next()?;
+            (words.next() == Some("inet")).then_some(service)
+        })
+        .collect()
+}
+
 /// main.cf merge: the block replaces any earlier setting of the same parameter, including
 /// that setting's continuation lines. The package of Enterprise Linux listens on the loopback
 /// addresses only: its file is opened to all when it gets the block, and what an administrator

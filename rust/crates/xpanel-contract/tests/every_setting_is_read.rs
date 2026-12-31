@@ -65,7 +65,6 @@ const READ_BY_THE_API: &[(&str, &[&str])] = &[
             "offlineMode",
             "productName",
             "ptrHostname",
-            "startsAt",
             "supportEmail",
             "supportUrl",
             "theme",

@@ -19,7 +19,6 @@ use xpanel_db::repos::reindex::{
     self, IndexedPlanRow, IndexedResellerRow, ReindexDatabaseInput, ReindexDomainInput,
     ReindexServiceUserInput, ReindexSnapshot,
 };
-use xpanel_db::repos::upgrades;
 use xpanel_db::{AuditFileRecord, NewAuditEntry};
 use xpanel_state::GenerationStatus;
 use xpanel_state::types::GenerationIdentity;
@@ -27,7 +26,7 @@ use xpanel_state::types::GenerationIdentity;
 use crate::error::xpanel_err;
 use crate::ports::{
     AgentDbPort, BoxFuture, ConfigGenerationRecord, DurableJobRecord, HostMetricsObservation,
-    PrincipalRecord, StateSnapshot, UpgradeRecord, now_iso_utc,
+    PrincipalRecord, StateSnapshot, now_iso_utc,
 };
 
 #[derive(Clone)]
@@ -181,32 +180,6 @@ fn map_gen(g: generations::ConfigGeneration) -> ConfigGenerationRecord {
         failed_at,
         rolled_back_at: None,
         error: g.error,
-    }
-}
-
-fn map_upgrade(u: upgrades::UpgradeRecord) -> UpgradeRecord {
-    let status = serde_json::to_value(u.status)
-        .ok()
-        .and_then(|v| v.as_str().map(ToString::to_string))
-        .unwrap_or_else(|| "pending".to_string());
-    let phase = u.phase.and_then(|p| {
-        serde_json::to_value(p)
-            .ok()
-            .and_then(|v| v.as_str().map(ToString::to_string))
-    });
-    UpgradeRecord {
-        id: u.id,
-        from_version: u.from_version,
-        to_version: u.to_version,
-        from_schema_version: u.from_schema_version.map(|v| v.max(0) as u64),
-        to_schema_version: u.to_schema_version.map(|v| v.max(0) as u64),
-        status,
-        phase,
-        error: u.error,
-        actor: u.actor,
-        created_at: u.created_at,
-        started_at: u.started_at,
-        finished_at: u.finished_at,
     }
 }
 
@@ -425,14 +398,6 @@ impl AgentDbPort for SqliteAgentDb {
             tokio::task::spawn_blocking(move || verify_audit_log_status(&db).is_ok())
                 .await
                 .unwrap_or(false)
-        })
-    }
-
-    fn list_upgrades(&self, limit: usize) -> BoxFuture<'_, Result<Vec<UpgradeRecord>>> {
-        let db = self.db.clone();
-        run_blocking(move || {
-            let rows = upgrades::list_upgrades(&db, Some(limit))?;
-            Ok(rows.into_iter().map(map_upgrade).collect())
         })
     }
 

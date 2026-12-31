@@ -65,15 +65,24 @@ async fn change_log(_: HostCall) -> Result<Value> {
 
 /// The hour of the nightly work, today or tomorrow.
 pub(crate) fn next_night(now: OffsetDateTime) -> String {
+    crate::schedulers::iso(night_after(now))
+}
+
+/// A random second of the next nightly hour, so that servers do not all ask at once.
+pub(crate) fn next_moment(now: OffsetDateTime) -> String {
+    let second = uuid::Uuid::new_v4().as_u128() % 3600;
+    crate::schedulers::iso(night_after(now) + time::Duration::seconds(second as i64))
+}
+
+fn night_after(now: OffsetDateTime) -> OffsetDateTime {
     let tonight = now
         .replace_time(time::Time::MIDNIGHT)
         .saturating_add(time::Duration::hours(i64::from(NIGHTLY_HOUR)));
-    let next = if tonight > now {
+    if tonight > now {
         tonight
     } else {
         tonight + time::Duration::DAY
-    };
-    crate::schedulers::iso(next)
+    }
 }
 
 fn read_manifest(root: &Path) -> Option<Manifest> {

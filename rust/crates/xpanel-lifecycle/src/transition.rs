@@ -5,6 +5,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use xpanel_core::{ApacheMpm, Engine};
+use xpanel_core::{ApacheMpm, Engine, msgid};
 use xpanel_db::repos::official_references::initialize_operational_metadata_tx;
 use xpanel_db::{Db, DbConfig, DurabilityMode, MigrateResult, OperationalMigrationMode};
 use xpanel_os::{
@@ -57,6 +58,12 @@ pub const WRITER_LOCK_WAIT_SECS: u64 = 15;
 /// How long a change of the release waits for a saved change the agent applies, such as the first
 /// one after a start. Shorter than the ten minutes after which the agent calls a silent update cut.
 const SWITCH_LOCK_WAIT_SECS: u64 = 300;
+/// How long a started service may take to answer before the change of the release is undone. The
+/// agent first clears what cut jobs left, and the coordinator must still have time to undo.
+const START_ANSWER_SECS: u64 = 120;
+const API_PORT: u16 = 12087;
+const AGENT_SOCKET: &str = "/run/xpanel/agent.sock";
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const PARTICIPANT_FENCE_TIMEOUT_MS: u64 = 20_000;
 
 pub const RUNTIME_MODE_RUST: &str = "rust-native";
@@ -340,6 +347,9 @@ pub struct TransitionJournal {
     pub db_backup_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RecoveryReceipts>,
+    /// Why the change was undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -2270,6 +2280,24 @@ fn read_receipt<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
         .map_err(|e| LifecycleError::json("read lifecycle record", e))
 }
 
+/// The journals of the newest changes of the release, newest first. One that cannot be read is left
+/// out here; `recover` and the retention of releases stop at it and name it.
+pub fn newest_journals(paths: &LifecyclePaths, limit: usize) -> Vec<TransitionJournal> {
+    let mut files: Vec<_> = fs::read_dir(paths.transitions_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    files.sort_unstable_by(|a, b| b.cmp(a));
+    files.truncate(limit);
+    files
+        .iter()
+        .filter_map(|(_, path)| read_receipt(path).ok())
+        .collect()
+}
+
 fn open_database(path: &Path) -> Result<Connection> {
     Connection::open_with_flags(
         path,
@@ -2351,11 +2379,58 @@ fn start_participants(paths: &LifecyclePaths, root: &Path, with_mcp: bool) -> Re
     ] {
         run_systemctl(paths, &["start", unit])?;
     }
+    if paths.execute_host_commands {
+        let limit = Duration::from_secs(START_ANSWER_SECS);
+        await_answer("xpanel-agent.service", limit, || {
+            UnixStream::connect(AGENT_SOCKET).is_ok_and(|s| {
+                let _ = s.set_read_timeout(Some(PROBE_TIMEOUT));
+                answers(s, "/health")
+            })
+        })?;
+        await_answer("xpanel-api.service", limit, || {
+            TcpStream::connect((Ipv4Addr::LOCALHOST, API_PORT)).is_ok_and(|s| {
+                let _ = s.set_read_timeout(Some(PROBE_TIMEOUT));
+                answers(s, "/api/health")
+            })
+        })?;
+    }
     for unit in ["xpanel-agent.service", "xpanel-api.service"] {
         run_systemctl(paths, &["is-active", "--quiet", unit])?;
     }
     db_quick_check(&paths.control_db)?;
     Ok(())
+}
+
+/// Waits for a started service to answer. systemd calls a program that ends at once active for a
+/// moment, and again at each of its restarts, so its word alone would commit a release that
+/// cannot run.
+/// shortcut: the API answers here before it is admitted, so a failure after that is not seen;
+/// check again once the writer barrier is gone when a release needs it.
+fn await_answer(unit: &str, limit: Duration, answering: impl Fn() -> bool) -> Result<()> {
+    let end = Instant::now() + limit;
+    while !answering() {
+        if Instant::now() >= end {
+            return Err(LifecycleError::prerequisite(
+                "LIFECYCLE_START_UNANSWERED",
+                format!(
+                    "{unit} did not answer within {} seconds of its start",
+                    limit.as_secs()
+                ),
+            ));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
+/// Whether an HTTP request gets a reply. Any status will do: the agent refuses a caller without
+/// its token.
+fn answers(mut stream: impl Read + Write, path: &str) -> bool {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let mut start = [0; 9];
+    stream.write_all(request.as_bytes()).is_ok()
+        && stream.read_exact(&mut start).is_ok()
+        && start == *b"HTTP/1.1 "
 }
 
 fn has_mcp(manifest: &release::ReleaseManifest) -> bool {
@@ -2803,6 +2878,7 @@ fn switch_release(paths: &LifecyclePaths, switch: ReleaseSwitch) -> Result<Lifec
             db_backup_path: backup_path.to_string_lossy().to_string(),
             db_backup_sha256: backup_sha.clone(),
             recovery: Some(recovery),
+            error: None,
             created_at: now_iso_utc(),
             updated_at: now_iso_utc(),
         };
@@ -2967,6 +3043,9 @@ fn switch_release(paths: &LifecyclePaths, switch: ReleaseSwitch) -> Result<Lifec
         }
         Err(err) => {
             if let Some(mut journal) = pending {
+                journal.error = Some(err.reason());
+                // The way back saves it too; this keeps the reason when that is cut or fails.
+                let _ = write_atomic_json(&journal_path, &journal, 0o600);
                 restore_previous(paths, &journal_path, &mut journal).map_err(|restore| {
                     LifecycleError::attention(
                         "UPGRADE_RECOVERY_REQUIRED",
@@ -3096,6 +3175,7 @@ fn finish_start(
         return Ok(false);
     }
     journal.phase = "published".to_string();
+    journal.error = None;
     journal.updated_at = now_iso_utc();
     write_atomic_json(journal_path, journal, 0o600)?;
     Ok(true)
@@ -3157,6 +3237,9 @@ pub fn recover(paths: &LifecyclePaths, apply: bool) -> Result<LifecycleOutcome> 
             ));
         }
         if !finish_start(paths, &path, &mut journal)? {
+            journal
+                .error
+                .get_or_insert_with(|| msgid("interrupted by restart").to_owned());
             restore_previous(paths, &path, &mut journal)?;
         }
         recovered_ids.push(journal.operation_id);
@@ -3513,6 +3596,8 @@ mod tests {
             db_backup_path: String::new(),
             db_backup_sha256: String::new(),
             recovery: None,
+            // A way back that was cut too left its reason; the change is ended all the same.
+            error: Some("the panel did not start".to_owned()),
             created_at: now_iso_utc(),
             updated_at: now_iso_utc(),
         };
@@ -3544,6 +3629,7 @@ mod tests {
             (saved.phase.as_str(), saved.selected.as_deref()),
             ("published", Some("target"))
         );
+        assert_eq!(saved.error, None);
     }
 
     #[test]
@@ -3555,6 +3641,33 @@ mod tests {
         fs::write(paths.transitions_dir().join(format!("{id}.json")), b"{").unwrap();
         assert!(recover(&paths, true).is_err());
         assert!(paths.barrier_path().exists());
+    }
+
+    #[test]
+    fn a_started_service_must_answer() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let ask = move || TcpStream::connect(address).is_ok_and(|s| answers(s, "/api/health"));
+        // One that ends before it replies, as a crashing program does, then one that serves.
+        let server = thread::spawn(move || {
+            for reply in ["", "junk junk junk", "HTTP/1.1 403 Forbidden\r\n\r\n"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 512];
+                let n = stream.read(&mut request).unwrap();
+                assert!(request[..n].starts_with(b"GET /api/health HTTP/1.1\r\n"));
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        await_answer("xpanel-api.service", Duration::from_secs(20), ask).unwrap();
+        server.join().unwrap();
+        // Nothing listens any more.
+        let error = await_answer("xpanel-api.service", Duration::ZERO, ask).unwrap_err();
+        assert_eq!(error.code(), "LIFECYCLE_START_UNANSWERED");
+        assert!(
+            error
+                .to_string()
+                .contains("xpanel-api.service did not answer within 0 seconds")
+        );
     }
 
     #[test]

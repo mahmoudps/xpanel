@@ -1,5 +1,6 @@
 import { Check } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router';
 import {
   Button,
   Card,
@@ -20,6 +21,7 @@ import {
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
+import { ConfirmationBand } from '../security/shared.tsx';
 import {
   Textarea,
   buildBreadcrumbs,
@@ -78,9 +80,23 @@ function parseNullableNumber(raw: string): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
+export function NoSpamFilter({ onOpen }: { readonly onOpen: () => void }) {
+  const { t } = useI18n();
+  return (
+    <ConfirmationBand
+      title={t('xwhmMail.inboundSpam.noFilter')}
+      action={<Button variant="primary" onClick={onOpen}>{t('xwhmMail.inboundSpam.openSoftwareCenter')}</Button>}
+    >
+      <p>{t('xwhmMail.inboundSpam.noFilterHint')}</p>
+      <p>{t('xwhmMail.inboundSpam.noFilterSystems')}</p>
+    </ConfirmationBand>
+  );
+}
+
 export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) {
   const { locale, t, tPage, tSection } = useI18n();
   const { pushToast } = useToast();
+  const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState('filtering');
   const [saving, setSaving] = useState(false);
@@ -352,6 +368,8 @@ export function InboundSpamPage({ surface, section, page }: WorkspacePageProps) 
           },
         ]}
       />
+
+      {spamRes?.engine?.engine === null && <NoSpamFilter onOpen={() => void navigate('/whm/software/catalog')} />}
 
       {error ? (
         <ErrorState

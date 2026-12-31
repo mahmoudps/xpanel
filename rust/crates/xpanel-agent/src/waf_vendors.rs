@@ -411,7 +411,7 @@ pub(crate) async fn fetch(url: &str, max: u64) -> Result<Vec<u8>> {
             "the vendor address is not a public address",
         ));
     };
-    let directory = tempdir()?;
+    let directory = call::scratch("waf-vendor")?;
     let output = directory.0.join("download");
     let shown = match address {
         std::net::IpAddr::V6(v6) => format!("[{v6}]"),
@@ -458,24 +458,6 @@ pub(crate) async fn fetch(url: &str, max: u64) -> Result<Vec<u8>> {
         ));
     }
     Ok(body)
-}
-
-struct Scratch(std::path::PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn tempdir() -> Result<Scratch> {
-    use std::os::unix::fs::DirBuilderExt;
-    let path = Path::new("/var/lib/xpanel").join(format!("waf-vendor-{}", call::new_id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&path)
-        .map_err(|e| xpanel_err(ErrorCode::ServiceUnavailable, e.to_string()))?;
-    Ok(Scratch(path))
 }
 
 async fn metadata(url: &str) -> Result<Metadata> {

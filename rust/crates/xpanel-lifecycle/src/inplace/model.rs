@@ -758,7 +758,8 @@ impl Pass {
 #[serde(rename_all = "camelCase")]
 pub struct Check {
     /// `portal`, `site`, `pages`, `certificate`, `tls`, `database`, `grant`, `dns`, `smtp`, `submission`,
-    /// `imap`, `mailbox`, `mail-user`, `mail-accepted`, `webmail`, `dav`, `backup`, `cleanup`.
+    /// `imap`, `mailbox`, `mail-user`, `mail-accepted`, `webmail`, `dav`, `backup`, `shell`,
+    /// `cleanup`.
     pub kind: String,
     pub subject: String,
     pub state: CheckState,

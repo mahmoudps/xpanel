@@ -1,10 +1,11 @@
 //! The panel updater. It lists the releases staged under `/opt/xpanel/releases` that are newer
-//! than the running version and, when the administrator chose automatic updates, starts the newest
-//! one the saved policy admits at the saved updater time.
+//! than the running version, serves the nightly check of the release index and, when the
+//! administrator chose automatic updates, fetches the newest release the saved policy admits and
+//! starts it at the saved updater time.
 //!
 //! It starts the same upgrade as the Upgrade page: `LifecycleClient::start_upgrade` runs every
 //! preflight, and `xpanel-lifecycle` verifies the signed release, takes the database backup and
-//! restores it when a check fails. Nothing here downloads a release.
+//! restores it when a check fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -13,21 +14,24 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use xpanel_core::{Result, msgid};
+use xpanel_lifecycle::release_index::IndexedRelease;
 use xpanel_state::backup_cron::BackupCron;
 use xpanel_state::update_policy::{
     DEFAULT_SCHEDULE, Mode, PREFERENCES_FILE, SCHEDULE_FILE, START_WINDOW, UpdatePreferences, due,
-    select,
+    select, version,
 };
 
+use crate::lifecycle_client::UPGRADE_JOB;
 use crate::ports::DurableJobRecord;
+use crate::release_channel;
 use crate::routes::AgentAppState;
 use crate::schedulers::iso;
+use crate::site_software::CatalogPaths;
 use crate::state_store::{atomic_write_json, read_json_if_exists};
 
 pub const UPDATER_LEDGER: &str = "/var/lib/xpanel/updater.json";
 pub const UPDATER_INTERVAL_SECS: u64 = 300;
 const ACTOR: &str = "system:updater";
-const UPGRADE_JOB: &str = "panel.upgrade";
 /// Longer than an update needs before it takes the lock it runs under.
 const CUT_AFTER: time::Duration = time::Duration::minutes(10);
 
@@ -57,10 +61,14 @@ pub struct UpdaterLedger {
     pub checked_at: Option<String>,
     pub current: Option<String>,
     pub available: Vec<String>,
-    /// Version to the first check that saw it staged.
+    /// The newer releases the signed index names, newest first.
+    pub published: Vec<String>,
+    /// Those of them that fix a security problem.
+    pub security: BTreeSet<String>,
+    /// Version to the first check that saw it staged or published.
     pub first_seen: BTreeMap<String, String>,
-    /// The running version and the staged ones that already ran or were started here. A rollback
-    /// or a failed upgrade leaves its release staged; only the operator starts it again.
+    /// The running version and the newer ones that already ran or were started here. After a
+    /// rollback or a failed upgrade only the operator starts that release again.
     pub tried: BTreeSet<String>,
     /// The last time the saved schedule was served, with or without an update.
     pub last_run_at: Option<String>,
@@ -77,11 +85,16 @@ fn observe(
     saved: UpdaterLedger,
     current: &str,
     available: Vec<String>,
+    offered: &[IndexedRelease],
     upgrades: &[DurableJobRecord],
     at: &str,
 ) -> UpdaterLedger {
+    let published: Vec<String> = offered.iter().map(|r| r.version().to_owned()).collect();
+    let fixes = offered.iter().filter(|r| r.security);
+    let security = fixes.map(|r| r.version().to_owned()).collect();
     let first_seen = available
         .iter()
+        .chain(&published)
         .map(|v| {
             let seen = saved.first_seen.get(v).cloned();
             (v.clone(), seen.unwrap_or_else(|| at.to_owned()))
@@ -89,12 +102,14 @@ fn observe(
         .collect();
     let mut tried = saved.tried;
     tried.extend(upgrades.iter().map(|j| target_version(j).to_owned()));
-    tried.retain(|v| available.contains(v));
+    tried.retain(|v| version(v) > version(current));
     tried.insert(current.to_owned());
     UpdaterLedger {
         checked_at: Some(at.to_owned()),
         current: Some(current.to_owned()),
         available,
+        published,
+        security,
         first_seen,
         tried,
         ..saved
@@ -200,6 +215,7 @@ async fn scheduled_run(
     let target = select(
         &st.lifecycle.current_version,
         &ledger.available,
+        &ledger.security,
         prefs,
         &ledger.first_seen,
         &ledger.tried,
@@ -248,7 +264,34 @@ async fn scheduled_run(
     Ok(refused)
 }
 
+/// Fetches the newest published release the policy admits, unless it is here. The fetch is a job of
+/// its own; the scheduled run starts the release once it is staged.
+async fn fetch_admitted(
+    st: &AgentAppState,
+    ledger: &UpdaterLedger,
+    prefs: &UpdatePreferences,
+    now: OffsetDateTime,
+) -> Result<()> {
+    let admitted = select(
+        &st.lifecycle.current_version,
+        &ledger.published,
+        &ledger.security,
+        prefs,
+        &ledger.first_seen,
+        &ledger.tried,
+        now,
+    );
+    match admitted {
+        Some(version) if !ledger.available.iter().any(|v| v == version) => {
+            release_channel::fetch(st, version, ACTOR).await?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 pub async fn tick(st: &AgentAppState, now: OffsetDateTime) -> Result<String> {
+    let checked = release_channel::nightly(st, ACTOR, now).await;
     let path = Path::new(UPDATER_LEDGER);
     let saved: UpdaterLedger = read_json_if_exists(path)?.unwrap_or_default();
     let current = st.lifecycle.current_version.clone();
@@ -264,6 +307,7 @@ pub async fn tick(st: &AgentAppState, now: OffsetDateTime) -> Result<String> {
         saved,
         &current,
         st.lifecycle.staged_releases(),
+        &release_channel::offered(&CatalogPaths::default(), &current),
         &upgrades,
         &iso(now),
     );
@@ -294,21 +338,27 @@ pub async fn tick(st: &AgentAppState, now: OffsetDateTime) -> Result<String> {
             .unwrap_or(DEFAULT_SCHEDULE),
     );
     if !open
-        && prefs.updates == Mode::Automatic
+        && prefs.updates != Mode::Manual
         && schedule.is_some_and(|s| due(&s, ledger.last_run_at.as_deref(), now))
     {
         ledger.last_result = Some(scheduled_run(st, &mut ledger, &prefs, now).await?);
     }
 
+    let manual = prefs.updates == Mode::Manual;
     let outcome = match (&ledger.mail_error, ledger.available.first()) {
         (Some(e), _) => format!("the administrator was not told about the last update: {e}"),
-        (None, Some(v)) if prefs.updates == Mode::Manual => {
-            format!("{v} is staged; start it from the Upgrade page")
-        }
+        (None, Some(v)) if manual => format!("{v} is staged; start it from the Upgrade page"),
         (None, Some(v)) => format!("{v} is staged for the automatic update"),
-        (None, None) => "up to date".to_owned(),
+        (None, None) => match ledger.published.first() {
+            Some(v) => format!("{v} is published; fetch it from the Upgrade page"),
+            None => "up to date".to_owned(),
+        },
     };
     atomic_write_json(path, &ledger, 0o600)?;
+    // Once a night, so a release that cannot be fetched is not asked for all day.
+    if checked? && !manual {
+        fetch_admitted(st, &ledger, &prefs, now).await?;
+    }
     Ok(outcome)
 }
 
@@ -368,22 +418,36 @@ mod tests {
             "0.2.0",
             vec!["0.3.0".into()],
             &[],
+            &[],
             at,
         );
         let back = observe(
             on_two,
             "0.1.0",
             available(),
+            &[],
             &[job("failed", "0.3.0", None)],
             "2026-12-21T03:30:00Z",
         );
-        // The job list forgets old jobs; the ledger does not.
-        let later = observe(back, "0.1.0", available(), &[], "2026-12-22T03:30:00Z");
-        assert_eq!(
-            later.tried,
-            ["0.1.0", "0.2.0", "0.3.0"].map(String::from).into()
-        );
-        assert_eq!(later.first_seen["0.3.0"], at);
+        // The job list forgets old jobs, and a failed release may leave the disk; the ledger does
+        // not forget them, or a published release would be fetched and tried again every night.
+        for left in [available(), Vec::new()] {
+            let later = observe(
+                back.clone(),
+                "0.1.0",
+                left,
+                &[],
+                &[],
+                "2026-12-22T03:30:00Z",
+            );
+            assert_eq!(
+                later.tried,
+                ["0.1.0", "0.2.0", "0.3.0"].map(String::from).into()
+            );
+        }
+        assert_eq!(back.first_seen["0.3.0"], at);
+        let after = observe(back, "0.3.0", Vec::new(), &[], &[], "2026-12-23T03:30:00Z");
+        assert_eq!(after.tried, ["0.3.0".to_owned()].into());
     }
 
     #[test]

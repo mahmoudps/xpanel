@@ -457,11 +457,13 @@ fn cpanel_server() -> Server {
         .file("/etc/proftpd/bob", FTP.as_bytes())
         .file("/backup/2026-12-01/accounts/bob.tar.gz", b"backup")
         .file("/backup/2026-12-01/accounts/ann.tar.gz", b"other")
-        .file("/usr/local/apache/domlogs/bob.example", b"log");
+        .file("/var/log/apache2/domlogs/bob.example", b"log");
     for (rel, bytes) in home() {
         server.file(&format!("/home/bob/{rel}"), bytes);
     }
     server
+        .link("/usr/local/apache", "../../etc/apache2")
+        .link("/etc/apache2/logs", "../../var/log/apache2")
         .link("/home/bob/www", "public_html")
         .link("/home/bob/public_html/config", "/etc")
         .fifo("/home/bob/public_html/pipe");
@@ -575,6 +577,28 @@ fn a_live_cpanel_wildcard_keeps_a_folder_of_its_own() {
     }
 }
 
+/// phpMyAdmin or a program can drop a database, and cPanel goes on listing it.
+#[test]
+fn a_database_the_panel_lists_and_the_server_lacks_is_named_and_the_others_come() {
+    let server = cpanel_server();
+    server.file(
+        "/var/cpanel/databases/bob.json",
+        br#"{"MYSQL":{"dbs":{"bob_gone":"h","bob_old":"h","bob_wp":"h"}}}"#,
+    );
+    let (_, file) = server.read(Panel::Cpanel, "bob");
+    let plan = &file["plan"];
+    assert_eq!(
+        names(&plan["databases"], &["sourceName"]),
+        [json!(["bob_wp"])]
+    );
+    let said: Vec<&str> = (plan["warnings"].as_array().unwrap().iter())
+        .filter(|w| w["code"] == "database-skipped")
+        .filter_map(|w| w["message"].as_str())
+        .collect();
+    assert_eq!(said.len(), 1);
+    assert!(said[0].ends_with("does not have them: bob_gone, bob_old"));
+}
+
 #[test]
 fn a_live_cpanel_account_takes_what_only_the_server_says() {
     let mut server = cpanel_server();
@@ -635,6 +659,48 @@ fn a_live_cpanel_account_takes_what_only_the_server_says() {
         .map(|d| &d["phpVersion"])
         .collect();
     assert!(versions.iter().all(|v| v.is_string()), "{versions:?}");
+}
+
+#[test]
+fn the_administrators_apache_lines_come_before_a_live_sites_htaccess() {
+    let server = cpanel_server();
+    let own = "/etc/apache2/conf.d/userdata/std/2_4/bob";
+    server
+        .file(
+            &format!("{own}/bob.example/own.conf"),
+            b"Header set X-Shop \"lab\"\n",
+        )
+        .file(
+            &format!("{own}/shop.bob.example/own.conf"),
+            b"DirectoryIndex shop.php\n",
+        )
+        .file(
+            &format!("{own}/bob.example/wp-toolkit.conf"),
+            b"Header set X-Kit x\n",
+        );
+    let before = snapshot(server.root());
+    let (_, file) = server.read(Panel::Cpanel, "bob");
+    assert_eq!(snapshot(server.root()), before, "the read changes nothing");
+    let text = |line: &str| {
+        let edits = file["adopt"]["edits"].as_array().unwrap().iter();
+        let written: Vec<(String, String)> = edits
+            .filter(|e| e["path"].as_str().unwrap().ends_with("/.htaccess"))
+            .filter_map(|e| {
+                let text = std::fs::read_to_string(e["sidecar"].as_str()?).unwrap();
+                Some((e["path"].as_str()?.to_owned(), text))
+            })
+            .filter(|(_, text)| text.contains(line))
+            .collect();
+        assert_eq!(written.len(), 1, "{line}: {written:?}");
+        written[0].clone()
+    };
+    let (path, bob) = text("X-Shop");
+    assert_eq!(path, "/home/bob/public_html/.htaccess");
+    let old = std::fs::read_to_string(server.path(Path::new(&path))).unwrap();
+    let last = old.lines().last().unwrap();
+    assert!(bob.find("X-Shop") < bob.find(last), "{bob}");
+    assert!(!bob.contains("X-Kit"), "{bob}");
+    text("DirectoryIndex shop.php");
 }
 
 #[test]
@@ -806,7 +872,7 @@ fn a_live_cpanel_account_reads_as_its_archive_and_the_server_stays_as_it_was() {
     );
     assert_eq!(
         adopt["logs"],
-        json!(["/usr/local/apache/domlogs/bob.example"])
+        json!(["/var/log/apache2/domlogs/bob.example"])
     );
     assert!(
         adopt["filesystems"]
@@ -2147,7 +2213,12 @@ fn a_folder_that_is_a_link_out_of_the_home_holds_no_file_of_the_account() {
     let found = |dir: &str| super::found(&server, dir, &any);
     assert_eq!(
         found("/home/bob/logs"),
-        [serde_json::json!("/home/bob/logs/access_log")]
+        [serde_json::json!("/home/bob/kept/access_log")]
     );
     assert!(found("/home/bob/backup").is_empty());
+    // On a real server, whose root holds what the link names.
+    let whole = super::LocalHost { root: "/".into() };
+    let found = |name: &str| super::found(&whole, &home.join(name).to_string_lossy(), &any);
+    assert_eq!(found("logs").len(), 1);
+    assert!(found("backup").is_empty());
 }

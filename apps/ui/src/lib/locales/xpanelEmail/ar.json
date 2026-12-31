@@ -335,6 +335,7 @@
     "greylistScore": "درجة القائمة الرمادية",
     "rejectScore": "درجة الرفض",
     "autodeleteScore": "درجة الحذف التلقائي",
+    "scoreNever": "لا تصل أي رسالة إلى الدرجة 100: اكتبها لإيقاف إجراء لا تريده.",
     "allowlistWhitelist": "القائمة البيضاء (المسموحون)",
     "addressesDomainsCidrsOnePer": "عناوين أو نطاقات أو شبكات CIDR، سطر لكل عنصر.",
     "blocklistBlacklist": "القائمة السوداء (المحظورون)",

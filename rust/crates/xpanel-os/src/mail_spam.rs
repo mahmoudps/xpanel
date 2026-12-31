@@ -2,7 +2,7 @@
 //! (`sieve_before`). An account record holds the Spam Filters settings of a hosting account; a
 //! mailbox record holds one mailbox's own preferences and may inherit the account's. The Sieve
 //! script acts on the headers the spam milter adds; the score thresholds that decide when the
-//! milter adds them (rewrite, greylist, reject) are the milter's own.
+//! milter adds them (rewrite, greylist, reject) are the milter's own (`mail_policy::render`).
 
 use serde_json::{Map, Value, json};
 
@@ -13,6 +13,8 @@ pub const MAX_ACCOUNT_LIST_ENTRIES: usize = 500;
 pub const MAX_MAILBOX_LIST_ENTRIES: usize = 100;
 // rspamd's milter proxy adds `X-Spam: Yes`; spamass-milter adds `X-Spam-Flag: YES`.
 const SPAM_HEADERS: [&str; 2] = ["X-Spam", "X-Spam-Flag"];
+/// The highest score a setting takes. As a threshold it means never: mail does not reach it.
+pub const NEVER_SCORE: f64 = 100.0;
 
 pub const ACCOUNT_FIELDS: [&str; 10] = [
     "enabled",
@@ -101,11 +103,17 @@ fn mailbox_list(m: &Map<String, Value>, k: &str) -> Checked<Vec<String>> {
     Ok(out)
 }
 
-pub fn account_defaults() -> Value {
+/// What an account has until it saves its own settings: the scores of the server's `spam` policy
+/// (its defaults without one), and spam filed in Junk under its own subject.
+pub fn account_defaults(server: Option<&Value>) -> Value {
+    let builtin = crate::mail_policy::defaults("spam");
+    let server = server.unwrap_or(&builtin);
+    let score = |k: &str| server[k].as_f64().unwrap_or(NEVER_SCORE);
     json!({
-        "enabled": true, "rewriteSubjectScore": 6.0, "addHeaderScore": 5.0, "greylistScore": 4.0,
-        "rejectScore": 15.0, "spamBoxEnabled": true, "autoDeleteSpam": false, "autoDeleteScore": 12.0,
-        "allowlist": [], "blocklist": [],
+        "enabled": server["enabled"] == true, "rewriteSubjectScore": NEVER_SCORE,
+        "addHeaderScore": score("headerScore"), "greylistScore": score("greylistScore"),
+        "rejectScore": score("rejectScore"), "spamBoxEnabled": true, "autoDeleteSpam": false,
+        "autoDeleteScore": 12.0, "allowlist": [], "blocklist": [],
     })
 }
 
@@ -129,6 +137,15 @@ pub fn account_settings(current: &Value, change: &Map<String, Value>) -> Checked
         "allowlist": account_list(change, current, "allowlist")?,
         "blocklist": account_list(change, current, "blocklist")?,
     }))
+}
+
+/// The settings of a saved account record (`scope` `account`).
+pub fn account_record(rec: &Value) -> Checked<Value> {
+    let mut fields = rec.as_object().cloned().unwrap_or_default();
+    for k in ["scope", "accountId", "updatedAt"] {
+        fields.remove(k);
+    }
+    account_settings(&account_defaults(None), &fields)
 }
 
 /// A mailbox's own preferences: exactly the mailbox fields, checked.
@@ -160,9 +177,9 @@ pub fn mailbox_preferences(m: &Map<String, Value>) -> Checked<Value> {
     }))
 }
 
-/// What a mailbox takes from its account: the account record, or the defaults without one.
-pub fn inherited(account: Option<&Value>) -> Value {
-    let a = account.cloned().unwrap_or_else(account_defaults);
+/// What a mailbox takes from its account: the account record, or `defaults` without one.
+pub fn inherited(account: Option<&Value>, defaults: &Value) -> Value {
+    let a = account.unwrap_or(defaults);
     json!({
         "source": if account.is_some() { "account" } else { "default" },
         "enabled": a["enabled"],
@@ -204,7 +221,7 @@ pub fn render_policy_script(
     plus_folders: Option<&str>,
 ) -> Option<String> {
     let has_spam = account.is_some() || mailbox.is_some();
-    let acc = account.cloned().unwrap_or_else(account_defaults);
+    let acc = account.cloned().unwrap_or_else(|| account_defaults(None));
     let own = mailbox.filter(|m| m["inherit"] == false);
     let enabled = has_spam && acc["enabled"] == true && own.is_none_or(|m| m["enabled"] == true);
     let spam_box = enabled && own.unwrap_or(&acc)["spamBoxEnabled"] == true;
@@ -269,8 +286,9 @@ pub fn render_policy_script(
     }
     if spam_box {
         let headers: Vec<String> = SPAM_HEADERS.iter().map(|h| sieve_quote(h)).collect();
+        // A message with a rewritten subject carries only the status header.
         spam.push(format!(
-            "if header :is [{}] \"yes\" {{\n  fileinto :create \"Junk\";\n  stop;\n}}",
+            "if anyof(header :is [{}] \"yes\", header :matches \"X-Spam-Status\" \"Yes,*\") {{\n  fileinto :create \"Junk\";\n  stop;\n}}",
             headers.join(", ")
         ));
     }
@@ -325,7 +343,7 @@ mod tests {
     #[test]
     fn the_policy_script_follows_the_account_and_the_mailbox_preferences() {
         assert_eq!(
-            render_policy_script(Some(&account_defaults()), None, None)
+            render_policy_script(Some(&account_defaults(None)), None, None)
                 .unwrap()
                 .matches("Junk")
                 .count(),
@@ -336,7 +354,7 @@ mod tests {
             "addHeaderScore": 5.0, "autoDeleteScore": null, "allowlist": [], "blocklist": []});
         assert_eq!(render_policy_script(None, Some(&off), None), None);
 
-        let mut account = account_defaults();
+        let mut account = account_defaults(None);
         account["autoDeleteSpam"] = json!(true);
         account["autoDeleteScore"] = json!(7.5);
         account["blocklist"] = json!(["bad@x.test", "spam.test", "192.0.2.0/24"]);
@@ -355,7 +373,7 @@ if not address :all :is \"from\" [\"friend@y.test\"] {
     discard;
     stop;
   }
-  if header :is [\"X-Spam\", \"X-Spam-Flag\"] \"yes\" {
+  if anyof(header :is [\"X-Spam\", \"X-Spam-Flag\"] \"yes\", header :matches \"X-Spam-Status\" \"Yes,*\") {
     fileinto :create \"Junk\";
     stop;
   }
@@ -370,6 +388,34 @@ if not address :all :is \"from\" [\"friend@y.test\"] {
     }
 
     #[test]
+    fn an_account_without_settings_has_the_scores_of_the_server() {
+        let plain = account_defaults(None);
+        assert_eq!(
+            (
+                &plain["enabled"],
+                &plain["addHeaderScore"],
+                &plain["rejectScore"]
+            ),
+            (&json!(true), &json!(6.0), &json!(15.0))
+        );
+        assert_eq!(plain["rewriteSubjectScore"], NEVER_SCORE);
+        let server = json!({ "enabled": false, "rejectScore": null, "headerScore": 8.5, "greylistScore": 3 });
+        let under = account_defaults(Some(&server));
+        assert_eq!(
+            (
+                &under["enabled"],
+                &under["addHeaderScore"],
+                &under["greylistScore"]
+            ),
+            (&json!(false), &json!(8.5), &json!(3.0))
+        );
+        assert_eq!(under["rejectScore"], NEVER_SCORE);
+        assert!(account_settings(&under, &Map::new()).is_ok());
+        assert_eq!(inherited(None, &under)["source"], "default");
+        assert_eq!(inherited(None, &under)["addHeaderScore"], 8.5);
+    }
+
+    #[test]
     fn plus_addressing_files_tagged_mail_after_the_spam_rules() {
         let create = render_policy_script(None, None, Some("create")).unwrap();
         assert!(
@@ -380,7 +426,7 @@ if not address :all :is \"from\" [\"friend@y.test\"] {
         assert!(
             existing.contains("if mailboxexists \"${tag}\" {") && !existing.contains(":create")
         );
-        let mut account = account_defaults();
+        let mut account = account_defaults(None);
         account["blocklist"] = json!(["bad@x.test"]);
         let both = render_policy_script(Some(&account), None, Some("create")).unwrap();
         let tag = both.find("envelope :detail").unwrap();
@@ -402,6 +448,6 @@ if not address :all :is \"from\" [\"friend@y.test\"] {
         far["autoDeleteScore"] = json!(51);
         assert!(mailbox_preferences(far.as_object().unwrap()).is_err());
         let change = json!({"rejectScore": 101});
-        assert!(account_settings(&account_defaults(), change.as_object().unwrap()).is_err());
+        assert!(account_settings(&account_defaults(None), change.as_object().unwrap()).is_err());
     }
 }

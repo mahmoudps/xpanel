@@ -699,7 +699,6 @@ pub const PROBE_FOLDER: &str = ".xpanel-probe";
 
 pub const IDENTITY_FILES: &[&str] = &["/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"];
 pub const CRON_SPOOL: &str = "/var/spool/cron";
-/// Root's schedule on EL and on Debian.
 pub const ROOT_SHELL_FILES: [&str; 6] = [
     "/root/.bash_profile",
     "/root/.bashrc",
@@ -708,6 +707,10 @@ pub const ROOT_SHELL_FILES: [&str; 6] = [
     "/root/.tcshrc",
     "/root/.zshrc",
 ];
+/// The files every shell reads, root's and the accounts': as it signs in, and as bash starts on EL
+/// and on Debian.
+pub const SHELL_FILES: [&str; 3] = ["/etc/profile", "/etc/bashrc", "/etc/bash.bashrc"];
+/// Root's schedule on EL and on Debian.
 pub const ROOT_CRONTABS: [&str; 2] = ["/var/spool/cron/root", "/var/spool/cron/crontabs/root"];
 
 /// The data folder of the system's MariaDB.

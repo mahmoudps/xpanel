@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -315,7 +315,7 @@ fn is_valid_key_id(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(*c, b'.' | b'_' | b'-'))
 }
 
-fn is_valid_semver_strict(version: &str) -> bool {
+pub(crate) fn is_valid_semver_strict(version: &str) -> bool {
     if version.is_empty() || version.len() > 64 {
         return false;
     }
@@ -471,6 +471,26 @@ fn read_signing_key_bytes(path: &Path) -> Result<Vec<u8>> {
         ));
     }
     Ok(bytes)
+}
+
+/// The Ed25519 key a publisher signs with, and the name it signs under.
+pub(crate) fn read_publisher_key(path: &Path, key_id: &str) -> Result<SigningKey> {
+    if !is_valid_key_id(key_id) {
+        return Err(LifecycleError::usage(
+            "PUBLISHER_KEY_INVALID",
+            "invalid ed25519_key_id",
+        ));
+    }
+    let pem_bytes = read_signing_key_bytes(path)?;
+    let pem_str = std::str::from_utf8(&pem_bytes).map_err(|_| {
+        LifecycleError::prerequisite("PUBLISHER_KEY_INVALID", "Ed25519 key must be UTF-8 PEM")
+    })?;
+    SigningKey::from_pkcs8_pem(pem_str).map_err(|e| {
+        LifecycleError::prerequisite(
+            "PUBLISHER_KEY_INVALID",
+            format!("failed to parse PKCS#8 Ed25519 private key: {e}"),
+        )
+    })
 }
 
 fn compute_hmac_hex(key: &[u8], payload: &[u8]) -> Result<String> {
@@ -906,22 +926,7 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
                 "ed25519_key_id is required with ed25519_key_file",
             )
         })?;
-        if !is_valid_key_id(ed_id) {
-            return Err(LifecycleError::usage(
-                "PUBLISHER_KEY_INVALID",
-                "invalid ed25519_key_id",
-            ));
-        }
-        let pem_bytes = read_signing_key_bytes(ed_path)?;
-        let pem_str = std::str::from_utf8(&pem_bytes).map_err(|_| {
-            LifecycleError::prerequisite("PUBLISHER_KEY_INVALID", "Ed25519 key must be UTF-8 PEM")
-        })?;
-        let key = SigningKey::from_pkcs8_pem(pem_str).map_err(|e| {
-            LifecycleError::prerequisite(
-                "PUBLISHER_KEY_INVALID",
-                format!("failed to parse PKCS#8 Ed25519 private key: {e}"),
-            )
-        })?;
+        let key = read_publisher_key(ed_path, ed_id)?;
         Some((ed_id.to_string(), key))
     } else {
         None
@@ -1351,12 +1356,74 @@ impl<R: Read> Read for BoundedReader<R> {
     }
 }
 
-fn verify_publisher_signature(
-    pub_manifest: &PublisherManifest,
+/// The key named `key_id` in the keyring of trusted publishers.
+fn trusted_publisher_key(keys_file: &Path, key_id: &str) -> Result<VerifyingKey> {
+    let keys_bytes = fs::read(keys_file)
+        .map_err(|e| LifecycleError::io(format!("read keys file {}", keys_file.display()), e))?;
+    let keyring: TrustedPublisherKeyring = serde_json::from_slice(&keys_bytes)
+        .map_err(|e| LifecycleError::json("parse trusted publisher keys file", e))?;
+    if keyring.schema_version != 1 || keyring.keys.is_empty() || keyring.keys.len() > 8 {
+        return Err(LifecycleError::prerequisite(
+            "INSTALL_PUBLISHER_KEYS_INVALID",
+            "trusted publisher keyring schemaVersion/keys invalid",
+        ));
+    }
+
+    let key_entry = keyring
+        .keys
+        .iter()
+        .find(|k| k.key_id == key_id)
+        .ok_or_else(|| {
+            LifecycleError::prerequisite(
+                "INSTALL_PUBLISHER_UNTRUSTED",
+                format!("publisher keyId {key_id} is not in trusted keyring"),
+            )
+        })?;
+    if key_entry.algorithm != "ed25519" {
+        return Err(LifecycleError::prerequisite(
+            "INSTALL_PUBLISHER_KEYS_INVALID",
+            "only ed25519 publisher keys are supported",
+        ));
+    }
+
+    VerifyingKey::from_public_key_pem(&key_entry.public_key).map_err(|e| {
+        LifecycleError::prerequisite(
+            "INSTALL_PUBLISHER_KEYS_INVALID",
+            format!("invalid Ed25519 public key PEM: {e}"),
+        )
+    })
+}
+
+/// Checks a publisher's signature, in hex, over `payload` with the trusted key named `key_id`.
+pub(crate) fn verify_publisher_payload(
     keys_file: &Path,
-    actual_archive_sha256: &str,
-    internal: &ReleaseManifest,
+    key_id: &str,
+    payload: &[u8],
+    signature: &str,
 ) -> Result<()> {
+    let key = trusted_publisher_key(keys_file, key_id)?;
+    let sig_vec = hex::decode(signature).map_err(|_| {
+        LifecycleError::prerequisite(
+            "INSTALL_PUBLISHER_SIGNATURE_INVALID",
+            "invalid hex in publisher signature",
+        )
+    })?;
+    let sig_arr: [u8; 64] = sig_vec.try_into().map_err(|_| {
+        LifecycleError::prerequisite(
+            "INSTALL_PUBLISHER_SIGNATURE_INVALID",
+            "publisher signature must be 64 bytes",
+        )
+    })?;
+    let sig = Signature::from_bytes(&sig_arr);
+    key.verify_strict(payload, &sig).map_err(|_| {
+        LifecycleError::prerequisite(
+            "INSTALL_PUBLISHER_SIGNATURE_INVALID",
+            "Ed25519 publisher signature verification failed",
+        )
+    })
+}
+
+pub(crate) fn check_publisher_manifest(pub_manifest: &PublisherManifest) -> Result<()> {
     if !is_valid_semver_strict(&pub_manifest.version)
         || !is_lower_hex_64(&pub_manifest.sha256)
         || !is_valid_key_id(&pub_manifest.key_id)
@@ -1372,7 +1439,35 @@ fn verify_publisher_signature(
             "invalid publisher manifest structure",
         ));
     }
+    Ok(())
+}
 
+pub(crate) fn verify_publisher_manifest(
+    pub_manifest: &PublisherManifest,
+    keys_file: &Path,
+) -> Result<()> {
+    check_publisher_manifest(pub_manifest)?;
+    let payload = publisher_wire_payload(
+        &pub_manifest.version,
+        pub_manifest.schema_version,
+        &pub_manifest.sha256,
+        pub_manifest.bytes,
+    );
+    verify_publisher_payload(
+        keys_file,
+        &pub_manifest.key_id,
+        &payload,
+        &pub_manifest.signature,
+    )
+}
+
+fn verify_publisher_signature(
+    pub_manifest: &PublisherManifest,
+    keys_file: &Path,
+    actual_archive_sha256: &str,
+    internal: &ReleaseManifest,
+) -> Result<()> {
+    check_publisher_manifest(pub_manifest)?;
     if pub_manifest.version != internal.version
         || pub_manifest.sha256 != actual_archive_sha256
         || pub_manifest.bytes != internal.total_unpacked_bytes
@@ -1385,72 +1480,7 @@ fn verify_publisher_signature(
         ));
     }
 
-    let keys_bytes = fs::read(keys_file)
-        .map_err(|e| LifecycleError::io(format!("read keys file {}", keys_file.display()), e))?;
-    let keyring: TrustedPublisherKeyring = serde_json::from_slice(&keys_bytes)
-        .map_err(|e| LifecycleError::json("parse trusted publisher keys file", e))?;
-    if keyring.schema_version != 1 || keyring.keys.is_empty() || keyring.keys.len() > 8 {
-        return Err(LifecycleError::prerequisite(
-            "INSTALL_PUBLISHER_KEYS_INVALID",
-            "trusted publisher keyring schemaVersion/keys invalid",
-        ));
-    }
-
-    let key_entry = keyring
-        .keys
-        .iter()
-        .find(|k| k.key_id == pub_manifest.key_id)
-        .ok_or_else(|| {
-            LifecycleError::prerequisite(
-                "INSTALL_PUBLISHER_UNTRUSTED",
-                format!(
-                    "publisher keyId {} is not in trusted keyring",
-                    pub_manifest.key_id
-                ),
-            )
-        })?;
-    if key_entry.algorithm != "ed25519" {
-        return Err(LifecycleError::prerequisite(
-            "INSTALL_PUBLISHER_KEYS_INVALID",
-            "only ed25519 publisher keys are supported",
-        ));
-    }
-
-    let verifying_key = VerifyingKey::from_public_key_pem(&key_entry.public_key).map_err(|e| {
-        LifecycleError::prerequisite(
-            "INSTALL_PUBLISHER_KEYS_INVALID",
-            format!("invalid Ed25519 public key PEM: {e}"),
-        )
-    })?;
-
-    let sig_vec = hex::decode(&pub_manifest.signature).map_err(|_| {
-        LifecycleError::prerequisite(
-            "INSTALL_PUBLISHER_SIGNATURE_INVALID",
-            "invalid hex in publisher signature",
-        )
-    })?;
-    let sig_arr: [u8; 64] = sig_vec.try_into().map_err(|_| {
-        LifecycleError::prerequisite(
-            "INSTALL_PUBLISHER_SIGNATURE_INVALID",
-            "publisher signature must be 64 bytes",
-        )
-    })?;
-    let sig = Signature::from_bytes(&sig_arr);
-    let payload = publisher_wire_payload(
-        &pub_manifest.version,
-        pub_manifest.schema_version,
-        &pub_manifest.sha256,
-        pub_manifest.bytes,
-    );
-
-    verifying_key.verify_strict(&payload, &sig).map_err(|_| {
-        LifecycleError::prerequisite(
-            "INSTALL_PUBLISHER_SIGNATURE_INVALID",
-            "Ed25519 publisher signature verification failed",
-        )
-    })?;
-
-    Ok(())
+    verify_publisher_manifest(pub_manifest, keys_file)
 }
 
 pub fn verify_release_archive(
@@ -2051,6 +2081,10 @@ fn ensure_safe_extract_dir(dir: &Path, root_owned: bool) -> Result<()> {
             .map_err(|e| LifecycleError::io(format!("mkdir {}", dir.display()), e))?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
             .map_err(|e| LifecycleError::io(format!("chmod {}", dir.display()), e))?;
+        if root_owned {
+            chown(dir, Some(0), Some(0))
+                .map_err(|e| LifecycleError::io(format!("chown {}", dir.display()), e))?;
+        }
     }
     let meta = fs::symlink_metadata(dir)
         .map_err(|e| LifecycleError::io(format!("lstat {}", dir.display()), e))?;
@@ -2111,6 +2145,11 @@ pub fn extract_authenticated_release(verified: &VerifiedArchive, dest: &Path) ->
             .map_err(|e| LifecycleError::io(format!("write {}", target.display()), e))?;
         file.set_permissions(fs::Permissions::from_mode(entry.mode))
             .map_err(|e| LifecycleError::io(format!("chmod {}", target.display()), e))?;
+        // The panel's agent runs under another group, and the retention removes only root's own.
+        if is_root {
+            fchown(&file, Some(0), Some(0))
+                .map_err(|e| LifecycleError::io(format!("chown {}", target.display()), e))?;
+        }
         file.sync_all()
             .map_err(|e| LifecycleError::io(format!("fsync {}", target.display()), e))?;
     }
@@ -2283,7 +2322,7 @@ pub struct RetentionPlan {
     pub remove: Vec<RemoveItem>,
 }
 
-fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
     let parse = |s: &str| -> (u64, u64, u64) {
         let mut it = s.split('.');
         let x = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -3286,7 +3325,7 @@ pub fn prune_releases(dry_run: bool) -> Result<Value> {
     prune_releases_with_host(&host, dry_run, "operator")
 }
 
-fn take_opt_val(args: &[String], idx: &mut usize, flag: &str) -> Result<String> {
+pub(crate) fn take_opt_val(args: &[String], idx: &mut usize, flag: &str) -> Result<String> {
     if let Some((_, v)) = args[*idx].split_once('=') {
         return Ok(v.to_string());
     }
@@ -3309,7 +3348,7 @@ pub fn run_release_command(args: &[String]) -> Result<Value> {
     let Some((subcmd, rest)) = filtered.split_first() else {
         return Err(LifecycleError::usage(
             "USAGE_INVALID",
-            "xpanel-ctl release requires a subcommand: package | verify | extract | prune",
+            "xpanel-ctl release requires a subcommand: package | index | verify | extract | prune",
         ));
     };
 
@@ -3385,6 +3424,7 @@ pub fn run_release_command(args: &[String]) -> Result<Value> {
             serde_json::to_value(&receipt)
                 .map_err(|e| LifecycleError::json("serialize package receipt", e))
         }
+        "index" => crate::release_index::run(rest),
         "verify" | "extract" => {
             let mut archive: Option<PathBuf> = None;
             let mut manifest: Option<PathBuf> = None;

@@ -194,7 +194,7 @@ test('the script runs only as root, and shows its help to anyone', linux, () => 
   assert.match(help.stdout, /--archive-key=FILE/)
 })
 
-test('the script accepts exactly the systems install.sh installs on', linux, (t) => {
+test('the script accepts exactly the systems install.sh installs on, and both name the way out of the others', linux, (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'xpanel-install-os-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const systems = [
@@ -205,9 +205,13 @@ test('the script accepts exactly the systems install.sh installs on', linux, (t)
   for (const [id, version] of systems) {
     const file = join(dir, `${id}-${version}`)
     writeFileSync(file, `ID=${id}\nVERSION_ID="${version}"\n`)
-    const installs = spawnSync('bash', [installer, '--dry-run', `--os-release=${file}`], { encoding: 'utf8' }).status === 0
-    const accepted = spawnSync('bash', ['-c', `source "$1"; OS_RELEASE_FILE='${file}'; check_platform`, 'bash', bootstrap]).status === 0
-    assert.equal(accepted, installs, `${id} ${version}: install.sh ${installs ? 'installs' : 'refuses'}`)
+    const install = spawnSync('bash', [installer, '--dry-run', `--os-release=${file}`], { encoding: 'utf8' })
+    const check = spawnSync('bash', ['-c', `source "$1"; OS_RELEASE_FILE='${file}'; check_platform`, 'bash', bootstrap], { encoding: 'utf8' })
+    const installs = install.status === 0
+    assert.equal(check.status === 0, installs, `${id} ${version}: install.sh ${installs ? 'installs' : 'refuses'}`)
+    if (installs) continue
+    // The accounts of a panel on such a server have a way that is open.
+    for (const run of [install, check]) assert.match(run.stderr, /install xPanel on a new server and take them from there \(xWHM, Transfers, or xwhmapi import server /)
   }
 })
 

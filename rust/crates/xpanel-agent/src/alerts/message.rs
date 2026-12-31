@@ -40,6 +40,7 @@ pub fn rule_title(id: &str) -> &'static str {
         "upgrade-failed" => "Panel upgrade failed",
         "job-failed" => "Background job failed",
         "mail-queue" => "Mail queue growing",
+        "security-update" => "Panel security update available",
         "update-available" => "Panel update available",
         "repair-needed" => "Repair needed",
         "address-listed" => "Mail address on a block list",

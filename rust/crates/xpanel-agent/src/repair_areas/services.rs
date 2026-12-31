@@ -23,9 +23,10 @@ fn area_of(service: &str) -> Area {
 
 /// The stopped services of an area. One whose port another program holds cannot simply start.
 pub(super) async fn steps(state: &AgentAppState, area: Area) -> Result<Vec<Step>> {
-    let mut rows = crate::host_info::read_host_services(&state.executor).await?;
+    let services = crate::host_info::read_services(&state.executor).await?;
+    let stopped = stopped_services(&state.executor, &services).await;
+    let mut rows = services.rows;
     rows.retain(|r| area_of(&r.id) == area);
-    let stopped = stopped_services(&state.executor, &rows).await;
     let held = held_ports(&state.executor, &rows, &stopped).await;
     let down = rows
         .iter()

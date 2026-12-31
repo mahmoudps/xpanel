@@ -149,7 +149,7 @@ pub(crate) fn assert_reads(calls: &[Vec<String>]) {
             ["df", "-P", "-i", ..] | ["lsattr", "-d" | "-R", "--", ..] => true,
             ["df", "-P", "-B1", ..] | ["du", "-s", "-b", "-c", "--", ..] => true,
             ["dpkg-query", "-W", _] | ["rpm", "-qa", "--qf", _] => true,
-            ["rpm", "-qf", "--qf", _, _] => true,
+            ["rpm", "-qf", "--qf", _, _] | ["rpm", "-q", "--qf", ..] => true,
             ["rpm", "-e", "--test", ..] => true,
             ["xpanel-agent", "inplace-read", ..] => true,
             ["mariadb" | "mysql" | "plesk", ..] => sql_reads(&args),

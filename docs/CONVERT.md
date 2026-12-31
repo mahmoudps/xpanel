@@ -21,8 +21,11 @@ In the lab each held ten sites of different kinds with their mail, databases, FT
 | aaPanel | Ubuntu 22.04 (7.65.0), Ubuntu 24.04 (8.0.2), Debian 12 and Rocky Linux 9 (8.0.9), see [section 5](#5-aapanel) |
 
 On any other system, and for cPanel & WHM, Plesk and a server without a panel, this release only plans: `--dry-run`
-shows every step and what it would refuse, and changes nothing. Move those accounts from xWHM → Transfers. On a machine you can lose,
-`XPANEL_CONVERSION_TRIAL=1` in root's own shell opens the real run.
+shows every step and what it would refuse, and changes nothing. Move those accounts to a new server from xWHM →
+Transfers, or there with `xwhmapi import server <old server> --all`. This is also the way for a system xPanel does not
+install on, such as CentOS 7: the refusal names it. On a machine you can lose, `XPANEL_CONVERSION_TRIAL=1` opens the real
+run: give it to the unit of [section 3](#3-convert) with
+`systemd-run --setenv=XPANEL_CONVERSION_TRIAL=1`, which takes nothing over from root's shell.
 
 ## 2. Before you start
 
@@ -76,6 +79,15 @@ shows every step and what it would refuse, and changes nothing. Move those accou
 
 - On Enterprise Linux a package of another source that holds a file of one xPanel installs leaves with the old panel's
   packages, such as `postfix3` of GhettoForge for the system's `postfix`. The plan names it and a rollback puts it back.
+- A package of the system may need one of the old panel's, as `apr-util` needs cPanel's `ea-apr` and `net-snmp` its
+  `cpanel-mariadb-connector`. It leaves with them, and a return puts it back. The plan names each one
+  (`packages-removed-with-panel`): install those you use again afterwards. One the server cannot do without, such as its
+  database server, `sudo` or `dnf`, refuses the run instead (`removal-takes-needed`).
+- nginx modules of the system (`nginx-mod-*` on Enterprise Linux) leave as well, because each fits only the build of
+  nginx it came with. xPanel's nginx comes with those it needs.
+- An nginx in front of cPanel's Apache, cPanel's own or Engintron's, leaves with cPanel, and so do its settings in
+  `/etc/nginx/conf.d`. The plan names the files (`front-server-leaves`). Rules you wrote there or in Engintron's
+  `/etc/nginx/custom_rules` do not come along: look through them first.
 - Every package xPanel needs is downloaded and tested while the old panel still serves. A package source that does not
   answer is asked again for up to 20 minutes. When a package does not come, the run ends there: no site stopped, and the
   reason names the package. The packages of the mail, FTP, name and database servers that stay come with them, because
@@ -172,6 +184,17 @@ CONVERT="/bin/bash /root/xpanel-install.sh --version=$VERSION --migrate-in-place
 CTL=/root/xpanel-release/$VERSION/source/rust/bin/xpanel-ctl
 ```
 
+The plan compares these options with what the accounts have, and refuses one that is missing by its name:
+
+- `--with-mail` where there are mailboxes;
+- `--with-dns` where there are DNS zones, with `--dns-address`; write `--without-dns` where other name servers answer for
+  all of them;
+- `--with-ftp` where there are FTP logins; write `--without-ftp` where nobody uses them any more.
+
+`--with-mariadb` counts only where MariaDB is the database server afterwards. A server with MySQL 5.7, as cPanel brings
+it, keeps it: the option is then left out by itself, and the plan says so (`mariadb-option-left-out`). The plan refuses
+a server with MySQL 8 (`database-mysql8`): move its accounts to a new server.
+
 The script fetches the release into `/root/xpanel-release` and checks its signature first, as an installation does. Leave
 that folder there until the clean-up is done: every later command comes from it. In a new shell, set the lines again.
 
@@ -238,6 +261,8 @@ that folder there until the clean-up is done: every later command comes from it.
 - PHP, MariaDB and mail tuning of the old server is not applied, except where the plan names it.
 - A PHP version xPanel does not build for the system is named in the plan with the version those sites get instead.
 - The command `php` of root's shells and tasks is this server's default PHP version; the plan says what it ran before.
+- The lines cPanel adds to `/etc/profile` and `/etc/bashrc` are gone, because they take the search path of every shell
+  from cPanel's own perl. Your own lines there stay. The check `shell` says whether a new shell finds its programs.
 - A log rotation file in `/etc/logrotate.d` that names a login which is gone afterwards is set aside, since it would make
   every rotation end as failed. The plan names it, and the tasks in `/etc/cron.d` and `/etc/crontab` that run as such a
   login: give those another one.

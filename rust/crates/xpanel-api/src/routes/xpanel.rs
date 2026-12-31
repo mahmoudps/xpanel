@@ -9561,6 +9561,10 @@ async fn account_certificates_create(
         .assert_account_features(&caller, &acc, &["ssl-install"])
         .await?;
     let parsed = parse_json_object(&body)?;
+    let mut detail = std::collections::BTreeMap::new();
+    if let Some(domain) = parsed.get("domain").filter(|v| v.is_string()) {
+        detail.insert("domain".to_owned(), domain.clone());
+    }
     // The request waits on the CA's validation, so the host runs it as an `ssl.issue` job.
     let res = state
         .forward_agent_json(
@@ -9569,8 +9573,11 @@ async fn account_certificates_create(
             &format!("/accounts/{}/certificates/issue", acc.username),
             Some(Value::Object(parsed)),
         )
-        .await?;
-    agent_reply(&state, &caller, &headers, res, StatusCode::CREATED).await
+        .await;
+    let outcome = crate::audit_outcome(&res, &mut detail);
+    let action = "certificates.requested";
+    account_audit(&state, &caller, &acc, action, detail, outcome).await;
+    agent_reply(&state, &caller, &headers, res?, StatusCode::CREATED).await
 }
 
 async fn account_certificates_install(

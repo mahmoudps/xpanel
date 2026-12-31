@@ -15,8 +15,8 @@ closed in both themes.
   secret (AES-256-GCM, as transfer credentials are). The panel unseals the tokens a request needs and hands them to the
   agent for that request only; no view, audit row or error carries a token or a sealed token.
 - **The pin is the public key, not the certificate.** The management certificate renews every 60 to 90 days, so a
-  certificate pin would break every cluster at each renewal. `certbot` now runs with `--reuse-key`, which keeps the key
-  and the pin across renewals. Rotating the key is an operator act: the member shows `pin_mismatch` until the new pin is
+  certificate pin would break every cluster at each renewal. A renewal reuses the key, which keeps
+  the pin. Rotating the key is an operator act: the member shows `pin_mismatch` until the new pin is
   proved and saved.
 - **Trust is per member.** An inbound token is 256 random bits, stored as a hash, bound to one address and to the root who
   issued it. It cannot reach any route outside `/api/cluster/dns/`. These routes authenticate like the WHMCS route, so like

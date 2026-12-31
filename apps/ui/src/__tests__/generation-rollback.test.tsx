@@ -11,7 +11,7 @@ import { renderLoaded } from './live-loaders.ts'
 // The page opens on its list of generations.
 vi.mock('react', async (original) => {
   const react = await original<typeof import('react')>()
-  return { ...react, useState: (initial: unknown) => react.useState(initial === 'channel' ? 'generations' : initial) }
+  return { ...react, useState: (initial: unknown) => react.useState(initial === 'releases' ? 'generations' : initial) }
 })
 vi.mock('../lib/live-resource.ts', async original =>
   (await import('./live-loaders.ts')).withRecordedLoaders(await original()))

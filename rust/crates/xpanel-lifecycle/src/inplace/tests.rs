@@ -492,7 +492,31 @@ impl Fixture {
                 ..Output::default()
             },
             ["rpm", "-qa", "--qf", format] if format.starts_with("ii ") => {
-                ok("ii \tbash\t5.1.8-9.el9\n")
+                let mut out = "ii \tbash\t5.1.8-9.el9\n".to_owned();
+                if let Some(version) = self.installed.borrow().get("nginx") {
+                    let needs = if format.contains("\t\t") { "\t" } else { "" };
+                    out.push_str(&format!("ii \tnginx\t{needs}{version}\n"));
+                }
+                ok(out)
+            }
+            ["dnf", "-y", "upgrade", "nginx"] => {
+                (self.installed.borrow_mut()).insert("nginx".into(), "1.30".into());
+                ok("")
+            }
+            // Only the server's own sources offer the older one, and the newer owns the default site.
+            ["dnf", .., "downgrade", "nginx-1.14"] => {
+                if self.exists("etc/yum.repos.d/epel.repo") {
+                    return Output {
+                        status: 1,
+                        ..Output::default()
+                    };
+                }
+                if !argv.iter().any(|a| a == "--downloadonly") {
+                    (self.installed.borrow_mut()).insert("nginx".into(), "1.14".into());
+                    let site = self.root.join("etc/nginx/conf.d/default.conf");
+                    fs::rename(&site, site.with_extension("conf.rpmsave")).unwrap();
+                }
+                ok("")
             }
             ["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\n"] => ok(self
                 .installed
@@ -1007,13 +1031,13 @@ impl Parts for Fake {
     fn facts(&self, _: Panel) -> Result<&'static PanelFacts> {
         Ok(&FACTS)
     }
-    fn stage(&self, _: &dyn Host, run: &RunCtx, _: &Plan, _: &[String]) -> Result<Vec<Notice>> {
+    fn stage(&self, _: &dyn Host, run: &RunCtx, _: &Plan, _: &[String]) -> Result<()> {
         // The adoption program refuses a run id that is not a UUID, a dry run's too.
         assert!(uuid::Uuid::parse_str(&run.id).is_ok(), "run id {}", run.id);
         self.log
             .borrow_mut()
             .push(format!("stage dry-run={}", run.dry_run));
-        Ok(Vec::new())
+        Ok(())
     }
     fn probe(&self, _: &dyn Host, _: &Plan, pass: Pass) -> Result<Vec<Check>> {
         self.log
@@ -1075,8 +1099,12 @@ impl Parts for Fake {
             },
         ])
     }
-    fn packages_ahead(&self, host: &dyn Host, _: &Plan, _: &[String], _: &[String]) -> Result<()> {
+    fn packages_ahead(&self, host: &dyn Host, p: &Plan, _: &[String], _: &[String]) -> Result<()> {
         self.log.borrow_mut().push("packages-ahead".to_owned());
+        if p.detection.os.id == "almalinux" {
+            host.run(&["dnf", "-y", "upgrade", "nginx"], None).unwrap();
+            fs::write(host.root().join("etc/yum.repos.d/epel.repo"), "[epel]\n").unwrap();
+        }
         if self.ahead_fails.get() {
             for (file, text) in [
                 ("etc/yum.repos.d/crb.repo", "enabled=1\n"),
@@ -1404,7 +1432,7 @@ impl Parts for Program {
     fn facts(&self, panel: Panel) -> Result<&'static PanelFacts> {
         self.fake.facts(panel)
     }
-    fn stage(&self, h: &dyn Host, run: &RunCtx, plan: &Plan, a: &[String]) -> Result<Vec<Notice>> {
+    fn stage(&self, h: &dyn Host, run: &RunCtx, plan: &Plan, a: &[String]) -> Result<()> {
         self.fake.stage(h, run, plan, a)
     }
     fn probe(&self, host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
@@ -1912,6 +1940,37 @@ fn packages_that_cannot_come_ahead_change_nothing_on_enterprise_linux() {
     let calls = host.calls.borrow();
     let stop = strings(&["systemctl", "stop", "cpanel.service"]);
     assert!(!calls.iter().any(|c| c.0 == stop));
+}
+
+/// rpm takes a settings file away with the package that owns it, one the server had without that
+/// package too: the server came back without its default site, which nginx missed at its next start.
+#[test]
+fn a_settings_file_only_the_newer_package_owns_is_there_when_its_server_starts_again() {
+    for ahead_fails in [true, false] {
+        let host = Fixture::new();
+        host.write("etc/yum.repos.d/crb.repo", "enabled=0\n");
+        let site = "etc/nginx/conf.d/default.conf";
+        host.write(site, "server { listen 80; }\n");
+        (host.installed.borrow_mut()).insert("nginx".into(), "1.14".into());
+        let mut old = plan();
+        old.detection.os.id = "almalinux".into();
+        old.detection.os.version_id = "8.10".into();
+        let parts = Fake::new(old);
+        parts.ahead_fails.set(ahead_fails);
+        parts.after.set("500");
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        assert_eq!(state(&host, &id), RunState::RolledBack, "{ahead_fails}");
+        assert_eq!(host.installed.borrow()["nginx"], "1.14", "{ahead_fails}");
+        let text = fs::read_to_string(host.root.join(site)).unwrap_or_default();
+        assert_eq!(text, "server { listen 80; }\n", "{ahead_fails}");
+        let calls = host.calls.borrow();
+        let back = |c: &(Vec<String>, String)| c.0.iter().any(|a| a == "downgrade");
+        let start = strings(&["systemctl", "restart", "nginx.service"]);
+        assert!(
+            calls.iter().rposition(back) < calls.iter().rposition(|c| c.0 == start),
+            "{ahead_fails}"
+        );
+    }
 }
 
 #[test]
@@ -2673,6 +2732,9 @@ fn a_real_conversion_is_open_where_one_has_passed_and_on_a_test_machine_elsewher
     assert_eq!(on(Panel::Hestia, "ubuntu", "24.10"), shut);
     assert_eq!(on(Panel::Cyberpanel, "debian", "12"), shut);
     assert_eq!(on(Panel::Cpanel, "almalinux", "9.8"), shut);
+    // The accounts have a way that is open today.
+    let shut = cli::trial_only(&strings(&["apply"]), None, &host, &other).unwrap_err();
+    assert!(shut.to_string().contains("xwhmapi import server"));
     let id = "0b9e0d3c-2f57-4c7e-9d4e-6f2f1c1b1a10";
     for open in [
         &["plan"][..],
@@ -3614,6 +3676,42 @@ fn what_keeps_xpanels_packages_out_leaves_and_a_rollback_returns_it() {
         let text = fs::read_to_string(host.root.join("etc/pam.d/system-auth")).unwrap();
         let without = "auth required pam_env.so\nauth sufficient pam_unix.so\n";
         assert_eq!(text, if back { login } else { without });
+    }
+}
+
+/// cPanel's blocks set `PATH` from its own perl, and without it no shell finds a program.
+#[test]
+fn cpanels_blocks_leave_the_files_every_shell_reads_and_a_rollback_returns_them() {
+    let own = "pathmunge /usr/sbin\n";
+    let settings = format!(
+        "{own}#cPanel Added User Commands -- BEGIN\nPATH=$(/usr/local/cpanel/3rdparty/bin/perl -e 1)\n\
+         #cPanel Added User Commands -- END\nunset i\n\n#cPanel Added local::lib -- BEGIN\n\
+         eval $(perl)\n#cPanel Added local::lib -- END\n"
+    );
+    let cut = format!("{own}#cPanel Added User Commands -- BEGIN\nPATH=/x\n");
+    let job = "* * * * * root /etc/nginx/utilities/https_vhosts.sh\n";
+    for (after, end) in [("200", RunState::Verified), ("500", RunState::RolledBack)] {
+        let host = Fixture::new();
+        host.write("etc/bashrc", &settings);
+        host.write("etc/profile", &settings);
+        host.write("etc/bash.bashrc", &cut);
+        host.write("etc/crontab", &format!("{own}{job}"));
+        let mut p = plan();
+        p.retired.cron_marks.push("/etc/nginx/utilities/".into());
+        let parts = Fake::new(p);
+        parts.after.set(after);
+        let id = run_id(apply(&host, &parts, &request()).unwrap());
+        assert_eq!(state(&host, &id), end);
+        let back = end == RunState::RolledBack;
+        let read = |file: &str| fs::read_to_string(host.root.join(file)).unwrap();
+        for file in ["etc/bashrc", "etc/profile"] {
+            let without = format!("{own}unset i\n\n");
+            assert_eq!(read(file), if back { settings.clone() } else { without });
+        }
+        // One without its end may hold the administrator's own lines.
+        assert_eq!(read("etc/bash.bashrc"), cut);
+        let tasks = format!("{own}{job}");
+        assert_eq!(read("etc/crontab"), if back { &*tasks } else { own });
     }
 }
 

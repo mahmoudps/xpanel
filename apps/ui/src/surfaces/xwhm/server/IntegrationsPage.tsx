@@ -489,11 +489,11 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
             },
             {
               value: 'metrics',
-              label: translate(locale, 'xwhmServer.integrations.prometheusMetricsExport'),
+              label: translate(locale, 'xwhmServer.integrations.metricsExport'),
               content: (
                 <Card>
                   <CardHeader
-                    title={translate(locale, 'xwhmServer.integrations.prometheusMetricsScrapingEndpoint')}
+                    title={translate(locale, 'xwhmServer.integrations.serverMetricsAsJson')}
                     subtitle={translate(locale, 'xwhmServer.integrations.servedPathScopeScope', { path: isolate(metricsData?.path ?? '/api/metrics', locale), scope: isolate(metricsData?.scope ?? 'metrics:read', locale) })}
                     actions={<Activity className="size-4 text-text-2" />}
                   />
@@ -512,9 +512,9 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                         <Switch
                           checked={metricsEnabled}
                           onCheckedChange={setMetricsEnabled}
-                          label={translate(locale, 'xwhmServer.integrations.enableMetricsExportEndpoint')}
+                          label={translate(locale, 'xwhmServer.integrations.enableMetricsExport')}
                         />
-                        <Field label={translate(locale, 'xwhmServer.integrations.allowedScraperIpCidrAddresses')}>
+                        <Field label={translate(locale, 'xwhmServer.integrations.allowedReaderIpAddresses')}>
                           {({ id }) => (
                             <textarea
                               id={id}
@@ -522,7 +522,7 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                               dir="ltr"
                               value={metricsAllowText}
                               onChange={(e) => setMetricsAllowText(e.target.value)}
-                              placeholder={'127.0.0.1\n10.0.0.0/8'}
+                              placeholder={'192.0.2.10\n2001:db8::10'}
                               className="ds-input font-mono"
                             />
                           )}

@@ -457,6 +457,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
   const username = principal?.username ?? ''
 
   const [selectedDomain, setSelectedDomain] = useState('')
+  const [everySubdomain, setEverySubdomain] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const issueJob = useJobRun()
   const [submitError, setError] = useState<{ message: string; unknownOutcome?: boolean; action?: string } | null>(null)
@@ -488,6 +489,10 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
     domainRecord?.certificateId ? data?.certificates.find(c => c.id === domainRecord.certificateId) ?? null : null,
     [data?.certificates, domainRecord],
   )
+  // A certificate that covers every subdomain is renewed as one.
+  const hasWildcard = existingCert?.source === 'acme' && existingCert.names.includes(`*.${selectedDomain}`)
+  const wildcard = everySubdomain || hasWildcard
+  const requested = wildcard ? `*.${selectedDomain}` : selectedDomain
 
   return (
     <OpsPageShell
@@ -531,6 +536,15 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
                       <FormattedTime value={existingCert.notAfter} locale={locale} />
                     </div>
                   )}
+                  {selectedDomain && (
+                    <Switch
+                      checked={wildcard}
+                      disabled={hasWildcard}
+                      onCheckedChange={setEverySubdomain}
+                      label={translate(locale, 'sslStore.run.wildcard')}
+                      description={translate(locale, 'sslStore.run.wildcardHint', { name: `\u2066*.${selectedDomain}\u2069` })}
+                    />
+                  )}
                 </div>
               ),
             },
@@ -541,7 +555,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
               content: (
                 <div className="space-y-2 text-[14px] leading-[22px] text-text-2">
                   <p>
-                    {translate(locale, 'xpanelOps.security.challengeMethodHttp01OverPort')}
+                    {translate(locale, wildcard ? 'xpanelOps.security.challengeMethodDns01' : 'xpanelOps.security.challengeMethodHttp01OverPort')}
                   </p>
                   {!data.capabilities.issue && (
                     <ErrorState
@@ -554,12 +568,12 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             },
           ]}
           dryRunPlan={selectedDomain ? [
-            `${translate(locale, 'xpanelOps.security.issueRenewAcmeCertificate')}: ${selectedDomain}`,
+            `${translate(locale, 'xpanelOps.security.issueRenewAcmeCertificate')}: ${requested}`,
             translate(locale, 'xpanelOps.security.reconcileNginxTlsServerBlock'),
           ] : []}
           summaryItems={[
-            { label: translate(locale, 'xpanelOps.common.domain'), value: <Bdi>{selectedDomain || '—'}</Bdi> },
-            { label: translate(locale, 'xpanelOps.security.challenge'), value: <Bdi>HTTP-01</Bdi> },
+            { label: translate(locale, 'xpanelOps.common.domain'), value: <Bdi>{requested || '—'}</Bdi> },
+            { label: translate(locale, 'xpanelOps.security.challenge'), value: <Bdi>{wildcard ? 'DNS-01' : 'HTTP-01'}</Bdi> },
             {
               label: translate(locale, 'xpanelOps.security.revision'),
               value: String(targetRevision ?? data.revision),
@@ -574,7 +588,7 @@ export function IssueCertificatePage({ surface, section, page }: WorkspacePagePr
             try {
               // The order runs as a job: its meter shows each step until the certificate is installed.
               const issued = await issueJob.follow<IssuedCertificate>(apiPost<JobStarted>(`/api/accounts/${encodeURIComponent(username)}/certificates`, {
-                domain: selectedDomain,
+                domain: requested,
                 expectedRevision: targetRevision,
                 ...(existingCert?.source === 'acme' ? { certificateId: existingCert.id } : {}),
               }))

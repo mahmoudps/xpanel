@@ -46,6 +46,10 @@ pub const REPLACED_PACKAGES_RHEL: &[&str] = &[
     "proftpd",
     "proftpd-*",
     "qmail",
+    // Each fits the one build of nginx it came with, and nothing makes it follow the newer one that
+    // xPanel installs, whose settings load every module they find.
+    "nginx-all-modules",
+    "nginx-mod-*",
 ];
 
 /// Their settings, quarantined with them, and those of the servers xPanel runs too. A package of

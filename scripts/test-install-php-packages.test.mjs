@@ -17,6 +17,7 @@ const systems = {
   trixie: 'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n',
   el8: 'ID="almalinux"\nVERSION_ID="8.10"\nPLATFORM_ID="platform:el8"\n',
   rocky: 'ID="rocky"\nVERSION_ID="9.5"\nID_LIKE="rhel centos fedora"\nPLATFORM_ID="platform:el9"\n',
+  rocky10: 'ID="rocky"\nVERSION_ID="10.1"\nID_LIKE="rhel centos fedora"\nPLATFORM_ID="platform:el10"\n',
 }
 
 const field = (stdout, name) => (stdout.split('\n').find((l) => l.startsWith(name)) ?? '').split(':').slice(1).join(':').trim()
@@ -158,6 +159,20 @@ test('the installer refuses ModSecurity on Ubuntu 22.04 before anything is insta
   const noble = dryRun(t, 'ubuntu', '8.3', '--with-modsecurity')
   assert.equal(noble.status, 0, noble.stderr)
   assert.ok(noble.all.includes('libnginx-mod-http-modsecurity'))
+})
+
+// EPEL 9 builds nginx-mod-modsecurity; EPEL 8 and 10 do not (read on 2026-12-31).
+test('the installer refuses ModSecurity on Enterprise Linux 8 and 10 before anything is installed', linux, (t) => {
+  for (const [system, major] of [['el8', 8], ['rocky10', 10]]) {
+    const refused = dryRun(t, system, '8.3', '--with-modsecurity')
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, new RegExp(`ModSecurity for nginx is not packaged for Enterprise Linux ${major}\\.`))
+    assert.equal(refused.all.length, 0, 'no package list is planned')
+    assert.equal(dryRun(t, system, '8.3').status, 0)
+  }
+  const nine = dryRun(t, 'rocky', '8.3', '--with-modsecurity')
+  assert.equal(nine.status, 0, nine.stderr)
+  assert.ok(nine.all.includes('nginx-mod-modsecurity'))
 })
 
 const packageJob = source.match(/^if \[\[ "\$PACKAGE_JOB" -eq 1 \]\]; then\n[\s\S]*?\n  exit 0\nfi\n/m)?.[0]

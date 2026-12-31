@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changedPhpIni, isCertificatePem, isContainerName, isDomain, isEmail, isEnvText, isNetwork, isPhpSizeAbove, isPlanName, isPortRange, isUsername, isWholeNumber, parseLimit, privateKeyProblem, shownPhpIni } from '../lib/form-rules.ts'
+import { changedPhpIni, isCertificatePem, isContainerName, isDomain, isEmail, isEnvText, isNetwork, isPhpSizeAbove, isPlanName, isPortRange, isUsername, isWholeNumber, parseEnvText, parseLimit, privateKeyProblem, shownPhpIni } from '../lib/form-rules.ts'
 
 const pem = (label: string, body = 'AAAA') => `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----\n`
 
@@ -17,6 +17,7 @@ describe('form rules', () => {
     expect(['', 'Web', '-web', 'web-', 'web app', 'a'.repeat(33)].some(isContainerName)).toBe(false)
     expect(['', 'A=1', '# note\n\nA_B=x=y\n'].every(isEnvText)).toBe(true)
     expect(['A', '1A=x', 'A B=x'].some(isEnvText)).toBe(false)
+    expect(parseEnvText('# note\n\n A_B=x=y \nEMPTY=\n#C=1\nA_B=z\n')).toEqual({ A_B: 'z', EMPTY: '' })
     expect(['443', '8000-8100'].every(isPortRange)).toBe(true)
     expect(['', '0', '70000', '80-80', '90-80', '80,443', '1-2-3'].some(isPortRange)).toBe(false)
     expect(isWholeNumber('10', 1, 10)).toBe(true)

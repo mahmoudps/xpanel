@@ -7,8 +7,7 @@ use crate::ports::{
     AccountRecord, AgentDbPort, BoxFuture, CertificateRecord, ConfigGenerationRecord,
     CronJobRecord, DatabaseRecord, DatabaseUserRecord, DnsZoneRecord, DomainRecord,
     DurableJobRecord, FeatureListRecord, HostMetricsObservation, PlanRecord, PrincipalRecord,
-    ResellerRecord, ServerSettingsRecord, ServiceUserRecord, StateSnapshot, UpgradeRecord,
-    now_iso_utc,
+    ResellerRecord, ServerSettingsRecord, ServiceUserRecord, StateSnapshot, now_iso_utc,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -950,8 +949,6 @@ struct AgentDbTables {
     #[serde(default)]
     generations: Vec<ConfigGenerationRecord>,
     #[serde(default)]
-    upgrades: Vec<UpgradeRecord>,
-    #[serde(default)]
     jobs: Vec<DurableJobRecord>,
     #[serde(default)]
     audit_log: Vec<AuditFileRecord>,
@@ -1249,17 +1246,6 @@ impl AgentDbPort for LocalAgentDb {
         Box::pin(async move {
             let _lock = self.guard.lock().await;
             self.read_tables_sync().is_ok()
-        })
-    }
-
-    fn list_upgrades(&self, limit: usize) -> BoxFuture<'_, Result<Vec<UpgradeRecord>>> {
-        Box::pin(async move {
-            let _lock = self.guard.lock().await;
-            let tables = self.read_tables_sync()?;
-            let mut rows = tables.upgrades;
-            rows.reverse();
-            rows.truncate(limit);
-            Ok(rows)
         })
     }
 

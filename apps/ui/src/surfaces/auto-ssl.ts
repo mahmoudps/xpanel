@@ -53,6 +53,7 @@ export const AUTO_SSL_REASONS: Readonly<Record<string, string>> = {
   'request-timeout': 'sslStore.run.requestTimeout',
   'rate-limited': 'sslStore.run.rateLimited',
   'resolver-silent': 'sslStore.run.resolverSilent',
+  'wildcard-kept': 'sslStore.run.wildcardKept',
   failed: 'sslStore.run.failed',
 }
 
@@ -80,8 +81,15 @@ export function rowText(locale: LocaleCode, row: AutoSslRow): string {
   })
 }
 
-const leftOutText = (locale: LocaleCode, leftOut: readonly string[], expected: readonly string[]) =>
-  translate(locale, 'sslStore.run.leftOut', { names: technical(leftOut), expected: technical(expected) })
+/** The names a certificate went without: a wildcard for its DNS, any other for where it leads. */
+function leftOutText(locale: LocaleCode, leftOut: readonly string[], expected: readonly string[]): string {
+  const wildcards = leftOut.filter(name => name.startsWith('*.'))
+  const names = leftOut.filter(name => !name.startsWith('*.'))
+  return [
+    names.length > 0 && translate(locale, 'sslStore.run.leftOut', { names: technical(names), expected: technical(expected) }),
+    wildcards.length > 0 && translate(locale, 'sslStore.run.leftOutWildcard', { names: technical(wildcards) }),
+  ].filter(Boolean).join(' ')
+}
 
 export const countsText = (locale: LocaleCode, counts: AutoSslCounts) =>
   translate(locale, 'sslStore.run.counts', {

@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use xpanel_core::domain_names::overlaps;
 
 use crate::executor::LinuxHostExecutor;
-use crate::host_info::HostServiceStatus;
+use crate::host_info::{HostServiceStatus, HostServices, unit_property};
 use crate::ports::{CertificateRecord, StateSnapshot};
 use crate::reconciler::DriftReport;
 
@@ -564,42 +564,31 @@ pub fn disk_checks(space: Option<&str>, inodes: Option<&str>) -> [HealthCheck; 2
 /// takes one down for less.
 pub(crate) const STOPPED_AFTER_SECS: u64 = 120;
 
-/// The units in this `systemctl show` answer that the server starts at boot and that have been down
-/// for [`STOPPED_AFTER_SECS`], each with the units that start it on demand. One systemd starts again
-/// and again without success is down; one that starts, stops or was disabled is not. One that has
-/// not run since the server started, as one just installed, counts from `watched_since`.
-fn down_units(shown: &str, now_secs: u64, watched_since: u64) -> Vec<Vec<&str>> {
-    shown
-        .trim()
-        .split("\n\n")
-        .filter_map(|block| {
-            let value = |key: &str| {
-                block
-                    .lines()
-                    .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-                    .unwrap_or("")
-            };
-            let at_boot = match value("UnitFileState") {
-                // The second is an instance the server makes and starts at each boot.
-                "enabled" | "enabled-runtime" => true,
-                "generated" => !value("WantedBy").is_empty(),
-                _ => false,
-            };
-            let down_since = match value("ActiveState") {
-                "inactive" => "InactiveEnterTimestampMonotonic",
-                "activating" if value("NRestarts") != "0" => "ActiveExitTimestampMonotonic",
-                _ => return None,
-            };
-            let since = match value(down_since).parse::<u64>().ok()? / 1_000_000 {
-                0 => watched_since,
-                since => since,
-            };
-            (value("LoadState") == "loaded"
-                && at_boot
-                && now_secs.saturating_sub(since) >= STOPPED_AFTER_SECS)
-                .then(|| value("TriggeredBy").split_whitespace().collect())
-        })
-        .collect()
+/// The units that start this one on demand, when the server starts it at boot and it has been down
+/// for [`STOPPED_AFTER_SECS`], from its block of a `systemctl show`. One systemd starts again and
+/// again without success is down; one that starts, stops or was disabled is not. One that has not run
+/// since the server started, as one just installed, counts from `watched_since`.
+fn down_unit(block: &str, now_secs: u64, watched_since: u64) -> Option<Vec<&str>> {
+    let value = |key: &str| unit_property(block, key);
+    let at_boot = match value("UnitFileState") {
+        // The second is an instance the server makes and starts at each boot.
+        "enabled" | "enabled-runtime" => true,
+        "generated" => !value("WantedBy").is_empty(),
+        _ => false,
+    };
+    let down_since = match value("ActiveState") {
+        "inactive" => "InactiveEnterTimestampMonotonic",
+        "activating" if value("NRestarts") != "0" => "ActiveExitTimestampMonotonic",
+        _ => return None,
+    };
+    let since = match value(down_since).parse::<u64>().ok()? / 1_000_000 {
+        0 => watched_since,
+        since => since,
+    };
+    (value("LoadState") == "loaded"
+        && at_boot
+        && now_secs.saturating_sub(since) >= STOPPED_AFTER_SECS)
+        .then(|| value("TriggeredBy").split_whitespace().collect())
 }
 
 /// The seconds of the clock systemd stamps its units with.
@@ -617,26 +606,17 @@ pub(crate) fn monotonic_secs() -> u64 {
 /// a socket or timer that starts it on demand is active.
 pub(crate) async fn stopped_services(
     executor: &LinuxHostExecutor,
-    rows: &[HostServiceStatus],
+    services: &HostServices,
 ) -> BTreeSet<String> {
     static WATCHED_SINCE: OnceLock<u64> = OnceLock::new();
     let watched_since = *WATCHED_SINCE.get_or_init(monotonic_secs);
     let mut stopped = BTreeSet::new();
-    for row in rows.iter().filter(|r| r.state == "inactive") {
-        let Some(unit) = &row.unit else { continue };
-        let show = [
-            "/usr/bin/systemctl",
-            "show",
-            "--property=LoadState,ActiveState,UnitFileState,WantedBy,TriggeredBy,NRestarts,\
-             InactiveEnterTimestampMonotonic,ActiveExitTimestampMonotonic",
-            "--",
-            unit,
-        ]
-        .map(str::to_owned);
-        let Ok(shown) = executor.run_command(&show).await else {
-            continue;
-        };
-        for triggers in down_units(&shown.stdout, monotonic_secs(), watched_since) {
+    for row in services.rows.iter().filter(|r| r.state == "inactive") {
+        let units = services.down.iter().filter(|(unit, _)| row.names(unit));
+        for (_, block) in units {
+            let Some(triggers) = down_unit(block, monotonic_secs(), watched_since) else {
+                continue;
+            };
             let mut on_demand = false;
             if !triggers.is_empty() {
                 let argv: Vec<String> = ["/usr/bin/systemctl", "is-active", "--quiet", "--"]
@@ -1297,11 +1277,12 @@ async fn df(st: &crate::routes::AgentAppState, args: &[&str]) -> Option<String> 
 
 /// Reads the services of the host and grades them.
 pub async fn services(st: &crate::routes::AgentAppState) -> HealthCheck {
-    let services = crate::host_info::read_host_services(&st.executor)
-        .await
-        .ok();
-    let rows = services.as_deref().unwrap_or_default();
-    let stopped = stopped_services(&st.executor, rows).await;
+    let services = crate::host_info::read_services(&st.executor).await.ok();
+    let rows = services.as_ref().map_or(&[][..], |s| &s.rows);
+    let stopped = match &services {
+        Some(services) => stopped_services(&st.executor, services).await,
+        None => BTreeSet::new(),
+    };
     let held = held_ports(&st.executor, rows, &stopped).await;
     let unanswered = crate::host_watch::unanswered_now(
         st.store.root_dir(),
@@ -1312,7 +1293,7 @@ pub async fn services(st: &crate::routes::AgentAppState) -> HealthCheck {
     let waiting = st.reconciler.waiting.get();
     let socketless = crate::host_watch::pools_without_socket(st, &waiting.pools).await;
     services_check(
-        services.as_deref(),
+        services.as_ref().map(|s| &s.rows[..]),
         &ServiceFindings {
             stopped,
             unanswered,
@@ -1474,18 +1455,15 @@ mod tests {
             )
         };
         let boot = "multi-user.target";
-        let down = |shown: &str| down_units(shown, 10_000, 9_000).len();
+        let down = |shown: &str| down_unit(shown, 10_000, 9_000).is_some();
         let just_installed = unit("inactive", "enabled", boot, "", 0);
-        assert!(down_units(&just_installed, 10_000, 9_950).is_empty());
-        assert_eq!(down(&unit("inactive", "enabled", boot, "", 9_000)), 1);
-        assert_eq!(down(&unit("inactive", "enabled", boot, "", 0)), 1);
-        assert_eq!(down(&unit("inactive", "generated", boot, "", 9_000)), 1);
-        assert_eq!(
-            down(&unit("inactive", "enabled-runtime", boot, "", 9_000)),
-            1
-        );
-        assert_eq!(down(&looping(9_000)), 1);
-        assert_eq!(down(&looping(9_950)), 0);
+        assert!(down_unit(&just_installed, 10_000, 9_950).is_none());
+        assert!(down(&unit("inactive", "enabled", boot, "", 9_000)));
+        assert!(down(&unit("inactive", "enabled", boot, "", 0)));
+        assert!(down(&unit("inactive", "generated", boot, "", 9_000)));
+        assert!(down(&unit("inactive", "enabled-runtime", boot, "", 9_000)));
+        assert!(down(&looping(9_000)));
+        assert!(!down(&looping(9_950)));
         for fine in [
             // An update or a change has just taken it down, or is about to start it.
             unit("inactive", "enabled", boot, "", 9_950),
@@ -1496,11 +1474,13 @@ mod tests {
             unit("inactive", "generated", "", "", 9_000),
             unit("active", "enabled", boot, "", 9_000),
         ] {
-            assert_eq!(down(&fine), 0, "{fine}");
+            assert!(!down(&fine), "{fine}");
         }
-        let two = unit("active", "enabled", boot, "", 1)
-            + &unit("inactive", "enabled", boot, "docker.socket", 9_000);
-        assert_eq!(down_units(&two, 10_000, 9_000), [["docker.socket"]]);
+        let on_demand = unit("inactive", "enabled", boot, "docker.socket", 9_000);
+        assert_eq!(
+            down_unit(&on_demand, 10_000, 9_000),
+            Some(vec!["docker.socket"])
+        );
     }
 
     #[test]

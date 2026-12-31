@@ -39,6 +39,14 @@ pub fn key_path(domain: &str, selector: &str) -> String {
     format!("{KEYS}/{domain}/{selector}.private")
 }
 
+/// The smallest RSA key mail is signed with here; receivers may refuse a shorter one.
+const MIN_KEY_BITS: u32 = 2048;
+
+/// Whether `private` is an RSA key too short to sign with, which [`offer_moved_key`] leaves out.
+pub fn is_short_key(private: &str) -> bool {
+    crate::ssl_store::parse_key(private).is_ok_and(|key| key.rsa && key.bits < MIN_KEY_BITS)
+}
+
 /// A key moved from another server waits here until [`ensure_signing`], the only writer of the
 /// signing tables, takes it in place of the domain's current key.
 fn moved_path(domain: &str) -> String {
@@ -111,7 +119,7 @@ fn parse_public(stdout: &str) -> Option<String> {
     let end = "-----END PUBLIC KEY-----";
     let block = &stdout[stdout.find("-----BEGIN PUBLIC KEY-----")?..];
     let block = &block[..block.find(end)? + end.len()];
-    (crate::ssl_store::key_bits(stdout)? >= 2048 && stdout.contains("\nModulus:"))
+    (crate::ssl_store::key_bits(stdout)? >= MIN_KEY_BITS && stdout.contains("\nModulus:"))
         .then(|| format!("{block}\n"))
 }
 
@@ -534,5 +542,7 @@ mod tests {
             .await
             .unwrap();
         assert!(public_pem(&executor, &small.stdout).await.is_none());
+        assert!(is_short_key(&small.stdout));
+        assert!(!is_short_key(&private) && !is_short_key("not a key"));
     }
 }

@@ -27,7 +27,7 @@ const pages: readonly (readonly [route: string, Page: ComponentType<WorkspacePag
   ['/whm/backups', BackupsPage, 'Save schedule', 'schedule', ['schedule', 'runs', 'archives']],
   ['/whm/server/networking', NetworkingPage, 'Save remote IPs', 'remote', ['interfaces', 'forwards', 'ddns', 'remote', 'frp']],
   ['/whm/server/networking', NetworkingPage, 'Add domain forward', 'forwards', ['interfaces', 'forwards', 'ddns', 'remote', 'frp']],
-  ['/whm/server/upgrade', UpgradePage, 'Save update preferences', 'channel', ['channel', 'upgrade', 'generations', 'changes', 'files']],
+  ['/whm/server/upgrade', UpgradePage, 'Save update preferences', 'channel', ['releases', 'channel', 'upgrade', 'generations', 'changes', 'files']],
   ['/whm/panel/settings', PanelSettingsPage, 'Save panel settings', 'general', ['general', 'tls', 'tweaks']],
   ['/whm/panel/whmcs', WhmcsPage, 'Save WHMCS settings', 'configuration', ['configuration', 'activity']],
 ]

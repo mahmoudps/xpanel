@@ -27,7 +27,10 @@ use xpanel_lifecycle::tls::{
     ManagementTlsState, detect_nginx_http2_style, render_management_challenge,
     render_management_nginx, run_tls_command,
 };
-use xpanel_lifecycle::transition::{LifecyclePaths, rollback, settle_host_files, upgrade};
+use xpanel_lifecycle::transition::{
+    LifecyclePaths, newest_journals, recover, rollback, settle_host_files, upgrade,
+    write_writer_barrier,
+};
 use xpanel_os::NginxHttp2Style;
 
 struct TempDir {
@@ -977,6 +980,7 @@ fn release_retention_keep_set_and_host_pruning() {
             db_backup_path: "/var/lib/xpanel-lifecycle/backups/pre-0.1.83-a.db".to_owned(),
             db_backup_sha256: "c".repeat(64),
             recovery: None,
+            error: None,
             created_at: "2026-12-18T00:00:00.000Z".to_owned(),
             updated_at: "2026-12-18T00:00:00.000Z".to_owned(),
         })
@@ -1564,6 +1568,52 @@ fn a_rollback_that_fails_leaves_the_release_that_ran() {
     fs::remove_dir_all(&old).unwrap();
     rollback(&paths, "0.1.9", true).unwrap();
     assert_runs(&paths, "0.1.9");
+}
+
+#[test]
+fn the_journals_tell_how_each_change_ended_and_why_one_was_undone() {
+    let tmp = TempDir::new("xpanel-release-journals");
+    let paths = server_with_releases(tmp.path(), &["0.1.9", "0.1.10"]);
+    let told = || -> Vec<(String, Option<String>)> {
+        newest_journals(&paths, 10)
+            .into_iter()
+            .map(|j| {
+                assert_eq!(j.phase, "published");
+                (j.selected.unwrap(), j.error)
+            })
+            .collect()
+    };
+    assert!(told().is_empty());
+
+    let tls = paths.management_tls_path();
+    let settings = fs::read(&tls).unwrap();
+    write_file(&tls, b"{", 0o600);
+    let failed = upgrade(&paths, None, Some("0.1.10"), None, true).unwrap_err();
+    assert_runs(&paths, "0.1.9");
+    let undone = ("previous".to_owned(), Some(failed.reason()));
+    assert_eq!(told(), std::slice::from_ref(&undone));
+
+    write_file(&tls, &settings, 0o600);
+    let done = upgrade(&paths, None, Some("0.1.10"), None, true).unwrap();
+    assert_eq!(told(), [("target".to_owned(), None), undone.clone()]);
+    assert_eq!(newest_journals(&paths, 1).len(), 1);
+
+    // The same change as a power cut leaves it: under its barrier, before the head was written.
+    let id = done.details["operationId"].as_str().unwrap();
+    let file = paths.transitions_dir().join(format!("{id}.json"));
+    let mut journal: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    journal["phase"] = json!("publishing");
+    write_file(&file, journal.to_string().as_bytes(), 0o600);
+    write_file(
+        &paths.head_path(),
+        journal["recovery"]["head"].to_string().as_bytes(),
+        0o600,
+    );
+    write_writer_barrier(&paths, id, None, "upgrade", &"d".repeat(64), 2).unwrap();
+    recover(&paths, true).unwrap();
+    assert_runs(&paths, "0.1.9");
+    let cut = ("previous".to_owned(), Some("interrupted by restart".into()));
+    assert_eq!(told(), [cut, undone]);
 }
 
 #[test]

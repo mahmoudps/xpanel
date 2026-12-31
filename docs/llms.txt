@@ -3,7 +3,7 @@
 > Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.
 
 - License: AGPL-3.0, free of charge, without a limit on accounts
-- Newest release: 0.1.284 (2026-12-31)
+- Newest release: 0.1.285 (2026-12-31)
 - Systems: Ubuntu 22.04, 24.04, 26.04; Debian 12, 13; AlmaLinux 8, 9, 10; Rocky Linux 8, 9, 10; CentOS Stream 9, 10; x86_64
 - Moves accounts from: cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, and Linux servers without a panel
 - Portals: xPanel for account owners (port 2083), xWHM for the administrator and resellers (2087), xMail for mailboxes (2096)
@@ -14,7 +14,7 @@
 
 - [xPanel: open-source web hosting control panel](https://xpanel.atyaf.co/): Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.
 - [Features of xPanel, the open-source hosting panel](https://xpanel.atyaf.co/features/): What xPanel does for websites, domains, mail, files, databases, accounts and the server itself, part by part.
-- [How xPanel protects a hosting server](https://xpanel.atyaf.co/security/): The network firewall, website firewall, account isolation, site cleaner, sign-in and signed updates of xPanel, in the order a request meets them.
+- [How xPanel protects a hosting server](https://xpanel.atyaf.co/security/): The network firewall, website firewall, account isolation, site cleaner, sign-in and signed updates of xPanel, from the network to the panel itself.
 - [Move your hosting accounts to xPanel](https://xpanel.atyaf.co/moving/): How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel or aaPanel, what moves, and how each website is compared with its source.
 - [A free cPanel alternative: xPanel compared](https://xpanel.atyaf.co/compare/): License, account limits and supported systems of xPanel, cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel, read on each maker’s own page.
 - [Install xPanel on Ubuntu, Debian, AlmaLinux or Rocky](https://xpanel.atyaf.co/install/): One command installs xPanel on a new Linux server and opens a setup page in the browser. Choose the options here and copy the finished command.
@@ -24,7 +24,7 @@
 
 - [xPanel: لوحة تحكم استضافة مفتوحة المصدر](https://xpanel.atyaf.co/ar/): مواقع خادم Linux وبريده وقواعد بياناته ونطاقاته ونسخه الاحتياطية في لوحة واحدة مجانية مفتوحة المصدر. تنقل الحسابات من cPanel وPlesk وأربع لوحات أخرى.
 - [مميزات xPanel، لوحة الاستضافة المفتوحة المصدر](https://xpanel.atyaf.co/ar/features/): ما تفعله xPanel للمواقع والنطاقات والبريد والملفات وقواعد البيانات والحسابات والخادم نفسه، قسماً قسماً.
-- [كيف تحمي xPanel خادم الاستضافة](https://xpanel.atyaf.co/ar/security/): جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، بالترتيب الذي يمر به الطلب.
+- [كيف تحمي xPanel خادم الاستضافة](https://xpanel.atyaf.co/ar/security/): جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، من الشبكة إلى اللوحة نفسها.
 - [انقل حسابات الاستضافة إلى xPanel](https://xpanel.atyaf.co/ar/moving/): كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.
 - [بديل مجاني عن cPanel: مقارنة xPanel بغيرها](https://xpanel.atyaf.co/ar/compare/): رخصة كل لوحة وحدود الحسابات والأنظمة المدعومة: xPanel وcPanel وPlesk وDirectAdmin وHestiaCP وCyberPanel وaaPanel، من صفحة كل شركة.
 - [تثبيت xPanel على Ubuntu أو Debian أو AlmaLinux أو Rocky](https://xpanel.atyaf.co/ar/install/): أمر واحد يثبّت لوحة xPanel على خادم Linux جديد ويفتح صفحة إعداد في المتصفح. اختر الخيارات هنا وانسخ الأمر جاهزًا.
@@ -63,7 +63,7 @@ Yes. The license is AGPL-3.0: no price, no limit on accounts, websites or server
 
 ### May I sell hosting with it?
 
-Yes. Plans, resellers and your own logo and colors are built in, and the license allows it.
+Yes. Plans, resellers, your own logo and color themes are built in, and the license allows it.
 
 ### May I change the code?
 
@@ -81,7 +81,7 @@ Ubuntu 22.04, 24.04, 26.04; Debian 12, 13; AlmaLinux 8, 9, 10; Rocky Linux 8, 9,
 
 ### How much memory does it need?
 
-1 GB for the panel, 2 GB with mail. Your websites need their own on top.
+1 GB for the panel, 2 GB with mail and databases, and 5 GB of free disk. Your websites need their own on top.
 
 ### How do I install it?
 
@@ -93,21 +93,21 @@ Not beside another panel. Take a new server and move the accounts to it. A serve
 
 ### Which web server does it use?
 
-nginx answers the visitors and Apache runs the websites behind it, so .htaccess files work. OpenLiteSpeed can take the place of Apache.
+nginx answers the visitors and Apache runs the websites behind it, so .htaccess files work. OpenLiteSpeed can take the place of Apache once you add its package source; of .htaccess it reads the rewrite rules only.
 
 ## Moving
 
 ### How do I move from cPanel to xPanel?
 
-xPanel reads the old server over SSH, or a cPanel backup file, and lists every account with its websites, databases and mail. You see the plan first. Then it copies the accounts and compares each website with its source, while the old server goes on serving until you switch.
+xPanel reads the old server over SSH and lists its accounts, or takes a cPanel backup file. You can review each account before it is imported. After a move over SSH it compares the front page of each website with its source, while the old server goes on serving until you switch.
 
 ### Do my customers need new passwords?
 
-In most cases no. Accounts, mailboxes, FTP logins and databases keep their passwords wherever the new server can check the stored form. The plan names the others before anything moves.
+In most cases no. Accounts, mailboxes, FTP logins and databases keep their passwords wherever the new server can check the stored form. The report names the others.
 
 ### Can I go back?
 
-Yes. Until you switch, the old server is unchanged. After a conversion in place, one command brings the old panel back until you remove it.
+Yes. Until you switch, the old server goes on serving, and only temporary files are written there. After a conversion in place, one command brings the old panel back until you remove it.
 
 ### Is it ready for customers?
 
@@ -117,25 +117,25 @@ It is released, runs in production, and is tried in labs that reproduce real ser
 
 ### Does it include a firewall?
 
-Yes, two. A network firewall decides who reaches each service. A website firewall with the OWASP rules learns how each website is used and then stops what does not fit.
+Yes, two. A network firewall decides who reaches sign-in, mail programs and FTP. A website firewall with the OWASP rules can learn how each website is used and then stop attacks. The second is not available on Ubuntu 22.04 and Enterprise Linux 8 and 10.
 
 ### Can it clean a hacked WordPress website?
 
-It finds changed and added PHP files, shows the lines, and puts the original file of the publisher back. Each cleaning can be undone for 30 days. It does not read JavaScript or HTML files, so it is a help and not a guarantee.
+It finds changed and added PHP files, shows the lines, and puts the original back for WordPress and for plugins from its directory. Each cleaning can be undone for 30 days. It does not read JavaScript or HTML files, so it is a help and not a guarantee.
 
 ### What happens when an update fails?
 
-The old version comes back by itself. A new version is installed beside the old one, and the state of the server is saved before the change.
+The old version comes back by itself. A new version is installed beside the old one, and the panel’s database is saved before the change.
 
 ### Where can backups go?
 
-To a local disk, S3 storage, SFTP, rsync or FTP over TLS, in full or incremental. One file, one folder or one database can be restored alone.
+To a local disk, S3 storage, SFTP, rsync or FTP over TLS, in full or incremental. Single files, a small folder or one database can be restored alone.
 
 ## Language, commands and help
 
 ### Does it have an Arabic interface?
 
-Yes. All three portals and the installer are in Arabic and English, and the Arabic pages are laid out from right to left.
+Yes. All three portals and the setup page are in Arabic and English, and the Arabic pages are laid out from right to left.
 
 ### Is there an API?
 

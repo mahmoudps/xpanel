@@ -38,7 +38,7 @@ export interface Survey {
   /** What the server's own measurements suggest; every field of the form starts with it. */
   readonly suggested: Choices
   /** Where the suggested name came from. */
-  readonly hostnameSource: 'server' | 'reverse-dns' | 'none'
+  readonly hostnameSource: 'server' | 'reverse-dns' | 'address' | 'none'
   readonly phpVersions: readonly string[]
   /** Services this system cannot run. */
   readonly unavailable: readonly ServiceId[]

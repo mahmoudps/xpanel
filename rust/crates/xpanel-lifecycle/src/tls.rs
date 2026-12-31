@@ -3,12 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use xpanel_acme::{Engine, Request, SHORT_LIVED, WebRoot};
 use xpanel_core::validation::is_public_ip;
 
 use nix::errno::Errno;
@@ -28,7 +29,6 @@ use crate::trust::{
     Pin, remove_atomic_if_exists, verify_trusted_dir, verify_trusted_file, write_atomic_file,
 };
 
-pub const ACME_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
 pub const MANAGED_MARKER: &str = xpanel_os::web::MANAGEMENT_MANAGED_MARKER;
 pub const DEFAULT_PROGRAM_ROOT: &str = "/opt/xpanel/current";
 
@@ -40,9 +40,12 @@ pub const PATH_SECRET: &str = "/etc/xpanel/ingress.secret";
 pub const PATH_STATE: &str = "/var/lib/xpanel-management-tls";
 pub const PATH_LOCK: &str = "/var/lib/xpanel-management-tls/lifecycle.lock";
 pub const PATH_WEBROOT: &str = "/var/lib/xpanel-management-tls/challenge";
-pub const PATH_ACME: &str = "/etc/xpanel/management-acme";
-pub const PATH_ACME_WORK: &str = "/var/lib/xpanel-management-tls/acme-work";
-pub const PATH_LOGS: &str = "/var/lib/xpanel-management-tls/logs";
+/// The account the panel's certificate is ordered with, and the last pair ordered.
+pub const PATH_ACME: &str = "/etc/xpanel/acme/panel";
+/// The private key, then the chain.
+pub const PATH_PAIR: &str = "/etc/xpanel/acme/panel/certificate.pem";
+/// Where releases up to 0.1.284 kept both.
+const PATH_CERTBOT: &str = "/etc/xpanel/management-acme";
 pub const PATH_CHALLENGE_CONF: &str = "/etc/nginx/conf.d/xpanel-management-challenge.conf";
 pub const PATH_INGRESS_CONF: &str = "/etc/nginx/conf.d/xpanel-management.conf";
 pub const PATH_INCLUDE_DIR: &str = "/etc/nginx/xpanel-management";
@@ -55,8 +58,6 @@ const ENTRY_POINTS: [&str; 3] = ["xpanel", "xwhm", "xmail"];
 /// The paths of the main name that lead to each of them, as the sites of the server have them.
 const PANEL_PATHS: [&str; 3] = ["xpanel|cpanel", "whm", "webmail"];
 const RESERVED_PORTS: [u16; 7] = [80, 443, 2078, 2080, 12083, 12087, 12096];
-const PACKAGED_CERTBOT_DEFAULTS: [&str; 2] =
-    ["max-log-backups = 0", "preconfigured-renewal = True"];
 /// The policy of the panels' own pages, without `form-action`: see [`form_targets`]. The live updates
 /// name their own address, since not every browser takes `'self'` for a WebSocket too.
 const CSP_HEADER: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://$host:$server_port; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
@@ -159,7 +160,48 @@ struct CertificateMaterial {
     privkey: Vec<u8>,
     generation: String,
     expires_at: String,
+    life: Life,
     names: Vec<String>,
+}
+
+/// The seconds a certificate has left, and those of its whole life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Life {
+    left: i64,
+    whole: i64,
+}
+
+impl Life {
+    const DAY: i64 = 86_400;
+
+    /// From the dates openssl prints, such as `Mar 29 10:00:00 2027 GMT`.
+    fn read(not_before: &str, not_after: &str, now: OffsetDateTime) -> Option<Self> {
+        let format = time::macros::format_description!(
+            "[month repr:short] [day padding:space] [hour]:[minute]:[second] [year] GMT"
+        );
+        let at = |text| time::PrimitiveDateTime::parse(text, format).ok();
+        let (start, end) = (at(not_before)?.assume_utc(), at(not_after)?.assume_utc());
+        Some(Self {
+            left: (end - now).whole_seconds(),
+            whole: (end - start).whole_seconds(),
+        })
+    }
+
+    /// Renewed in its last third, or in its last half where it lives ten days or less: what the
+    /// authority advises.
+    fn renews(self) -> bool {
+        let part = if self.whole <= 10 * Self::DAY { 2 } else { 3 };
+        self.left * part <= self.whole
+    }
+
+    /// Whether a renewal has failed for a while.
+    fn is_late(self) -> bool {
+        self.left * 9 <= self.whole * 2
+    }
+
+    fn is_ending(self) -> bool {
+        self.left <= (7 * Self::DAY).min(self.whole / 4)
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -211,6 +253,12 @@ pub fn is_valid_hostname(host: &str) -> bool {
     host.split('.').all(is_valid_host_label)
 }
 
+/// Whether the panel is to answer on an address: a server without a domain. An IPv6 one would need
+/// brackets in every address a browser is sent to.
+fn is_address(host: &str) -> bool {
+    host.parse::<Ipv4Addr>().is_ok()
+}
+
 /// The address releases up to 0.1.278 asked for and saved. Nothing reads it, and the next write
 /// leaves it out.
 pub(crate) const SAVED_EMAIL: &str = "acmeEmail";
@@ -242,7 +290,7 @@ pub fn validate_management_tls_config(val: &Value) -> Result<ManagementTlsConfig
     let hostname = obj.get("hostname").and_then(Value::as_str).ok_or_else(|| {
         LifecycleError::prerequisite("HOSTNAME_INVALID", "hostname must be a string")
     })?;
-    if !is_valid_hostname(hostname) {
+    if !is_valid_hostname(hostname) && !is_address(hostname) {
         return Err(LifecycleError::prerequisite(
             "HOSTNAME_INVALID",
             format!("invalid management hostname: {hostname}"),
@@ -292,6 +340,12 @@ pub fn validate_management_tls_config(val: &Value) -> Result<ManagementTlsConfig
             ));
         }
         addresses.push(addr.to_string());
+    }
+    if is_address(hostname) && !seen.contains(hostname) {
+        return Err(LifecycleError::prerequisite(
+            "PUBLIC_ADDRESSES_INVALID",
+            format!("the panel's address {hostname} must be one of its public addresses"),
+        ));
     }
 
     Ok(ManagementTlsConfig {
@@ -389,9 +443,12 @@ pub fn validate_management_access(val: &Value) -> Result<ManagementAccess> {
 /// name of its own answers under that one alone. `front` names of the shared panels are the
 /// management name and `whm.` and `mail.` before it.
 pub fn management_profiles(cfg: &ManagementTlsState) -> Vec<ManagementProfile> {
-    let access = cfg.access.clone().unwrap_or_default();
+    profiles_of(&cfg.config.hostname, cfg.access.clone().unwrap_or_default())
+}
+
+/// The three panels under the management name `main`.
+pub fn profiles_of(main: &str, access: ManagementAccess) -> Vec<ManagementProfile> {
     let ManagementAccess { ports, hosts } = access;
-    let main = &cfg.config.hostname;
     let [front, whm, mail] = xpanel_os::web::panel_names(main);
     [
         ("xpanel", hosts.xpanel, front, ports.xpanel, 12083),
@@ -403,7 +460,7 @@ pub fn management_profiles(cfg: &ManagementTlsState) -> Vec<ManagementProfile> {
         name: name.to_string(),
         bound: own.is_some(),
         front: own.clone().unwrap_or(front),
-        host: own.unwrap_or_else(|| main.clone()),
+        host: own.unwrap_or_else(|| main.to_owned()),
         port,
         backend,
     })
@@ -955,8 +1012,7 @@ fn run_trusted_command(
     Ok((code, stdout, stderr))
 }
 
-/// All a failed command said. certbot writes why the authority refused a name to its standard
-/// output, and only that it failed to the other.
+/// All a failed command said, to either output.
 fn said(stdout: &str, stderr: &str) -> String {
     [stdout.trim(), stderr.trim()]
         .into_iter()
@@ -965,94 +1021,33 @@ fn said(stdout: &str, stderr: &str) -> String {
         .join("\n")
 }
 
-fn assert_no_certbot_hooks() -> Result<()> {
-    for path_str in [
-        "/etc/letsencrypt/cli.ini",
-        "/etc/xpanel/management-acme/xdg/letsencrypt/cli.ini",
-    ] {
-        if let Some(bytes) = read_trusted_optional(Path::new(path_str), 64 * 1024, None)? {
-            let text = String::from_utf8_lossy(&bytes);
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-                    continue;
-                }
-                if !PACKAGED_CERTBOT_DEFAULTS.contains(&trimmed) {
-                    return Err(LifecycleError::prerequisite(
-                        "ACME_GLOBAL_CONFIGURATION_REVIEW_REQUIRED",
-                        format!("unexpected setting in {path_str}: {trimmed}"),
-                    ));
-                }
-            }
-        }
-    }
-    let renewal = Path::new("/etc/xpanel/management-acme/renewal/xpanel-management.conf");
-    if let Some(bytes) = read_trusted_optional(renewal, 128 * 1024, None)? {
-        let text = String::from_utf8_lossy(&bytes);
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if let Some((k, v)) = trimmed.split_once('=') {
-                let key = k.trim();
-                if matches!(key, "pre_hook" | "post_hook" | "renew_hook" | "deploy_hook")
-                    && !v.trim().is_empty()
-                {
-                    return Err(LifecycleError::prerequisite(
-                        "ACME_UNREVIEWED_HOOK_REFUSED",
-                        format!("unreviewed certbot hook {key} in renewal config"),
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The ACME account the panel's certificate belongs to, from its renewal file. The store of a lost
-/// server put back over that of a new one holds two, and certbot asks which one to use.
-fn acme_account(renewal: &str) -> Option<&str> {
-    let (_, id) = (renewal.lines())
-        .filter_map(|l| l.split_once('='))
-        .find(|(key, _)| key.trim() == "account")?;
-    let id = id.trim();
-    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
-}
-
-fn saved_acme_account() -> Result<Option<String>> {
-    let store = Path::new(PATH_ACME);
-    let renewal = store.join("renewal/xpanel-management.conf");
-    let Some(text) = read_trusted_optional(&renewal, 64 * 1024, None)? else {
-        return Ok(None);
-    };
-    let accounts = (store.join("accounts")).join(ACME_DIRECTORY.trim_start_matches("https://"));
-    Ok(acme_account(&String::from_utf8_lossy(&text))
-        .filter(|id| accounts.join(id).is_dir())
-        .map(str::to_owned))
-}
-
 /// The names the certificate must hold: those the browsers open the panels at.
 fn required_names(points: &[ManagementProfile]) -> BTreeSet<String> {
     points.iter().map(|p| p.host.clone()).collect()
 }
 
 /// The names to order. The ones that only lead to a panel, and which mail programs may use, are
-/// taken along while they point `here`. `live` is what the certificate holds, with its days left:
-/// it is kept as it is until its renewal is near, and a name in it is given up only when the
-/// renewal has failed for a while, since a lookup fails for a moment too.
+/// taken along while they point `here`. `live` is what the certificate holds, with its life: it is
+/// kept as it is until its renewal is near, and a name in it is given up only when the renewal has
+/// failed for a while, since a lookup fails for a moment too.
 fn certificate_names(
     points: &[ManagementProfile],
-    live: Option<(&[String], i64)>,
+    live: Option<(&[String], Life)>,
     here: impl Fn(&str) -> bool,
 ) -> BTreeSet<String> {
     let required = required_names(points);
-    if let Some((names, days)) = live
-        && days > 30
+    if let Some((names, life)) = live
+        && !life.renews()
         && required.iter().all(|name| names.contains(name))
     {
         return names.iter().cloned().collect();
     }
-    let kept = |name: &String| live.is_some_and(|(names, days)| days > 20 && names.contains(name));
+    let kept =
+        |name: &String| live.is_some_and(|(names, life)| !life.is_late() && names.contains(name));
     let fronts = points.iter().map(|p| p.front.clone());
-    let fronts = fronts.filter(|name| kept(name) || here(name)).collect();
+    let fronts = fronts
+        .filter(|name| !required.contains(name) && (kept(name) || here(name)))
+        .collect();
     &required | &fronts
 }
 
@@ -1073,66 +1068,53 @@ fn points_here(name: &str, cfg: &ManagementTlsConfig) -> bool {
     })
 }
 
-pub fn certbot_arguments(names: &BTreeSet<String>, account: Option<&str>) -> Vec<String> {
-    let mut args = vec![
-        "certonly".to_string(),
-        "--config".to_string(),
-        format!("{PATH_ACME}/cli.ini"),
-        "--config-dir".to_string(),
-        PATH_ACME.to_string(),
-        "--work-dir".to_string(),
-        PATH_ACME_WORK.to_string(),
-        "--logs-dir".to_string(),
-        PATH_LOGS.to_string(),
-        "--max-log-backups".to_string(),
-        "10".to_string(),
-        "--server".to_string(),
-        ACME_DIRECTORY.to_string(),
-        "--non-interactive".to_string(),
-        "--agree-tos".to_string(),
-        "--register-unsafely-without-email".to_string(),
-        "--no-directory-hooks".to_string(),
-        "--webroot".to_string(),
-        "--webroot-path".to_string(),
-        PATH_WEBROOT.to_string(),
-        "--preferred-challenges".to_string(),
-        "http-01".to_string(),
-        "--cert-name".to_string(),
-        "xpanel-management".to_string(),
-        "--keep-until-expiring".to_string(),
-        "--reuse-key".to_string(),
-        "--renew-with-new-domains".to_string(),
-    ];
-    if let Some(id) = account {
-        args.extend(["--account".to_string(), id.to_string()]);
+/// The files that hold the panel's certificate and its key: the one of the last order, or those of
+/// a release that ordered with certbot.
+fn pair_files() -> Result<[PathBuf; 2]> {
+    let pair = Path::new(PATH_PAIR);
+    if fs::symlink_metadata(pair).is_ok() {
+        return Ok([pair.to_owned(), pair.to_owned()]);
     }
-    for name in names {
-        args.extend(["-d".to_string(), name.clone()]);
-    }
-    args
+    let store = Path::new(PATH_CERTBOT);
+    let file = |name: &str| {
+        let live = store.join("live/xpanel-management").join(name);
+        let file = fs::canonicalize(&live)
+            .map_err(|e| LifecycleError::io(format!("resolve {}", live.display()), e))?;
+        if file.starts_with(store.join("archive/xpanel-management")) {
+            return Ok(file);
+        }
+        Err(LifecycleError::prerequisite(
+            "CERTIFICATE_OUTSIDE_ITS_STORE",
+            format!("{} leads outside its store", live.display()),
+        ))
+    };
+    Ok([file("fullchain.pem")?, file("privkey.pem")?])
 }
 
 fn read_live_certificate(cfg: &ManagementTlsState) -> Result<CertificateMaterial> {
-    let lineage = Path::new(PATH_ACME).join("live/xpanel-management");
-    let archive_prefix = Path::new(PATH_ACME).join("archive/xpanel-management");
+    read_certificate(cfg, &pair_files()?)
+}
 
-    let fullchain_target = fs::canonicalize(lineage.join("fullchain.pem"))
-        .map_err(|e| LifecycleError::io("resolve live fullchain.pem", e))?;
-    let privkey_target = fs::canonicalize(lineage.join("privkey.pem"))
-        .map_err(|e| LifecycleError::io("resolve live privkey.pem", e))?;
-    if !fullchain_target.starts_with(&archive_prefix)
-        || !privkey_target.starts_with(&archive_prefix)
-    {
-        return Err(LifecycleError::prerequisite(
-            "CERTBOT_LINEAGE_OUTSIDE_MANAGED_SCOPE",
-            "certbot live symlink points outside managed archive scope",
-        ));
-    }
+/// The certificate and the key in `files`, which may be one file, when they are a pair for the
+/// names of the panels and the certificate does not end soon.
+fn read_certificate(cfg: &ManagementTlsState, files: &[PathBuf; 2]) -> Result<CertificateMaterial> {
+    let read = |file: &Path| {
+        let text = read_trusted_bytes(file, 160 * 1024, None)?;
+        String::from_utf8(text).map_err(|_| {
+            LifecycleError::prerequisite(
+                "CERTIFICATE_IDENTITIES_OR_KEY_INVALID",
+                format!("{} is not text", file.display()),
+            )
+        })
+    };
+    let first = |text: &str| text.find("-----BEGIN CERTIFICATE-----");
+    let (fullchain, privkey) = (read(&files[0])?, read(&files[1])?);
+    let fullchain = fullchain[first(&fullchain).unwrap_or(0)..].to_owned();
+    let privkey = privkey[..first(&privkey).unwrap_or(privkey.len())].to_owned();
 
-    let fullchain = read_trusted_bytes(&fullchain_target, 128 * 1024, None)?;
-    let privkey = read_trusted_bytes(&privkey_target, 32 * 1024, Some(0o600))?;
-
-    let fullchain_str = fullchain_target.to_string_lossy().into_owned();
+    let [fullchain_str, privkey_str] = files
+        .each_ref()
+        .map(|file| file.to_string_lossy().into_owned());
     let (_, info_out, _) = run_trusted_command(
         Path::new("/usr/bin/openssl"),
         &[
@@ -1142,7 +1124,7 @@ fn read_live_certificate(cfg: &ManagementTlsState) -> Result<CertificateMaterial
             "-noout",
             "-fingerprint",
             "-sha256",
-            "-enddate",
+            "-dates",
             "-ext",
             "subjectAltName",
         ],
@@ -1151,7 +1133,7 @@ fn read_live_certificate(cfg: &ManagementTlsState) -> Result<CertificateMaterial
     )?;
 
     let mut generation = None;
-    let mut expires_at = String::new();
+    let (mut starts_at, mut expires_at) = (String::new(), String::new());
     let mut san_hosts = Vec::new();
     for line in info_out.lines() {
         let trimmed = line.trim();
@@ -1167,14 +1149,17 @@ fn read_live_certificate(cfg: &ManagementTlsState) -> Result<CertificateMaterial
             if is_lower_hex_64(&hex_only) {
                 generation = Some(hex_only);
             }
+        } else if let Some(rest) = trimmed.strip_prefix("notBefore=") {
+            starts_at = rest.trim().to_string();
         } else if let Some(rest) = trimmed.strip_prefix("notAfter=") {
             expires_at = rest.trim().to_string();
-        } else if trimmed.contains("DNS:") {
-            for part in trimmed.split(',') {
-                if let Some(dns) = part.trim().strip_prefix("DNS:") {
-                    san_hosts.push(dns.trim().to_string());
-                }
-            }
+        } else {
+            let names = trimmed.split(',').map(str::trim);
+            san_hosts.extend(names.filter_map(|name| {
+                let kinds = ["DNS:", "IP Address:"];
+                let name = kinds.iter().find_map(|kind| name.strip_prefix(kind))?;
+                Some(name.trim().to_owned())
+            }));
         }
     }
 
@@ -1193,29 +1178,15 @@ fn read_live_certificate(cfg: &ManagementTlsState) -> Result<CertificateMaterial
         ));
     }
 
-    // Check certificate has at least 7 days validity remaining (`-checkend 604800`).
-    let (checkend_code, _, _) = run_trusted_command(
-        Path::new("/usr/bin/openssl"),
-        &[
-            "x509",
-            "-in",
-            &fullchain_str,
-            "-noout",
-            "-checkend",
-            "604800",
-        ],
-        &[],
-        &[0, 1],
-    )?;
-    if checkend_code != 0 {
-        return Err(LifecycleError::prerequisite(
+    let life = Life::read(&starts_at, &expires_at, OffsetDateTime::now_utc());
+    let life = life.filter(|life| !life.is_ending()).ok_or_else(|| {
+        LifecycleError::prerequisite(
             "CERTIFICATE_VALIDITY_INSUFFICIENT",
-            "certificate expires within 7 days",
-        ));
-    }
+            "the certificate of the panel ends soon",
+        )
+    })?;
 
     // Verify private key matches certificate public key.
-    let privkey_str = privkey_target.to_string_lossy().into_owned();
     let (_, cert_pub, _) = run_trusted_command(
         Path::new("/usr/bin/openssl"),
         &["x509", "-in", &fullchain_str, "-noout", "-pubkey"],
@@ -1236,12 +1207,59 @@ fn read_live_certificate(cfg: &ManagementTlsState) -> Result<CertificateMaterial
     }
 
     Ok(CertificateMaterial {
-        fullchain,
-        privkey,
+        fullchain: fullchain.into_bytes(),
+        privkey: privkey.into_bytes(),
         generation,
         expires_at,
+        life,
         names: san_hosts,
     })
+}
+
+/// Orders a certificate for `names`. Its pair takes the place of the one before only when it is
+/// complete and right, so an order that fails changes nothing.
+fn order_certificate(
+    cfg: &ManagementTlsState,
+    names: &BTreeSet<String>,
+) -> Result<CertificateMaterial> {
+    let names: Vec<String> = names.iter().cloned().collect();
+    // The other servers of a DNS cluster know this one by its key, so it stays.
+    let kept = pair_files()
+        .ok()
+        .filter(|[cert, key]| pair_intact(&cert.to_string_lossy(), &key.to_string_lossy()));
+    let kept = kept.and_then(|[_, key]| {
+        let text = String::from_utf8(read_trusted_bytes(&key, 160 * 1024, None).ok()?).ok()?;
+        let end = text.find("-----BEGIN CERTIFICATE-----");
+        Some(text[..end.unwrap_or(text.len())].to_owned())
+    });
+    let refused = |e: xpanel_acme::Error| {
+        LifecycleError::prerequisite("CERTIFICATE_NOT_ISSUED", e.to_string())
+    };
+    let key = kept
+        .map_or_else(xpanel_acme::new_key, Ok)
+        .map_err(refused)?;
+    let request = Request {
+        names: &names,
+        key_pem: &key,
+        // The only kind the authority issues for an address.
+        profile: names.iter().any(|n| is_address(n)).then_some(SHORT_LIVED),
+    };
+    let mut proofs = WebRoot::new(format!("{PATH_WEBROOT}/.well-known/acme-challenge"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| LifecycleError::io("start the certificate order", e))?;
+    let chain = runtime
+        .block_on(Engine::new(PATH_ACME, PATH_CERTBOT).order(&request, &mut proofs))
+        .map_err(refused)?;
+
+    let new = Path::new(PATH_PAIR).with_extension("pem.new");
+    let pair = format!("{}\n{chain}", key.trim_end());
+    write_atomic_file(&new, pair.as_bytes(), 0o600)?;
+    let cert = read_certificate(cfg, &[new.clone(), new.clone()])?;
+    fs::rename(&new, PATH_PAIR)
+        .map_err(|e| LifecycleError::io("put the new certificate in its place", e))?;
+    Ok(cert)
 }
 
 fn render_ingress_secret_conf(secret_bytes: &[u8]) -> Result<String> {
@@ -1736,7 +1754,8 @@ fn probe_https_readiness(cfg: &ManagementTlsState, verify_application: bool) -> 
     for address in &cfg.config.addresses {
         // The other names may be missing from the certificate, and curl would refuse them.
         for (name, point) in front_names(&points) {
-            if !hosts.contains(name) {
+            // Without a name in the handshake port 443 answers with the server's own certificate.
+            if !hosts.contains(name) || is_address(name) {
                 continue;
             }
             let resolve_443 = format!("{name}:443:{address}");
@@ -1875,16 +1894,6 @@ fn extract_cert_generation_from_ingress(text: &str) -> Option<String> {
     }
 }
 
-/// Whole days until `not_after`, as openssl writes it: `Mar 29 10:00:00 2027 GMT`.
-fn days_left(not_after: &str) -> i64 {
-    let format = time::macros::format_description!(
-        "[month repr:short] [day padding:space] [hour]:[minute]:[second] [year] GMT"
-    );
-    time::PrimitiveDateTime::parse(not_after, format).map_or(0, |end| {
-        (end.assume_utc() - OffsetDateTime::now_utc()).whole_days()
-    })
-}
-
 /// The served site on `addresses` with its own names and certificate, or `None` when it listens on
 /// no other address. nginx refuses a site on an address that has left the server, and with it
 /// every change after that.
@@ -1930,7 +1939,7 @@ pub fn verify_tls_readiness(verify_application: bool) -> Result<Value> {
     if sha256_hex(&installed_fullchain) != sha256_hex(&cert.fullchain) {
         return Err(LifecycleError::prerequisite(
             "INSTALLED_CERTIFICATE_DRIFT",
-            "installed certificate differs from active certbot lineage",
+            "the installed certificate differs from the last one ordered",
         ));
     }
 
@@ -2024,28 +2033,13 @@ fn execute_apply_or_renew(
             "/var/lib/xpanel-management-tls/challenge/.well-known/acme-challenge",
             0o755,
         ),
+        ("/etc/xpanel/acme", 0o700),
         (PATH_ACME, 0o700),
-        (PATH_LOGS, 0o700),
-        (PATH_ACME_WORK, 0o700),
         (PATH_CERTS, 0o700),
         (PATH_INCLUDE_DIR, 0o700),
     ] {
         ensure_root_dir(Path::new(dir), mode)?;
     }
-
-    let cli_ini = Path::new(PATH_ACME).join("cli.ini");
-    if let Some(existing_ini) = read_trusted_optional(&cli_ini, 1024, Some(0o600))? {
-        if existing_ini != b"# Dedicated management ACME scope.\n" {
-            return Err(LifecycleError::prerequisite(
-                "ACME_CONFIG_DRIFT",
-                "unexpected contents in management-acme/cli.ini",
-            ));
-        }
-    } else {
-        write_atomic_file(&cli_ini, b"# Dedicated management ACME scope.\n", 0o600)?;
-    }
-
-    assert_no_certbot_hooks()?;
 
     // What this run writes before nginx has taken it. A name nginx refuses leaves none of it: the
     // renewal would ask for that name again, and the next reload would take its site.
@@ -2060,6 +2054,7 @@ fn execute_apply_or_renew(
 
     // The names and the certificate of the site that is served now.
     let served = load_host_tls_state().ok();
+    let moves = override_cfg.is_some() && served.is_some();
     let config = if let Some(cfg) = override_cfg {
         let bytes = serde_json::to_vec_pretty(&cfg)
             .map_err(|e| LifecycleError::json("serialize management-tls.json", e))?;
@@ -2142,7 +2137,7 @@ fn execute_apply_or_renew(
         eprintln!("the files of the panel's certificate could not be restored: {e}");
     }
 
-    // Reload or start nginx before certbot if needed.
+    // The authority asks nginx for the proofs.
     let nginx_before = read_nginx_service_state()?;
     let taken = run_trusted_command(Path::new("/usr/sbin/nginx"), &["-t"], &[], &[0]);
     let taken = taken.and_then(|(_, _, stderr)| match nginx_refuses(&stderr) {
@@ -2152,10 +2147,13 @@ fn execute_apply_or_renew(
         )),
         false => Ok(()),
     });
-    if let Err(refused) = taken {
+    let undo = || {
         if let Err(e) = put_back(&before) {
             eprintln!("the files from before this run could not be put back: {e}");
         }
+    };
+    if let Err(refused) = taken {
+        undo();
         return Err(refused);
     }
     if nginx_before.active_state == "active" {
@@ -2174,41 +2172,44 @@ fn execute_apply_or_renew(
         )?;
     }
 
-    // Invoke certbot HTTP-01 (--webroot) cleanly without breaking existing ACME cert lineage.
     let points = management_profiles(&state);
-    let live = read_live_certificate(&state).ok().filter(|_| renews);
-    let live = live
-        .as_ref()
-        .map(|cert| (cert.names.as_slice(), days_left(&cert.expires_at)));
+    let held = read_live_certificate(&state).ok();
+    let live = held.as_ref().filter(|_| renews);
+    let live = live.map(|cert| (cert.names.as_slice(), cert.life));
     let names = certificate_names(&points, live, |name| points_here(name, &state.config));
-    let account = saved_acme_account()?;
-    set_aside_damaged_lineage(Path::new(PATH_ACME))?;
-    let order = |names: &BTreeSet<String>| {
-        let args = certbot_arguments(names, account.as_deref());
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        run_trusted_command(
-            Path::new("/usr/bin/certbot"),
-            &args,
-            &[
-                ("HOME", PATH_STATE),
-                ("XDG_CONFIG_HOME", "/etc/xpanel/management-acme/xdg"),
-            ],
-            &[0],
-        )
-    };
     let required = required_names(&points);
-    if let Err(refused) = order(&names) {
-        // A name that only leads to the panel must not keep it from its certificate.
-        if names == required || live.is_some_and(|(_, days)| days > 20) {
+    let good = |cert: &CertificateMaterial| {
+        !cert.life.renews() && cert.names.iter().cloned().collect::<BTreeSet<_>>() == names
+    };
+    let ordered = match held.clone().filter(good) {
+        Some(cert) => Ok(cert),
+        None => order_certificate(&state, &names).or_else(|refused| {
+            // A name that only leads to the panel must not keep it from its certificate.
+            if names == required || live.is_some_and(|(_, life)| !life.is_late()) {
+                return Err(refused);
+            }
+            eprintln!(
+                "no certificate for all of {names:?}, so the names beside {required:?} are left out: {refused}"
+            );
+            order_certificate(&state, &required)
+        }),
+    };
+    let cert = match ordered {
+        Ok(cert) => cert,
+        Err(refused) => {
+            // The panel stays at the name that has a certificate.
+            if moves {
+                undo();
+                run_trusted_command(
+                    Path::new("/usr/bin/systemctl"),
+                    &["reload", "nginx.service"],
+                    &[],
+                    &[0],
+                )?;
+            }
             return Err(refused);
         }
-        eprintln!(
-            "no certificate for all of {names:?}, so the names beside {required:?} are left out: {refused}"
-        );
-        order(&required)?;
-    }
-
-    let cert = read_live_certificate(&state)?;
+    };
     state.certificate_generation = cert.generation.clone();
     install_generation(&cert)?;
 
@@ -2332,8 +2333,8 @@ pub(crate) fn write_site(site: &Path, text: &str) -> Result<()> {
 }
 
 /// Lets nginx start when a file of the panel's certificate is lost or damaged: with the settings of
-/// one site refused, no change of any site is applied. The pair is written again from certbot's own
-/// copy; without that copy the panel's site gets the server's self-signed pair until a renewal
+/// one site refused, no change of any site is applied. The pair is written again from the copy of the
+/// last order; without that copy the panel's site gets the server's self-signed pair until a renewal
 /// brings a certificate. True when something was changed.
 pub fn mend_panel_certificate() -> Result<bool> {
     let site = Path::new(PATH_INGRESS_CONF);
@@ -2383,37 +2384,6 @@ fn mended_site(
         site.replace(cert, &format!("{folder}/fullchain.pem"))
             .replace(key, &format!("{folder}/privkey.pem")),
     ))
-}
-
-/// Takes what is left of a damaged certificate out of certbot's `store`. Beside it certbot would
-/// put the new one under another name, where nothing reads it, and order one more each day.
-fn set_aside_damaged_lineage(store: &Path) -> Result<()> {
-    let parts = [
-        "renewal/xpanel-management.conf",
-        "live/xpanel-management",
-        "archive/xpanel-management",
-    ]
-    .map(|part| store.join(part));
-    let live = |name: &str| parts[1].join(name).to_string_lossy().into_owned();
-    let whole = parts[0].is_file()
-        && pair_intact(&live("cert.pem"), &live("privkey.pem"))
-        && pair_intact(&live("fullchain.pem"), &live("privkey.pem"))
-        && Path::new(&live("chain.pem")).is_file();
-    let left = parts.iter().filter(|p| fs::symlink_metadata(p).is_ok());
-    let left: Vec<&PathBuf> = left.collect();
-    if whole || left.is_empty() {
-        return Ok(());
-    }
-    let aside = store.join(format!("damaged-{}", now_iso_utc().replace(':', "")));
-    fs::create_dir(&aside).map_err(|e| LifecycleError::io("mkdir damaged lineage", e))?;
-    fs::set_permissions(&aside, fs::Permissions::from_mode(0o700))
-        .map_err(|e| LifecycleError::io("chmod damaged lineage", e))?;
-    for part in left {
-        let folder = part.parent().and_then(Path::file_name).unwrap_or_default();
-        fs::rename(part, aside.join(folder))
-            .map_err(|e| LifecycleError::io(format!("set aside {}", part.display()), e))?;
-    }
-    Ok(())
 }
 
 /// The options `tls apply` takes among those of the installer.
@@ -2695,18 +2665,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_certificate_is_renewed_with_the_account_it_belongs_to() {
-        let id = "d1c8".repeat(8);
-        let renewal = format!(
-            "version = 2.9.0\n[renewalparams]\naccount = {id}\nserver = {ACME_DIRECTORY}\n"
-        );
-        assert_eq!(acme_account(&renewal), Some(id.as_str()));
-        assert_eq!(acme_account("[renewalparams]\naccount = ../../x\n"), None);
-        assert_eq!(acme_account(""), None);
-    }
-
-    /// An earlier release saved an address, and its certbot account may have one.
-    #[test]
     fn the_settings_of_an_earlier_release_are_read_and_saved_without_its_email() {
         let mut saved = json!({
             "schemaVersion": 1,
@@ -2720,12 +2678,41 @@ mod tests {
         assert_eq!(validate_management_tls_config(&saved).unwrap(), config);
         saved["email"] = json!("admin@example.com");
         assert!(validate_management_tls_config(&saved).is_err());
+    }
 
-        let id = "d1c8".repeat(8);
-        let arguments = certbot_arguments(&BTreeSet::from([config.hostname]), Some(&id));
-        assert!(arguments.windows(2).any(|a| a == ["--account", &id]));
-        assert!(!arguments.iter().any(|a| a == "--email"));
-        assert!(arguments.contains(&"--register-unsafely-without-email".to_owned()));
+    #[test]
+    fn the_panel_answers_on_an_address_of_its_own_server() {
+        let settings = |host: &str| {
+            json!({
+                "schemaVersion": 1, "hostname": host, "acceptAcmeTerms": true,
+                "addresses": ["203.0.113.18", "2001:db8::18"],
+            })
+        };
+        let config = validate_management_tls_config(&settings("203.0.113.18")).unwrap();
+        for other in ["203.0.113.19", "2001:db8::18", "10.0.0.5", "203.0.113"] {
+            assert!(
+                validate_management_tls_config(&settings(other)).is_err(),
+                "{other}"
+            );
+        }
+        let state = ManagementTlsState {
+            config,
+            access: None,
+            certificate_generation: "a".repeat(64),
+            http2: NginxHttp2Style::Directive,
+            spa_listeners: Vec::new(),
+        };
+        let points = management_profiles(&state);
+        // No name stands before an address, so none is looked up or ordered.
+        assert_eq!(
+            certificate_names(&points, None, |_| panic!("a lookup")),
+            BTreeSet::from(["203.0.113.18".to_owned()])
+        );
+        let challenge = render_management_challenge(&state).unwrap();
+        assert_eq!(challenge.matches("server_name").count(), 1);
+        let site = render_management_nginx("/opt/xpanel/current", &state).unwrap();
+        assert!(site.contains("return 307 https://203.0.113.18:2087/;"));
+        assert!(!site.contains("whm.203"));
     }
 
     fn panels(access: ManagementAccess) -> Vec<ManagementProfile> {
@@ -2751,12 +2738,18 @@ mod tests {
             "mail.panel.example.com",
         );
         let points = panels(ManagementAccess::default());
+        let life = |days: i64| Life {
+            left: days * Life::DAY,
+            whole: 90 * Life::DAY,
+        };
         let order = |live: Option<(&[&str], i64)>, here: &[&str]| -> Vec<String> {
             let live = live.map(|(names, days)| {
                 let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
                 (names, days)
             });
-            let live = live.as_ref().map(|(names, days)| (names.as_slice(), *days));
+            let live = live
+                .as_ref()
+                .map(|(names, days)| (names.as_slice(), life(*days)));
             certificate_names(&points, live, |name| here.contains(&name))
                 .into_iter()
                 .collect()
@@ -2785,14 +2778,40 @@ mod tests {
     }
 
     #[test]
-    fn the_days_of_a_certificate_are_counted_from_what_openssl_says() {
-        let end = OffsetDateTime::now_utc() + time::Duration::days(12) + time::Duration::hours(1);
-        let format = time::macros::format_description!(
-            "[month repr:short] [day padding:space] [hour]:[minute]:[second] [year] GMT"
+    fn a_certificate_is_renewed_by_the_share_of_its_life_that_is_left() {
+        let now = time::macros::datetime!(2027-01-10 00:00 UTC);
+        let read = |start, end| Life::read(start, end, now).unwrap();
+        // 90 days: 31, 30, 20 and 7 left.
+        let long = read("Nov 12 00:00:00 2026 GMT", "Feb 10 00:00:00 2027 GMT");
+        assert_eq!((long.left / Life::DAY, long.whole / Life::DAY), (31, 90));
+        let left = |days: i64| Life {
+            left: days * Life::DAY,
+            ..long
+        };
+        assert_eq!(
+            [31, 30, 20, 7].map(|d| left(d).renews()),
+            [false, true, true, true]
         );
-        assert_eq!(days_left(&end.format(format).unwrap()), 12);
-        assert!(days_left("Mar  9 10:00:00 2024 GMT") < 0);
-        assert_eq!(days_left("soon"), 0);
+        assert_eq!(
+            [31, 30, 20, 7].map(|d| left(d).is_late()),
+            [false, false, true, true]
+        );
+        assert_eq!(
+            [31, 30, 20, 7].map(|d| left(d).is_ending()),
+            [false, false, false, true]
+        );
+        // The one of an address lives 160 hours: 81, 80 and 40 left.
+        let short = read("Jan  7 00:00:00 2027 GMT", "Jan 13 16:00:00 2027 GMT");
+        let left = |hours: i64| Life {
+            left: hours * 3600,
+            ..short
+        };
+        assert_eq!([81, 80, 40].map(|h| left(h).renews()), [false, true, true]);
+        assert_eq!(
+            [81, 80, 40].map(|h| left(h).is_ending()),
+            [false, false, true]
+        );
+        assert_eq!(Life::read("soon", "Jan  7 00:00:00 2027 GMT", now), None);
     }
 
     #[test]
@@ -2885,7 +2904,7 @@ mod tests {
         );
         let spare = DEFAULT_TLS_CERT.trim_end_matches("/fullchain.pem");
         let lost = || Err(LifecycleError::prerequisite("LOST", "no copy is left"));
-        // Which folders hold a whole pair, and the certificate certbot's copy gives.
+        // Which folders hold a whole pair, and the certificate the copy of the last order gives.
         let mend = |served: &str, whole: &[&str], copy: Option<&str>| {
             let intact = |cert: &str, key: &str| {
                 whole.iter().any(|f| {
@@ -2931,60 +2950,6 @@ mod tests {
         assert!(
             run.find("files_before(").unwrap() < run.find("Path::new(PATH_CONFIG), &out").unwrap()
         );
-    }
-
-    #[test]
-    fn certbot_starts_anew_only_when_its_copy_is_damaged() {
-        let store = crate::test_dir::TestDir::new("xpanel-damaged-lineage");
-        let part = |name: &str| store.join(name).join("xpanel-management");
-        let fill = || {
-            for folder in ["live", "archive"] {
-                fs::create_dir_all(part(folder)).unwrap();
-            }
-            fs::create_dir_all(store.join("renewal")).unwrap();
-            fs::write(store.join("renewal/xpanel-management.conf"), "x").unwrap();
-            for name in ["cert", "chain", "fullchain", "privkey"] {
-                let kind = if name == "privkey" {
-                    "PRIVATE KEY"
-                } else {
-                    "CERTIFICATE"
-                };
-                let file = part("archive").join(format!("{name}1.pem"));
-                fs::write(
-                    &file,
-                    format!("-----BEGIN {kind}-----\nMAA=\n-----END {kind}-----\n"),
-                )
-                .unwrap();
-                let _ = fs::remove_file(part("live").join(format!("{name}.pem")));
-                std::os::unix::fs::symlink(&file, part("live").join(format!("{name}.pem")))
-                    .unwrap();
-            }
-        };
-        let aside = || {
-            let folders = fs::read_dir(&*store)
-                .unwrap()
-                .map(|e| e.unwrap().file_name());
-            folders
-                .filter(|n| n.to_string_lossy().starts_with("damaged-"))
-                .count()
-        };
-        // Nothing was ordered yet.
-        set_aside_damaged_lineage(&store).unwrap();
-        fill();
-        set_aside_damaged_lineage(&store).unwrap();
-        assert_eq!(aside(), 0);
-        assert!(part("live").join("cert.pem").is_file());
-        // An archive without its key.
-        fs::remove_file(part("archive").join("privkey1.pem")).unwrap();
-        set_aside_damaged_lineage(&store).unwrap();
-        assert_eq!(aside(), 1);
-        for gone in [
-            part("live"),
-            part("archive"),
-            part("renewal").with_extension("conf"),
-        ] {
-            assert!(!gone.exists(), "{}", gone.display());
-        }
     }
 
     #[test]

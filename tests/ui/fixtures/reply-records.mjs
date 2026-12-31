@@ -270,7 +270,7 @@ const network = (_, { now }) => ({
   routes6: { items: [{ destination: 'default', gateway: 'fe80::1', device: 'eth0', metric: 1024 }, { destination: '2001:db8::/64', gateway: null, device: 'eth0', metric: 256 }] },
   pool: [{ address: '203.0.113.10', interfaceName: 'eth0', status: 'assigned' }],
 })
-const TIMERS = ['apt-daily', 'certbot', 'fstrim', 'logrotate', 'man-db', 'systemd-tmpfiles-clean', 'xpanel-autossl', 'xpanel-backup']
+const TIMERS = ['apt-daily', 'fstrim', 'logrotate', 'man-db', 'systemd-tmpfiles-clean', 'xpanel-autossl', 'xpanel-backup']
 const timers = (_, { now }) => ({
   observedAt: time(now, 0), cronDirectory: { state: 'read', items: ['e2scrub_all', 'php', 'sysstat'].map(name => ({ name, kind: 'file' })) },
   timers: { state: 'read', items: TIMERS.map((name, i) => ({ unit: `${name}.timer`, activates: `${name}.service`, next: time(now, -(i + 1) * 3), last: time(now, 21 - i * 2) })) },

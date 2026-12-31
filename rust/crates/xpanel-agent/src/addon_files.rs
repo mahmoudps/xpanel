@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use xpanel_core::protocol::AccountFileRequest;
-use xpanel_core::{ErrorCode, Limit, Result, XpanelError};
+use xpanel_core::{ErrorCode, Limit, Result, XpanelError, file_names};
 
 use crate::account_files::AccountFileRunner;
 use crate::error::xpanel_err;
@@ -82,10 +82,18 @@ fn active(account: &AccountRecord) -> Result<&str> {
     Ok(&a.home)
 }
 
-/// NUL-terminated `find` or `sha256sum -z` output as the account sees it; `None` when the
-/// directory is missing.
-async fn run_as(exec: &LinuxHostExecutor, user: &str, cmd: &[&str]) -> Result<Option<String>> {
-    let res = exec.run_command_as(&argv(cmd), Some(user)).await?;
+/// The bounds of the commands that name every file of a domain, with names of any bytes.
+fn lister() -> LinuxHostExecutor {
+    LinuxHostExecutor::with_limits(600_000, LIST_OUTPUT_LIMIT).for_file_names()
+}
+
+/// NUL-terminated `find` output as the account sees it; `None` when the directory is missing.
+async fn run_as(
+    exec: &LinuxHostExecutor,
+    user: Option<&str>,
+    cmd: &[&str],
+) -> Result<Option<String>> {
+    let res = exec.run_command_as(&argv(cmd), user).await?;
     if !res.ok {
         return Ok(None);
     }
@@ -101,7 +109,7 @@ async fn run_as(exec: &LinuxHostExecutor, user: &str, cmd: &[&str]) -> Result<Op
 /// Every entry below `dir`: relative path to (kind, size).
 async fn list(
     exec: &LinuxHostExecutor,
-    user: &str,
+    user: Option<&str>,
     dir: &str,
 ) -> Result<Option<BTreeMap<String, (char, u64)>>> {
     let Some(out) = run_as(
@@ -131,7 +139,7 @@ async fn list(
             ));
         };
         entries.insert(
-            path.to_owned(),
+            file_names::name(path),
             (
                 kind.chars().next().unwrap_or('?'),
                 size.parse().unwrap_or(0),
@@ -141,10 +149,12 @@ async fn list(
     Ok(Some(entries))
 }
 
-/// SHA-256 of every regular file below `dir`, by relative path.
+/// SHA-256 of every regular file below `dir`, by relative path. `find` prints the names and
+/// `sha256sum` the digests in the same order: the one of Ubuntu 26.04 (uutils) does not print the
+/// bytes of a name that is not UTF-8.
 async fn hashes(
     exec: &LinuxHostExecutor,
-    user: &str,
+    user: Option<&str>,
     dir: &str,
 ) -> Result<BTreeMap<String, String>> {
     let out = run_as(
@@ -155,6 +165,8 @@ async fn hashes(
             dir,
             "-type",
             "f",
+            "-printf",
+            "./%P\\0",
             "-exec",
             "/usr/bin/sha256sum",
             "-z",
@@ -169,17 +181,18 @@ async fn hashes(
             "the copied files could not be read back",
         )
     })?;
-    let prefix = format!("{dir}/");
-    out.split('\0')
-        .filter(|l| !l.is_empty())
-        .map(|line| {
-            let (hash, path) = line
-                .split_once("  ")
-                .ok_or_else(|| xpanel_err(ErrorCode::ServiceUnavailable, "unreadable checksum"))?;
-            let rel = path.strip_prefix(&prefix).unwrap_or(path);
-            Ok((rel.to_owned(), hash.to_owned()))
-        })
-        .collect()
+    let unreadable = || xpanel_err(ErrorCode::ServiceUnavailable, "unreadable checksum");
+    let (mut names, mut digests) = (Vec::new(), Vec::new());
+    for record in out.split_terminator('\0') {
+        match record.strip_prefix("./") {
+            Some(name) => names.push(file_names::name(name)),
+            None => digests.push(record.split_once("  ").ok_or_else(unreadable)?.0.to_owned()),
+        }
+    }
+    if names.len() != digests.len() {
+        return Err(unreadable());
+    }
+    Ok(names.into_iter().zip(digests).collect())
 }
 
 /// `POST /transfers/convert-addon/copy`: `{ source, target, items: [{ from, to }] }`. Everything
@@ -204,14 +217,14 @@ pub async fn copy(
             "between 1 and 64 copy items are required",
         ));
     }
-    let lister = LinuxHostExecutor::with_limits(600_000, LIST_OUTPUT_LIMIT);
+    let lister = lister();
     let mut plans = Vec::new();
     let mut skipped = Vec::new();
     let (mut entries, mut bytes) = (0usize, 0u64);
     for (from, to) in items {
         let (from, to) = (assert_tree_path(from)?, assert_tree_path(to)?);
         let (src_dir, dst_dir) = (format!("{src_home}/{from}"), format!("{dst_home}/{to}"));
-        let Some(tree) = list(&lister, src, &src_dir).await? else {
+        let Some(tree) = list(&lister, Some(src), &src_dir).await? else {
             skipped.push(from);
             continue;
         };
@@ -227,7 +240,9 @@ pub async fn copy(
                 "the domain files are larger than one bounded copy",
             ));
         }
-        let present = list(&lister, dst, &dst_dir).await?.unwrap_or_default();
+        let present = list(&lister, Some(dst), &dst_dir)
+            .await?
+            .unwrap_or_default();
         if let Some(path) = tree
             .iter()
             .find(|(p, (k, _))| {
@@ -241,8 +256,10 @@ pub async fn copy(
                 ErrorCode::Conflict,
                 "a target file already exists; nothing was overwritten",
             );
-            err.detail
-                .insert("path".to_owned(), json!(format!("{to}/{path}")));
+            err.detail.insert(
+                "path".to_owned(),
+                json!(format!("{to}/{}", file_names::shown(path))),
+            );
             return Err(err);
         }
         plans.push((src_dir, dst_dir, to, tree));
@@ -280,8 +297,8 @@ pub async fn copy(
         .await
         .map_err(written)?;
         let (want, got) = (
-            hashes(&lister, src, src_dir).await.map_err(written)?,
-            hashes(&lister, dst, dst_dir).await.map_err(written)?,
+            hashes(&lister, Some(src), src_dir).await.map_err(written)?,
+            hashes(&lister, Some(dst), dst_dir).await.map_err(written)?,
         );
         for (path, hash) in &want {
             if got.get(path) != Some(hash) {
@@ -289,8 +306,10 @@ pub async fn copy(
                     ErrorCode::PreconditionFailed,
                     "a copied file did not read back with the same bytes",
                 ));
-                err.detail
-                    .insert("path".to_owned(), json!(format!("{to}/{path}")));
+                err.detail.insert(
+                    "path".to_owned(),
+                    json!(format!("{to}/{}", file_names::shown(path))),
+                );
                 return Err(err);
             }
             digest.update(format!("{to}/{path}\0{hash}\n"));
@@ -395,6 +414,30 @@ mod tests {
         );
         // Only account names run a side of the copy: never a system user.
         assert!(LinuxHostExecutor::user_argv(&tar_reader("/"), Some("root:x")).is_err());
+    }
+
+    /// Two names in Windows-1256 that differ only in bytes that are not UTF-8 stay two files.
+    #[tokio::test]
+    async fn a_copy_is_read_back_by_the_bytes_of_its_names() {
+        let dir = crate::test_dir::TestDir::new("xpanel-addon-names");
+        let files = [&b"\xd5\xe6.jpg"[..], b"\xd1\xe6.jpg", b"a\nb"].map(file_names::text);
+        for name in &files {
+            std::fs::write(dir.join(file_names::on_disk(name)), name).unwrap();
+        }
+        let (exec, dir) = (lister(), dir.to_str().unwrap());
+        let there = list(&exec, None, dir).await.unwrap().unwrap();
+        let size = |name: &String| (name.clone(), ('f', name.len() as u64));
+        assert_eq!(there, files.iter().map(size).collect());
+        let digest = |name: &String| {
+            (
+                name.clone(),
+                crate::crypto_util::sha256_hex(name.as_bytes()),
+            )
+        };
+        assert_eq!(
+            hashes(&exec, None, dir).await.unwrap(),
+            files.iter().map(digest).collect()
+        );
     }
 
     #[test]

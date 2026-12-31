@@ -17,6 +17,7 @@ pub mod account_software;
 mod account_traffic;
 mod account_units;
 pub mod account_views;
+mod acme_dns;
 pub mod addon_files;
 pub mod alerts;
 pub mod antivirus;
@@ -153,6 +154,7 @@ pub mod protection_history;
 pub mod reconciler;
 pub mod recovery;
 pub mod release_apply;
+pub mod release_channel;
 pub mod release_packages;
 mod removed_backups;
 mod repair_areas;
@@ -592,13 +594,16 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                         continue;
                     }
                     let now_ms = xpanel_state::autossl::parse_iso_ms(&xpanel_state::now_iso_utc()).unwrap_or_default();
-                    match autossl::scheduled_run_due(st, now_ms) {
-                        Ok(true) => {}
-                        Ok(false) => continue,
+                    let due = match autossl::scheduled_run_due(st, now_ms) {
+                        Ok(due) => due,
                         Err(err) => {
                             tracing::warn!(error = %err, "autossl schedule check failed");
                             continue;
                         }
+                    };
+                    // A stop in the middle of an order leaves its DNS records.
+                    if !due && !acme_dns::has_placed(st.store.root_dir()) {
+                        continue;
                     }
                     let _writer_guard = match try_enter_writer_async(&st.admission).await {
                         Ok(guard) => guard,
@@ -607,7 +612,9 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                     if !autossl::try_start_run() {
                         continue;
                     }
-                    if let Err(err) = autossl::run(st, None, false).await {
+                    if !due {
+                        acme_dns::remove_placed(st.as_ref()).await;
+                    } else if let Err(err) = autossl::run(st, None, false).await {
                         tracing::warn!(error = %err, "scheduled autossl run failed");
                     }
                     autossl::finish_run();

@@ -445,6 +445,28 @@ mod tests {
     }
 
     #[test]
+    fn enterprise_linux_10_refuses_modsecurity_its_repositories_do_not_build() {
+        for os in [
+            "ID=almalinux\nVERSION_ID=\"10.1\"\n",
+            "ID=rocky\nVERSION_ID=\"10.1\"\n",
+            "ID=centos\nVERSION_ID=\"10\"\n",
+        ] {
+            let el10 = release_profile(os);
+            let refusal = assert_modsecurity_packaged(&el10).unwrap_err();
+            assert_eq!(refusal.code, ErrorCode::EngineUnavailable);
+            assert!(
+                refusal
+                    .message
+                    .starts_with("ModSecurity for nginx is not packaged for "),
+                "{}",
+                refusal.message
+            );
+            let features = release_features(&el10).unwrap();
+            assert!(features.iter().all(|f| f.id != "modsecurity"));
+        }
+    }
+
+    #[test]
     fn an_access_probe_asks_the_shell_test_with_the_path_as_an_argument() {
         let argv = access_probe_argv("nginx", &["-x", "-r"], "/var/lib/xpanel/acme").unwrap();
         assert_eq!(

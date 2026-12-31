@@ -291,16 +291,19 @@ DOVECOT_SYNTAX=unnamed
 WEBALIZER_PACKAGED=1
 QUOTA_EXTRA_MODULES=0
 
+# Ends the install on a system xPanel has no packages for, with the way its accounts can still take.
+unsupported_system() {
+  echo "ERROR: Unsupported $1. The accounts of a control panel on this server can still move: install xPanel on a new server and take them from there (xWHM, Transfers, or xwhmapi import server <this server> --all)." >&2
+  exit 1
+}
+
 case "$OS_ID" in
   ubuntu)
     case "$OS_VERSION_ID" in
       22.04|24.04) PHP_SOURCE=ppa QUOTA_EXTRA_MODULES=1 ;;
       # The PPA builds nothing for 26.04 (read on 2026-12-27); Sury's own repository does.
       26.04) PHP_SOURCE=sury SURY_CODENAME=resolute DOVECOT_SYNTAX=named WEBALIZER_PACKAGED=0 ;;
-      *)
-        echo "ERROR: Unsupported Ubuntu version '$OS_VERSION_ID' (supported: 22.04, 24.04, 26.04)" >&2
-        exit 1
-        ;;
+      *) unsupported_system "Ubuntu version '$OS_VERSION_ID' (supported: 22.04, 24.04, 26.04)" ;;
     esac
     OS_FAMILY="debian"
     PKG_MGR="apt-get"
@@ -310,10 +313,7 @@ case "$OS_ID" in
     case "$OS_VERSION_ID" in
       12) SURY_CODENAME=bookworm ;;
       13) SURY_CODENAME=trixie DOVECOT_SYNTAX=named WEBALIZER_PACKAGED=0 ;;
-      *)
-        echo "ERROR: Unsupported Debian version '$OS_VERSION_ID' (supported: 12, 13)" >&2
-        exit 1
-        ;;
+      *) unsupported_system "Debian version '$OS_VERSION_ID' (supported: 12, 13)" ;;
     esac
     PHP_SOURCE=sury
     OS_FAMILY="debian"
@@ -325,17 +325,13 @@ case "$OS_ID" in
     if [[ "$OS_MAJOR" == "8" && "$OS_ID" != "centos" ]]; then
       PHP_SOURCE=remi-el8
     elif [[ "$OS_MAJOR" != "9" && "$OS_MAJOR" != "10" ]]; then
-      echo "ERROR: Unsupported Enterprise Linux version '$OS_VERSION_ID' for '$OS_ID' (supported: 9 and 10, and 8 of AlmaLinux and Rocky Linux)" >&2
-      exit 1
+      unsupported_system "Enterprise Linux version '$OS_VERSION_ID' for '$OS_ID' (supported: 9 and 10, and 8 of AlmaLinux and Rocky Linux)"
     fi
     OS_FAMILY="rhel"
     PKG_MGR="dnf"
     [[ -z "$APACHE_MPM" ]] && APACHE_MPM="itk"
     ;;
-  *)
-    echo "ERROR: Unsupported distribution ID='$OS_ID' VERSION_ID='$OS_VERSION_ID'" >&2
-    exit 1
-    ;;
+  *) unsupported_system "distribution ID='$OS_ID' VERSION_ID='$OS_VERSION_ID'" ;;
 esac
 if [[ "$PHP_SOURCE" == sury && -n "$OS_CODENAME" && "$OS_CODENAME" != "$SURY_CODENAME" ]]; then
   echo "ERROR: Codename '$OS_CODENAME' does not match VERSION_ID '$OS_VERSION_ID'" >&2
@@ -367,8 +363,8 @@ case "$PHP_VERSION" in
     exit 1
     ;;
 esac
-if [[ "$WITH_MODSECURITY" -eq 1 && "$OS_FAMILY" == rhel && "$OS_MAJOR" == "8" ]]; then
-  echo "ERROR: ModSecurity for nginx is not packaged for Enterprise Linux 8. Install without --with-modsecurity." >&2
+if [[ "$WITH_MODSECURITY" -eq 1 && "$OS_FAMILY" == rhel && "$OS_MAJOR" != "9" ]]; then
+  echo "ERROR: ModSecurity for nginx is not packaged for Enterprise Linux $OS_MAJOR. Install without --with-modsecurity." >&2
   exit 1
 fi
 # Jammy builds libmodsecurity3 but no nginx connector; `assert_modsecurity_packaged` in rust/crates/xpanel-os refuses the same.
@@ -412,7 +408,6 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
     sudo
     nftables
     quota
-    certbot
     lighttpd
     lighttpd-mod-webdav
     python3-radicale
@@ -495,7 +490,6 @@ else
     sudo
     nftables
     quota
-    certbot
     lighttpd
     lighttpd-mod_webdav
     "$RADICALE_PACKAGE"
@@ -1150,6 +1144,12 @@ XPANEL_AGENT_TOKEN_FILE=/etc/xpanel/agent.token
 EOF
 }
 
+# A server without a domain has its panel on its address.
+is_ipv4() {
+  local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  [[ "$1" =~ ^($octet\.){3}$octet$ ]]
+}
+
 # The three public origins follow the management name (xpanel-ctl tls): <hostname> on 2083, 2087 and 2096. Only a dry run goes without --management-hostname; it shows them empty.
 management_hostname() {
   local arg
@@ -1160,14 +1160,18 @@ management_hostname() {
 
 # The last words of an install. $1 is the state of the panel's certificate: issued, refused or later.
 closing_note() {
-  local apply="--management-hostname=$MANAGEMENT_NAME --management-address=${DNS_ADDRESS:-<public address>} --accept-acme-terms"
+  local address="${DNS_ADDRESS:-<public address>}"
+  ! is_ipv4 "$MANAGEMENT_NAME" || address="$MANAGEMENT_NAME"
+  local apply="--management-hostname=$MANAGEMENT_NAME --management-address=$address --accept-acme-terms"
   echo "xPanel pure-Rust provisioning completed."
   if [[ "$1" == refused ]]; then
     apply="${MANAGEMENT_TLS_ARGS[*]}"
     echo "The panel is installed and running, but it has no certificate yet: the reason is above."
   fi
   if [[ "$1" != issued ]]; then
-    echo "Ports 2083, 2087 and 2096 answer once the panel has its certificate. Give $MANAGEMENT_NAME an A record with this server's address and open port 80, then run:"
+    local first="Give $MANAGEMENT_NAME an A record with this server's address and open port 80"
+    ! is_ipv4 "$MANAGEMENT_NAME" || first="Open port 80"
+    echo "Ports 2083, 2087 and 2096 answer once the panel has its certificate. $first, then run:"
     echo "  xpanel-ctl tls apply $apply"
   fi
   echo "Sign in at https://$MANAGEMENT_NAME:2087/login as root with the password in $ROOT_PASSWORD_FILE, then set a new one."
@@ -1383,7 +1387,7 @@ missing_downloads() {
 # Runs a package command, again while another program holds a lock it needs. A server's own daily
 # update holds them for minutes, a new server's right after its first start. apt-get waits for
 # dpkg's lock by itself and says so (apt_get); on the package lists', the downloads' and debconf's
-# lock it ends at once.
+# lock it ends at once, and so does dpkg on its own.
 # A package source can fail for minutes too: in one conversion 5 of 38 packages were missing when apt-get ended,
 # and all of them came later. apt-get has changed nothing then and keeps what arrived, so it is asked for
 # the rest again. A file the source does not have (404) was replaced by a newer one since the lists were read: they
@@ -1409,11 +1413,11 @@ end_silent_download() { # <the shell that runs apt-get> <the file of its errors>
   done
 }
 package_command() {
-  local locks='/var/(lib/apt/lists|cache/apt/archives|lib/dpkg)/lock|/var/cache/debconf/.* is locked'
-  local errors status watch shell=$BASHPID missing="" tries=1 reread=0 deadline=$((SECONDS + 600))
+  local locks='/var/(lib/apt/lists|cache/apt/[^/]+|lib/dpkg)/lock|/var/cache/debconf/.* is locked|^dpkg: error: .* lock was locked by '
+  local errors status held watch shell=$BASHPID missing="" tries=1 reread=0 deadline=$((SECONDS + 600))
   errors="$(mktemp)"
   while true; do
-    status=0 watch=""
+    status=0 held="" watch=""
     if [[ " $* " =~ apt-get\ .*\ (update|--download-only)\  ]]; then
       end_silent_download "$shell" "$errors" > /dev/null 2>&1 &
       watch=$!
@@ -1426,9 +1430,13 @@ package_command() {
       tries=$((tries + 1))
       continue
     fi
-    if grep -qE "$locks" "$errors"; then
+    if held="$(grep -m1 -E "$locks" "$errors")"; then
+      # Many a dpkg gives the number of the process alone.
+      if [[ "$held" =~ by\ another\ process\ with\ pid\ ([0-9]+)$ ]]; then
+        held+=" ($(cat "/proc/${BASH_REMATCH[1]}/comm" 2> /dev/null || echo ended))"
+      fi
       ((SECONDS < deadline)) || break
-      echo "Waiting for another package job to end: $(grep -m1 -E "$locks" "$errors")" >&2
+      echo "Waiting for another package job to end: $held" >&2
       sleep 5
       continue
     fi
@@ -1446,10 +1454,10 @@ package_command() {
     sleep 30
   done
   cat -- "$errors" >&2
-  PACKAGES_MISSING="$missing"
+  PACKAGES_MISSING="$missing" PACKAGES_LOCKED="$held"
   # The last line is all that the report of a conversion keeps.
-  if ((status)) && grep -qE "$locks" "$errors"; then
-    echo "ERROR: another package job still holds its lock after 10 minutes. Run this again once it ended." >&2
+  if ((status)) && [[ -n "$held" ]]; then
+    echo "ERROR: another package job still holds its lock after 10 minutes. Run this again once it ended. $held" >&2
   elif ((status)) && [[ -n "$missing" ]]; then
     echo "ERROR: packages did not arrive after $tries of $PACKAGE_TRIES tries; run this again later, what arrived is kept. $missing" >&2
   elif ((status)) && [[ -n "$UNREAD_SOURCES" ]]; then
@@ -1459,8 +1467,11 @@ package_command() {
   return "$status"
 }
 
+# The downloads of this installation have a folder of their own, so that they can go once everything is installed and
+# whatever else the server keeps in apt's cache stays.
+PACKAGE_DOWNLOADS=/var/cache/apt/xpanel-install
 apt_get() {
-  package_command apt-get -o DPkg::Lock::Timeout=600 "$@"
+  package_command apt-get -o DPkg::Lock::Timeout=600 -o Dir::Cache::archives="$PACKAGE_DOWNLOADS" "$@"
 }
 
 # Reads the package lists. Without the option apt-get ends well although a source gave nothing, and the packages of that
@@ -1477,8 +1488,9 @@ read_package_lists() {
   fi
 }
 
-# A run cut off in a package change leaves apt refusing every other one until dpkg has ended it. The daemons the
-# package install keeps stopped stay so here too.
+# A run cut off in a package change leaves apt refusing every other one until dpkg has ended it. The work of another
+# program looks the same until it ends, and then nothing is left to do here. The daemons the package install keeps
+# stopped stay so here too.
 finish_package_change() {
   local held status=0
   [[ -n "$(dpkg --audit)" || -n "$(ls -A /var/lib/dpkg/updates)" ]] || return 0
@@ -1486,7 +1498,8 @@ finish_package_change() {
   if ((${#held[@]})); then systemctl mask --runtime -- "${held[@]}"; fi
   package_command dpkg --force-confdef --force-confold --configure -a || status=$?
   if ((${#held[@]})); then systemctl unmask --runtime -- "${held[@]}"; fi
-  ((status == 0)) || die "dpkg could not end a package change that was cut off."
+  ((status == 0)) || [[ -n "$PACKAGES_LOCKED" ]] || die "dpkg could not end a package change that was cut off."
+  return "$status"
 }
 
 # A package held at its version stays at it: apt would refuse the whole install, or its download, for it.
@@ -1564,9 +1577,9 @@ test_downloads() {
     # Without the option apt-get names an older kind of sum, and none where a source has no such kind.
     listed="$(apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --print-uris -o Acquire::ForceHash=SHA256 -o Dir::Cache::archives="$empty" "$@")"
     while read -r _ file _ sum; do
-      [[ "$(sha256sum < "/var/cache/apt/archives/$file")" != "${sum#SHA256:}  -" ]] || continue
+      [[ "$(sha256sum < "$PACKAGE_DOWNLOADS/$file")" != "${sum#SHA256:}  -" ]] || continue
       echo "The package file $file is spoiled, downloading it again." >&2
-      rm -f -- "/var/cache/apt/archives/$file"
+      rm -f -- "$PACKAGE_DOWNLOADS/$file"
       spoiled=1
     done < <(grep "^'" <<< "$listed")
     ((spoiled)) || break
@@ -1844,6 +1857,13 @@ ensure_kernel_quota_format() {
     while read -r meta; do
       packages+=("${meta/linux-image-virtual/linux-image-extra-virtual}")
     done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-virtual*' 2>/dev/null | awk '$1 == "ii" { print $2 }')
+    # The package that brings these modules with each new kernel wants the firmware of real devices too: 625 MB that this
+    # server ran without. An empty package stands for it on Ubuntu 24.04. Ubuntu 22.04 has none, so there the firmware
+    # comes: without that package the next kernel would start with no quota format, and /home would not mount.
+    if [[ "${packages[*]}" == *linux-image-extra-virtual* && "$(dpkg-query -W -f='${db:Status-Abbrev}' linux-firmware 2> /dev/null)" != ii* ]]; then
+      candidate="$(LC_ALL=C apt-cache policy linux-firmware-minimal | awk '/^[[:space:]]*Candidate:/ { print $2 }')"
+      if [[ -n "$candidate" && "$candidate" != '(none)' ]]; then packages+=(linux-firmware-minimal); fi
+    fi
     if ((${#packages[@]})); then apt_get install -y --no-install-recommends "${packages[@]}"; fi
   fi
   assert_bootable_kernel_quota_format
@@ -2047,7 +2067,8 @@ fi
 MANAGEMENT_NAME="$(management_hostname)"
 if [[ -n "$MANAGEMENT_NAME" || "$DRY_RUN" -eq 0 ]]; then
   [[ ${#MANAGEMENT_NAME} -le 248 && "$MANAGEMENT_NAME" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
-    || die "The panel needs the name it answers on: add --management-hostname=NAME, in lowercase, such as panel.example.com. Nothing was changed."
+    || { [[ "$IN_PLACE_RUN" -eq 0 ]] && is_ipv4 "$MANAGEMENT_NAME"; } \
+    || die "The panel needs the name it answers on: add --management-hostname=NAME, in lowercase, such as panel.example.com, or the IPv4 address of a server without a domain. Nothing was changed."
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -2085,7 +2106,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "--- Management TLS Plan ---"
     "$CTL_BIN" tls plan "${MANAGEMENT_TLS_ARGS[@]}"
   fi
-  [[ -n "$MANAGEMENT_NAME" ]] || echo "To install, add --management-hostname=NAME: the name the panel answers on, such as panel.example.com."
+  [[ -n "$MANAGEMENT_NAME" ]] || echo "To install, add --management-hostname=NAME: the name the panel answers on, such as panel.example.com, or the IPv4 address of a server without a domain."
   echo "=== Dry-Run Complete (no host files mutated) ==="
   exit 0
 fi
@@ -2269,6 +2290,7 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   ((package_status == 0)) || die "The package install failed: apt-get ended with status ${package_status}."
   mapfile -t sites_php < <(offered_sites_php)
   if ((${#sites_php[@]})); then apt_get install -y --no-install-recommends "${sites_php[@]}"; fi
+  rm -rf -- "$PACKAGE_DOWNLOADS"
   if ((new_redis)); then systemctl disable -- redis-server.service; fi
 else
   ((PACKAGES_FETCHED)) || add_dnf_sources

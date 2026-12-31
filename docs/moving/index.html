@@ -46,7 +46,7 @@
 <section class="cover">
 <div class="wrap opening">
 <h1>Move without guessing</h1>
-<p class="lead">You see what will move before it moves, and how each website compares with its source afterwards.</p>
+<p class="lead">You can review each account before it is imported, and see how its website compares with its source afterwards.</p>
 </div>
 </section>
 <section class="wrap">
@@ -62,10 +62,10 @@
 <div>
 <h2>How a move goes</h2>
 <ol class="steps">
-<li><strong>Read</strong><span>xPanel lists the accounts of the old server with their domains, sizes, PHP versions, databases and mail.</span></li>
-<li><strong>Look at the plan</strong><span>It shows what moves, what conflicts, and what is left to do by hand. Nothing has changed yet.</span></li>
-<li><strong>Copy</strong><span>Account after account. The panel holds the queue, so you can close the page.</span></li>
-<li><strong>Compare</strong><span>Each website is opened here and at the source. The report names every difference.</span></li>
+<li><strong>Read</strong><span>xPanel lists the accounts of the old server with their domains, plans and sizes.</span></li>
+<li><strong>Look at the plan</strong><span>With “Import at once” off, it shows what moves, what conflicts and what is left to do by hand, before anything is imported.</span></li>
+<li><strong>Copy</strong><span>One or two accounts at a time, up to 500 in one move. The panel holds the queue, so you can close the page.</span></li>
+<li><strong>Compare</strong><span>The front page of each website is opened here and at the source. The report names a different status, address or title.</span></li>
 <li><strong>Bring the last changes</strong><span>Files changed since the copy, and fresh databases.</span></li>
 <li><strong>Switch</strong><span>The DNS points here. For cPanel the plan also hands visitors and mail on, and holds the way back.</span></li>
 </ol>
@@ -86,7 +86,7 @@
 <h2>What moves</h2>
 <p>Paths, names and versions are read from the old panel’s own records and the settings of its services.</p>
 </div>
-<ul class="points"><li>Websites with their folders, PHP versions, redirects and .htaccess</li><li>MariaDB and PostgreSQL databases with their users</li><li>Mailboxes with their mail, forwarders, filters and vacation replies</li><li>DNS zones, certificates and DKIM keys</li><li>FTP logins, and scheduled tasks, which wait until the switch</li><li>Node.js, Python and Ruby applications</li><li>Plans and chosen server settings from cPanel</li></ul>
+<ul class="points"><li>Websites with their folders, PHP versions, redirects and .htaccess</li><li>MariaDB databases with their users; PostgreSQL between xPanel servers only</li><li>Mailboxes with their mail, forwarders, filters and vacation replies</li><li>DNS zones, certificates, and DKIM keys of 2048 bits or more, except from CyberPanel</li><li>FTP logins, and scheduled tasks, which wait until the switch</li><li>Node.js, Python and Ruby applications</li><li>Plans and chosen server settings from cPanel</li><li>From a server without a panel: websites, databases, scheduled tasks and certificates only</li><li>Between xPanel servers, applications and some settings do not move, and the review names them; nor do DKIM keys</li></ul>
 </section>
 <section class="band">
 <div class="wrap">
@@ -134,9 +134,9 @@
 <div>
 <h3>What the server needs</h3>
 <ul>
-<li>Ubuntu, Debian, AlmaLinux, Rocky Linux or CentOS Stream in one of the versions below, on x86_64</li>
-<li>1 GB of memory for the panel, 2 GB with mail. Your websites need their own on top.</li>
-<li>A public address, a DNS name for the panel, and ports <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> open</li>
+<li>Ubuntu, Debian, AlmaLinux, Rocky Linux or CentOS Stream in one of the versions below, on x86_64. AlmaLinux 8 and Rocky Linux 8 need one command and a restart first.</li>
+<li>1 GB of memory for the panel, 2 GB with mail and databases, and 5 GB of free disk. Your websites need their own on top.</li>
+<li>A public address on the server itself, a DNS name for the panel, and ports <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> open, with 2085 during the setup</li>
 </ul>
 </div>
 <table>

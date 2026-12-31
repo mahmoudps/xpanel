@@ -10,7 +10,17 @@ pub(super) struct Endpoint {
     pub https: Option<bool>,
     /// Whether the certificate verifies for the listener's name against this server's authorities.
     pub trusted: Option<bool>,
+    pub starts_at: Option<i64>,
     pub expires_at: Option<i64>,
+}
+
+impl Endpoint {
+    /// Whether its certificate, which ends at `end`, should have been renewed by now. The one of an
+    /// address lives six days and is renewed in its last half.
+    fn ends_soon(&self, end: i64, now: i64) -> bool {
+        let life = self.starts_at.map_or(i64::MAX, |start| end - start);
+        end - now <= (14 * DAY).min(life / 4)
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -119,7 +129,7 @@ fn checks(s: &Summary, now: i64) -> Checks {
             (Some(false), ..) => "down",
             (_, Some(t), _) if t <= now => "expired",
             (Some(true), _, Some(false)) => "untrusted",
-            (Some(true), Some(t), Some(true)) if t - now <= 14 * DAY => "expiring",
+            (Some(true), Some(t), Some(true)) if endpoint.ends_soon(t, now) => "expiring",
             (Some(true), Some(_), Some(true)) => "ok",
             _ => "unknown",
         }
@@ -289,6 +299,12 @@ mod tests {
         for key in ["agent", "xwhm", "xmail"] {
             assert_eq!(result.checks[key], "unknown");
         }
+        for (left, seen) in [(3 * DAY, "ok"), (DAY, "expiring")] {
+            s.xpanel.expires_at = Some(now + left);
+            s.xpanel.starts_at = Some(now + left - 160 * 3600);
+            assert_eq!(assess(&s, now, &Offline).checks["xpanel"], seen);
+        }
+        s.xpanel.starts_at = None;
         s.xpanel.expires_at = Some(now + 14 * DAY);
         s.xwhm.https = Some(false);
         s.xmail.observed_at = Some(now);

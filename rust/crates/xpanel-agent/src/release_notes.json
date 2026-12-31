@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.1.285",
+    "notes": [
+      "The panel reads a signed list of releases once a night and tells you about a new one. Server, Upgrade fetches and installs it. Nothing installs by itself unless you choose it under Update policy. The page also names the last upgrade, its result and the reason of a failure.",
+      "xPanel orders its certificates itself; certbot is no longer used. One certificate can cover a domain and all its subdomains, and a panel without a domain gets a certificate for its public address. The certificates and the account at Let's Encrypt stay.",
+      "Rspamd can be added as a spam filter from the Software center on Debian and Ubuntu.",
+      "The webhook of a Git repository pulls the new commits before it deploys. Applications and containers take their own variables in the form.",
+      "The conversion of a cPanel server no longer stops at WP Toolkit, at a home folder with a .trash, or at a front end such as Engintron. It still shows its plan only.",
+      "The PHP limit of an account counts before the one of its plan, and the installer waits for a package update that is still running.",
+      "Files whose names are in an old encoding are found again after a restore on Ubuntu 26.04. The idle services take less of the processor, and a new installation leaves no downloads behind."
+    ]
+  },
+  {
     "version": "0.1.284",
     "notes": [
       "The php.ini pages of the server and of each website show the values PHP runs with where nobody saved one, and save only what you change.",

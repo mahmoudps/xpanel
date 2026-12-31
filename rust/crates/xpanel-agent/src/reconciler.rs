@@ -894,6 +894,10 @@ fn select_service_reloads(
     };
     let apache_changed = changed("apache");
     let dovecot_changed = changed("dovecot");
+    let filter_files: Vec<&str> = changed_files(diff, backups)
+        .into_iter()
+        .filter(|path| path.starts_with("/etc/rspamd/"))
+        .collect();
     actions.retain_mut(|action| {
         let HostAction::Systemd { unit, verb } = action else {
             return true;
@@ -901,6 +905,14 @@ fn select_service_reloads(
         // Apache already has a separate start action. Dovecot still needs to start if stopped.
         if unit == os.service_unit(ServiceRole::Apache) && verb == "reload" {
             return apache_changed;
+        }
+        // The spam filter reads its rules again for seconds, so only for new ones, and only its
+        // startup settings end it.
+        if unit == "rspamd.service" && verb.starts_with("try-") {
+            if !filter_files.contains(&xpanel_os::mail_policy::RSPAMD_WORKER) {
+                *verb = "try-reload-or-restart".to_owned();
+            }
+            return !filter_files.is_empty();
         }
         if unit == os.service_unit(ServiceRole::Dovecot)
             && verb == "reload-or-restart"
@@ -3772,6 +3784,65 @@ mod tests {
     }
 
     #[test]
+    fn the_spam_filter_reloads_for_its_own_files_and_restarts_for_its_startup_settings() {
+        let os = test_os();
+        let profile = xpanel_os::profile_for_supported_os(&os).unwrap();
+        let file = |path: &str, content: &str| RenderedConfigFile {
+            path: path.into(),
+            content: content.into(),
+            mode: 0o644,
+            owner: "root".into(),
+            group: "root".into(),
+        };
+        let files = |rules: &str, workers: &str, zone: &str| {
+            [
+                file(xpanel_os::mail_policy::RSPAMD_SETTINGS, rules),
+                file(xpanel_os::mail_policy::RSPAMD_WORKER, workers),
+                file("/etc/nginx/xpanel.conf", zone),
+            ]
+        };
+        let manifest = |files: &[RenderedConfigFile]| {
+            build_generation_manifest(1, "", "", "", "test", files, &[], &[], &os)
+        };
+        let before = manifest(&files("a", "a", "a"));
+        let verb_for = |now: [RenderedConfigFile; 3]| {
+            let candidate = manifest(&now);
+            let live: Vec<_> = before
+                .files
+                .iter()
+                .map(|f| PreviousFileBackup {
+                    path: f.path.clone(),
+                    sha256: Some(f.sha256.clone()),
+                    existed: true,
+                    content: None,
+                    mode: f.mode,
+                    owner: f.owner.clone(),
+                    group: f.group.clone(),
+                })
+                .collect();
+            let mut plan = vec![HostAction::Systemd {
+                verb: "try-restart".into(),
+                unit: "rspamd.service".into(),
+            }];
+            let diff = diff_manifests(Some(&before), &candidate);
+            select_service_reloads(&mut plan, &diff, &live, &profile);
+            plan.pop().map(|action| match action {
+                HostAction::Systemd { verb, .. } => verb,
+                other => panic!("{other:?}"),
+            })
+        };
+        assert_eq!(verb_for(files("a", "a", "b")), None);
+        assert_eq!(
+            verb_for(files("b", "a", "a")).as_deref(),
+            Some("try-reload-or-restart")
+        );
+        assert_eq!(
+            verb_for(files("a", "b", "a")).as_deref(),
+            Some("try-restart")
+        );
+    }
+
+    #[test]
     fn compile_generation_renders_cron_and_copies_rust_host_binaries() {
         let dir = crate::test_dir::TestDir::new("xpanel-rec-test");
         let bin_dir = dir.join("bin");
@@ -4079,13 +4150,20 @@ mod tests {
             }],
             accounts: vec![
                 make_account(&acc_a_id, "alice", 20003, "alice.example.test", None),
-                make_account(
-                    &acc_b_id,
-                    "bob",
-                    20004,
-                    "bob.example.test",
-                    Some("99999999-9999-4999-8999-999999999999"),
-                ),
+                AccountRecord {
+                    extra: ExtendedAccountFields {
+                        limits: serde_json::from_value(serde_json::json!({ "caps": { "phpWorkers": 6 } }))
+                            .expect("limits"),
+                        ..Default::default()
+                    },
+                    ..make_account(
+                        &acc_b_id,
+                        "bob",
+                        20004,
+                        "bob.example.test",
+                        Some("99999999-9999-4999-8999-999999999999"),
+                    )
+                },
             ],
             domains: vec![
                 DomainRecord {
@@ -4457,6 +4535,11 @@ mod tests {
             .expect("alice pool");
         // The plan caps PHP workers at 4, below the server default of 8.
         assert!(pool.content.contains("pm = dynamic\npm.max_children = 4\n"));
+        // Bob's own limit of 6 stands over the plan's.
+        let bob = "/etc/xpanel/accounts/bob/php-fpm/8.3.pool.conf";
+        let bob = compiled.files.iter().find(|f| f.path == bob);
+        let bob = &bob.expect("bob pool").content;
+        assert!(bob.contains("pm.max_children = 6\n"), "{bob}");
         assert!(pool.content.contains("pm.max_requests = 1000\n"));
         assert!(pool.content.contains("php_value[memory_limit] = 256M\n"));
         assert!(compiled.tests.iter().any(|t| {

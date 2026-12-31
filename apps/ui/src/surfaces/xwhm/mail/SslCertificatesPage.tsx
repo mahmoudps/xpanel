@@ -152,6 +152,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
   const [issueAccountChoice, setIssueAccount] = useState('')
   const issueAccount = issueAccountChoice || workspace?.accounts[0]?.username || ''
   const [issueDomain, setIssueDomain] = useState('')
+  const [issueWildcard, setIssueWildcard] = useState(false)
   const [issuing, setIssuing] = useState(false)
 
   // AutoSSL state (root)
@@ -722,7 +723,7 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               variant="primary"
               loading={issuing}
               disabled={!issueAccount || !issueDomain}
-              onClick={() => void handleIssueOrRenew(issueAccount, issueDomain, undefined, issueRevision)}
+              onClick={() => void handleIssueOrRenew(issueAccount, issueWildcard ? `*.${issueDomain}` : issueDomain, undefined, issueRevision)}
             >
               {translate(locale, 'xwhmMail.sslCertificates.issueCertificateButton')}
             </Button>
@@ -754,6 +755,14 @@ export default function SslCertificatesPage({ surface, section, page }: Workspac
               />
             )}
           </Field>
+          {issueDomain && (
+            <Switch
+              checked={issueWildcard}
+              onCheckedChange={setIssueWildcard}
+              label={translate(locale, 'sslStore.run.wildcard')}
+              description={translate(locale, 'sslStore.run.wildcardHint', { name: `\u2066*.${issueDomain}\u2069` })}
+            />
+          )}
         </div>
       </Dialog>
 

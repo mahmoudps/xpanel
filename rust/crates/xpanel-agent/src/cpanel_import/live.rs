@@ -634,8 +634,8 @@ fn prefix_pattern(user: &str) -> Result<String> {
 }
 
 /// What the running server says of one database: its tables, size, character set and the
-/// objects that run as a definer.
-fn database_facts(host: &dyn Host, client: &[String], db: &str) -> Result<Value> {
+/// objects that run as a definer. None where the server does not have it.
+fn database_facts(host: &dyn Host, client: &[String], db: &str) -> Result<Option<Value>> {
     let d = literal(db)?;
     let rows = sql(
         host,
@@ -688,16 +688,13 @@ fn database_facts(host: &dyn Host, client: &[String], db: &str) -> Result<Value>
         }
     }
     if !found {
-        return Err(invalid(format!(
-            "the database server has no database {}",
-            clip(db, 64)
-        )));
+        return Ok(None);
     }
     facts["tables"] = json!(tables);
     facts["rowsEstimate"] = json!(rows_estimate);
     facts["bytes"] = json!(bytes);
     facts["newerCollations"] = json!(newer);
-    Ok(facts)
+    Ok(Some(facts))
 }
 
 fn newer_collation(name: &str) -> bool {
@@ -987,7 +984,7 @@ fn lists_of(host: &dyn Host, domains: &[String]) -> Vec<(String, String)> {
 
 /// What the server says of the account outside its records, for [`super::read_live`].
 fn cpanel_server(host: &dyn Host, user: &str, domains: &[String]) -> Result<Value> {
-    use crate::cpanel_fetch::{NGINX_USER_DIR, WEB_USERDATA_DIR, own_web_files};
+    use crate::cpanel_fetch::{NGINX_USER_DIR, WEB_USERDATA_DIR};
     let text = |path: &str| record_text(host, path).map(Option::unwrap_or_default);
     let selector = host.path(Path::new(super::source_php::SELECTOR)).exists();
     let php = format!(
@@ -1014,15 +1011,18 @@ fn cpanel_server(host: &dyn Host, user: &str, domains: &[String]) -> Result<Valu
             folders.push(format!("{WEB_USERDATA_DIR}/{scheme}/{version}/{user}"));
         }
     }
-    let mut found = String::new();
+    let mut found = Vec::new();
     for own in folders {
         for name in names(host, &own) {
             let below = names(host, &format!("{own}/{name}"));
             let files = below.iter().map(|n| format!("{own}/{name}/{n}"));
             for file in files.chain([format!("{own}/{name}")]) {
-                if file.ends_with(".conf") {
-                    found.push_str(&file);
-                    found.push('\n');
+                // WP Toolkit writes the same protections for every site.
+                if file.ends_with(".conf")
+                    && !file.ends_with("wp-toolkit.conf")
+                    && let Some(text) = record_text(host, &file)?
+                {
+                    found.push(json!({ "path": file, "text": text }));
                 }
             }
         }
@@ -1033,7 +1033,7 @@ fn cpanel_server(host: &dyn Host, user: &str, domains: &[String]) -> Result<Valu
             &of(super::mail_route::REMOTE_LIST)?,
             &of(super::mail_route::BACKUP_LIST)?,
         ),
-        "webFiles": own_web_files(&found, user),
+        "webFiles": found,
     }))
 }
 
@@ -2139,12 +2139,24 @@ fn device(root: &Path, server: &Path) -> Option<u64> {
 
 /// The path of each entry of `dir` that `test` names: an account's backup or web log. A folder
 /// the account put a link in place of holds none of its own.
+///
+/// Each has the name it lies under: a link on the way, such as `/usr/local/apache`, goes with the
+/// old panel's packages before the files are moved.
 fn found(host: &dyn Host, dir: &str, test: &NameTest) -> Vec<Value> {
-    names(host, dir)
+    let lies = || {
+        let open = safe_path::folder(&host.path(Path::new(dir)), false).ok()?;
+        let full = std::fs::read_link(safe_path::at(&open)).ok()?;
+        let root = std::fs::canonicalize(host.root()).ok()?;
+        Some(Path::new("/").join(full.strip_prefix(root).ok()?))
+    };
+    let Some(dir) = lies() else {
+        return Vec::new();
+    };
+    names(host, &dir.to_string_lossy())
         .into_iter()
         .filter(|n| test(n))
         .filter_map(|n| {
-            let server = Path::new(dir).join(&n);
+            let server = dir.join(&n);
             let (_dir, entry) = safe_path::entry(&host_path(host.root(), &server), false).ok()?;
             let m = std::fs::symlink_metadata(entry).ok()?;
             (m.is_file() || m.is_dir()).then(|| json!(server.to_string_lossy()))
@@ -2234,9 +2246,13 @@ pub fn read(
         let text = std::fs::read(file).map_err(programs_unread)?;
         facts["listens"] = serde_json::from_slice(&text).map_err(programs_unread)?;
     }
-    let mut databases = BTreeMap::new();
+    // A database dropped with SQL stays in the panel's own list.
+    let (mut databases, mut dropped) = (BTreeMap::new(), Vec::new());
     for db in &layout.databases {
-        databases.insert(db.clone(), database_facts(host, &layout.client, db)?);
+        match database_facts(host, &layout.client, db)? {
+            Some(facts) => _ = databases.insert(db.clone(), facts),
+            None => dropped.push(db.as_str()),
+        }
     }
     let tree = Tree {
         settings: layout.settings,
@@ -2288,6 +2304,16 @@ pub fn read(
     };
     for (code, message) in &layout.notices {
         s.warn(code, message.clone(), None);
+    }
+    if !dropped.is_empty() {
+        s.warn(
+            "database-skipped",
+            format!(
+                "the old panel still lists these databases of the account, and the database server does not have them: {}",
+                clip(&dropped.join(", "), 1000)
+            ),
+            None,
+        );
     }
     let limits = Limits {
         max_entries: MAX_LIVE_ENTRIES,
@@ -2407,13 +2433,18 @@ pub fn read(
             .flat_map(|(dir, test)| found(host, dir, test))
             .collect::<Vec<_>>()
     );
-    adopt["logs"] = json!(
-        layout
-            .logs
-            .iter()
-            .flat_map(|(dir, test)| found(host, dir, test))
-            .collect::<Vec<_>>()
-    );
+    // Two of the folders may be one, by a link.
+    let mut logs: Vec<Value> = Vec::new();
+    for log in layout
+        .logs
+        .iter()
+        .flat_map(|(dir, test)| found(host, dir, test))
+    {
+        if !logs.contains(&log) {
+            logs.push(log);
+        }
+    }
+    adopt["logs"] = json!(logs);
     let summary = json!({
         "out": req.out.to_string_lossy(),
         "account": username,

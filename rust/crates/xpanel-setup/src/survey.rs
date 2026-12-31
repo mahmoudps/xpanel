@@ -447,7 +447,8 @@ pub fn addresses_of(name: &str) -> Vec<IpAddr> {
 }
 
 /// A name for the panel: `panel.` before the server's domain, or the server's own name, whichever
-/// already points here; else the server's own. Without one, a name the provider gave the address.
+/// already points here; else the server's own. Without one, a name the provider gave the address,
+/// or the address.
 fn suggest_name(assigned: &[IpAddr], reached: Option<IpAddr>) -> Option<(String, &'static str)> {
     let here = |name: &str| {
         addresses_of(name)
@@ -477,11 +478,13 @@ fn suggest_name(assigned: &[IpAddr], reached: Option<IpAddr>) -> Option<(String,
     let reverse = assigned.first().or(reached.as_ref()).and_then(|a| {
         answer("getent", &["hosts", &a.to_string()])
             .and_then(|line| line.split_whitespace().nth(1).map(str::to_ascii_lowercase))
-    })?;
-    candidates(&reverse)
-        .into_iter()
-        .find(|n| is_panel_name(n) && here(n))
-        .map(|n| (n, "reverse-dns"))
+    });
+    let mut named = reverse.iter().flat_map(|name| candidates(name));
+    let named = named.find(|n| is_panel_name(n) && here(n));
+    named.map(|n| (n, "reverse-dns")).or_else(|| {
+        let address = assigned.iter().find(|a| a.is_ipv4())?;
+        Some((address.to_string(), "address"))
+    })
 }
 
 /// Names only a private network knows, as cloud servers have by default.

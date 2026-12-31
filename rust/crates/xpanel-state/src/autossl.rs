@@ -36,6 +36,8 @@ pub enum AutoSslReason {
     RateLimited,
     /// The resolver of this server does not answer; the run stopped there.
     ResolverSilent,
+    /// Its wildcard certificate cannot be renewed as one now, and stays while it is good.
+    WildcardKept,
     /// The host could not install or record the certificate.
     Failed,
 }

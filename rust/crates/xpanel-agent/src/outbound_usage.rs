@@ -1,10 +1,12 @@
-//! The mail log tick: each minute it reads the deliveries since the last tick once, gives campaign
-//! results to `mail_marketing`, and counts each sender's remote deliveries against the outbound
-//! limits (`xpanel_state::mail_outbound`). A sender over its limit is held: the hold is saved, the
-//! mail policy `outbound` section is rendered from all holds, and the generation applies it.
-//! Detection follows the log, so mail sent inside the minute it passed the limit goes out.
+//! The mail log tick: each minute in which Postfix moved a message, and once an hour, it reads the
+//! deliveries since the last read once, gives campaign results to `mail_marketing`, and counts each
+//! sender's remote deliveries against the outbound limits (`xpanel_state::mail_outbound`). A sender
+//! over its limit is held: the hold is saved, the mail policy `outbound` section is rendered from all
+//! holds, and the generation applies it. Detection follows the log, so mail sent inside the minute it
+//! passed the limit goes out.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -26,6 +28,8 @@ const LOOK_BACK: time::Duration = time::Duration::minutes(5);
 /// A run after a long stop counts at most the last hour.
 const MAX_CATCH_UP: time::Duration = time::Duration::hours(1);
 const ACTOR: &str = "system:outbound";
+/// A message is here while Postfix delivers it.
+const POSTFIX_ACTIVE: &str = "/var/spool/postfix/active";
 
 /// The saved limits: the defaults until the page saves them, `None` when the saved record is not
 /// a policy (nothing is held then).
@@ -98,6 +102,19 @@ struct Run {
 /// The last run whose counts are saved.
 static LAST: tokio::sync::Mutex<Option<Run>> = tokio::sync::Mutex::const_new(None);
 
+/// Whether Postfix delivered nothing since `read`, the end of the last read of its log: it holds no
+/// message on its way, and none came or went since. A spool that cannot be read says nothing.
+fn postfix_rested(active: &Path, read: OffsetDateTime) -> bool {
+    let moved = std::fs::metadata(active).and_then(|m| m.modified());
+    let mut messages = match std::fs::read_dir(active) {
+        Ok(messages) => messages,
+        Err(_) => return false,
+    };
+    // The kernel stamps a folder with a clock a little behind.
+    moved.is_ok_and(|at| OffsetDateTime::from(at) + time::Duration::SECOND < read)
+        && messages.next().is_none()
+}
+
 /// Reads the log from where the last run stopped up to `now`, or as far as the time of one run
 /// goes, and forgets the messages of `gone`. `None`: the log could not be read.
 async fn read_on(
@@ -164,6 +181,17 @@ pub async fn tick(st: &AgentAppState) -> Result<String> {
         now = clock();
     }
     let mut last = LAST.lock().await;
+    // The log grows a delivery only when a message moves. The counters turn with the hour, and the
+    // next read starts where the last one stopped.
+    if start.hour() == now.hour()
+        && !usage.unapplied
+        && last.as_ref().is_some_and(|run| {
+            usage.cursor.as_ref() == Some(&run.cursor)
+                && postfix_rested(Path::new(POSTFIX_ACTIVE), run.next)
+        })
+    {
+        return Ok("no mail moved".to_owned());
+    }
     let journal = Journal::new(&st.executor);
     let Some(mut run) = read_on(&journal, last.take(), usage, gone, start, now).await else {
         return Err(XpanelError::new(
@@ -294,6 +322,21 @@ mod tests {
         }
         *queued = read.queued();
         read.take()
+    }
+
+    #[test]
+    fn the_log_is_read_only_after_a_message_moved() {
+        let active = crate::test_dir::TestDir::new("xpanel-postfix-active");
+        let moved = OffsetDateTime::from(std::fs::metadata(&*active).unwrap().modified().unwrap());
+        let later = moved + time::Duration::seconds(5);
+        assert!(postfix_rested(&active, later));
+        // A message came or went around the last read, or after it.
+        assert!(!postfix_rested(&active, moved));
+        assert!(!postfix_rested(&active, moved - time::Duration::minutes(1)));
+        // One with several recipients stays while its deliveries are logged.
+        std::fs::write(active.join("4F01A"), "").unwrap();
+        assert!(!postfix_rested(&active, later + time::Duration::hours(1)));
+        assert!(!postfix_rested(&active.join("none"), later));
     }
 
     #[test]

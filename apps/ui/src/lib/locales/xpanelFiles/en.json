@@ -396,7 +396,7 @@
     "checkout": "Checkout",
     "pullFfonly": "Pull (ff-only)",
     "deploymentWebhook": "Deployment & Webhook",
-    "executesDeploymentTasksCpanelYml": "Executes deployment.tasks in .cpanel.yml inside your account jail.",
+    "executesDeploymentTasksCpanelYml": "Runs deployment.tasks of .cpanel.yml as your account. A call to the webhook pulls the branch first, then deploys it.",
     "lastDeployedRelease": "Last deployed release",
     "notDeployedYet": "Not deployed yet",
     "deployWebhookUrl": "Deploy webhook URL",

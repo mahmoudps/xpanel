@@ -455,5 +455,15 @@
   "unsupported": "Not supported",
   "written": "Written",
   "superseded": "Replaced",
-  "tested": "Checked"
+  "tested": "Checked",
+  "index_unreachable": "The list of releases could not be read",
+  "index_not_published": "No list of releases is published yet",
+  "index_signer_untrusted": "The list of releases is not signed by a trusted key",
+  "index_invalid": "The list of releases is not valid",
+  "index_older": "The list of releases is older than the last accepted one",
+  "index_not_stored": "The list of releases could not be saved",
+  "release_not_offered": "No such newer release is published",
+  "release_staged": "The release is already on this server",
+  "fetch_running": "A release is being fetched",
+  "disk_space": "Not enough free disk space"
 }

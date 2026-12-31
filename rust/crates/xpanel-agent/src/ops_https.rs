@@ -65,22 +65,26 @@ async fn probe(run: &LinuxHostExecutor, address: IpAddr, host: &str, port: u16) 
     } else {
         String::new()
     };
-    let expires = if shown.contains("-----BEGIN CERTIFICATE-----") {
-        let read = argv(&[OPENSSL, "x509", "-noout", "-enddate"]);
-        let out = run
-            .run_command_input(&read, None, Some(shown.as_bytes()))
-            .await?;
-        crate::autossl::openssl_date_to_iso(&out.stdout)
-            .and_then(|at| xpanel_state::autossl::parse_iso_ms(&at))
-            .map(|ms| ms / 1000)
+    let dates = if shown.contains("-----BEGIN CERTIFICATE-----") {
+        let read = argv(&[OPENSSL, "x509", "-noout", "-dates"]);
+        run.run_command_input(&read, None, Some(shown.as_bytes()))
+            .await?
+            .stdout
     } else {
-        None
+        String::new()
     };
+    let date = |name: &str| {
+        let line = dates.lines().find(|l| l.starts_with(name))?;
+        let at = crate::autossl::openssl_date_to_iso(line)?;
+        Some(xpanel_state::autossl::parse_iso_ms(&at)? / 1000)
+    };
+    let expires = date("notAfter=");
     let (https, trusted) = exchange(&shown);
     Ok(json!({
         "observedAt": OffsetDateTime::now_utc().unix_timestamp(),
         "https": https,
         "trusted": trusted.filter(|_| expires.is_some()),
+        "startsAt": date("notBefore="),
         "expiresAt": expires,
     }))
 }

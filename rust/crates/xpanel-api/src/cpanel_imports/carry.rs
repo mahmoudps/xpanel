@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use xpanel_core::{Limit, PlanCaps, ResourceLimits, ShellAccess};
 use xpanel_lifecycle::inplace::model::{Mapping, MappingState};
 use xpanel_os::mail_routing::check_change;
-use xpanel_os::mail_spam::{account_defaults, account_settings};
+use xpanel_os::mail_spam::account_settings;
 use xpanel_state::{
     AccountLimits, DatabaseRemoteAccessEntry, MutationOptions, NewReseller, PhpSettings, Plan,
     ResellerOversell, StateStore,
@@ -738,8 +738,15 @@ pub(super) fn remote_hosts(
 
 /// The PHP settings a site set at the source (`domains[].phpIni`) that a site may set here,
 /// added to its PHP settings, each checked on its own; every other one is named.
-/// An upload size above the server's largest upload stays the site's own and runs as that limit.
-pub(super) fn php_ini(php: &mut PhpSettings, domain: &Value, upload_mb: u64, report: &mut Report) {
+/// An upload size above the server's largest upload stays the site's own and runs as that limit, and
+/// so does a `memory_limit` above the account's `memory`.
+pub(super) fn php_ini(
+    php: &mut PhpSettings,
+    domain: &Value,
+    upload_mb: u64,
+    memory: Limit,
+    report: &mut Report,
+) {
     let name = domain["name"].as_str().unwrap_or_default();
     for (key, raw) in domain["phpIni"].as_object().into_iter().flatten() {
         let subject = format!("{name} {key}");
@@ -770,6 +777,16 @@ pub(super) fn php_ini(php: &mut PhpSettings, domain: &Value, upload_mb: u64, rep
                         Some(value),
                         &format!("{upload_mb}M"),
                         "php-setting-limited: this is the largest upload this server allows a site",
+                    );
+                } else if let Limit::Bounded(mb) = memory
+                    && xpanel_os::validate::sanitize_php_ini(&clean, Some(memory)).is_err()
+                {
+                    report.converted(
+                        "php-setting",
+                        &subject,
+                        Some(value),
+                        &format!("{mb}M"),
+                        "php-setting-limited: this is all the memory the account may use here",
                     );
                 } else if here == value {
                     report.same("php-setting", &subject, Some(value), &here);
@@ -830,7 +847,8 @@ pub(super) fn spam(
     let Some(change) = plan["spam"].as_object() else {
         return Ok(());
     };
-    let mut rec = match account_settings(&account_defaults(), change) {
+    let unsaved = crate::mail_spam::unsaved(store)?;
+    let mut rec = match account_settings(&unsaved, change) {
         Ok(rec) => rec,
         Err(why) => {
             report.not_carried(
@@ -1605,7 +1623,7 @@ mod tests {
     }
 
     #[test]
-    fn an_upload_size_above_the_servers_limit_is_kept_and_reported_as_the_limit() {
+    fn a_php_setting_above_a_limit_here_is_kept_and_reported_as_the_limit() {
         let mut php = PhpSettings {
             version: "8.3".to_owned(),
             handler: xpanel_core::PhpHandler::Fpm,
@@ -1614,10 +1632,11 @@ mod tests {
             disabled_functions: Vec::new(),
         };
         let site = json!({ "name": "a.test",
-            "phpIni": { "upload_max_filesize": "512M", "post_max_size": "64M" } });
+            "phpIni": { "upload_max_filesize": "512M", "post_max_size": "64M", "memory_limit": "4G" } });
         let mut report = Report::new("bob");
-        php_ini(&mut php, &site, 128, &mut report);
+        php_ini(&mut php, &site, 128, Limit::Bounded(2048), &mut report);
         assert_eq!(php.ini["upload_max_filesize"], "512M");
+        assert_eq!(php.ini["memory_limit"], "4G");
         let mut result = json!({});
         report.append_to(&mut result);
         let row = |key: &str| {
@@ -1630,6 +1649,14 @@ mod tests {
         assert!(row("upload_max_filesize").contains("php-setting-limited"));
         assert!(row("upload_max_filesize").contains("\"128M\""));
         assert!(!row("post_max_size").contains("php-setting-limited"));
+        assert!(row("memory_limit").contains("php-setting-limited"));
+        assert!(row("memory_limit").contains("\"2048M\""));
+        for enough in [Limit::Bounded(4096), Limit::Unlimited] {
+            let mut report = Report::new("bob");
+            php_ini(&mut php, &site, 512, enough, &mut report);
+            let rows = serde_json::to_value(&report.rows).unwrap();
+            assert!(!rows.to_string().contains("limited"), "{rows}");
+        }
     }
 
     #[test]

@@ -793,6 +793,7 @@
     "component": "Component",
     "category": "Category",
     "footprint": "Footprint",
+    "notOffered": "The package sources of this system do not offer it",
     "packageChangePreview": "Package change preview",
     "reviewPackageTransactionBeforeSubmitting": "Review the package transaction before submitting the host job.",
     "transactionRefusedReason": "Transaction refused: {reason}",

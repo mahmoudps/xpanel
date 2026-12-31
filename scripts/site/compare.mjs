@@ -11,7 +11,7 @@ const PANELS = {
   cyberpanel: { name: 'CyberPanel', source: 'https://cyberpanel.net/pricing/' },
   aapanel: { name: 'aaPanel', source: 'https://www.aapanel.com/new/pricing.html' },
 }
-const CHECKED = '2026-12-30'
+const CHECKED = '2026-12-31'
 const COLUMNS = ['license', 'limit', 'systems']
 
 export function comparePage(kit) {

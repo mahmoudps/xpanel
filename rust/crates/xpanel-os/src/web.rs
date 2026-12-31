@@ -1960,7 +1960,11 @@ pub struct AppRoute {
 
 /// The names that lead to the panel: its own one, where every port answers, and the two before it
 /// that lead a browser to xWHM and xMail without a port. Only the first must point to the server.
+/// No name stands before an address, so there all three are the address.
 pub fn panel_names(name: &str) -> [String; 3] {
+    if name.parse::<std::net::IpAddr>().is_ok() {
+        return [(); 3].map(|()| name.to_owned());
+    }
     [
         name.to_owned(),
         format!("whm.{name}"),

@@ -55,7 +55,7 @@
 <legend>Server</legend>
 <div class="choice"><input type="radio" id="fresh" name="mode" value="fresh" checked aria-describedby="fresh-hint"><label for="fresh">A new server</label><p class="hint" id="fresh-hint">A clean server for xPanel alone.</p></div>
 <div class="choice"><input type="radio" id="convert" name="mode" value="convert" aria-describedby="convert-hint"><label for="convert">A server that runs another panel</label><p class="hint" id="convert-hint">The command only shows the plan and changes nothing: what would stay, what would change and what stands in the way. The conversion guide then leads through the conversion.</p></div>
-<div class="choice"><input type="checkbox" id="dryRun" aria-describedby="dryRun-hint"><label for="dryRun">Trial run</label><p class="hint" id="dryRun-hint">Shows every step and changes nothing.</p></div>
+<div class="choice"><input type="checkbox" id="dryRun" aria-describedby="dryRun-hint"><label for="dryRun">Trial run</label><p class="hint" id="dryRun-hint">Shows the packages, folders, settings and services, and does not install xPanel.</p></div>
 </fieldset>
 <fieldset>
 <legend>Name and certificate</legend>
@@ -90,7 +90,7 @@
 <p class="hint" id="dnsAddress-hint">An address this server holds, such as <bdi dir="ltr">192.0.2.10</bdi>.</p>
 <p class="error" id="dnsAddress-error" hidden>Write one IPv4 or IPv6 address, such as <bdi dir="ltr">192.0.2.10</bdi>.</p>
 </div>
-<div class="choice"><input type="checkbox" id="modsecurity" aria-describedby="modsecurity-hint"><label for="modsecurity">Website firewall: ModSecurity</label><p class="hint" id="modsecurity-hint">Not on Ubuntu 22.04, where the system has no such package for Apache.</p></div>
+<div class="choice"><input type="checkbox" id="modsecurity" aria-describedby="modsecurity-hint"><label for="modsecurity">Website firewall: ModSecurity</label><p class="hint" id="modsecurity-hint">Not on Ubuntu 22.04 or Enterprise Linux 8 and 10, which have no such package for nginx.</p></div>
 </fieldset>
 <fieldset>
 <legend>PHP</legend>
@@ -111,7 +111,7 @@
 <option value="8.5">8.5</option>
 <option value="8.6">8.6</option>
 </select>
-<p class="hint" id="php-hint">nginx answers the visitors and Apache runs the websites behind it. In xWHM you can add more PHP versions later, and put OpenLiteSpeed in the place of Apache.</p>
+<p class="hint" id="php-hint">nginx answers the visitors and Apache runs the websites behind it. In xWHM you can add more PHP versions later, and put OpenLiteSpeed in the place of Apache once you add its package source.</p>
 </div>
 </fieldset>
 <details>
@@ -164,7 +164,7 @@ sudo bash xpanel-install.sh</code></pre>
 </div>
 <ol class="steps">
 <li><strong>Open the setup page</strong><span>The terminal shows an address and a code for one browser. A new server has no certificate yet, so the browser warns once.</span></li>
-<li><strong>Look at the server</strong><span>System, memory, disk space, ports and address are measured. What would stop the installation is named before it starts.</span></li>
+<li><strong>Look at the server</strong><span>System, memory, disk space, ports and address are measured. What it finds in the way is named before the installation starts.</span></li>
 <li><strong>Choose name and services</strong><span>The page checks that the name leads to the server, and suggests services that fit its memory.</span></li>
 <li><strong>Sign in to xWHM</strong><span>At the end the page leads to xWHM and shows the first password, which you replace when you sign in.</span></li>
 </ol>
@@ -176,9 +176,9 @@ sudo bash xpanel-install.sh</code></pre>
 <div>
 <h3>What the server needs</h3>
 <ul>
-<li>Ubuntu, Debian, AlmaLinux, Rocky Linux or CentOS Stream in one of the versions below, on x86_64</li>
-<li>1 GB of memory for the panel, 2 GB with mail. Your websites need their own on top.</li>
-<li>A public address, a DNS name for the panel, and ports <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> open</li>
+<li>Ubuntu, Debian, AlmaLinux, Rocky Linux or CentOS Stream in one of the versions below, on x86_64. AlmaLinux 8 and Rocky Linux 8 need one command and a restart first.</li>
+<li>1 GB of memory for the panel, 2 GB with mail and databases, and 5 GB of free disk. Your websites need their own on top.</li>
+<li>A public address on the server itself, a DNS name for the panel, and ports <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> open, with 2085 during the setup</li>
 </ul>
 </div>
 <table>
@@ -221,6 +221,6 @@ sudo bash xpanel-install.sh</code></pre>
 <p class="links"><a href="https://xpanel.atyaf.co">Website</a> <a href="https://github.com/mahmoudps/xpanel">Source code</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">License text</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">Commercial license</a></p>
 </dialog>
 <script src="../site/site.js?8ac81eb6" defer></script>
-<script src="../site/install.js?ad8856f5" defer></script>
+<script src="../site/install.js?56f00c09" defer></script>
 </body>
 </html>

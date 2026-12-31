@@ -190,10 +190,11 @@ pub fn trial_only(
     Err(LifecycleError::prerequisite(
         "INPLACE_TRIAL_ONLY",
         format!(
-            "no conversion of a server with {} on {} {} has passed yet, so this release only plans it: add --dry-run. Set {TRIAL_ENV}=1 on a test machine you can lose. Nothing was changed",
+            "no conversion of a server with {} on {} {} has passed yet, so this release only plans it: add --dry-run. {}. Set {TRIAL_ENV}=1 on a test machine you can lose. Nothing was changed",
             panel.label(),
             os.id,
-            os.version_id
+            os.version_id,
+            super::panels::MOVE_INSTEAD
         ),
     ))
 }
@@ -922,8 +923,8 @@ fn notices(list: &Value) -> impl Iterator<Item = String> + '_ {
     list.map(|n| format!("{}  {}", s(&n["code"]), s(&n["message"])))
 }
 
-/// The warnings of a plan or a run, one a line, equal ones once with their number; nothing when
-/// there are none.
+/// The warnings of a plan or a run, one a line with the lines it names under it, equal ones once
+/// with their number; nothing when there are none.
 fn warnings_text(lines: Vec<String>) -> String {
     let mut once: Vec<(String, usize)> = Vec::new();
     for line in lines {
@@ -942,7 +943,11 @@ fn warnings_text(lines: Vec<String>) -> String {
         } else {
             format!("  ({times} times)")
         };
+        let (line, named) = line.split_once('\n').unwrap_or((&line, ""));
         out.push_str(&format!("  {line}{times}\n"));
+        for name in named.lines() {
+            out.push_str(&format!("      {name}\n"));
+        }
     }
     out
 }
@@ -1007,6 +1012,10 @@ mod tests {
         assert_eq!(
             warnings_text(lines),
             "\nWarnings (they stop nothing):\n  a  (3 times)\n  b\n"
+        );
+        assert_eq!(
+            warnings_text(["a:\nx 1\ny", "a:\nx 1\ny"].map(String::from).to_vec()),
+            "\nWarnings (they stop nothing):\n  a:  (2 times)\n      x 1\n      y\n"
         );
         assert_eq!(warnings_text(Vec::new()), "");
     }

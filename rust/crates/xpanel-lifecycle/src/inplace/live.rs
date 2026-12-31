@@ -20,7 +20,7 @@ use super::built::server_program;
 use super::model::{
     Account, Check, Detection, Host, Mapping, Notice, Panel, PanelFacts, Pass, Plan, ServerFacts,
 };
-use super::panels::{self, notice, stack};
+use super::panels::{self, notice};
 use super::parts::{Adoption, AdoptionJob, AdoptionList, Parts, RunCtx};
 use super::system::{
     IDENTITY_FILES, Packager, exists, last_line, private_dir, run, run_ok, valid_package,
@@ -90,6 +90,16 @@ impl Live {
         let why = last_line(&out.stderr);
         Ok(Err(why.trim_start_matches("ERROR: ").to_owned()))
     }
+}
+
+/// The options the installer gets of those the run was given: a server that keeps its MySQL gets no
+/// MariaDB beside it, whose service the installer would start.
+fn options(detection: &Detection, given: &[String]) -> Vec<String> {
+    let mysql = panels::keeps_mysql(detection);
+    let left = given
+        .iter()
+        .filter(|o| !(mysql && *o == panels::WITH_MARIADB));
+    left.cloned().collect()
 }
 
 /// The packages of the PHP versions the sites run on and of the extensions they had, by the names
@@ -317,6 +327,7 @@ impl Parts for Live {
         detection: &Detection,
         installer_args: &[String],
     ) -> Result<Plan> {
+        let installer_args = &options(detection, installer_args);
         let (mut packages, mut refused) = (Vec::new(), None);
         // Another system is refused by its name.
         if detection.os.supported {
@@ -330,6 +341,9 @@ impl Parts for Live {
             }
         }
         let mut plan = panels::plan(host, detection, installer_args, &packages)?;
+        if detection.os.supported {
+            panels::take_dependents(host, Packager::of(&detection.os.id)?, &mut plan);
+        }
         // First, for it may ask for a restart.
         if let Some(why) = refused {
             let refusal = Notice {
@@ -346,63 +360,25 @@ impl Parts for Live {
         Ok(panels::facts(panel))
     }
 
-    /// Simulates the removal of the old panel's packages and runs the installer's own dry run
-    /// with the options the cutover gives it. xPanel's own apply checks every web, mail and DNS
-    /// setting it renders (`nginx -t` and the rest) before it reloads a server, so a setting that
-    /// fails stops the install, which rolls the run back.
+    /// Runs the installer's own dry run with the options the cutover gives it. xPanel's own apply
+    /// checks every web, mail and DNS setting it renders (`nginx -t` and the rest) before it reloads
+    /// a server, so a setting that fails stops the install, which rolls the run back.
     fn stage(
         &self,
         host: &dyn Host,
         _run: &RunCtx,
         plan: &Plan,
         installer_args: &[String],
-    ) -> Result<Vec<Notice>> {
-        let mut notices = Vec::new();
-        let packager = Packager::of(&plan.detection.os.id)?;
-        let taken = packager.removal_takes(host, &plan.retired.packages)?;
-        let kept: Vec<&String> = taken.iter().filter(|p| stack::kept(p)).collect();
-        if !kept.is_empty() {
-            return Err(LifecycleError::prerequisite(
-                "INPLACE_REMOVAL_TAKES_KEPT",
-                format!(
-                    "removing the old panel's packages would also remove {}, which the server keeps",
-                    kept.iter()
-                        .map(|p| p.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            ));
-        }
-        if packager == Packager::Dnf && !taken.is_empty() {
-            // shortcut: any dependent outside the plan stops the run; let the harmless ones go with
-            // the panel once a qualification shows which recur.
-            return Err(LifecycleError::prerequisite(
-                "INPLACE_REMOVAL_TAKES_MORE",
-                format!(
-                    "removing the old panel's packages would also remove {}, which the plan does not retire",
-                    taken.join(", ")
-                ),
-            ));
-        }
-        if !taken.is_empty() {
-            notices.push(Notice {
-                code: "packages-removed-with-panel".to_owned(),
-                message: format!(
-                    "removing the old panel's packages also removes {}",
-                    taken.join(", ")
-                ),
-                subject: None,
-            });
-        }
+    ) -> Result<()> {
         database_admin(host, plan)?;
-        let said = self.dry_run(host, installer_args)?.map_err(|why| {
+        let installer_args = options(&plan.detection, installer_args);
+        let said = self.dry_run(host, &installer_args)?.map_err(|why| {
             LifecycleError::prerequisite(
                 "INPLACE_INSTALLER_REFUSED",
                 format!("the installer's dry run refused the options: {why}"),
             )
         })?;
-        check_api_config(host, &said)?;
-        Ok(notices)
+        check_api_config(host, &said)
     }
 
     fn probe(&self, host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
@@ -438,7 +414,8 @@ impl Parts for Live {
             .collect();
         let paths = format!("--paths-gone={}", paths.join(","));
         let installer = self.installer();
-        let mut argv = self.installer_argv(&installer, false, installer_args);
+        let installer_args = options(&plan.detection, installer_args);
+        let mut argv = self.installer_argv(&installer, false, &installer_args);
         argv.extend([job, &php, &packages, &sources, &paths]);
         run_ok(host, &argv).map(|_| ())
     }
@@ -462,7 +439,8 @@ impl Parts for Live {
         }
         let installer = self.installer();
         let php = sites_php(host, plan)?;
-        let mut argv = self.installer_argv(&installer, false, installer_args);
+        let installer_args = options(&plan.detection, installer_args);
+        let mut argv = self.installer_argv(&installer, false, &installer_args);
         argv.push(&php);
         let done = run_ok(host, &argv)?;
         Ok(String::from_utf8_lossy(&done.stderr)
@@ -997,7 +975,7 @@ fn database_admin(host: &dyn Host, plan: &Plan) -> Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inplace::model::{MappingState, Output, Retired};
+    use crate::inplace::model::{DatabaseServer, MappingState, Output, Retired};
     use crate::inplace::panels::fixture::Fixture;
     use crate::inplace::parts::RunCtx;
 
@@ -1123,16 +1101,9 @@ mod tests {
     }
 
     #[test]
-    fn stage_simulates_the_removal_then_runs_the_installers_dry_run_with_the_options() {
+    fn stage_runs_the_installers_dry_run_with_the_options() {
         let mut fx = Fixture::new();
-        fx.answer_with(&["apt-get", "-s"], |_, _| {
-            reply(
-                0,
-                "Remv exim4 [4.97]\nRemv exim4-config [4.97]\nRemv mailutils [1:3.17]\n",
-                "",
-            )
-        })
-        .answer(
+        fx.answer(
             &["bash"],
             "Package List ...\n--- Runtime Environment (/etc/xpanel/runtime.env) ---\n\
              XPANEL_ENV=production\nMALLOC_ARENA_MAX=2\n--- API Environment ---\n\
@@ -1142,24 +1113,11 @@ mod tests {
         .answer(&["env"], "");
         let live = Live::new("/opt/xpanel/releases/1.0.0".into());
         let args = vec!["--with-mail".to_owned()];
-        let notices = live
-            .stage(
-                &fx,
-                &ctx(),
-                &plan("ubuntu", &["exim4", "exim4-config"]),
-                &args,
-            )
+        live.stage(&fx, &ctx(), &plan("ubuntu", &["exim4"]), &args)
             .expect("stage");
-        assert_eq!(notices.len(), 1);
-        assert!(
-            notices[0].message.ends_with("mailutils"),
-            "{:?}",
-            notices[0]
-        );
         assert_eq!(
             fx.calls(),
             [
-                vec!["apt-get", "-s", "-q", "remove", "exim4", "exim4-config"],
                 vec![
                     "bash",
                     "/opt/xpanel/releases/1.0.0/scripts/install.sh",
@@ -1173,12 +1131,12 @@ mod tests {
                     "-i",
                     "XPANEL_ENV=production",
                     "XPANEL_PANEL_PUBLIC_ORIGIN=https://panel.example.test:2083",
-                    fx.calls()[2][4].as_str(),
+                    fx.calls()[1][4].as_str(),
                     "--check-config"
                 ],
             ]
         );
-        assert!(fx.calls()[2][4].ends_with("/xpanel-api"));
+        assert!(fx.calls()[1][4].ends_with("/xpanel-api"));
 
         // A setting the API refuses ends the stage in the API's words.
         let mut fx = Fixture::new();
@@ -1197,39 +1155,32 @@ mod tests {
         assert!(err.to_string().contains("must be an exact HTTPS origin"));
     }
 
+    /// The installer would start a MariaDB that does not come where the server keeps its MySQL.
     #[test]
-    fn stage_refuses_a_removal_that_takes_the_database_server_or_more_than_the_plan_on_rpm() {
-        let mut fx = Fixture::new();
-        fx.answer_with(&["apt-get", "-s"], |_, _| {
-            reply(
-                0,
-                "Remv cpanel-perl [1]\nRemv mariadb-server [1:10.11]\n",
-                "",
-            )
-        });
-        let live = Live::new("/r".into());
-        let err = live
-            .stage(&fx, &ctx(), &plan("ubuntu", &["cpanel-perl"]), &[])
-            .expect_err("the database server is kept");
-        assert_eq!(err.code(), "INPLACE_REMOVAL_TAKES_KEPT");
-        assert!(
-            !fx.calls().iter().any(|c| c[0] == "bash"),
-            "no installer run"
-        );
-
-        let mut fx = Fixture::new();
-        fx.answer_with(&["rpm", "-e"], |_, _| {
-            reply(
-                1,
-                "",
-                "error: Failed dependencies:\n\tcpanel-perl is needed by (installed) cpanel-tools-1.0-1.x86_64\n",
-            )
-        });
-        fx.answer(&["rpm", "-q"], "cpanel-tools\n");
-        let err = live
-            .stage(&fx, &ctx(), &plan("almalinux", &["cpanel-perl"]), &[])
-            .expect_err("a dependent outside the plan");
-        assert_eq!(err.code(), "INPLACE_REMOVAL_TAKES_MORE");
+    fn a_server_that_keeps_its_mysql_is_not_told_to_start_mariadb() {
+        for (engine, handed) in [("mysql", false), ("mariadb", true)] {
+            let mut fx = Fixture::new();
+            fx.file("/etc/os-release", "ID=ubuntu\nVERSION_ID=\"24.04\"\n");
+            fx.answer(&["bash"], "");
+            let mut p = plan("ubuntu", &[]);
+            p.detection.database = Some(DatabaseServer {
+                engine: engine.to_owned(),
+                version: "5.7.44".to_owned(),
+                package: format!("{engine}-server"),
+                source: None,
+            });
+            let args = ["--with-mail", "--with-mariadb"].map(str::to_owned);
+            let live = Live::new("/r".into());
+            live.packages_ahead(&fx, &p, &args, &[]).expect("fetched");
+            live.plan(&fx, &p.detection, &args).expect("plan");
+            let calls = fx.calls();
+            let runs: Vec<_> = calls.iter().filter(|c| c[0] == "bash").collect();
+            assert_eq!(runs.len(), 2);
+            for run in runs {
+                assert!(run.iter().any(|a| a == "--with-mail"));
+                assert_eq!(run.iter().any(|a| a == "--with-mariadb"), handed, "{run:?}");
+            }
+        }
     }
 
     #[test]

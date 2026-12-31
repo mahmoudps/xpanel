@@ -215,9 +215,176 @@ fn a_cpanel_server_is_detected_from_its_files_and_tools_alone() {
     assert_reads(&fx.calls());
 }
 
-/// The installer options of a run that names its panel and asks for no certificate.
+/// The installer options of a run that names its panel, serves all the accounts have and asks for no
+/// certificate.
 fn named() -> Vec<String> {
-    vec!["--management-hostname=panel.example.com".to_owned()]
+    [
+        "--management-hostname=panel.example.com",
+        "--with-mail",
+        "--with-dns",
+        "--dns-address=192.0.2.5",
+        "--with-ftp",
+    ]
+    .map(str::to_owned)
+    .into()
+}
+
+/// Without its service, what an account has would stop answering once the old panel is gone.
+#[test]
+fn a_plan_refuses_the_options_that_leave_mail_zones_or_ftp_logins_without_a_server() {
+    let fx = cpanel_server();
+    let d = detect(&fx).expect("detect");
+    let refused = |without: &[&str], more: &[&str]| -> Vec<(String, String)> {
+        let mut args = named();
+        args.retain(|a| !without.contains(&a.as_str()));
+        args.extend(more.iter().map(|a| (*a).to_owned()));
+        let plan = plan(&fx, &d, &args, &[]).expect("plan");
+        let said = plan.refusals.into_iter();
+        said.map(|n| (n.code, n.message)).collect()
+    };
+    assert!(refused(&[], &[]).is_empty());
+    let address = "--dns-address=192.0.2.5";
+    for (without, code, add) in [
+        (&["--with-mail"][..], "mail-option-missing", "--with-mail"),
+        (&["--with-dns", address], "dns-option-missing", "--with-dns"),
+        (&[address], "dns-address-missing", "--dns-address="),
+        (&["--with-ftp"], "ftp-option-missing", "--with-ftp"),
+    ] {
+        let said = refused(without, &[]);
+        assert_eq!(said.len(), 1, "{without:?}: {said:?}");
+        assert_eq!(said[0].0, code);
+        assert!(said[0].1.contains(add), "{said:?}");
+    }
+    // Who serves them elsewhere says so.
+    let elsewhere = refused(
+        &["--with-dns", address, "--with-ftp"],
+        &["--without-dns", "--without-ftp"],
+    );
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
+}
+
+/// The installer would start a MariaDB that is not there, once the old panel had stopped.
+#[test]
+fn a_plan_that_keeps_mysql_says_that_the_option_for_mariadb_is_left_out() {
+    let fx = cpanel_server();
+    for (engine, version, said) in [
+        ("mysql", "5.7.44", 1),
+        ("mysql", "8.0.36", 0),
+        ("mariadb", "10.11.6", 0),
+    ] {
+        let mut d = detect(&fx).expect("detect");
+        let server = d.database.as_mut().expect("a database server");
+        (server.engine, server.version) = (engine.to_owned(), version.to_owned());
+        let plan = plan(&fx, &d, &with_mariadb(), &[]).expect("plan");
+        let left = plan
+            .notices
+            .iter()
+            .filter(|n| n.code == "mariadb-option-left-out");
+        assert_eq!(left.count(), said, "{engine} {version}");
+    }
+}
+
+/// WP Toolkit's own packages go with cPanel, and so do those of the system that took a library from
+/// one of cPanel's. The run stopped at each, once it had begun.
+#[test]
+fn what_needs_a_package_of_cpanels_goes_with_it_and_the_plan_says_so() {
+    let ours = [
+        "libaps",
+        "plesk-rdbmspp",
+        "nginx-all-modules",
+        "nginx-mod-stream",
+    ];
+    for package in ours {
+        let of = |list: &[&str]| list.iter().any(|g| glob_match(g, package));
+        assert!(
+            of(facts(Panel::Cpanel).packages) || of(stack::REPLACED_PACKAGES_RHEL),
+            "{package}"
+        );
+    }
+    let planned = |needs: &'static [&'static str]| {
+        let mut fx = cpanel_server();
+        fx.file("/etc/dnf/protected.d/sudo.conf", "sudo\n");
+        fx.first(
+            &["rpm", "-q", "--qf"],
+            ok(needs.iter().map(|n| format!("{n}\n")).collect::<String>()),
+        );
+        fx.answer_with(&["rpm", "-e", "--test"], move |call, _| Output {
+            status: 1,
+            stdout: Vec::new(),
+            stderr: (needs.iter())
+                .filter(|n| !call.iter().any(|c| c == *n))
+                .map(|n| {
+                    format!("\tlibapr-1.so.0 is needed by (installed) {n}-1.6.1-9.el9.x86_64\n")
+                })
+                .collect::<String>()
+                .into_bytes(),
+        });
+        let d = detect(&fx).expect("detect");
+        let mut plan = plan(&fx, &d, &named(), &[]).expect("plan");
+        take_dependents(&fx, Packager::Dnf, &mut plan);
+        assert_reads(&fx.calls());
+        plan
+    };
+    let harmless = planned(&["apr-util", "net-snmp"]);
+    assert!(harmless.refusals.is_empty(), "{:?}", harmless.refusals);
+    let said = (harmless.notices.iter()).find(|n| n.code == "packages-removed-with-panel");
+    assert!(said.is_some_and(|n| n.message.contains("apr-util, net-snmp")));
+    for package in ["apr-util", "net-snmp"] {
+        assert!(harmless.retired.packages.iter().any(|p| p == package));
+    }
+    for needed in [
+        &["apr-util", "sudo"][..],
+        &["MariaDB-server"],
+        &["openssh-server"],
+    ] {
+        let stopped = planned(needed);
+        let last = needed[needed.len() - 1];
+        let codes: Vec<&str> = stopped.refusals.iter().map(|n| n.code.as_str()).collect();
+        assert_eq!(codes, ["removal-takes-needed"]);
+        assert!(stopped.refusals[0].message.contains(last));
+        assert!(!stopped.retired.packages.iter().any(|p| p == last));
+    }
+}
+
+/// xPanel's nginx reads every file of `/etc/nginx/conf.d`: the servers of the nginx in front of
+/// cPanel's Apache would hold its ports.
+#[test]
+fn the_nginx_in_front_of_apache_leaves_with_cpanel_and_the_plan_names_its_settings() {
+    let fx = cpanel_server();
+    let front = |fx: &Fixture| {
+        let d = detect(fx).expect("detect");
+        let plan = plan(fx, &d, &named(), &[]).expect("plan");
+        let said = plan.notices.into_iter();
+        let said = said.filter(|n| n.code == "front-server-leaves");
+        (plan.retired, said.map(|n| n.message).collect::<Vec<_>>())
+    };
+    assert_eq!(front(&fx).1, [""; 0]);
+    fx.file(
+        "/etc/nginx/conf.d/default.conf",
+        "server { listen 80 default_server; }\n",
+    )
+    .file("/etc/nginx/custom_rules", "")
+    .file("/etc/nginx/utilities/https_vhosts.sh", "")
+    .file("/opt/engintron/engintron.sh", "");
+    let (retired, said) = front(&fx);
+    for path in [
+        "/etc/nginx/conf.d/default.conf",
+        "/etc/nginx/utilities",
+        "/opt/engintron",
+    ] {
+        assert!(retired.paths.contains(&PathBuf::from(path)), "{path}");
+    }
+    assert!(
+        retired.panel_cron("* * * * * root /etc/nginx/utilities/https_vhosts.sh > /dev/null 2>&1")
+    );
+    assert_eq!(said.len(), 1);
+    for named in [
+        "Engintron",
+        "/etc/nginx/conf.d/default.conf",
+        "/etc/nginx/custom_rules",
+    ] {
+        assert!(said[0].contains(named), "{said:?}");
+    }
 }
 
 #[test]
@@ -295,6 +462,27 @@ fn a_mailbox_that_is_not_a_maildir_is_refused() {
     let refused = dbox_mailboxes(&fx, &bob);
     assert_eq!(refused.len(), 1, "{refused:?}");
     assert!(refused[0].message.contains("sales@example.test"));
+}
+
+/// A warning that ends in a colon says nothing without the lines the reader gave with it.
+#[test]
+fn a_warning_of_the_reader_keeps_the_lines_it_names() {
+    let read = serde_json::json!({ "unmapped": [
+        { "code": "web-config-not-imported", "message": "set these up here:", "snippet": "ProxyPass /api/ http://127.0.0.1:3911/" },
+        { "code": "mail-moved", "message": "1 mailbox moved" },
+    ] });
+    let said: Vec<String> = account_notices(&account("bob"), &read)
+        .into_iter()
+        .take(2)
+        .map(|n| n.message)
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "set these up here:\nProxyPass /api/ http://127.0.0.1:3911/",
+            "1 mailbox moved"
+        ]
+    );
 }
 
 #[test]
@@ -707,7 +895,12 @@ fn the_plan_maps_every_hosted_item_of_a_cpanel_account() {
     assert!(plan.mail_roots.is_empty());
     assert_eq!(
         r.cron_marks,
-        ["/usr/local/cpanel/", "/scripts/", "/var/cpanel/"]
+        [
+            "/usr/local/cpanel/",
+            "/scripts/",
+            "/var/cpanel/",
+            "/etc/nginx/utilities/"
+        ]
     );
     assert_eq!(
         a.logs,
@@ -837,6 +1030,8 @@ fn every_refusal_is_named_before_anything_changes() {
         .iter()
         .map(|n| (n.code.as_str(), n.subject.as_deref()))
         .collect();
+    let system = plan.refusals.iter().find(|n| n.code == "os-unsupported");
+    assert!(system.is_some_and(|n| n.message.contains("xwhmapi import server")));
     for want in [
         ("os-unsupported", None),
         ("container", None),

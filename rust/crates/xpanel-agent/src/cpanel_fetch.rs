@@ -1572,22 +1572,6 @@ pub(crate) fn web_file(path: &str) -> Option<(&str, &str)> {
     of_an_account.split_once('/')
 }
 
-/// The names of the files `found` that are for `user`, each once. WP Toolkit writes the same
-/// protections for every site, which are not the administrator's.
-pub(crate) fn own_web_files(found: &str, user: &str) -> Vec<String> {
-    let mut names: Vec<String> = found
-        .lines()
-        .filter_map(web_file)
-        .filter(|(account, _)| *account == user)
-        .map(|(_, name)| name.to_owned())
-        .filter(|n| !n.ends_with("wp-toolkit.conf") && !n.chars().any(char::is_control))
-        .collect();
-    names.sort();
-    names.dedup();
-    names.truncate(50);
-    names
-}
-
 /// The folder on the source that holds the packed settings and databases. One connection makes it
 /// and stays open; the source removes the folder at its last word. When it breaks instead, because
 /// this agent stopped or the network failed, the copy may come back for the folder: the source
@@ -2114,25 +2098,6 @@ mod tests {
         assert!(child.wait().unwrap().success());
         assert!(broke.elapsed() >= Duration::from_secs(1));
         assert!(!dir.exists());
-    }
-
-    #[test]
-    fn an_administrators_apache_files_are_named_once_for_their_account() {
-        let found = "/etc/apache2/conf.d/userdata/std/2_4/bob/bob.example/app-proxy.conf\n\
-                     /etc/apache2/conf.d/userdata/ssl/2_4/bob/bob.example/app-proxy.conf\n\
-                     /etc/apache2/conf.d/userdata/ssl/2_4/bob/bob.example/wp-toolkit.conf\n\
-                     /etc/apache2/conf.d/userdata/std/2_4/alice/bob/x.conf\n\
-                     /etc/apache2/conf.d/userdata/std/2_4/bob/limits.conf\n\
-                     /etc/nginx/conf.d/users/bob/bob.example/cache.conf\n\
-                     /etc/nginx/conf.d/users/alice/bob/x.conf\n";
-        assert_eq!(
-            own_web_files(found, "bob"),
-            [
-                "bob.example/app-proxy.conf",
-                "bob.example/cache.conf",
-                "limits.conf"
-            ]
-        );
     }
 
     #[test]

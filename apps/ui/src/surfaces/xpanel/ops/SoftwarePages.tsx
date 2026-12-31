@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { apiGet, apiPost, apiPut, apiPatch } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { changedPhpIni, isPhpSizeAbove, shownPhpIni } from '../../../lib/form-rules.ts'
+import { changedPhpIni, isEnvText, isPhpSizeAbove, parseEnvText, shownPhpIni } from '../../../lib/form-rules.ts'
 import { formatBytes, formatMib, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -768,6 +768,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
   const [appPath, setAppPath] = useState('/')
   const [appRoot, setAppRoot] = useState('')
   const [appStartup, setAppStartup] = useState('')
+  const [appEnv, setAppEnv] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [logDialog, setLogDialog] = useState<{ readonly name: string; readonly lines: readonly string[] } | null>(null)
   const [removeTarget, setRemoveTarget] = useState<string | null>(null)
@@ -947,7 +948,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
                   startup: appStartup.trim(),
                   domainId: appDomainId,
                   path: appPath.trim() || '/',
-                  env: {},
+                  env: parseEnvText(appEnv),
                 },
               })
               pushToast({ title: translate(locale, 'xpanelOps.software.applicationSaved'), tone: 'ok' })
@@ -955,6 +956,7 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
               setAppName('')
               setAppRoot('')
               setAppStartup('')
+              setAppEnv('')
               await load()
             } catch (err) {
               pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
@@ -1009,6 +1011,22 @@ export function ApplicationsPage({ surface, section, page }: WorkspacePageProps)
             placeholder="server.js"
             required
           />
+          <Field
+            label={translate(locale, 'xpanelOps.software.environmentVariables')}
+            problem={isEnvText(appEnv) ? null : translate(locale, 'xpanelOps.software.envLineRule')}
+          >
+            {({ id, describedBy }) => (
+              <textarea
+                id={id}
+                aria-describedby={describedBy}
+                dir="ltr"
+                rows={3}
+                className="ds-input font-mono text-[13px] min-h-[80px] py-2"
+                value={appEnv}
+                onChange={e => setAppEnv(e.target.value)}
+              />
+            )}
+          </Field>
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={submitting}>{t('common.cancel')}</Button>
             <Button type="submit" variant="primary" loading={submitting}>{t('common.create')}</Button>
@@ -1070,6 +1088,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
   const [ctrName, setCtrName] = useState('')
   const [ctrImage, setCtrImage] = useState('')
   const [ctrPort, setCtrPort] = useState('')
+  const [ctrEnv, setCtrEnv] = useState('')
   const [ctrMounts, setCtrMounts] = useState<readonly ContainerMountDraft[]>([])
   const [submitting, setSubmitting] = useState(false)
   const setMount = (index: number, patch: Partial<ContainerMountDraft>) =>
@@ -1243,7 +1262,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
                 container: {
                   name: ctrName.trim(),
                   image: ctrImage.trim(),
-                  env: {},
+                  env: parseEnvText(ctrEnv),
                   publish: ctrPort.trim() ? { containerPort: Number(ctrPort.trim()) } : null,
                   mounts: ctrMounts.map(m => ({ source: m.source.trim(), target: m.target.trim(), readOnly: m.readOnly })),
                 },
@@ -1253,6 +1272,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
               setCtrName('')
               setCtrImage('')
               setCtrPort('')
+              setCtrEnv('')
               setCtrMounts([])
               await load()
             } catch (err) {
@@ -1281,6 +1301,22 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
                 inputMode="numeric"
                 placeholder="8080"
                 technicalLtr
+              />
+            )}
+          </Field>
+          <Field
+            label={translate(locale, 'xpanelOps.software.environmentVariables')}
+            problem={isEnvText(ctrEnv) ? null : translate(locale, 'xpanelOps.software.envLineRule')}
+          >
+            {({ id, describedBy }) => (
+              <textarea
+                id={id}
+                aria-describedby={describedBy}
+                dir="ltr"
+                rows={3}
+                className="ds-input font-mono text-[13px] min-h-[80px] py-2"
+                value={ctrEnv}
+                onChange={e => setCtrEnv(e.target.value)}
               />
             )}
           </Field>

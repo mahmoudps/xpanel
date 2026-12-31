@@ -63,6 +63,8 @@ pub struct JobStep {
     pub ok_codes: &'static [i32],
     /// A recovery step runs only when this plan step was attempted.
     pub after: Option<&'static str>,
+    /// The step writes only in a folder of the job's own: when it fails, the server is as it was.
+    pub own_folder: bool,
 }
 
 impl JobStep {
@@ -77,7 +79,13 @@ impl JobStep {
             stdin: None,
             ok_codes: &[0],
             after: None,
+            own_folder: false,
         }
+    }
+
+    pub fn in_own_folder(mut self) -> Self {
+        self.own_folder = true;
+        self
     }
 
     pub fn after(mut self, step: &'static str) -> Self {
@@ -704,7 +712,7 @@ impl HostJobRunner {
                     }
                 }
             };
-            changed = true;
+            changed |= !step.own_folder;
             let ok = out.code.is_some_and(|c| step.ok_codes.contains(&c));
             rows[i]["state"] = json!(if ok { "succeeded" } else { "failed" });
             rows[i]["exitCode"] = json!(out.code);
@@ -1017,6 +1025,25 @@ mod tests {
             .map(|s| s.id.clone())
             .collect();
         assert_eq!(ids, ["a", "restart"]);
+        assert_eq!(done.failure_class.as_deref(), Some("unknown_outcome"));
+    }
+
+    #[tokio::test]
+    async fn a_step_that_fails_in_its_own_folder_leaves_a_known_outcome() {
+        let db = db();
+        let rec = Arc::new(RecordingRunner::default());
+        rec.fail.lock().unwrap().insert("b".to_owned(), 22);
+        let runner = HostJobRunner::start(db.clone(), rec, Arc::new(|| false));
+        for (first, class) in [
+            (step("a").in_own_folder(), "permanent"),
+            (step("a"), "unknown_outcome"),
+        ] {
+            let steps = vec![first, step("b").in_own_folder()];
+            let job = runner.submit(plan(steps, vec![]), "root").await.unwrap();
+            let done = settle(&db, &job.id).await;
+            assert_eq!(done.status, "failed");
+            assert_eq!(done.failure_class.as_deref(), Some(class));
+        }
     }
 
     #[tokio::test]

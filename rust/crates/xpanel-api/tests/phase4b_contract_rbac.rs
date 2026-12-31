@@ -166,6 +166,40 @@ fn taken_mongodb_database_answer(head: &str) -> Option<(u16, String)> {
 /// A database rename on the host: the agent's own decision, on the state the API saved in the
 /// sandbox. Each call is logged. The record of `alice_unsaved` cannot be written: a folder lies
 /// in its place until the database goes back.
+/// The repository of alice whose remote a test names in `git-remote`: it `moved` on by one commit,
+/// it `diverged`, or there is `none`.
+fn git_remote_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
+    let remote = fs::read_to_string(drop_log.with_file_name("git-remote")).ok()?;
+    let body = head
+        .starts_with("POST /accounts/alice/git ")
+        .then(|| head.split("\r\n\r\n").nth(1).unwrap_or_default())?;
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(drop_log)
+        .expect("open drop log");
+    std::io::Write::write_all(&mut log, format!("git {body}\n").as_bytes()).unwrap();
+    let op = serde_json::from_str::<Value>(body).unwrap()["op"].clone();
+    if op == "pull" && remote == "diverged" {
+        let refused = json!({ "code": "PRECONDITION_FAILED",
+            "detail": "git could not pull: fatal: Not possible to fast-forward, aborting." });
+        return Some((412, refused.to_string()));
+    }
+    let commit = if op == "inspect" || remote == "none" {
+        "1"
+    } else {
+        "2"
+    }
+    .repeat(40);
+    let url = (remote != "none").then_some("https://github.com/example/app.git");
+    let mut answer = json!({ "selected": { "path": "repositories/app", "branch": "main",
+        "head": commit, "dirty": false, "changedFiles": 0, "branches": [], "commits": [], "remote": url } });
+    if op == "deploy" {
+        answer["deployed"] = json!({ "commit": commit, "op": "deploy" });
+    }
+    Some((200, answer.to_string()))
+}
+
 fn database_rename_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     if !head.starts_with("POST /accounts/") || !head.contains("/databases/rename ") {
         return None;
@@ -581,6 +615,16 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     fs::write(drop_log.with_file_name("webmail-asked"), "").unwrap();
                     std::future::pending::<()>().await;
                 }
+                // A deployment that runs until the test removes `git-deploy-runs`.
+                if head.starts_with("POST /accounts/alice/git ")
+                    && head.contains(r#""op":"deploy""#)
+                    && drop_log.with_file_name("git-deploy-runs").exists()
+                {
+                    fs::write(drop_log.with_file_name("git-deploy-asked"), "").unwrap();
+                    while drop_log.with_file_name("git-deploy-runs").exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                }
                 // The accounts whose units do not start, as the agent names them.
                 if head.starts_with("POST /state/apply ")
                     && let Ok(failed) =
@@ -611,6 +655,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         .or_else(|| inplace_agent_answer(&drop_log, &head))
                         .or_else(|| identity_provider_answer(&drop_log, &head))
                         .or_else(|| database_rename_answer(&drop_log, &head))
+                        .or_else(|| git_remote_answer(&drop_log, &head))
                         .or_else(|| shared_file_answer(&head))
                         .or_else(|| forgotten_mailbox_answer(&drop_log, &head))
                         .or_else(|| quota_answer(&drop_log, &head)),
@@ -713,6 +758,8 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("GET /host/updates/plan")
                     || head.starts_with("POST /host/updates/")
                     || head.contains(" /host/upgrade/packages")
+                    || head.contains(" /host/upgrade/check")
+                    || head.contains(" /host/upgrade/fetch")
                     || head.starts_with("POST /host/mail/marketing/prepare ")
                     || head.starts_with("GET /accounts/alice/git/view?")
                     || (head.starts_with("GET /accounts/alice/email/disk-usage?")
@@ -1184,8 +1231,11 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         }
                     } else if head.starts_with("POST /host/updates/")
                         || head.starts_with("POST /host/upgrade/packages/retry ")
+                        || head.starts_with("POST /host/upgrade/fetch ")
                     {
                         r#"{"job":{"id":"job-7","status":"queued"}}"#
+                    } else if head.starts_with("POST /host/upgrade/check ") {
+                        r#"{"state":"read","reason":null,"checkedAt":"2027-01-14T02:47:12Z","nextCheckAt":"2027-01-15T03:21:40Z","sequence":2,"issuedAt":"2027-01-12T10:00:00Z","releases":[{"version":"0.1.81","date":"2027-01-12","security":true,"staged":false}]}"#
                     } else if head.starts_with("GET /host/upgrade/packages ") {
                         r#"{"state":"read","summary":"missing","release":"0.1.80","revision":"1111111111111111111111111111111111111111111111111111111111111111","features":[{"id":"tools","state":"missing","missing":["jq"]}],"missing":["jq"],"jobStatus":"none","jobReference":""}"#
                     } else if head.starts_with("GET /host/updates/plan") {
@@ -23342,6 +23392,23 @@ async fn a_certificate_request_answers_its_job_which_ends_with_the_issued_certif
             .count(),
         2
     );
+    let db = fix.base_state.db.as_ref().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    let asked = audit
+        .iter()
+        .filter(|e| e.action == "certificates.requested");
+    let mut asked: Vec<_> = asked
+        .map(|e| (e.actor.as_str(), e.target.as_str(), &e.detail["domain"]))
+        .collect();
+    asked.sort_by_key(|(actor, ..)| *actor);
+    let domain = json!("alice.example.test");
+    assert_eq!(
+        asked,
+        [
+            ("alice", "account:alice", &domain),
+            ("root", "account:alice", &domain)
+        ]
+    );
 }
 
 #[tokio::test]
@@ -24632,6 +24699,8 @@ async fn system_updates_and_release_package_retry_reach_the_host_jobs_for_root_o
         (Method::POST, "/api/server/updates/refresh"),
         (Method::GET, "/api/server/upgrade/packages"),
         (Method::POST, "/api/server/upgrade/packages/retry"),
+        (Method::POST, "/api/server/upgrade/check"),
+        (Method::POST, "/api/server/upgrade/fetch"),
     ] {
         let body = (method == Method::POST).then(|| json!({}));
         let (st, res) = authed_request(
@@ -24704,6 +24773,14 @@ async fn system_updates_and_release_package_retry_reach_the_host_jobs_for_root_o
     assert_eq!(st, StatusCode::OK, "{job}");
     assert_eq!(job["job"]["status"], json!("queued"));
 
+    let (st, channel) = req(Method::POST, "/api/server/upgrade/check", Some(json!({}))).await;
+    assert_eq!(st, StatusCode::OK, "{channel}");
+    assert_eq!(channel["releases"][0]["security"], json!(true));
+    let fetch = json!({ "version": "0.1.81" });
+    let (st, job) = req(Method::POST, "/api/server/upgrade/fetch", Some(fetch)).await;
+    assert_eq!(st, StatusCode::OK, "{job}");
+    assert_eq!(job["job"]["id"], json!("job-7"));
+
     let log = agent_log(&fix);
     for line in [
         "GET /host/updates/plan?excludeKernel=true HTTP/1.1 \n",
@@ -24711,6 +24788,8 @@ async fn system_updates_and_release_package_retry_reach_the_host_jobs_for_root_o
         "POST /host/updates/refresh HTTP/1.1 {}",
         "GET /host/upgrade/packages HTTP/1.1 \n",
         r#"POST /host/upgrade/packages/retry HTTP/1.1 {"expectedRevision":"1111111111111111111111111111111111111111111111111111111111111111"}"#,
+        "POST /host/upgrade/check HTTP/1.1 {}",
+        r#"POST /host/upgrade/fetch HTTP/1.1 {"version":"0.1.81"}"#,
     ] {
         assert!(log.contains(line), "{line} not in {log}");
     }
@@ -25703,6 +25782,65 @@ async fn git_webhooks_take_a_header_token_through_the_index_and_the_viewer_query
     // The token in a header, with no query, deploys; a wrong one is refused.
     assert_eq!(webhook("0".repeat(48)).await, StatusCode::FORBIDDEN);
     assert_eq!(webhook(token.to_owned()).await, StatusCode::OK);
+
+    // A push at the remote reaches the site: the branch is pulled from the commit just read, then deployed.
+    let beside = |name: &str| fix._sandbox.root.join(name);
+    let releases = || {
+        saved_json(
+            &fix,
+            &xpanel_state::paths::account_setting(
+                &alice.username,
+                xpanel_state::paths::AccountSetting::Git,
+            ),
+        )["repositories"][0]["releases"]
+            .clone()
+    };
+    let inspect = json!({ "op": "inspect", "path": "repositories/app" });
+    let pull = json!({ "op": "pull", "path": "repositories/app", "expectedHead": "1".repeat(40) });
+    let deploy = json!({ "op": "deploy", "path": "repositories/app" });
+    let steps = || -> Vec<Value> {
+        let log = agent_log(&fix);
+        let git = log.lines().filter_map(|l| l.strip_prefix("git "));
+        git.map(|body| serde_json::from_str(body).unwrap())
+            .collect()
+    };
+    fs::write(beside("git-remote"), "moved").unwrap();
+    assert_eq!(webhook(token.to_owned()).await, StatusCode::OK);
+    assert_eq!(steps(), [inspect.clone(), pull.clone(), deploy.clone()]);
+    assert_eq!(releases()[0]["commit"], json!("2".repeat(40)));
+
+    // A pull the remote refuses deploys nothing, and the audit log says why.
+    fs::write(beside("git-remote"), "diverged").unwrap();
+    let saved = releases();
+    let refused = webhook(token.to_owned()).await;
+    assert_eq!(refused, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(steps()[3..], [inspect.clone(), pull]);
+    assert_eq!(releases(), saved);
+    let db = fix.base_state.db.as_ref().unwrap();
+    let entries = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    let failed = entries
+        .iter()
+        .find(|e| e.action == "git.repo.deployed" && e.outcome == xpanel_core::AuditOutcome::Failed)
+        .unwrap();
+    assert_eq!(failed.actor, "alice");
+    let said = serde_json::to_string(&failed.detail).unwrap();
+    assert!(said.contains("Not possible to fast-forward"), "{said}");
+
+    // A repository without a remote deploys its own HEAD.
+    fs::write(beside("git-remote"), "none").unwrap();
+    assert_eq!(webhook(token.to_owned()).await, StatusCode::OK);
+    assert_eq!(steps()[5..], [inspect, deploy]);
+
+    // A sender that hangs up during the deployment leaves a run that ends and is recorded.
+    fs::write(beside("git-remote"), "moved").unwrap();
+    fs::write(beside("git-deploy-runs"), "").unwrap();
+    let count = releases().as_array().unwrap().len();
+    let sender = tokio::spawn(webhook(token.to_owned()));
+    assert!(eventually(|| beside("git-deploy-asked").exists()).await);
+    sender.abort();
+    fs::remove_file(beside("git-deploy-runs")).unwrap();
+    assert!(eventually(|| releases().as_array().unwrap().len() > count).await);
+    fs::remove_file(beside("git-remote")).unwrap();
 
     // The viewer: a field given twice never reaches the host, and the forwarded query is the
     // decoded one, encoded again.

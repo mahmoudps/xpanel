@@ -5,8 +5,8 @@
 //! saved and compared in constant time; `server/git-webhooks/<id>.json` names the account of
 //! each webhook id, so a call reads one account's list only.
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::Method;
@@ -37,6 +37,10 @@ const WEBHOOK_KEYS: usize = 2 * WEBHOOK_ALL_CALLS + 1;
 type CallTable = HashMap<String, Vec<Instant>>;
 
 static WEBHOOK_CALLS_SEEN: LazyLock<Mutex<CallTable>> = LazyLock::new(Default::default);
+
+type RunTable = HashMap<String, Arc<tokio::sync::Mutex<()>>>;
+
+static WEBHOOK_RUNS: LazyLock<Mutex<RunTable>> = LazyLock::new(Default::default);
 
 fn index_rel(webhook_id: &str) -> String {
     format!("{WEBHOOK_INDEX}/{webhook_id}.json")
@@ -501,15 +505,39 @@ fn webhook_token(headers: &axum::http::HeaderMap, query: &str) -> Option<String>
         .filter(|t| t.len() == 48 && t.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// `POST /api/account/git/webhook/<id>` with the token in `X-Xpanel-Token` or `?token=`: deploys
-/// the repository's HEAD as the account and records the release.
+/// The turn of one more run of `webhook_id`: a pull never moves the files under running deployment
+/// tasks. `None` when a run already waits, which pulls after this call and so takes its push too.
+fn turn(runs: &mut RunTable, webhook_id: &str) -> Option<Arc<tokio::sync::Mutex<()>>> {
+    runs.retain(|_, run| Arc::strong_count(run) > 1);
+    let run = runs.entry(webhook_id.to_owned()).or_default();
+    // The table's own reference, the run in its turn and the one that waits.
+    (Arc::strong_count(run) < 3).then(|| run.clone())
+}
+
+async fn find_target(
+    state: &AppState,
+    webhook_id: &str,
+    token: &str,
+) -> std::result::Result<Option<(Account, String)>, ApiError> {
+    let (store, id, token) = (state.store.clone(), webhook_id.to_owned(), token.to_owned());
+    tokio::task::spawn_blocking(move || webhook_target(&store, &id, &token))
+        .await
+        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "webhook lookup failed"))?
+        .map_err(ApiError::from_xpanel)
+}
+
+fn forbidden() -> ApiError {
+    ApiError::unchanged(ErrorCode::Forbidden, "forbidden")
+}
+
+/// `POST /api/account/git/webhook/<id>` with the token in `X-Xpanel-Token` or `?token=`: pulls the
+/// repository's branch as the Pull button does, deploys it as the account and records the outcome.
 pub async fn webhook(
     state: &AppState,
     webhook_id: &str,
     headers: &axum::http::HeaderMap,
     query: &str,
 ) -> std::result::Result<Value, ApiError> {
-    let forbidden = || ApiError::unchanged(ErrorCode::Forbidden, "forbidden");
     let client = state.extract_client_ip(headers);
     let admitted = {
         let mut seen = WEBHOOK_CALLS_SEEN.lock().unwrap_or_else(|p| p.into_inner());
@@ -522,34 +550,67 @@ pub async fn webhook(
         ));
     }
     let token = webhook_token(headers, query).ok_or_else(forbidden)?;
-    let store = state.store.clone();
-    let id = webhook_id.to_owned();
-    let target = tokio::task::spawn_blocking(move || webhook_target(&store, &id, &token))
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "webhook lookup failed"))?
-        .map_err(ApiError::from_xpanel)?;
-    let Some((account, path)) = target else {
-        audit(
-            state,
-            "anonymous",
-            webhook_id,
-            json!({}),
-            xpanel_core::AuditOutcome::Denied,
-        )
-        .await;
+    let Some((_, path)) = find_target(state, webhook_id, &token).await? else {
+        let denied = xpanel_core::AuditOutcome::Denied;
+        audit(state, "anonymous", webhook_id, BTreeMap::new(), denied).await;
         return Err(forbidden());
     };
-    let host = state
-        .forward_agent_json(
-            None,
-            Method::POST,
-            &format!("/accounts/{}/git", account.username),
-            Some(json!({ "op": "deploy", "path": path })),
-        )
-        .await?;
-    let commit = host["deployed"]["commit"].clone();
-    let store = state.store.clone();
-    let aid = account.id.clone();
+    let turn = {
+        let mut runs = WEBHOOK_RUNS.lock().unwrap_or_else(|p| p.into_inner());
+        turn(&mut runs, webhook_id)
+    };
+    let Some(turn) = turn else {
+        return Ok(json!({ "ok": true, "path": path, "deployed": null, "waiting": true }));
+    };
+    // A sender hangs up after seconds (GitHub after ten): the run goes on to its end and its record.
+    let (state, id) = (state.clone(), webhook_id.to_owned());
+    tokio::spawn(async move {
+        let _turn = turn.lock_owned().await;
+        run_webhook(&state, &id, &token).await
+    })
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::ServiceUnavailable, "webhook worker failed"))?
+}
+
+/// One run of a webhook in its turn. The target is read again: the account may have been suspended
+/// or the token rotated while the run waited.
+async fn run_webhook(
+    state: &AppState,
+    webhook_id: &str,
+    token: &str,
+) -> std::result::Result<Value, ApiError> {
+    let (account, path) = find_target(state, webhook_id, token)
+        .await?
+        .ok_or_else(forbidden)?;
+    let mut detail = BTreeMap::from([("path".to_owned(), json!(path))]);
+    let res = pull_and_deploy(state, &account, &path, &mut detail).await;
+    let outcome = crate::audit_outcome(&res, &mut detail);
+    audit(state, &account.username, webhook_id, detail, outcome).await;
+    let commit = res?;
+    Ok(json!({ "ok": true, "path": path, "deployed": { "commit": commit, "op": "deploy" } }))
+}
+
+/// Brings the repository to its remote's branch, runs its deployment tasks and saves the release.
+/// `detail` keeps the commit the repository was brought to, also when its deployment fails.
+async fn pull_and_deploy(
+    state: &AppState,
+    account: &Account,
+    path: &str,
+    detail: &mut BTreeMap<String, Value>,
+) -> std::result::Result<Value, ApiError> {
+    let host = format!("/accounts/{}/git", account.username);
+    let ask = |body: Value| state.forward_agent_json(None, Method::POST, &host, Some(body));
+    let before = ask(json!({ "op": "inspect", "path": path })).await?;
+    // A repository made here has no remote to pull from: its own HEAD is deployed.
+    if before["selected"]["remote"].is_string() {
+        let head = &before["selected"]["head"];
+        let pulled = ask(json!({ "op": "pull", "path": path, "expectedHead": head })).await?;
+        detail.insert("commit".to_owned(), pulled["selected"]["head"].clone());
+    }
+    let done = ask(json!({ "op": "deploy", "path": path })).await?;
+    let commit = done["deployed"]["commit"].clone();
+    detail.insert("commit".to_owned(), commit.clone());
+    let (store, aid) = (state.store.clone(), account.id.clone());
     let fields = json!({ "path": path, "commit": commit, "op": "deploy" });
     tokio::task::spawn_blocking(move || {
         change(
@@ -563,29 +624,16 @@ pub async fn webhook(
     .await
     .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "release record failed"))?
     .map_err(ApiError::from_xpanel)?;
-    let detail = json!({ "path": path, "commit": commit });
-    audit(
-        state,
-        &account.username,
-        webhook_id,
-        detail,
-        xpanel_core::AuditOutcome::Ok,
-    )
-    .await;
-    Ok(json!({ "ok": true, "path": path, "deployed": { "commit": commit, "op": "deploy" } }))
+    Ok(commit)
 }
 
 async fn audit(
     state: &AppState,
     actor: &str,
     webhook_id: &str,
-    detail: Value,
+    detail: BTreeMap<String, Value>,
     outcome: xpanel_core::AuditOutcome,
 ) {
-    let detail = detail
-        .as_object()
-        .map(|m| m.clone().into_iter().collect())
-        .unwrap_or_default();
     let _ = state
         .emit_audit(
             xpanel_db::NewAuditEntry {
@@ -638,6 +686,23 @@ mod tests {
         let later = now + WEBHOOK_WINDOW;
         assert!(admit(&mut seen, later, "a", None));
         assert_eq!(seen.len(), 2);
+    }
+
+    #[test]
+    fn a_webhook_has_one_run_in_its_turn_and_one_that_waits() {
+        let mut runs = RunTable::new();
+        let running = turn(&mut runs, "a").unwrap();
+        let waiting = turn(&mut runs, "a").unwrap();
+        assert!(Arc::ptr_eq(&running, &waiting));
+        assert!(turn(&mut runs, "a").is_none());
+        // Another webhook has its own turn.
+        let other = turn(&mut runs, "b").unwrap();
+        assert!(!Arc::ptr_eq(&running, &other));
+        drop(running);
+        assert!(turn(&mut runs, "a").is_some());
+        drop((waiting, other));
+        assert!(turn(&mut runs, "c").is_some());
+        assert_eq!(runs.len(), 1, "a webhook without a run is forgotten");
     }
 
     #[test]

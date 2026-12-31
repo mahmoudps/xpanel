@@ -54,7 +54,7 @@ pub fn update_preferences(body: &Value) -> Result<UpdatePreferences> {
         .ok_or_else(|| {
             XpanelError::new(
                 ErrorCode::Validation,
-                "tier must be long-term, stable or current, updates automatic or manual, and majorDelayDays 0 to 365",
+                "tier must be long-term, stable or current, updates automatic, security or manual, and majorDelayDays 0 to 365",
             )
         })
 }

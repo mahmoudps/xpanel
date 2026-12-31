@@ -3,9 +3,11 @@
 
 use std::net::IpAddr;
 
-use super::{key_values, list_dir, read_text, valid_user};
+use super::{exists, key_values, list_dir, notice, read_text, valid_user};
 use crate::error::Result;
-use crate::inplace::model::{Host, HostingPackage, Panel, PanelFacts, ServerFacts};
+use crate::inplace::model::{
+    Host, HostingPackage, Notice, Panel, PanelFacts, Retired, ServerFacts,
+};
 
 pub const FACTS: PanelFacts = PanelFacts {
     panel: Panel::Cpanel,
@@ -56,6 +58,8 @@ pub const FACTS: PanelFacts = PanelFacts {
         "sw-engine*",
         "plesk-lib*",
         "plesk-lmlib",
+        "plesk-rdbmspp",
+        "libaps",
     ],
     package_sources: &[
         "/etc/yum.repos.d/EA4.repo",
@@ -72,6 +76,12 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/opt/cpanel",
         "/scripts",
         "/var/named",
+        // The servers of the nginx in front of Apache, cPanel's own or Engintron's: xPanel's nginx
+        // reads every `conf.d/*.conf`. Engintron writes its part again each minute.
+        "/etc/nginx/conf.d/*",
+        "/etc/nginx/utilities",
+        "/opt/engintron",
+        "/usr/local/sbin/engintron",
         "/etc/exim.conf",
         "/etc/exim.conf.local",
         "/etc/exim.pl",
@@ -180,8 +190,14 @@ pub const FACTS: PanelFacts = PanelFacts {
         "/etc/ips",
         "/etc/nameserverips",
     ],
-    // Every job cPanel adds to root's schedule runs a program below its own folder.
-    cron_marks: &["/usr/local/cpanel/", "/scripts/", "/var/cpanel/"],
+    // Every job cPanel adds to root's schedule runs a program below its own folder; Engintron adds
+    // one to `/etc/crontab`.
+    cron_marks: &[
+        "/usr/local/cpanel/",
+        "/scripts/",
+        "/var/cpanel/",
+        "/etc/nginx/utilities/",
+    ],
     measured: Some("cPanel 11.138.0.46 on AlmaLinux 9.9"),
 };
 
@@ -228,6 +244,33 @@ pub(super) fn accounts(host: &dyn Host) -> Result<Vec<String>> {
         .filter(|(name, is_dir)| !is_dir && name != "system" && valid_user(name))
         .map(|(name, _)| name)
         .collect())
+}
+
+/// Names the settings of the nginx in front of Apache that leave: the administrator may have written
+/// rules of his own there.
+pub(super) fn front_notice(host: &dyn Host, retired: &Retired) -> Option<Notice> {
+    const RULES: &str = "/etc/nginx/custom_rules";
+    let mut files: Vec<String> = (retired.paths.iter())
+        .filter(|p| p.starts_with("/etc/nginx/conf.d"))
+        .map(|p| p.display().to_string())
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    let whose = if exists(host, "/opt/engintron") {
+        "Engintron's nginx"
+    } else {
+        "the nginx"
+    };
+    files.extend(exists(host, RULES).then(|| RULES.to_owned()));
+    Some(notice(
+        "front-server-leaves",
+        format!(
+            "{whose} in front of Apache leaves with cPanel, and xPanel's own takes its place. Rules written by hand in its settings do not come along: look through {} before you start",
+            files.join(", ")
+        ),
+        None,
+    ))
 }
 
 /// The addresses `ipaliases` adds at each start: `address:netmask:broadcast` lines of `/etc/ips`.
@@ -310,6 +353,27 @@ pub fn without_login_guard(settings: &str) -> Option<String> {
         let kept = settings.lines().filter(|line| !guard(line));
         kept.flat_map(|line| [line, "\n"]).collect()
     })
+}
+
+/// A shell's settings without the blocks cPanel adds (`User Commands`, `local::lib`), or None where
+/// they hold no whole one. They take `PATH` from cPanel's own perl, and without it `PATH` is empty.
+pub fn without_shell_blocks(settings: &str) -> Option<String> {
+    let mark = |line: &str, end: &str| {
+        let line = line.trim();
+        line.starts_with("#cPanel Added ") && line.ends_with(end)
+    };
+    let (mut own, mut found) = (false, false);
+    let mut out = String::with_capacity(settings.len());
+    for line in settings.split_inclusive('\n') {
+        own |= mark(line, " -- BEGIN");
+        if !own {
+            out.push_str(line);
+        } else if mark(line, " -- END") {
+            (own, found) = (false, true);
+        }
+    }
+    // One without its end may hold lines of the administrator's.
+    (found && !own).then_some(out)
 }
 
 /// dnf's settings without the packages the panel excludes, or None where it excludes none. What an

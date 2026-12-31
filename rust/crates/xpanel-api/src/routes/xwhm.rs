@@ -581,6 +581,8 @@ pub fn router() -> Router<AppState> {
             post(server_upgrade_preflight),
         )
         .route("/api/server/upgrade/start", post(server_upgrade_start))
+        .route("/api/server/upgrade/check", post(server_upgrade_check))
+        .route("/api/server/upgrade/fetch", post(server_upgrade_fetch))
         .route(
             "/api/server/updates/{action}",
             get(server_updates_action_get).post(server_updates_action),
@@ -662,6 +664,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/server/panel-access/binding/{action}",
             post(panel_access_binding_action),
+        )
+        .route(
+            "/api/server/panel-access/certificate",
+            post(panel_access_certificate_post),
         )
         .route(
             "/api/server/panel-access/service",
@@ -10378,7 +10384,7 @@ async fn server_upgrade_get(
     let mut res = state
         .forward_agent_json(Some(&caller), Method::GET, "/host/upgrade", None)
         .await?;
-    translate_texts(&mut res, &["reason"], reader_locale(&headers));
+    translate_texts(&mut res, &["reason", "error"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -10396,9 +10402,11 @@ async fn server_upgrade_status(
         "server.upgrade.read",
     )
     .await?;
-    let res = state
+    let mut res = state
         .forward_agent_json(Some(&caller), Method::GET, "/host/upgrade/status", None)
         .await?;
+    // Why a change of the release was undone.
+    translate_texts(&mut res, &["error"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -10499,6 +10507,58 @@ async fn server_upgrade_start(
             Some(&caller),
             Method::POST,
             "/host/upgrade/start",
+            Some(Value::Object(parsed)),
+        )
+        .await?;
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
+}
+
+async fn server_upgrade_check(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/server/upgrade/check",
+        "server.upgrade.check",
+    )
+    .await?;
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/upgrade/check",
+            Some(json!({})),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn server_upgrade_fetch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/server/upgrade/fetch",
+        "server.upgrade.fetch",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/upgrade/fetch",
             Some(Value::Object(parsed)),
         )
         .await?;
@@ -11534,6 +11594,46 @@ async fn panel_access_binding_action(
     )
     .await;
     Ok(json_response(res))
+}
+
+/// Orders a certificate for the panel's name, or for the address of a server without a domain.
+async fn panel_access_certificate_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/server/panel-access/certificate",
+        "server.panel_access.write",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    if parsed
+        .keys()
+        .any(|k| !matches!(k.as_str(), "name" | "acceptTerms"))
+    {
+        return Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            "only name and acceptTerms are accepted",
+        ));
+    }
+    let asked = json!({ "name": parsed.get("name") });
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/panel-access/certificate",
+            Some(Value::Object(parsed)),
+        )
+        .await?;
+    let action = "server.panel_access.certificate_requested";
+    panel_binding_audit(&state, &caller, action, asked).await;
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn panel_access_service_post(

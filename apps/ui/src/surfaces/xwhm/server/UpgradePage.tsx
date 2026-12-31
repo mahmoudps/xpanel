@@ -41,19 +41,21 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import type { LocaleCode } from '../../../lib/types.ts'
+import { newerReleases, ReleaseList, type ReleaseChannelView } from './ReleaseChannel.tsx'
 import { ChangeLog, InstalledFiles } from './ReleaseReview.tsx'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
 type UpdateTier = 'long-term' | 'stable' | 'current'
+type UpdateMode = 'automatic' | 'security' | 'manual'
 
 const VALID_TIERS = new Set<UpdateTier>(['long-term', 'stable', 'current'])
 
 interface UpdatePreferencesFields {
   readonly revision?: string
   readonly tier?: UpdateTier
-  readonly updates?: 'automatic' | 'manual'
+  readonly updates?: UpdateMode
   readonly majorDelayDays?: number
 }
 
@@ -66,21 +68,33 @@ interface UpdatePreferencesResponse extends UpdatePreferencesFields {
 function normalizeUpdatePreferences(raw: UpdatePreferencesResponse | null | undefined): {
   readonly revision: string | undefined
   readonly tier: UpdateTier
-  readonly updates: 'automatic' | 'manual'
+  readonly updates: UpdateMode
   readonly majorDelayDays: number
 } {
   const src = raw && typeof raw.data === 'object' && raw.data !== null ? raw.data : raw
   const tier = src?.tier && VALID_TIERS.has(src.tier) ? src.tier : 'stable'
-  const updates = src?.updates === 'automatic' ? 'automatic' : 'manual'
+  const updates = src?.updates ?? 'manual'
   const majorDelayDays =
     typeof src?.majorDelayDays === 'number' && Number.isFinite(src.majorDelayDays) ? src.majorDelayDays : 0
   const revision = typeof src?.revision === 'string' && src.revision.length > 0 ? src.revision : undefined
   return { revision, tier, updates, majorDelayDays }
 }
 
+/** A change of the release, wherever it was asked for: an upgrade, or a way back to an older one. */
+interface ReleaseChange {
+  readonly id: string
+  readonly fromVersion: string
+  readonly toVersion: string
+  readonly status: string
+  readonly error: string | null
+  readonly actor: string | null
+  readonly createdAt: string
+  readonly finishedAt: string | null
+}
+
 interface UpgradePlanResponse {
   readonly current?: { readonly version?: string; readonly revision?: string }
-  readonly lastUpgrade?: { readonly toVersion?: string | null; readonly status?: string } | null
+  readonly lastUpgrade?: ReleaseChange | null
   readonly revision?: string
   /** Whether the service that installs a release answers, and why not. */
   readonly availability: { readonly available: boolean; readonly reason?: string | null }
@@ -88,6 +102,7 @@ interface UpgradePlanResponse {
   readonly trust: { readonly publicKeyPresent: boolean }
   /** Releases extracted on this server that are newer than the running one, newest first. */
   readonly staged?: readonly string[]
+  readonly channel?: ReleaseChannelView
   readonly updater?: {
     readonly checkedAt?: string | null
     readonly lastResult?: UpdaterResult | null
@@ -138,7 +153,18 @@ interface UpgradeStatusResponse {
   readonly message?: string | null
   readonly lock?: { readonly locked?: boolean; readonly targetVersion?: string | null }
   readonly maintenance?: { readonly active?: boolean }
-  readonly latest?: { readonly status?: string; readonly toVersion?: string | null } | null
+  readonly latest?: ReleaseChange | null
+  readonly history?: readonly ReleaseChange[]
+}
+
+/** The last change of the release in words: its versions, when it ended and how. */
+function lastChange(change: ReleaseChange, locale: LocaleCode): string {
+  return translate(locale, 'xwhmServer.upgrade.lastChange', {
+    from: change.fromVersion,
+    to: change.toVersion,
+    date: formatTimestamp(change.finishedAt ?? change.createdAt, locale),
+    result: stateLabel(locale, change.status),
+  })
 }
 
 interface GenerationRow {
@@ -167,6 +193,14 @@ export default function UpgradePage(props: WorkspacePageProps) {
       { value: 'long-term', label: translate(locale, 'xwhmServer.upgrade.patchesRunningMinorVersion') },
       { value: 'stable', label: translate(locale, 'xwhmServer.upgrade.releasesRunningMajorVersion') },
       { value: 'current', label: translate(locale, 'xwhmServer.upgrade.everyNewerRelease') },
+    ],
+    [locale],
+  )
+  const updateModes = useMemo(
+    () => [
+      { value: 'manual', label: translate(locale, 'xwhmServer.upgrade.manualStartEachUpgrade'), short: translate(locale, 'xwhmServer.upgrade.manualUpdates') },
+      { value: 'security', label: translate(locale, 'xwhmServer.upgrade.automaticSecurityOnly'), short: translate(locale, 'xwhmServer.upgrade.automaticSecurityOnly') },
+      { value: 'automatic', label: translate(locale, 'xwhmServer.upgrade.automaticUpdaterTime'), short: translate(locale, 'xwhmServer.upgrade.automaticUpdates') },
     ],
     [locale],
   )
@@ -207,16 +241,16 @@ export default function UpgradePage(props: WorkspacePageProps) {
   }, [prefs])
   const prefsForm = useLiveForm(savedPrefs, {
     tier: 'stable' as UpdateTier,
-    updatesMode: 'manual' as 'automatic' | 'manual',
+    updatesMode: 'manual' as UpdateMode,
     majorDelayDays: '0',
     revision: '',
   })
   const { tier, updatesMode, majorDelayDays } = prefsForm.values
   const setTier = (value: UpdateTier) => prefsForm.set('tier', value)
-  const setUpdatesMode = (value: 'automatic' | 'manual') => prefsForm.set('updatesMode', value)
+  const setUpdatesMode = (value: UpdateMode) => prefsForm.set('updatesMode', value)
   const setMajorDelayDays = (value: string) => prefsForm.set('majorDelayDays', value)
 
-  const stagedReleases = upgradePlan?.staged ?? []
+  const releases = useMemo(() => newerReleases(upgradePlan?.channel, upgradePlan?.staged ?? []), [upgradePlan])
   const updaterResult = upgradePlan?.updater?.lastResult ?? null
 
   const savedTarget = useMemo(
@@ -227,7 +261,7 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const { targetVersion } = targetForm.values
   const setTargetVersion = (value: string) => targetForm.set('targetVersion', value)
 
-  const [tab, setTab] = useState('channel')
+  const [tab, setTab] = useState('releases')
   const [savingPrefs, setSavingPrefs] = useState(false)
   const [runningPreflight, setRunningPreflight] = useState(false)
   const [preflightOutput, setPreflightOutput] = useState<UpgradePreflight | ParsedErrorInfo | null>(null)
@@ -240,6 +274,8 @@ export default function UpgradePage(props: WorkspacePageProps) {
   const prefsCheck = useForm()
   const targetCheck = useForm()
   const packagesJob = useJobRun()
+  const fetchJob = useJobRun()
+  const [fetching, setFetching] = useState(false)
 
   const handleSavePrefs = async () => {
     if (!prefs || !prefsCheck.check()) return
@@ -349,6 +385,23 @@ export default function UpgradePage(props: WorkspacePageProps) {
     }
   }
 
+  const handleFetch = async (version: string) => {
+    setFetching(true)
+    try {
+      await fetchJob.follow(apiPost<{ readonly job: { readonly id: string } }>('/api/server/upgrade/fetch', { version }))
+      await loadAll()
+    } catch (err) {
+      const parsed = extractErrorInfo(err, locale)
+      pushToast({
+        tone: parsed.unknownOutcome ? 'warn' : 'bad',
+        title: translate(locale, 'xwhmServer.upgrade.fetchFailed'),
+        description: parsed.message,
+      })
+    } finally {
+      setFetching(false)
+    }
+  }
+
   const activeGenerationId = useMemo(
     () => generations?.generations?.find((g) => g.status === 'active')?.id ?? null,
     [generations],
@@ -433,6 +486,21 @@ export default function UpgradePage(props: WorkspacePageProps) {
     },
   ]
 
+  const releaseList = (
+    <ReleaseList
+      channel={upgradePlan?.channel}
+      releases={releases}
+      canStart={readiness.ready}
+      fetching={fetching}
+      onFetch={(version) => void handleFetch(version)}
+      onStart={(version) => {
+        setTargetVersion(version)
+        setConfirmStartOpen(true)
+      }}
+      onChecked={loadAll}
+    />
+  )
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -470,7 +538,9 @@ export default function UpgradePage(props: WorkspacePageProps) {
 
       {upgradeJob.job && <JobProgress job={upgradeJob.job} />}
       {packagesJob.job && <JobProgress job={packagesJob.job} />}
+      {fetchJob.job && <JobProgress job={fetchJob.job} />}
       <RunningJobs kindPrefix="panel.upgrade" except={upgradeJob.job?.id} />
+      <RunningJobs kindPrefix="panel.release.fetch" except={fetchJob.job?.id} />
 
       {loading ? (
         <Skeleton heightClass="h-60" />
@@ -482,62 +552,73 @@ export default function UpgradePage(props: WorkspacePageProps) {
         />
       ) : (
         <div className="space-y-6">
-          <StatStrip
-            items={[
-              {
-                id: 'staged',
-                label: translate(locale, 'xwhmServer.upgrade.newestStagedRelease'),
-                value: upgradePlan
-                  ? <Bdi>{stagedReleases[0] ?? translate(locale, 'xwhmServer.common.none')}</Bdi>
-                  : '—',
-                helper: savedPrefs?.updatesMode === 'automatic'
-                  ? translate(locale, 'xwhmServer.upgrade.automaticUpdates')
-                  : translate(locale, 'xwhmServer.upgrade.manualUpdates'),
-              },
-              {
-                id: 'current-gen',
-                label: translate(locale, 'xwhmServer.upgrade.activeGeneration'),
-                value: activeGenerationId != null ? `#${activeGenerationId}` : '—',
-                helper: upgradePlan?.current?.version,
-              },
-              {
-                id: 'upgrade-state',
-                label: translate(locale, 'xwhmServer.upgrade.upgradeStatus'),
-                value:
-                  resolvedUpgradeState === 'unavailable'
-                    ? t('states.unavailable')
-                    : stateLabel(locale, resolvedUpgradeState),
-                badge: {
-                  tone:
-                    resolvedUpgradeState === 'failed'
-                      ? 'bad'
-                      : resolvedUpgradeState === 'running'
-                        ? 'info'
-                        : resolvedUpgradeState === 'unavailable'
-                          ? 'warn'
-                          : 'neutral',
-                  label:
+          <div className="space-y-4">
+            <StatStrip
+              items={[
+                {
+                  id: 'newest',
+                  label: translate(locale, 'xwhmServer.upgrade.newestRelease'),
+                  value: upgradePlan
+                    ? <Bdi>{releases[0]?.version ?? translate(locale, 'xwhmServer.common.none')}</Bdi>
+                    : '—',
+                  badge: releases.some((release) => release.security)
+                    ? { tone: 'warn', label: translate(locale, 'xwhmServer.upgrade.securityFix') }
+                    : undefined,
+                  helper: updateModes.find(({ value }) => value === savedPrefs?.updatesMode)?.short,
+                },
+                {
+                  id: 'current-gen',
+                  label: translate(locale, 'xwhmServer.upgrade.activeGeneration'),
+                  value: activeGenerationId != null ? `#${activeGenerationId}` : '—',
+                  helper: upgradePlan?.current?.version,
+                },
+                {
+                  id: 'upgrade-state',
+                  label: translate(locale, 'xwhmServer.upgrade.upgradeStatus'),
+                  value:
                     resolvedUpgradeState === 'unavailable'
                       ? t('states.unavailable')
                       : stateLabel(locale, resolvedUpgradeState),
+                  badge: {
+                    tone:
+                      resolvedUpgradeState === 'failed'
+                        ? 'bad'
+                        : resolvedUpgradeState === 'running'
+                          ? 'info'
+                          : resolvedUpgradeState === 'unavailable'
+                            ? 'warn'
+                            : 'neutral',
+                    label:
+                      resolvedUpgradeState === 'unavailable'
+                        ? t('states.unavailable')
+                        : stateLabel(locale, resolvedUpgradeState),
+                  },
+                  helper: upgradeStatus?.latest ? lastChange(upgradeStatus.latest, locale) : undefined,
                 },
-              },
-              {
-                id: 'missing-packages',
-                label: translate(locale, 'xwhmServer.upgrade.missingReleasePackages'),
-                value:
-                  packagesInfo === null
-                    ? '—'
-                    : formatCount(Array.isArray(packagesInfo.missing) ? packagesInfo.missing.length : 0, locale),
-                helper: packagesInfo === null ? t('states.unavailable') : undefined,
-              },
-            ]}
-          />
+                {
+                  id: 'missing-packages',
+                  label: translate(locale, 'xwhmServer.upgrade.missingReleasePackages'),
+                  value:
+                    packagesInfo === null
+                      ? '—'
+                      : formatCount(Array.isArray(packagesInfo.missing) ? packagesInfo.missing.length : 0, locale),
+                  helper: packagesInfo === null ? t('states.unavailable') : undefined,
+                },
+              ]}
+            />
+            {upgradeStatus?.latest?.error && (
+              <p className="flex min-w-0 flex-wrap items-baseline gap-2 text-[13px] leading-(--ds-lh-13) text-text-2">
+                <StatusBadge tone="bad" label={stateLabel(locale, upgradeStatus.latest.status)} />
+                <bdi className="min-w-0 flex-1 basis-60 wrap-anywhere">{upgradeStatus.latest.error}</bdi>
+              </p>
+            )}
+          </div>
 
           <Tabs
             value={tab}
             onValueChange={setTab}
             items={[
+              { value: 'releases', label: translate(locale, 'xwhmServer.upgrade.newerReleases'), content: releaseList },
               {
                 value: 'channel',
                 label: translate(locale, 'xwhmServer.upgrade.updatePolicy'),
@@ -565,11 +646,8 @@ export default function UpgradePage(props: WorkspacePageProps) {
                             <Select
                               id={id}
                               value={updatesMode}
-                              onValueChange={(v) => setUpdatesMode(v as 'automatic' | 'manual')}
-                              options={[
-                                { value: 'manual', label: translate(locale, 'xwhmServer.upgrade.manualStartEachUpgrade') },
-                                { value: 'automatic', label: translate(locale, 'xwhmServer.upgrade.automaticUpdaterTime') },
-                              ]}
+                              onValueChange={(v) => setUpdatesMode(v as UpdateMode)}
+                              options={updateModes}
                             />
                           )}
                         </Field>

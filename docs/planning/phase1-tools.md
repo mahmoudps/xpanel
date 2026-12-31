@@ -29,7 +29,7 @@ The normal API process does not load a trusted evidence bundle, so this narrowin
 | `mariadb` | `/usr/bin/mariadb` or `/usr/bin/mysql` exists |
 | `mail` | `/usr/sbin/postfix` and (`/usr/sbin/dovecot` or `/usr/bin/doveadm`) exist |
 | `files` | The agent was started with the confined helper `/opt/xpanel/bin/xpanel-account-files` |
-| `acme` | The in-repo HTTP-01 client is built into the Linux agent. `certbot`, `lego`, or `acme.sh` also pass the probe. The probe fails when nginx cannot traverse `/var/lib/xpanel` and read `/var/lib/xpanel/acme`. Issuance uses the in-repo client |
+| `acme` | The ACME client of xPanel is built into the Linux agent. The probe fails when nginx cannot traverse `/var/lib/xpanel` and read `/var/lib/xpanel/acme` |
 | `pdns` | `/usr/bin/pdnsutil`, `/usr/bin/pdns_control`, or `/usr/sbin/pdns_server` exists |
 | `backups` | `/var/lib/xpanel` exists. The agent creates `/var/lib/xpanel/backups` on first use. `XPANEL_BACKUP_DIR` overrides that directory |
 | `systemd` | `/usr/bin/systemctl` exists |

@@ -22,10 +22,11 @@ use crate::inplace::panels::{
     db_client, list, moved, mysql_program, panel_name, run_quiet, sql, text, unhex, xpanel_home,
 };
 use crate::inplace::system::{
-    JOURNAL_DIR, START_SERVERS, START_SITES, last_line, run, unit_state, xpanel_php_units,
+    JOURNAL_DIR, SHELL_FILES, START_SERVERS, START_SITES, last_line, run, unit_state,
+    xpanel_php_units,
 };
 use crate::safe_path;
-use crate::{account_calendars, account_database};
+use crate::{account_calendars, account_database, tls};
 
 /// How long a mailbox's Roundcube file may take to give the number of its contacts: half of what its reader has, so that
 /// one which is counted can be read in time too.
@@ -59,11 +60,7 @@ pub(super) const XWHMAPI: &str = "/usr/local/bin/xwhmapi";
 const XUAPI: &str = "/usr/local/bin/xuapi";
 
 /// Each portal's public port, the port its API answers on at the loopback address, and its name.
-const PORTALS: [(u16, u16, &str); 3] = [
-    (2083, 12083, "xPanel"),
-    (2087, 12087, "xWHM"),
-    (2096, 12096, "xMail"),
-];
+const PORTALS: [&str; 3] = ["xPanel", "xWHM", "xMail"];
 
 /// The checks of one pass. Before the cutover: each site's answers over HTTP and HTTPS, the certificate it serves and how
 /// many of its inner pages answer (which [`inner_pages_again`] asks later),
@@ -239,10 +236,33 @@ pub fn probe(host: &dyn Host, plan: &Plan, pass: Pass) -> Result<Vec<Check>> {
             counts.get(here).cloned(),
         ));
     }
+    for file in SHELL_FILES.iter().filter(|f| present(host, Path::new(f))) {
+        out.push(answered(
+            pass,
+            "shell",
+            file,
+            false,
+            finds_programs(host, file),
+        ));
+    }
     if matches!(pass, Pass::After | Pass::Final) {
         out.extend(after_checks(host, plan, &addresses, &client));
     }
     Ok(out)
+}
+
+/// Whether a shell that reads `file`, one every shell reads, finds the system's programs afterwards.
+fn finds_programs(host: &dyn Host, file: &str) -> Option<String> {
+    let found = run_quiet(host, &shell_question(file)).is_some_and(|o| o.ok());
+    found.then(|| "finds the system's programs".to_owned())
+}
+
+/// Reads `file` in a clean shell of its own and runs a program.
+fn shell_question(file: &str) -> Vec<&str> {
+    let ask = ". \"$0\" >/dev/null 2>&1; ls / >/dev/null 2>&1";
+    let clean = ["env", "-i", "HOME=/root", "PATH=/usr/bin:/bin", "PS1=$ "];
+    let shell = ["bash", "--noprofile", "--norc", "-c", ask, file];
+    [&["timeout", "-k", "2", "10"][..], &clean, &shell].concat()
 }
 
 /// What only the new server answers.
@@ -253,8 +273,9 @@ fn after_checks(
     client: &[String],
 ) -> Vec<Check> {
     let mut out = Vec::new();
-    for (port, backend, name) in PORTALS {
-        out.push(portal(host, addresses, port, backend, name));
+    let (named, points) = panel_points(host);
+    for (point, name) in points.iter().zip(PORTALS) {
+        out.push(portal(host, addresses, point, named, name));
     }
     out.push(login(host));
     // A site can answer its first page without PHP, by a static page before it.
@@ -1461,10 +1482,33 @@ fn login(host: &dyn Host) -> Check {
     check("login", "/etc/pam.d", state, true, None, None, detail)
 }
 
+/// The three panels at the name and the ports they were given with their certificate, and whether
+/// they have a name yet.
+fn panel_points(host: &dyn Host) -> (bool, Vec<tls::ManagementProfile>) {
+    let saved = |file: &str| -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(host.path(Path::new(file))).ok()?).ok()
+    };
+    let config = saved(tls::PATH_CONFIG).and_then(|v| tls::validate_management_tls_config(&v).ok());
+    let access = saved(tls::PATH_ACCESS).and_then(|v| tls::validate_management_access(&v).ok());
+    let main = config.map(|c| c.hostname);
+    let points = tls::profiles_of(
+        main.as_deref().unwrap_or_default(),
+        access.unwrap_or_default(),
+    );
+    (main.is_some(), points)
+}
+
 /// Whether a portal answers. Its API must answer on the server itself; its public port must not
 /// answer wrongly, and is named when nothing answers there: NGINX opens it once the management
-/// certificate is set.
-fn portal(host: &dyn Host, addresses: &[String], port: u16, backend: u16, name: &str) -> Check {
+/// certificate is set. It is asked by the panel's own name: any other, and the address, is led there.
+fn portal(
+    host: &dyn Host,
+    addresses: &[String],
+    point: &tls::ManagementProfile,
+    named: bool,
+    name: &str,
+) -> Check {
+    let (port, backend) = (point.port, point.backend);
     let result = |ok: bool, code: Option<String>, detail: Option<String>| {
         let state = if ok {
             CheckState::Passed
@@ -1475,7 +1519,7 @@ fn portal(host: &dyn Host, addresses: &[String], port: u16, backend: u16, name: 
         check("portal", &subject, state, true, None, code, detail)
     };
     let local = format!("http://127.0.0.1:{backend}/api/health");
-    let local_code = match health(host, &local) {
+    let local_code = match health(host, &local, None) {
         Some((code, true)) => code,
         Some((code, false)) => {
             let detail = format!("{local} answered {code}");
@@ -1484,8 +1528,10 @@ fn portal(host: &dyn Host, addresses: &[String], port: u16, backend: u16, name: 
         None => return result(false, None, Some(format!("{local} did not answer"))),
     };
     for address in addresses {
-        let url = format!("https://{address}:{port}/api/health");
-        match health(host, &url) {
+        let at = if named { &point.host } else { address };
+        let url = format!("https://{at}:{port}/api/health");
+        let resolve = named.then(|| format!("{at}:{port}:{address}"));
+        match health(host, &url, resolve.as_deref()) {
             Some((code, true)) => return result(true, Some(code), None),
             Some((code, false)) => {
                 let detail = format!("{url} answered {code}");
@@ -1500,24 +1546,14 @@ fn portal(host: &dyn Host, addresses: &[String], port: u16, backend: u16, name: 
     result(true, Some(local_code), Some(detail))
 }
 
-/// The status `url` answers with, and whether it is the API's own `ok`; None without an answer. An API that starts
-/// quarantined says `ok` too, but it refuses every other request.
-fn health(host: &dyn Host, url: &str) -> Option<(String, bool)> {
-    let o = run_quiet(
-        host,
-        &[
-            "curl",
-            "-s",
-            "-k",
-            "-m",
-            "10",
-            "-o",
-            "-",
-            "-w",
-            "\n%{http_code}",
-            url,
-        ],
-    )?;
+/// The status `url` answers with, its name found at `resolve` (`name:port:address`), and whether it is the API's own
+/// `ok`; None without an answer. An API that starts quarantined says `ok` too, but it refuses every other request.
+fn health(host: &dyn Host, url: &str, resolve: Option<&str>) -> Option<(String, bool)> {
+    let mut argv = vec!["curl", "-s", "-k", "-m", "10", "-o", "-"];
+    argv.extend(["-w", "\n%{http_code}"]);
+    argv.extend(resolve.into_iter().flat_map(|r| ["--resolve", r]));
+    argv.push(url);
+    let o = run_quiet(host, &argv)?;
     let text = String::from_utf8_lossy(&o.stdout);
     let (body, code) = text.rsplit_once('\n').unwrap_or(("", &text));
     let code = code.trim();

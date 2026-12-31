@@ -404,7 +404,7 @@ mod tests {
             &[
                 "[6/6] Finalizing",
                 "[6b/6] Getting",
-                "COMMAND_FAILED: certbot exited with code 1",
+                "CERTIFICATE_NOT_ISSUED: the certificate authority refused panel.example.com",
                 "  Detail: DNS problem: NXDOMAIN looking up A for panel.example.com",
             ],
         );

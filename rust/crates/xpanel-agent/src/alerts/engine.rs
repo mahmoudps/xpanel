@@ -383,6 +383,40 @@ mod tests {
     }
 
     #[test]
+    fn the_alert_of_a_fix_closes_when_the_fix_runs_and_not_when_a_newer_one_is_out() {
+        let rules = default_rules();
+        let mut file = AlertsFile::default();
+        let start = datetime!(2026-12-21 10:00 UTC);
+        let mut pass = |minute, current: &str, fixes: &[&str]| {
+            let fixes = fixes.iter().map(|v| (*v).to_owned());
+            let ledger = crate::updater::UpdaterLedger {
+                current: Some(current.to_owned()),
+                published: fixes.clone().collect(),
+                security: fixes.collect(),
+                ..Default::default()
+            };
+            let readings = crate::alerts::sources::update_readings(Some(&ledger));
+            let now = start + Duration::minutes(minute);
+            let told = merge(&mut file, readings, &book(&rules), None, now);
+            let open = file.alerts.iter().filter(|a| a.is_open());
+            let mut open: Vec<_> = open.map(|a| a.subject.clone()).collect();
+            open.sort();
+            (told.len(), open.join(" "))
+        };
+        assert_eq!(pass(0, "0.1.0", &["0.2.0"]), (1, "0.2.0".to_owned()));
+        // A newer fix is out before the first one is installed: both are missing.
+        for (minute, told) in [(5, 1), (10, 0), (15, 0)] {
+            let both = pass(minute, "0.1.0", &["0.3.0", "0.2.0"]);
+            assert_eq!(both, (told, "0.2.0 0.3.0".to_owned()));
+        }
+        // The first one runs, and the newer one never stops waiting.
+        assert_eq!(pass(20, "0.2.0", &["0.3.0"]).0, 0);
+        assert_eq!(pass(25, "0.2.0", &["0.3.0"]), (1, "0.3.0".to_owned()));
+        pass(30, "0.3.0", &[]);
+        assert_eq!(pass(35, "0.3.0", &[]), (1, String::new()));
+    }
+
+    #[test]
     fn a_condition_fires_once_worsens_and_resolves_after_two_clear_passes() {
         let rules = default_rules();
         let mut file = AlertsFile::default();

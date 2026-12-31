@@ -30,6 +30,10 @@
   "run": {
     "validUntil": "Certificate issued, valid until {time}.",
     "leftOut": "Issued without {names}, which does not lead to this server: browsers and mail programs warn at that name. Point it to {expected}, then request the certificate again.",
+    "leftOutWildcard": "Issued without {names}: a wildcard needs the DNS of the domain on this server or in a connected Cloudflare account. Then request the certificate again.",
+    "wildcardKept": "The wildcard certificate stays, because its renewal was refused: {said}. Correct what it names; the next run tries again. Shortly before its end the domain gets a certificate without the wildcard.",
+    "wildcard": "Cover every subdomain",
+    "wildcardHint": "One certificate for {name} as well. The DNS of the domain must be on this server or in a connected Cloudflare account.",
     "issuedFor": "Issued for {names}.",
     "suspended": "The account or the domain is suspended. Reactivate it to get a certificate.",
     "excluded": "Excluded in the AutoSSL settings. Remove it from the excluded list to get a certificate.",

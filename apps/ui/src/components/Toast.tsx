@@ -207,8 +207,11 @@ export function ToastProvider({ children }: { readonly children: ReactNode }) {
   useLayoutEffect(() => {
     if (!items.length) return
     if (outlet) {
-      // The toasts just took room above the panel's buttons: the pressed one stays in view under them.
-      if (outlet.node.parentElement?.contains(act.current.control)) act.current.control?.scrollIntoView({ block: 'nearest' })
+      // The toasts just took room beside the panel's buttons: the newest comes into view, and the pressed button stays in it.
+      if (outlet.node.parentElement?.contains(act.current.control)) {
+        outlet.node.querySelector('[data-toast]')?.scrollIntoView({ block: 'nearest' })
+        act.current.control?.scrollIntoView({ block: 'nearest' })
+      }
       return
     }
     uncover(act.current.control, region.current)

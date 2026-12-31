@@ -14,7 +14,6 @@ pub mod principals;
 pub mod reindex;
 pub mod sessions;
 pub mod team;
-pub mod upgrades;
 pub mod util;
 
 pub use alert_signals::*;
@@ -33,5 +32,4 @@ pub use principals::*;
 pub use reindex::*;
 pub use sessions::*;
 pub use team::*;
-pub use upgrades::*;
 pub use util::*;

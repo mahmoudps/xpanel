@@ -396,7 +396,7 @@
     "checkout": "تبديل",
     "pullFfonly": "سحب التحديثات",
     "deploymentWebhook": "النشر ورابط Webhook",
-    "executesDeploymentTasksCpanelYml": "ينفذ مهام deployment.tasks في ملف ⁦.cpanel.yml⁩.",
+    "executesDeploymentTasksCpanelYml": "ينفذ مهام deployment.tasks في ملف ⁦.cpanel.yml⁩ بصلاحيات حسابك. واستدعاء رابط Webhook يسحب الفرع أولًا ثم ينشره.",
     "lastDeployedRelease": "آخر إصدار منشور",
     "notDeployedYet": "لم يُنشر بعد",
     "deployWebhookUrl": "رابط Webhook للنشر",

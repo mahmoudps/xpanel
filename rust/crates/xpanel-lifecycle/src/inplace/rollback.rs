@@ -5,7 +5,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use super::machine::{Engine, serves, to_json};
+use super::journal::StepRow;
+use super::machine::{Engine, PACKAGES_AHEAD, SETTINGS_STEP, serves, to_json};
 use super::model::{DatabaseMove, Host, Notice, Pass, Phase, RunState, StepState, Undo};
 use super::panels::{cyberpanel, stack};
 use super::system::{
@@ -58,7 +59,7 @@ pub fn roll_back(engine: &Engine<'_>) -> Result<RunState> {
     sign_in_note(engine.host, true);
     let mut left = Vec::new();
     let mut stopped = false;
-    for step in journal.steps(id)?.iter().rev() {
+    for step in &way_back(journal.steps(id)?) {
         if step.undo == Undo::None
             || !matches!(
                 step.state,
@@ -123,6 +124,20 @@ pub fn roll_back(engine: &Engine<'_>) -> Result<RunState> {
     }
     sign_in_note(engine.host, state != RunState::RolledBack);
     Ok(state)
+}
+
+/// The run's steps in the order their undoes run: newest first, but the packages fetched ahead go
+/// before the settings come back and the old panel starts. rpm takes a settings file away with the
+/// package that owns it, one too that the server had without that package.
+fn way_back(mut steps: Vec<StepRow>) -> Vec<StepRow> {
+    steps.reverse();
+    let at = |name: &str| steps.iter().position(|s| s.name == name);
+    if let (Some(settings), Some(ahead)) = (at(SETTINGS_STEP), at(PACKAGES_AHEAD))
+        && settings < ahead
+    {
+        steps[settings..=ahead].rotate_right(1);
+    }
+    steps
 }
 
 /// Names the packages that are not back at their version: a source drops the older one of its own
@@ -203,14 +218,28 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
         Undo::Install => remove_install(engine),
         // Its links last: the packages' alternatives take what lies in their place with them.
         Undo::PackagesAhead { links } => {
-            remove_installed(engine)?;
-            // A run that ended here changed no other setting. An entry of the server's own for a source
-            // that xPanel adds was switched off.
-            let sources = match engine.planner().packager()? {
+            let packager = engine.planner().packager()?;
+            // An entry of the server's own for a source that xPanel adds was switched off.
+            let sources = match packager {
                 Packager::Dnf => DNF_SOURCES.map(PathBuf::from).to_vec(),
                 Packager::Apt => vec!["/etc/apt".into()],
             };
+            // The older versions come from the sources and the module streams the server had.
             snapshot::restore(host, dir, id, &sources)?;
+            let raised = snapshot::other_versions(host, dir, packager)?;
+            remove_installed(engine)?;
+            snapshot::restore(host, dir, id, &sources)?;
+            // A run that ended here changed no other setting, but its packages took theirs along, and
+            // a server that was not stopped runs on without them.
+            snapshot::restore_gone(host, dir, id)?;
+            let steps = engine.journal.steps(id)?;
+            if !raised.is_empty() && !steps.iter().any(|s| matches!(s.undo, Undo::Units { .. })) {
+                let names = raised.iter().filter_map(|p| p.split(' ').next());
+                restore_units(
+                    engine,
+                    &names.map(|n| format!("{n}.service")).collect::<Vec<_>>(),
+                )?;
+            }
             put_links(host, links)
         }
         Undo::DatabaseData { from, to } => {

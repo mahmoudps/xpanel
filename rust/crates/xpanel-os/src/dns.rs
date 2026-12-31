@@ -951,7 +951,7 @@ fn strip_bind_comment(line: &str) -> String {
             escaped = false;
             continue;
         }
-        if ch == '\\' && in_quotes {
+        if ch == '\\' {
             out.push(ch);
             escaped = true;
             continue;
@@ -981,7 +981,8 @@ fn tokenize_bind_line(s: &str) -> Result<Vec<String>> {
             escaped = false;
             continue;
         }
-        if ch == '\\' && in_quotes {
+        if ch == '\\' {
+            in_tok = true;
             cur.push(ch);
             escaped = true;
             continue;
@@ -1032,7 +1033,7 @@ fn unfold_bind_lines(raw: &str) -> Result<Vec<String>> {
                 escaped = false;
                 continue;
             }
-            if ch == '\\' && in_quotes {
+            if ch == '\\' {
                 filtered.push(ch);
                 escaped = true;
                 continue;
@@ -1129,7 +1130,21 @@ fn bind_content(
 ) -> Result<(String, Option<u16>)> {
     Ok(match rtype {
         ZoneRecordType::Txt => {
-            let raw_txt = rest.join(" ");
+            // A string without a space may stand bare, beside quoted ones too: so cPanel writes the
+            // end of a long key. A text that is bare as a whole keeps its spaces.
+            let bare = |w: &str| format!("\"{w}\"");
+            let raw_txt = if rest.iter().any(|w| w.starts_with('"')) {
+                let quoted = |w: &String| {
+                    if w.starts_with('"') {
+                        w.clone()
+                    } else {
+                        bare(w)
+                    }
+                };
+                rest.iter().map(quoted).collect::<Vec<_>>().join(" ")
+            } else {
+                bare(&rest.join(" "))
+            };
             (parse_txt_presentation(&raw_txt, "BIND TXT")?, None)
         }
         ZoneRecordType::Mx => {
@@ -1429,6 +1444,28 @@ mod tests {
         assert_eq!(quote_txt(&txt.content).unwrap().matches('"').count(), 4);
         // The zone editor takes a file as a whole or not at all.
         assert!(parse_bind_zone(&raw, "example.com").is_err());
+    }
+
+    /// cPanel writes a string bare where it needs no quotes, with its semicolon escaped.
+    #[test]
+    fn a_text_record_with_bare_strings_and_escaped_semicolons_is_read() {
+        let (first, last) = ("A".repeat(220), "B".repeat(40));
+        let raw = format!(
+            "default._domainkey 14400 IN TXT \"v=DKIM1; k=rsa; p={first}\" {last}\\; ; the key\n\
+             _dmarc 14400 IN TXT v=DMARC1\\;p=none\\; ; the policy\n\
+             plain 14400 IN TXT two words\n\
+             mixed 14400 IN TXT ( one\\;\n  \"two ; three\" )\n"
+        );
+        let zone = read_bind_zone(&raw, "example.com").unwrap();
+        assert!(zone.unreadable.is_empty(), "{:?}", zone.unreadable);
+        let texts: Vec<String> = (zone.records.iter())
+            .map(|r| validate_record(r).unwrap().content)
+            .collect();
+        let key = format!("v=DKIM1; k=rsa; p={first}{last};");
+        assert_eq!(
+            texts,
+            [&*key, "v=DMARC1;p=none;", "two words", "one;two ; three"]
+        );
     }
 
     #[test]

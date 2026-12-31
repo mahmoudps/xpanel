@@ -55,7 +55,7 @@
 <legend>الخادم</legend>
 <div class="choice"><input type="radio" id="fresh" name="mode" value="fresh" checked aria-describedby="fresh-hint"><label for="fresh">خادم جديد</label><p class="hint" id="fresh-hint">خادم نظيف مخصّص لـ xPanel.</p></div>
 <div class="choice"><input type="radio" id="convert" name="mode" value="convert" aria-describedby="convert-hint"><label for="convert">خادم عليه لوحة أخرى</label><p class="hint" id="convert-hint">يعرض الأمر الخطة ولا يغيّر شيئًا: ما الذي سيبقى، وما الذي سيتغيّر، وما الذي يمنع التحويل. وبعدها يرشدك دليل التحويل خطوة بخطوة.</p></div>
-<div class="choice"><input type="checkbox" id="dryRun" aria-describedby="dryRun-hint"><label for="dryRun">تجربة دون تنفيذ</label><p class="hint" id="dryRun-hint">تعرض كل خطوة ولا تغيّر شيئًا.</p></div>
+<div class="choice"><input type="checkbox" id="dryRun" aria-describedby="dryRun-hint"><label for="dryRun">تجربة دون تنفيذ</label><p class="hint" id="dryRun-hint">تعرض الحزم والمجلدات والإعدادات والخدمات، ولا تثبّت xPanel.</p></div>
 </fieldset>
 <fieldset>
 <legend>الاسم والشهادة</legend>
@@ -90,7 +90,7 @@
 <p class="hint" id="dnsAddress-hint">عنوان يملكه هذا الخادم، مثل <bdi dir="ltr">192.0.2.10</bdi>.</p>
 <p class="error" id="dnsAddress-error" hidden>اكتب عنوان IPv4 أو IPv6 واحدًا، مثل <bdi dir="ltr">192.0.2.10</bdi>.</p>
 </div>
-<div class="choice"><input type="checkbox" id="modsecurity" aria-describedby="modsecurity-hint"><label for="modsecurity">جدار حماية المواقع: ModSecurity</label><p class="hint" id="modsecurity-hint">غير متاح على Ubuntu 22.04، فلا توجد فيه حزمة له مع Apache.</p></div>
+<div class="choice"><input type="checkbox" id="modsecurity" aria-describedby="modsecurity-hint"><label for="modsecurity">جدار حماية المواقع: ModSecurity</label><p class="hint" id="modsecurity-hint">غير متاح على Ubuntu 22.04 وEnterprise Linux 8 و10، فلا توجد فيها حزمة له مع nginx.</p></div>
 </fieldset>
 <fieldset>
 <legend>PHP</legend>
@@ -111,7 +111,7 @@
 <option value="8.5">8.5</option>
 <option value="8.6">8.6</option>
 </select>
-<p class="hint" id="php-hint">يستقبل nginx الزوار ويشغّل Apache المواقع خلفه. ويمكنك لاحقًا من xWHM إضافة إصدارات PHP أخرى، ووضع OpenLiteSpeed مكان Apache.</p>
+<p class="hint" id="php-hint">يستقبل nginx الزوار ويشغّل Apache المواقع خلفه. ويمكنك لاحقًا من xWHM إضافة إصدارات PHP أخرى، ووضع OpenLiteSpeed مكان Apache بعد إضافة مصدر حزمه.</p>
 </div>
 </fieldset>
 <details>
@@ -164,7 +164,7 @@ sudo bash xpanel-install.sh</code></pre>
 </div>
 <ol class="steps">
 <li><strong>افتح صفحة الإعداد</strong><span>تعرض الطرفية عنوانًا ورمزًا يصلح لمتصفح واحد. ولأن الخادم الجديد بلا شهادة بعد، يحذّرك المتصفح مرة واحدة.</span></li>
-<li><strong>راجع حالة الخادم</strong><span>تُقاس مواصفات النظام والذاكرة والمساحة والمنافذ والعنوان. وما قد يوقف التثبيت يظهر قبل أن يبدأ.</span></li>
+<li><strong>راجع حالة الخادم</strong><span>تُقاس مواصفات النظام والذاكرة والمساحة والمنافذ والعنوان. وما يظهر من عوائق تراه قبل أن يبدأ التثبيت.</span></li>
 <li><strong>اختر الاسم والخدمات</strong><span>تتأكد الصفحة من أن الاسم يشير إلى الخادم، وتقترح خدمات تناسب ذاكرته.</span></li>
 <li><strong>ادخل إلى xWHM</strong><span>في النهاية تنقلك الصفحة إلى xWHM وتعرض كلمة المرور الأولى، وتستبدلها عند أول دخول.</span></li>
 </ol>
@@ -176,9 +176,9 @@ sudo bash xpanel-install.sh</code></pre>
 <div>
 <h3>ما يحتاجه الخادم</h3>
 <ul>
-<li>Ubuntu أو Debian أو AlmaLinux أو Rocky Linux أو CentOS Stream بأحد الإصدارات أدناه، وبمعمارية x86_64</li>
-<li>1 غيغابايت من الذاكرة للوحة، و2 غيغابايت مع البريد. وتحتاج مواقعك إلى ذاكرتها فوق ذلك.</li>
-<li>عنوان عام، واسم DNS للوحة، والمنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة</li>
+<li>Ubuntu أو Debian أو AlmaLinux أو Rocky Linux أو CentOS Stream بأحد الإصدارات أدناه، وبمعمارية x86_64. ويحتاج AlmaLinux 8 وRocky Linux 8 إلى أمر واحد وإعادة تشغيل أولاً.</li>
+<li>1 غيغابايت من الذاكرة للوحة، و2 غيغابايت مع البريد وقواعد البيانات، و5 غيغابايت خالية على القرص. وتحتاج مواقعك إلى مواردها فوق ذلك.</li>
+<li>عنوان عام على الخادم نفسه، واسم DNS للوحة، والمنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة، ومعها 2085 أثناء الإعداد</li>
 </ul>
 </div>
 <table>
@@ -221,6 +221,6 @@ sudo bash xpanel-install.sh</code></pre>
 <p class="links"><a href="https://xpanel.atyaf.co">الموقع</a> <a href="https://github.com/mahmoudps/xpanel">الشيفرة المصدرية</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/LICENSE">نص الرخصة</a> <a href="https://github.com/mahmoudps/xpanel/blob/main/COMMERCIAL-LICENSE.md">الرخصة التجارية</a></p>
 </dialog>
 <script src="../../site/site.js?8ac81eb6" defer></script>
-<script src="../../site/install.js?ad8856f5" defer></script>
+<script src="../../site/install.js?56f00c09" defer></script>
 </body>
 </html>

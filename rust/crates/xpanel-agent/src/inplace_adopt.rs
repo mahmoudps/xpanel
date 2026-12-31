@@ -1221,7 +1221,7 @@ fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
             }
             if *made {
                 // Only an empty folder goes; another item in it keeps it.
-                let trash = ctx.entry(&ctx.home().join(".trash"));
+                let trash = ctx.entry(&trash_folder(ctx));
                 let _ = trash.and_then(|(_dir, e)| fs::remove_dir(e));
             }
             Ok(())
@@ -2058,6 +2058,11 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
     let plan_dir = ctx.job.plan.parent().unwrap_or(Path::new("/"));
     // Before the folder that holds them goes to the Trash (CyberPanel's `~/backup`).
     backups(ctx, notes, &mut out)?;
+    // Before the first item that goes to the Trash, and after what the reader moves out of it.
+    let mut old_trash = old_trash(ctx).map(|to| Action::Rename {
+        from: trash_folder(ctx),
+        to,
+    });
     for edit in &ctx.adopt.edits {
         match edit {
             Edit::Rewrite {
@@ -2168,7 +2173,10 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
                     out.push(Action::Rename { from: path, to });
                 }
             }
-            Edit::Trash { path } => out.extend(to_trash(ctx, below_home(ctx, path)?, notes)),
+            Edit::Trash { path } => {
+                out.extend(old_trash.take());
+                out.extend(to_trash(ctx, below_home(ctx, path)?, notes));
+            }
             Edit::Skip { path } => notes.warn(
                 "edit-skipped",
                 "this item stays where it is and is not adopted",
@@ -2176,6 +2184,7 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
             ),
         }
     }
+    out.extend(old_trash);
     if ctx.old_home() != ctx.moved_home() {
         home_path_rewrites(ctx, notes, &mut out)?;
     }
@@ -2191,13 +2200,41 @@ fn edits(ctx: &Ctx<'_>, notes: &mut Notes) -> Result<Vec<Action>> {
     Ok(out)
 }
 
+/// The account's Trash, as xPanel's file manager keeps it.
+fn trash_folder(ctx: &Ctx<'_>) -> PathBuf {
+    ctx.home().join(".trash")
+}
+
+/// Where the Trash of the old panel is renamed to, or None where `~/.trash` can stay: cPanel keeps
+/// its own under the same name, so it could only go to the Trash into itself, and a link or a file
+/// of that name leaves the account without a Trash.
+fn old_trash(ctx: &Ctx<'_>) -> Option<PathBuf> {
+    let trash = trash_folder(ctx);
+    let goes = |e: &Edit| matches!(e, Edit::Trash { path } if ctx.rebase(path) == trash);
+    let there = ctx.stat(&ctx.now(&trash)).ok()?;
+    if there.is_dir() && !ctx.adopt.edits.iter().any(goes) {
+        return None;
+    }
+    std::iter::once("old-trash".to_owned())
+        .chain((2..).map(|n| format!("old-trash-{n}")))
+        .map(|name| ctx.home().join(name))
+        .find(|p| !ctx.exists(&ctx.now(p)))
+}
+
 /// The move of `path` to the account's Trash, or None with a notice where it cannot go there.
 fn to_trash(ctx: &Ctx<'_>, path: PathBuf, notes: &mut Notes) -> Option<Action> {
-    match ctx.stat(&ctx.now(&path)) {
+    let (trash, renamed) = (trash_folder(ctx), old_trash(ctx));
+    let now = ctx.now(&path);
+    let made = renamed.is_some() || !ctx.exists(&ctx.now(&trash));
+    let path = match renamed {
+        Some(to) if path == trash => to,
+        _ => path,
+    };
+    match ctx.stat(&now) {
         Ok(m) if m.is_dir() || (m.is_file() && m.nlink == 1) => Some(Action::Trash {
-            made: !ctx.exists(&ctx.now(&ctx.home().join(".trash"))),
+            made,
             // A filesystem without attribute flags has none to keep.
-            kept: ctx.flags(&ctx.now(&path)).unwrap_or(0) & KEEP_IN_PLACE,
+            kept: ctx.flags(&now).unwrap_or(0) & KEEP_IN_PLACE,
             id: uuid::Uuid::new_v4().to_string(),
             path,
         }),
@@ -2499,7 +2536,7 @@ fn acl_entry(ctx: &Ctx<'_>, path: &Path) -> Result<Option<String>> {
 }
 
 fn trash_paths(ctx: &Ctx<'_>, id: &str) -> (PathBuf, PathBuf) {
-    let trash = ctx.home().join(".trash");
+    let trash = trash_folder(ctx);
     (
         trash.join(format!("{id}.item")),
         trash.join(format!("{id}.meta")),
@@ -2515,7 +2552,7 @@ fn trash(ctx: &Ctx<'_>, path: &Path, id: &str, kept: u32) -> Result<()> {
         return Ok(());
     }
     ctx.no_foreign_link(path)?;
-    make_dir(ctx, &ctx.home().join(".trash"))?;
+    make_dir(ctx, &trash_folder(ctx))?;
     let m = ctx.stat(path).map_err(|e| unreadable(path, &e))?;
     if !ctx.exists(&meta) {
         let epoch = SystemTime::now()

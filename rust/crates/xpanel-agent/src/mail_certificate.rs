@@ -221,6 +221,11 @@ pub(crate) fn panel_certificate() -> Option<PanelCertificate> {
         .filter(|c| crate::ssl_store::trusted(&c.files.cert_file, None))
 }
 
+/// A panel on an address has no name to give to mail.
+fn is_name(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>().is_err()
+}
+
 /// The pair of an observed panel endpoint, unless a mail program would refuse it.
 fn usable(endpoint: &Value) -> Option<PanelCertificate> {
     let refused = |w: &Value| w != "expiring";
@@ -233,7 +238,11 @@ fn usable(endpoint: &Value) -> Option<PanelCertificate> {
     let text = |v: &Value| v.as_str().map(str::to_owned);
     let names = endpoint["certificate"]["names"].as_array()?;
     Some(PanelCertificate {
-        names: names.iter().filter_map(text).collect(),
+        names: names
+            .iter()
+            .filter_map(text)
+            .filter(|n| is_name(n))
+            .collect(),
         not_after: text(&endpoint["certificate"]["notAfter"])?,
         files: MailTls {
             cert_file: text(&endpoint["certPath"])?,
@@ -413,6 +422,7 @@ pub(crate) async fn closed<R: HostRun>(run: &R, st: &AgentAppState) -> Option<St
     let example = example.or_else(|| names.next());
     let own = crate::compiler::parse_api_env_origins().ok()?.2;
     let own = own.as_deref().and_then(|host| host.split(':').next());
+    let own = own.filter(|host| is_name(host));
     let covered = panel_certificate().map(|c| c.names).unwrap_or_default();
     // A panel moved to a name of its own has a certificate without the one it was installed with.
     let name = match own {

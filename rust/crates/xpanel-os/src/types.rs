@@ -71,7 +71,6 @@ pub enum PackageRole {
     ApacheSuexec,
     ApacheFcgi,
     Quota,
-    Acme,
     Modsecurity,
     WebStats,
     Webdav,

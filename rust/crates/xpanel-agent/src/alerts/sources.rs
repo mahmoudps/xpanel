@@ -447,27 +447,46 @@ pub fn update_readings(ledger: Option<&crate::updater::UpdaterLedger>) -> Vec<Re
     let Some(ledger) = ledger else {
         return vec![];
     };
-    let waiting: Vec<String> = ledger
-        .available
-        .iter()
-        .filter(|v| !ledger.tried.contains(*v))
+    let running = ledger.current.as_deref().unwrap_or("-");
+    // A fix that was tried and went back still leaves the server without it.
+    let listed = ledger.published.iter();
+    let fixes: Vec<String> = listed
+        .filter(|v| ledger.security.contains(*v))
         .cloned()
         .collect();
-    match waiting.last() {
-        Some(newest) => vec![Reading::Firing(Finding {
-            matches: waiting.clone(),
-            evidence: format!(
-                "running {}; staged {}",
-                ledger.current.as_deref().unwrap_or("-"),
-                waiting.join(", ")
-            ),
-            ..Finding::new("update-available", Severity::Info, newest.clone())
-        })],
-        None => vec![Reading::Clear {
-            rule: "update-available",
-            account: None,
-        }],
+    // One alert for one update: the security one says it all.
+    let mut waiting: Vec<String> = Vec::new();
+    if fixes.is_empty() {
+        let untried = |v: &&String| !ledger.tried.contains(*v);
+        waiting.extend(ledger.published.iter().filter(untried).cloned());
+        let staged = ledger.available.iter().filter(untried);
+        waiting.extend(staged.filter(|v| !ledger.published.contains(v)).cloned());
+        waiting.sort_by_key(|v| std::cmp::Reverse(xpanel_state::update_policy::version(v)));
     }
+    // Both rules always clear: what fires below stays open, and an alert about a release that has
+    // been installed or passed by closes.
+    let mut out: Vec<Reading> = ["security-update", "update-available"]
+        .map(|rule| Reading::Clear {
+            rule,
+            account: None,
+        })
+        .into();
+    // One alert for each fix: it closes when that fix runs here, not when a newer one is out.
+    out.extend(fixes.into_iter().map(|fix| {
+        Reading::Firing(Finding {
+            evidence: format!("running {running}; security fixes in {fix}"),
+            matches: vec![fix.clone()],
+            ..Finding::new("security-update", Severity::Warning, fix)
+        })
+    }));
+    if let Some(newest) = waiting.first() {
+        out.push(Reading::Firing(Finding {
+            evidence: format!("running {running}; newer releases {}", waiting.join(", ")),
+            matches: waiting.clone(),
+            ..Finding::new("update-available", Severity::Info, newest.clone())
+        }));
+    }
+    out
 }
 
 /// What the repair center found that customers feel now, as area and thing.
@@ -1114,16 +1133,38 @@ mod tests {
             (Severity::Warning, vec!["b".to_owned()])
         );
         assert_eq!(newest, "2026-12-21T02:00:00.000Z");
+        let found = |updater: &crate::updater::UpdaterLedger| {
+            let readings = update_readings(Some(updater));
+            let clears = readings
+                .iter()
+                .filter(|r| matches!(r, Reading::Clear { .. }));
+            assert_eq!(clears.count(), 2, "what no longer waits closes");
+            firing(&readings)
+                .into_iter()
+                .map(|f| (f.rule, f.subject.clone(), f.matches.join(" ")))
+                .collect::<Vec<_>>()
+        };
         let mut updater = crate::updater::UpdaterLedger {
-            available: vec!["0.2.0".into()],
+            available: vec!["0.10.0".into(), "0.2.0".into()],
+            published: vec!["0.10.0".into(), "0.9.0".into()],
             ..Default::default()
         };
-        assert_eq!(firing(&update_readings(Some(&updater)))[0].subject, "0.2.0");
-        updater.tried.insert("0.2.0".into());
-        assert!(matches!(
-            update_readings(Some(&updater))[..],
-            [Reading::Clear { .. }]
-        ));
+        let row = |rule, newest: &str, all: &str| vec![(rule, newest.to_owned(), all.to_owned())];
+        assert_eq!(
+            found(&updater),
+            row("update-available", "0.10.0", "0.10.0 0.9.0 0.2.0")
+        );
+        // A security fix is one alert of its own, and stays while a rollback left it out.
+        updater.security = ["0.9.0".to_owned()].into();
+        assert_eq!(found(&updater), row("security-update", "0.9.0", "0.9.0"));
+        updater.tried = ["0.10.0", "0.9.0", "0.2.0"].map(String::from).into();
+        assert_eq!(found(&updater), row("security-update", "0.9.0", "0.9.0"));
+        // A newer fix has an alert of its own beside it.
+        updater.security.insert("0.10.0".to_owned());
+        let both = ["0.10.0", "0.9.0"].map(|v| row("security-update", v, v));
+        assert_eq!(found(&updater), both.concat());
+        updater.security.clear();
+        assert_eq!(found(&updater), []);
         assert!(update_readings(None).is_empty());
     }
 

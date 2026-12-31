@@ -120,7 +120,7 @@ check_platform() {
     centos) [[ "${version%%.*}" == 9 || "${version%%.*}" == 10 ]] && OS_FAMILY=rhel ;;
   esac
   [[ -n "${OS_FAMILY:-}" ]] \
-    || die "xPanel installs on Ubuntu 22.04, 24.04 or 26.04, Debian 12 or 13, AlmaLinux or Rocky Linux 8, 9 or 10, or CentOS Stream 9 or 10; this server is ${id:-unknown} ${version:-unknown}."
+    || die "xPanel installs on Ubuntu 22.04, 24.04 or 26.04, Debian 12 or 13, AlmaLinux or Rocky Linux 8, 9 or 10, or CentOS Stream 9 or 10; this server is ${id:-unknown} ${version:-unknown}. The accounts of a control panel on it can still move: install xPanel on a new server and take them from there (xWHM, Transfers, or xwhmapi import server <this server> --all)."
 }
 
 # What did not arrive, from apt-get's errors: how many, why the first one, and their names. A package list goes by
@@ -151,7 +151,7 @@ missing_downloads() {
 # Runs a package command, again while another program holds a lock it needs. A server's own daily
 # update holds them for minutes, a new server's right after its first start. apt-get waits for
 # dpkg's lock by itself and says so (apt_get); on the package lists', the downloads' and debconf's
-# lock it ends at once.
+# lock it ends at once, and so does dpkg on its own.
 # A package source can fail for minutes too: in one conversion 5 of 38 packages were missing when apt-get ended,
 # and all of them came later. apt-get has changed nothing then and keeps what arrived, so it is asked for
 # the rest again. A file the source does not have (404) was replaced by a newer one since the lists were read: they
@@ -177,11 +177,11 @@ end_silent_download() { # <the shell that runs apt-get> <the file of its errors>
   done
 }
 package_command() {
-  local locks='/var/(lib/apt/lists|cache/apt/archives|lib/dpkg)/lock|/var/cache/debconf/.* is locked'
-  local errors status watch shell=$BASHPID missing="" tries=1 reread=0 deadline=$((SECONDS + 600))
+  local locks='/var/(lib/apt/lists|cache/apt/[^/]+|lib/dpkg)/lock|/var/cache/debconf/.* is locked|^dpkg: error: .* lock was locked by '
+  local errors status held watch shell=$BASHPID missing="" tries=1 reread=0 deadline=$((SECONDS + 600))
   errors="$(mktemp)"
   while true; do
-    status=0 watch=""
+    status=0 held="" watch=""
     if [[ " $* " =~ apt-get\ .*\ (update|--download-only)\  ]]; then
       end_silent_download "$shell" "$errors" > /dev/null 2>&1 &
       watch=$!
@@ -194,9 +194,13 @@ package_command() {
       tries=$((tries + 1))
       continue
     fi
-    if grep -qE "$locks" "$errors"; then
+    if held="$(grep -m1 -E "$locks" "$errors")"; then
+      # Many a dpkg gives the number of the process alone.
+      if [[ "$held" =~ by\ another\ process\ with\ pid\ ([0-9]+)$ ]]; then
+        held+=" ($(cat "/proc/${BASH_REMATCH[1]}/comm" 2> /dev/null || echo ended))"
+      fi
       ((SECONDS < deadline)) || break
-      echo "Waiting for another package job to end: $(grep -m1 -E "$locks" "$errors")" >&2
+      echo "Waiting for another package job to end: $held" >&2
       sleep 5
       continue
     fi
@@ -214,10 +218,10 @@ package_command() {
     sleep 30
   done
   cat -- "$errors" >&2
-  PACKAGES_MISSING="$missing"
+  PACKAGES_MISSING="$missing" PACKAGES_LOCKED="$held"
   # The last line is all that the report of a conversion keeps.
-  if ((status)) && grep -qE "$locks" "$errors"; then
-    echo "ERROR: another package job still holds its lock after 10 minutes. Run this again once it ended." >&2
+  if ((status)) && [[ -n "$held" ]]; then
+    echo "ERROR: another package job still holds its lock after 10 minutes. Run this again once it ended. $held" >&2
   elif ((status)) && [[ -n "$missing" ]]; then
     echo "ERROR: packages did not arrive after $tries of $PACKAGE_TRIES tries; run this again later, what arrived is kept. $missing" >&2
   elif ((status)) && [[ -n "$UNREAD_SOURCES" ]]; then
@@ -227,8 +231,11 @@ package_command() {
   return "$status"
 }
 
+# The downloads of this installation have a folder of their own, so that they can go once everything is installed and
+# whatever else the server keeps in apt's cache stays.
+PACKAGE_DOWNLOADS=/var/cache/apt/xpanel-install
 apt_get() {
-  package_command apt-get -o DPkg::Lock::Timeout=600 "$@"
+  package_command apt-get -o DPkg::Lock::Timeout=600 -o Dir::Cache::archives="$PACKAGE_DOWNLOADS" "$@"
 }
 
 # Reads the package lists. Without the option apt-get ends well although a source gave nothing, and the packages of that

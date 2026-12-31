@@ -1007,34 +1007,30 @@ async fn remaining_quota(
     }
 }
 
-/// `stat` run as the account over the home paths it reads on stdin, never following a final
-/// symlink: a folder the account controls never makes root look elsewhere.
-fn stat_argv() -> Vec<String> {
-    [
-        "/usr/bin/xargs",
-        "-0",
-        "-r",
-        "/usr/bin/stat",
-        "--printf=%f\\t%s\\t%n\\0",
-        "--",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect()
+/// `find` with `expression` on each home path it reads on stdin, run as the account, never
+/// following a final symlink: a folder the account controls never makes root look elsewhere. It
+/// prints the bytes of a name; the `stat` of Ubuntu 26.04 (uutils) prints U+FFFD for what is not
+/// UTF-8.
+fn find_argv(expression: &str) -> Vec<String> {
+    let script = format!(r#"exec /usr/bin/find "$@" -maxdepth 0 {expression}"#);
+    ["/usr/bin/xargs", "-0", "-r", "/bin/sh", "-c", &script, "sh"]
+        .map(str::to_owned)
+        .to_vec()
 }
 
-/// `mode\tsize\t<home>/<path>\0` records, keyed by the path relative to the home.
+fn stat_argv() -> Vec<String> {
+    find_argv(r"-printf '%y\t%s\t%p\0'")
+}
+
+/// `type\tsize\t<home>/<path>\0` records, keyed by the path relative to the home.
 fn parse_stat_listing(home: &str, out: &str) -> BTreeMap<String, (bool, u64)> {
     out.split_terminator('\0')
         .filter_map(|record| {
             let mut parts = record.splitn(3, '\t');
-            let mode = u32::from_str_radix(parts.next()?, 16).ok()?;
+            let regular = parts.next()? == "f";
             let bytes = parts.next()?.parse().ok()?;
             let path = parts.next()?.strip_prefix(home)?.strip_prefix('/')?;
-            Some((
-                file_names::name(path),
-                (mode & 0o170_000 == 0o100_000, bytes),
-            ))
+            Some((file_names::name(path), (regular, bytes)))
         })
         .collect()
 }
@@ -1078,7 +1074,7 @@ async fn stat_as(
         .for_file_listing()
         .for_file_names();
     let res = lister.run_command_input(&argv, user, Some(&input)).await?;
-    // xargs answers 123 when stat missed a path; anything else means the check did not run.
+    // xargs answers 123 when find missed a path; anything else means the check did not run.
     if !(res.ok || res.code == 123) || res.stdout.len() >= *MAX_FILE_LISTING_BYTES {
         return Err(xpanel_err(
             ErrorCode::PreconditionFailed,
@@ -2233,17 +2229,7 @@ async fn prepare_folders<'a>(
 /// empty one is printed too: a change of the settings made it, so its permissions are not the
 /// account's and the archive's go over them.
 fn open_folders_argv() -> Vec<String> {
-    [
-        "/usr/bin/xargs",
-        "-0",
-        "-r",
-        "/bin/sh",
-        "-c",
-        r#"exec /usr/bin/find "$@" -maxdepth 0 -type d \( ! -perm -0300 -exec /bin/chmod u+rwx {} \; -print0 -o -empty -print0 \)"#,
-        "sh",
-    ]
-    .map(str::to_owned)
-    .to_vec()
+    find_argv(r"-type d \( ! -perm -0300 -exec /bin/chmod u+rwx {} \; -print0 -o -empty -print0 \)")
 }
 
 /// A folder that stays closed is left to tar, which names it when a file cannot be written.
@@ -3286,20 +3272,21 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
     }
 
     #[test]
-    fn the_home_is_checked_by_stat_as_the_account_against_the_remaining_quota() {
+    fn the_home_is_checked_as_the_account_against_the_remaining_quota() {
         assert_eq!(
             stat_argv(),
             [
                 "/usr/bin/xargs",
                 "-0",
                 "-r",
-                "/usr/bin/stat",
-                "--printf=%f\\t%s\\t%n\\0",
-                "--"
+                "/bin/sh",
+                "-c",
+                r#"exec /usr/bin/find "$@" -maxdepth 0 -printf '%y\t%s\t%p\0'"#,
+                "sh"
             ]
         );
-        let listing = "81a4\t5\t/home/alice/public_html/index.php\0a1ff\t11\t/home/alice/mail/link\0\
-                       41ed\t4096\t/home/alice/public_html\081a4\t1\t/etc/passwd\0bad\0";
+        let listing = "f\t5\t/home/alice/public_html/index.php\0l\t11\t/home/alice/mail/link\0\
+                       d\t4096\t/home/alice/public_html\0f\t1\t/etc/passwd\0bad\0";
         let seen = parse_stat_listing("/home/alice", listing);
         assert_eq!(
             seen.into_iter().collect::<Vec<_>>(),
@@ -4302,6 +4289,67 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             .unwrap();
         let new = to.join(file_names::on_disk(&format!("new {name}")));
         assert_eq!(std::fs::read_to_string(new).unwrap(), "picture");
+    }
+
+    /// What a review and a restore do with a name of old bytes hangs on finding it in the home.
+    #[tokio::test]
+    async fn what_is_in_the_home_is_found_under_a_name_of_any_bytes() {
+        let dir = crate::test_dir::TestDir::new("xpanel-old-names-there");
+        let home = dir.join("home");
+        let home_s = home.to_str().unwrap();
+        let folder = file_names::text(b"\xe3\xe1\xdd");
+        let [grown, new, breaks, link, gone] = [
+            &b"\xd5\xe6\xd1\xc9.jpg"[..],
+            b"\xd5\xe6\xd1\xca.jpg",
+            b"a\n\xd5\tb",
+            b"\xe6",
+            b"\xd5",
+        ]
+        .map(|name| format!("{folder}/{}", file_names::text(name)));
+        let at = |name: &str| home.join(file_names::on_disk(name));
+        std::fs::create_dir_all(at(&folder)).unwrap();
+        for (name, text) in [(&grown, "longer picture"), (&new, "new"), (&breaks, "x")] {
+            std::fs::write(at(name), text).unwrap();
+        }
+        let archive = dir.join("a.tar.gz");
+        run_as_restore(
+            &[
+                "/usr/bin/tar".to_owned(),
+                "--create".to_owned(),
+                "--gzip".to_owned(),
+                format!("--file={}", archive.display()),
+                format!("--directory={home_s}"),
+                ".".to_owned(),
+            ],
+            None,
+        );
+        std::fs::write(at(&grown), "short").unwrap();
+        std::fs::remove_file(at(&new)).unwrap();
+        symlink("/etc/passwd", at(&link)).unwrap();
+        set_mode(&at(&folder), 0o555);
+
+        // The names differ in one byte only, and the link is not followed.
+        let asked = [&grown, &new, &breaks, &link, &gone, &folder].map(Clone::clone);
+        let there = stat_as(home_s, (stat_argv(), None), &asked).await.unwrap();
+        let size = std::fs::metadata(at(&folder)).unwrap().len();
+        assert_eq!(
+            there,
+            BTreeMap::from([
+                (grown, (true, 5)),
+                (breaks, (true, 1)),
+                (link, (false, 11)),
+                (folder.clone(), (false, size)),
+            ])
+        );
+        // A merge adds nine bytes to one file and three in a new one.
+        let exec = LinuxHostExecutor::default();
+        let added = merged_bytes(&exec, &archive, "a.tar.gz", home_s, None).await;
+        assert_eq!(added.unwrap(), 12);
+        // A read-only folder that is there is opened for the files that go into it.
+        let names = exec.for_file_names();
+        let opened = open_folders(&names, home_s, (&open_folders_argv(), None), &[&folder]).await;
+        assert_eq!(opened.unwrap(), BTreeSet::from([folder.clone()]));
+        assert_eq!(mode_of(&at(&folder)), 0o755);
     }
 
     #[test]

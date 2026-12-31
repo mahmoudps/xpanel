@@ -436,6 +436,7 @@ macro_rules! component {
 const MODSECURITY: &str = "modsecurity";
 const RABBITMQ: &str = "rabbitmq-server";
 const PODMAN: &str = "podman";
+const RSPAMD: &str = "rspamd";
 const MODSECURITY_IN_USE: &str =
     "nginx uses ModSecurity now; turn it off on the firewall page, then remove it";
 
@@ -512,6 +513,20 @@ const CATALOG: &[Component] = &[
         1000,
         400,
         &["clamav-freshclam.service"],
+        &[]
+    ),
+    // No supported Enterprise Linux release packages it, nor does EPEL.
+    component!(
+        RSPAMD,
+        "catalog",
+        "security",
+        "Rspamd",
+        "Spam filter for incoming mail: it marks spam, delays unknown senders and learns from Junk. It works with the mail server at once.",
+        &["rspamd"],
+        None,
+        180,
+        160,
+        &["rspamd.service"],
         &[]
     ),
     component!(
@@ -1416,11 +1431,9 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
         crate::host_php_software::keep_rabbitmq_local(&state.executor).await?;
     }
     let executor = state.executor.clone();
-    let edge = (want_installed
-        && preview.view["componentIds"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|id| id == MODSECURITY)))
-    .then(|| (state.clone(), actor.to_owned()));
+    let edge = want_installed && ids.iter().any(|id| id == MODSECURITY);
+    let mail = names.iter().any(|n| n == RSPAMD);
+    let after = (state.clone(), actor.to_owned());
     let plan = JobPlan {
         kind: format!("packages.{}", preview.action),
         summary: StoredMessage::new(
@@ -1434,8 +1447,12 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
         verify: Some(Box::new(move || {
             Box::pin(async move {
                 let seen = verify_packages(&executor, family, &names, want_installed).await?;
-                if let Some((state, actor)) = edge {
+                let (state, actor) = after;
+                if edge {
                     crate::waf_vendors::start_engine(&state, &actor).await?;
+                }
+                if mail {
+                    crate::mail_policy::follow_filter(&state, &actor).await?;
                 }
                 Ok(seen)
             })
@@ -3012,6 +3029,33 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_spam_filter_is_offered_where_the_system_packages_it() {
+        let rspamd = |p: &XpanelOsProfile| {
+            center_components(p, None, Some(&BTreeMap::new()), &[], &HashMap::new())
+                .into_iter()
+                .find(|r| r["id"] == RSPAMD)
+                .unwrap()
+        };
+        for version in ["22.04", "24.04", "26.04"] {
+            let row = rspamd(&os(SupportedOsId::Ubuntu, version));
+            assert_eq!(
+                (&row["state"], &row["packages"]),
+                (&json!("absent"), &json!(["rspamd"]))
+            );
+        }
+        for version in ["8.10", "9.5", "10.0"] {
+            let el = os(SupportedOsId::Rocky, version);
+            let row = rspamd(&el);
+            assert_eq!(
+                (&row["state"], &row["packages"]),
+                (&json!("unavailable"), &json!([]))
+            );
+            let ask = json!({ "action": "install", "componentIds": [RSPAMD] });
+            assert!(read_change(&ask, &el, &[]).is_err());
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>كيف تحمي xPanel خادم الاستضافة</title>
-<meta name="description" content="جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، بالترتيب الذي يمر به الطلب.">
+<meta name="description" content="جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، من الشبكة إلى اللوحة نفسها.">
 <link rel="canonical" href="https://xpanel.atyaf.co/ar/security/">
 <link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/security/">
 <link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/security/">
@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="xPanel">
 <meta property="og:locale" content="ar_AR">
 <meta property="og:title" content="كيف تحمي xPanel خادم الاستضافة">
-<meta property="og:description" content="جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، بالترتيب الذي يمر به الطلب.">
+<meta property="og:description" content="جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، من الشبكة إلى اللوحة نفسها.">
 <meta property="og:url" content="https://xpanel.atyaf.co/ar/security/">
 <meta property="og:image" content="https://xpanel.atyaf.co/site/share-ar.png">
 <meta property="og:image:width" content="1280">
@@ -25,7 +25,7 @@
 <link rel="preload" href="../../site/fonts/Tajawal-Medium.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../../site/fonts/Tajawal-Bold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../site/site.css?8be63607">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/ar/security/","url":"https://xpanel.atyaf.co/ar/security/","name":"كيف تحمي xPanel خادم الاستضافة","description":"جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، بالترتيب الذي يمر به الطلب.","inLanguage":"ar","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/ar/"},{"@type":"ListItem","position":2,"name":"كيف تحمي xPanel خادم الاستضافة"}]}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/ar/security/","url":"https://xpanel.atyaf.co/ar/security/","name":"كيف تحمي xPanel خادم الاستضافة","description":"جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، من الشبكة إلى اللوحة نفسها.","inLanguage":"ar","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/ar/"},{"@type":"ListItem","position":2,"name":"كيف تحمي xPanel خادم الاستضافة"}]}}]}</script>
 </head>
 <body>
 <a class="skip" href="#content">انتقل إلى المحتوى</a>
@@ -46,17 +46,17 @@
 <section class="cover">
 <div class="wrap opening">
 <h1>ما الذي يقف بين الهجوم وزبائنك</h1>
-<p class="lead">يمر الطلب بهذه البوابات واحدة بعد أخرى. وكل بوابة تذكر ما رفضته ولماذا.</p>
+<p class="lead">ست طبقات، من الشبكة إلى اللوحة نفسها. ويعرض جدارا الحماية ما رفضاه ولماذا.</p>
 </div>
 </section>
 <section class="wrap">
-<h2 class="sr-only">طريق الطلب</h2>
+<h2 class="sr-only">الطبقات الست</h2>
 <ol class="gates">
 <li class="with-shot">
 <div class="story-text">
 <h3>جدار الشبكة</h3>
-<p>يفتح كل خدمة للجميع أو لعناوين مختارة أو لا يفتحها لأحد. ويعدّ الاتصالات لكل عنوان ولكل شبكة، ويرفض من يأخذ أكثر مما ينبغي.</p>
-<ul class="points"><li>التغيير الذي يمنعك من الدخول يُلغى وحده.</li><li>ارفض دولاً عند تسجيل الدخول أو على المواقع أيضاً. ولا يخرج عنوان أي زائر من الخادم.</li><li>افحص عنواناً: تسمّي الصفحة البوابة التي توقفه.</li></ul>
+<p>بعد تشغيله يفتح الدخول وبرامج البريد وFTP والوصول إلى الملفات للجميع أو لعناوين مختارة أو لا يفتحها لأحد. ومع تشغيل حدود الإغراق يعدّ الاتصالات لكل عنوان ولكل شبكة، ويرفض من يأخذ أكثر مما ينبغي.</p>
+<ul class="points"><li>التغيير الذي يمنعك من الدخول يُلغى وحده.</li><li>ارفض دولاً عند تسجيل الدخول، أو على المواقع (HTTPS) أيضاً. ويُعرف بلد الزائر من خادمك نفسه.</li><li>افحص عنواناً: تسمّي الصفحة البوابة التي توقفه.</li></ul>
 </div>
 <figure class="shot shot-network">
 <p class="address" dir="ltr">https://panel.example.com:2087/whm/security/firewall</p>
@@ -71,8 +71,8 @@
 <li class="with-shot">
 <div class="story-text">
 <h3>جدار المواقع</h3>
-<p>يقرأ كل طلب قبل الموقع. وعلى الموقع المتكيّف يتعلّم أولاً: ثلاثة أيام وألف طلب على الأقل. ثم يوقف الهجمات، ويبعد من يجرّب عدة صفحات مدة تطول كل مرة.</p>
-<ul class="points"><li>خمسة مستويات لكل موقع: إيقاف، مراقبة، متكيّف، عادي، مشدّد.</li><li>ملفات تعريف الارتباط الخاصة بالدخول مخفية عن السكربتات ولا تُرسل عبر HTTP غير المشفّر.</li><li>لا تتوفر وحدة ModSecurity لخادم nginx على Ubuntu 22.04 وEnterprise Linux 8 و10. تذكر الصفحة ذلك هناك، وتبقى حدود الإغراق والقوائم تعمل.</li></ul>
+<p>يقرأ كل طلب قبل الموقع. وعلى الموقع المتكيّف يتعلّم أولاً: ثلاثة أيام وألف طلب، أو سبعة أيام إن قلّ الزوار. ثم يوقف الهجمات، ويبعد من يجرّب عدة صفحات مدة تطول كل مرة.</p>
+<ul class="points"><li>خمسة مستويات لكل موقع: إيقاف، مراقبة، متكيّف، عادي، مشدّد.</li><li>مفتاح يخفي ملفات تعريف الارتباط الخاصة بالدخول عن السكربتات، ويمنع إرسالها عبر HTTP غير المشفّر في المواقع التي تستخدم HTTPS دائماً. ولا يتوفر هذا المفتاح ولا مسألة المتصفح في وضع الهجوم على Ubuntu 22.04.</li><li>يحتاج إلى وحدة ModSecurity التي تختارها عند التثبيت. ولا تتوفر لخادم nginx على Ubuntu 22.04 وEnterprise Linux 8 و10، وتبقى حدود الإغراق والقوائم تعمل هناك.</li></ul>
 </div>
 <figure class="shot shot-events">
 <p class="address" dir="ltr">https://panel.example.com:2087/whm/security/waf</p>
@@ -87,16 +87,16 @@
 <li>
 <div class="story-text">
 <h3>الحساب</h3>
-<p>الموقع المخترق يبقى وحده. يعمل كل حساب بمستخدم نظام خاص به وعمليات PHP خاصة به، وله حدود للذاكرة والمعالج والقرص والعمليات.</p>
-<ul class="points"><li>لا يقرأ حساب ملفات حساب آخر ولا يرى عملياته.</li><li>يبقى SELinux مفعّلاً حيث يوجد.</li></ul>
+<p>يبقى الاختراق داخل حسابه. يعمل كل حساب بمستخدم نظام خاص به وعمليات PHP خاصة به، وبحدود خطته للذاكرة والمعالج والقرص والعمليات.</p>
+<ul class="points"><li>لا يقرأ حساب ملفات حساب آخر. ولا ترى مواقعه عمليات غيره، عدا Enterprise Linux 8، ومفتاح يخفيها في SSH أيضاً.</li><li>يبقى SELinux مفعّلاً حيث يوجد.</li></ul>
 </div>
 
 </li>
 <li class="with-shot">
 <div class="story-text">
 <h3>المنظّف</h3>
-<p>يفحص كل ليلة الملفات التي تغيّرت، وكل أسبوع الملفات كلها. والتنظيف يعيد الأصل أو يزيل الأسطر المضافة، ويفتح بضع صفحات قبله وبعده، ويلغي التغيير إذا فشلت إحداها.</p>
-<ul class="points"><li>يقرأ سجل الزوار ويذكر كيف دخلوا.</li><li>يقرأ PHP و⁦.htaccess⁩ والصور وقاعدة بيانات WordPress، ولا يقرأ ملفات JavaScript وHTML. هو عين إضافية وليس وعداً.</li></ul>
+<p>يفحص كل ليلة الملفات التي تغيّرت، وكل أسبوع الملفات كلها. والتنظيف يعيد الأصل أو يزيل الأسطر المضافة، ويفتح الصفحة الأولى قبله وبعده، ويلغي التغيير إذا توقف الموقع عن الرد.</p>
+<ul class="points"><li>يقرأ سجل الزوار ويعرض الطلبات التي سبقت أول ملف ضار مباشرة.</li><li>يقرأ PHP و⁦.htaccess⁩ والصور وقاعدة بيانات WordPress، ولا يقرأ ملفات JavaScript وHTML. هو عين إضافية وليس وعداً.</li></ul>
 </div>
 <figure class="shot shot-cleaning">
 <p class="address" dir="ltr">https://panel.example.com:2087/whm/security/cleaner</p>
@@ -111,7 +111,7 @@
 <li>
 <div class="story-text">
 <h3>من يسجّل الدخول</h3>
-<p>رموز تحقق لكل بوابة، ودخول موحّد، وتنبيه عند أي دخول عبر SSH. ومن يخمّن كلمات المرور يُحظر.</p>
+<p>رموز تحقق لكل بوابة، ودخول موحّد إلى xPanel وxWHM، وتنبيه تشغّله لأي دخول عبر SSH. ومن يخمّن كلمات المرور يُحظر.</p>
 <ul class="points"><li>افتح xWHM لعناوين مختارة فقط.</li><li>سجل تدقيق يُظهر إن غيّر أحد سطراً فيه.</li></ul>
 </div>
 
@@ -139,9 +139,9 @@
 <div>
 <h3>ما يحتاجه الخادم</h3>
 <ul>
-<li>Ubuntu أو Debian أو AlmaLinux أو Rocky Linux أو CentOS Stream بأحد الإصدارات أدناه، وبمعمارية x86_64</li>
-<li>1 غيغابايت من الذاكرة للوحة، و2 غيغابايت مع البريد. وتحتاج مواقعك إلى ذاكرتها فوق ذلك.</li>
-<li>عنوان عام، واسم DNS للوحة، والمنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة</li>
+<li>Ubuntu أو Debian أو AlmaLinux أو Rocky Linux أو CentOS Stream بأحد الإصدارات أدناه، وبمعمارية x86_64. ويحتاج AlmaLinux 8 وRocky Linux 8 إلى أمر واحد وإعادة تشغيل أولاً.</li>
+<li>1 غيغابايت من الذاكرة للوحة، و2 غيغابايت مع البريد وقواعد البيانات، و5 غيغابايت خالية على القرص. وتحتاج مواقعك إلى مواردها فوق ذلك.</li>
+<li>عنوان عام على الخادم نفسه، واسم DNS للوحة، والمنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة، ومعها 2085 أثناء الإعداد</li>
 </ul>
 </div>
 <table>

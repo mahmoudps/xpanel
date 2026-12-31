@@ -161,5 +161,18 @@ pages equal to their source, the supported systems and `docs/CONVERT.md`.
    --publisher-key-id <key id> ...`), write `SHA256SUMS` (`sha256sum xpanel-release-X.Y.Z.tar.gz
    xpanel-release-X.Y.Z.manifest.json xpanel-install.sh > SHA256SUMS`), and publish a full (not pre-release) GitHub
    release tagged `vX.Y.Z` with those four files and `xpanel-release-archive.key`.
-4. Turn on GitHub Pages: Settings, Pages, Deploy from a branch, `main`, `/docs`.
-5. The repository stays public: GitHub serves release assets and Pages of a private repository only to signed-in users.
+4. Name the release in the signed list the servers read every night, and put the new list at `docs/releases/index.json`,
+   which GitHub Pages serves as `https://xpanel.atyaf.co/releases/index.json`:
+
+   ```sh
+   xpanel-ctl release index --previous docs/releases/index.json --out index.json --keys-file release-keys.json \
+     --publisher-key-file publisher.pem --publisher-key-id <key id> --manifest xpanel-release-X.Y.Z.manifest.json \
+     --url https://github.com/mahmoudps/xpanel/releases/download/vX.Y.Z/xpanel-release-X.Y.Z.tar.gz
+   ```
+
+   Add `--security` when the release fixes a security problem. The first list takes `--first` instead of `--previous`.
+   `--withdraw X.Y.Z` takes a release out; when it was a security release, mark the release that replaces it. The command
+   checks the previous list, the manifest and its own signature with the public keys, and writes nothing that a server
+   would refuse. The numbers only go up: a server refuses a list older than the last one it accepted.
+5. Turn on GitHub Pages: Settings, Pages, Deploy from a branch, `main`, `/docs`.
+6. The repository stays public: GitHub serves release assets and Pages of a private repository only to signed-in users.

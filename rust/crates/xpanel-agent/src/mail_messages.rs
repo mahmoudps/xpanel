@@ -536,7 +536,7 @@ impl<'a> Dovecot<'a> {
             self.executor.timeout.as_millis() as u64,
             (size as usize).saturating_mul(2) + 64 * 1024,
         );
-        let said = wide.run_command_bytes(&argv).await?.ok_or_else(|| {
+        let said = wide.run_command_bytes(&argv, None).await?.ok_or_else(|| {
             unchanged(
                 ErrorCode::ServiceUnavailable,
                 "the mail server did not answer the mailbox request",

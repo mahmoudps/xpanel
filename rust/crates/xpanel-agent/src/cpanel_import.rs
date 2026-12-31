@@ -2833,11 +2833,42 @@ pub fn read_archive(
 /// The in-place read of an account in pkgacct's layout: `tree.settings` holds its records as
 /// pkgacct lays them out, without the home or a dump; the home is walked where it lies and the
 /// databases come from the running server. `server` holds what the server says of the account
-/// outside its records: its PHP (`php`), its mail (`mail`) and its own Apache files (`webFiles`).
+/// outside its records: its PHP (`php`), its mail (`mail`) and the web server files its
+/// administrator wrote (`webFiles`, each with its text).
 fn read_live(
     mut s: ReadState,
     tree: &live::Tree,
     server: &Value,
+    limits: Limits,
+    now_iso: &str,
+) -> Result<ReadResult> {
+    // The administrator's lines go before the `.htaccess` of their sites, and only a whole read
+    // knows which folder is whose: an account with such files is read twice.
+    if server["webFiles"].as_array().is_some_and(|f| !f.is_empty()) {
+        let first = ReadState {
+            old_homes: s.old_homes.clone(),
+            home_base: s.home_base.clone(),
+            shell: s.shell.clone(),
+            server_php: s.server_php.clone(),
+            ..ReadState::default()
+        };
+        let mut read = walk_live(first, tree, limits, now_iso)?;
+        host_lines::settle(&mut read, &server["webFiles"]);
+        if let Some(lines) = read.plan["siteLines"].as_array() {
+            s.site_lines = host_lines::parse(lines)?;
+        }
+    }
+    let mut read = walk_live(s, tree, limits, now_iso)?;
+    source_php::settle(&mut read, &server["php"]);
+    mail_route::settle(&mut read, &server["mail"]);
+    host_lines::settle(&mut read, &server["webFiles"]);
+    Ok(read)
+}
+
+/// One walk over the records, the home and the databases of [`read_live`].
+fn walk_live(
+    mut s: ReadState,
+    tree: &live::Tree,
     limits: Limits,
     now_iso: &str,
 ) -> Result<ReadResult> {
@@ -2885,12 +2916,7 @@ fn read_live(
     })?;
     live::name_refused(&mut s);
     tree.lend_databases(&mut s);
-    let mut read = finalize(s, now_iso)?;
-    source_php::settle(&mut read, &server["php"]);
-    mail_route::settle(&mut read, &server["mail"]);
-    host_lines::settle(&mut read, &Value::Null);
-    note_web_files(&mut read, &server["webFiles"]);
-    Ok(read)
+    finalize(s, now_iso)
 }
 
 /// The name an entry of the nested home archive would have in an inline `homedir/`.
@@ -3882,13 +3908,27 @@ fn build_zones(s: &mut ReadState, own: &BTreeSet<String>) -> Vec<Value> {
                 continue;
             }
         };
-        let skipped = read.skipped.iter().map(|k| clip(k, 200));
+        let skipped = read.skipped.iter().map(|line| without_text(line));
         let unreadable = (read.unreadable.iter())
-            .map(|(line, e)| format!("{}: {}", clip(line, 200), clip(&e.message, 200)));
+            .map(|(line, e)| format!("{}: {}", without_text(line), clip(&e.message, 200)));
         warn_records(s, &zone, &skipped.chain(unreadable).collect::<Vec<_>>());
         out.push(zone_json(s, &zone, &read.records));
     }
     out
+}
+
+/// A line of a zone file as a notice names it, without the words of its record: a TXT record may hold
+/// a secret, as the code that proves who owns the domain.
+fn without_text(line: &str) -> String {
+    let line = clip(line.split('"').next().unwrap_or_default(), 200);
+    let mut out = Vec::new();
+    for word in line.split_whitespace() {
+        out.push(word);
+        if out.len() > 1 && (word.eq_ignore_ascii_case("TXT") || word.eq_ignore_ascii_case("SPF")) {
+            break;
+        }
+    }
+    out.join(" ")
 }
 
 /// Names the records of `zone` that do not come, each with its reason. After fifty of them their
@@ -3921,13 +3961,15 @@ fn zone_json(s: &mut ReadState, zone: &str, records: &[xpanel_os::types::RecordI
                     .or_insert(rec.ttl);
                 ok.push(rec);
             }
-            Err(e) => refused.push(format!(
-                "{} {} {}: {}",
-                clip(&r.name, 100),
-                clip(&r.record_type, 10),
-                clip(&r.content, 100),
-                clip(&e.message, 200)
-            )),
+            Err(e) => {
+                let kind = clip(&r.record_type, 10);
+                let line = format!("{} {kind} {}", clip(&r.name, 100), clip(&r.content, 100));
+                refused.push(format!(
+                    "{}: {}",
+                    without_text(&line),
+                    clip(&e.message, 200)
+                ));
+            }
         }
     }
     warn_records(s, zone, &refused);
@@ -5240,14 +5282,25 @@ fn assemble(mut s: ReadState, p: Planned, now_iso: &str) -> Result<ReadResult> {
     let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let (certificates, certificates_left) = select_certificates(&mut s, &domains, now_iso);
     // A moved key keeps signing under the source's selector, which the imported zone publishes.
-    let dkim: BTreeMap<String, (String, String)> = std::mem::take(&mut s.dkim)
+    let (short_keys, dkim): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut s.dkim)
         .into_iter()
         .filter(|(d, _)| own.contains(d))
-        .collect();
+        .partition(|(_, (_, pem))| crate::opendkim::is_short_key(pem));
+    if !short_keys.is_empty() {
+        let names: Vec<&str> = short_keys.keys().map(String::as_str).collect();
+        s.warn(
+            "dkim-keys-not-imported",
+            format!(
+                "the old DKIM key of {} is shorter than 2048 bits and does not move; mail is signed with a new key, so publish its DKIM TXT record",
+                clip(&names.join(", "), 300)
+            ),
+            None,
+        );
+    }
     let mailed = domains_with_mail(&mailboxes, &mail, &s.mailing_lists, &zones);
     let new_keys: Vec<&str> = own
         .iter()
-        .filter(|d| !dkim.contains_key(*d) && mailed.contains(*d))
+        .filter(|d| !dkim.contains_key(*d) && !short_keys.contains_key(*d) && mailed.contains(*d))
         .map(String::as_str)
         .collect();
     // Where no mail server runs, no mail of these domains was ever signed.
@@ -7097,6 +7150,37 @@ mod tests {
     }
 
     #[test]
+    fn a_text_record_that_does_not_come_is_named_without_its_text() {
+        let long = "secret".repeat(12_000);
+        let zone = format!(
+            "$TTL 600\n@ IN SOA ns1.bob.example. admin.bob.example. ( 1 3600 600 86400 600 )\n\
+             proof 600 IN TXT \"secret\" \"secret\n\tIN TXT \"secret\nlong IN TXT {long}\n\
+             old IN SPF secret\nmail IN MX ten mail.bob.example.\n"
+        );
+        let mut s = ReadState::default();
+        s.zones.insert("bob.example".to_owned(), zone);
+        build_zones(&mut s, &BTreeSet::from(["bob.example".to_owned()]));
+        let said: Vec<&str> = s
+            .warnings
+            .iter()
+            .filter_map(|w| w["message"].as_str())
+            .collect();
+        assert_eq!(said.len(), 5, "{said:?}");
+        assert!(!said.iter().any(|w| w.contains("secret")), "{said:?}");
+        for named in [
+            "proof 600 IN TXT",
+            "long IN TXT",
+            "old IN SPF",
+            "mail IN MX ten",
+        ] {
+            assert!(
+                said.iter().any(|w| w.contains(named)),
+                "{named} in {said:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_record_of_a_large_zone_comes_and_the_ones_that_do_not_are_counted() {
         let mut zone = String::from(
             "$TTL 300\n@ IN SOA ns1.example. root.bob.example. 1 3600 600 604800 300\n",
@@ -8034,6 +8118,39 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
         assert!(
             !warnings.contains("bob.example get a new DKIM key"),
             "{warnings}"
+        );
+    }
+
+    #[test]
+    fn a_dkim_key_too_short_to_sign_with_is_named_and_not_kept() {
+        let short = std::process::Command::new(crate::ssl_store::OPENSSL)
+            .args(["genpkey", "-algorithm", "RSA", "-pkeyopt"])
+            .arg("rsa_keygen_bits:1024")
+            .output();
+        let Ok(short) = short else {
+            return xpanel_core::testing::skip("openssl is not installed");
+        };
+        let key = Item::File("cpmove-bob/domainkeys/private/bob.example", &short.stdout);
+        let read = read_archive(
+            sample(&[key]).as_slice(),
+            None,
+            Limits::default(),
+            None,
+            NOW,
+        )
+        .unwrap();
+        assert!(read.dkim.is_empty());
+        assert_eq!(read.plan["dkimKept"], json!([]));
+        let named: Vec<&str> = (read.plan["warnings"].as_array().unwrap().iter())
+            .filter(|w| w["code"] == "dkim-keys-not-imported")
+            .map(|w| w["message"].as_str().unwrap())
+            .filter(|said| said.contains("bob.example"))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                "the old DKIM key of bob.example is shorter than 2048 bits and does not move; mail is signed with a new key, so publish its DKIM TXT record"
+            ]
         );
     }
 

@@ -34,6 +34,7 @@ pub const MAX_APPS: usize = 10;
 pub const MAX_PYTHON_ENVS: usize = 16;
 const MAX_ENV_VARS: usize = 32;
 const MAX_ENV_VALUE: usize = 1024;
+/// What the server sets for an application; a container has an environment of its own.
 const RESERVED_ENV: [&str; 3] = ["PORT", "BUNDLE_GEMFILE", "BUNDLE_PATH"];
 /// The plan feature that switches application processes off.
 pub const APPS_FEATURE: &str = "application-manager";
@@ -595,15 +596,17 @@ fn bad_op() -> xpanel_core::XpanelError {
     xpanel_err(ErrorCode::Validation, "invalid runtime operation")
 }
 
-/// Whether a customer may give an application the variable `name` with this value.
-pub(crate) fn takes_variable(name: &str, value: &str) -> bool {
-    is_env_key(name)
-        && !RESERVED_ENV.contains(&name)
-        && value.len() <= MAX_ENV_VALUE
-        && !has_control(value)
+fn is_variable(name: &str, value: &str) -> bool {
+    is_env_key(name) && value.len() <= MAX_ENV_VALUE && !has_control(value)
 }
 
-fn env_of(v: &Value) -> Result<BTreeMap<String, String>> {
+/// Whether a customer may give an application the variable `name` with this value.
+pub(crate) fn takes_variable(name: &str, value: &str) -> bool {
+    is_variable(name, value) && !RESERVED_ENV.contains(&name)
+}
+
+/// The variables of a request, without the names in `reserved`.
+fn env_of(v: &Value, reserved: &[&str]) -> Result<BTreeMap<String, String>> {
     let obj = v.as_object().ok_or_else(bad_op)?;
     if obj.len() > MAX_ENV_VARS {
         return Err(refused(
@@ -615,12 +618,13 @@ fn env_of(v: &Value) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     for (k, val) in obj {
         let s = val.as_str().ok_or_else(bad_op)?;
-        if !takes_variable(k, s) {
+        let is_reserved = reserved.contains(&k.as_str());
+        if is_reserved || !is_variable(k, s) {
             return Err(refused(
                 ErrorCode::Validation,
                 &if !is_env_key(k) {
                     "a variable's name holds letters, digits and underscores, and starts with no digit".to_owned()
-                } else if RESERVED_ENV.contains(&k.as_str()) {
+                } else if is_reserved {
                     format!("{k} is set by the server; leave it out")
                 } else {
                     format!("the value of {k} must be one line of at most {MAX_ENV_VALUE} bytes")
@@ -642,8 +646,8 @@ fn invalid_state() -> xpanel_core::XpanelError {
 }
 
 /// The grammar the saved file must keep; every write is checked against it first.
-fn is_env(env: &BTreeMap<String, String>) -> bool {
-    env.len() <= MAX_ENV_VARS && env.iter().all(|(k, v)| takes_variable(k, v))
+fn is_env(env: &BTreeMap<String, String>, takes: fn(&str, &str) -> bool) -> bool {
+    env.len() <= MAX_ENV_VARS && env.iter().all(|(k, v)| takes(k, v))
 }
 
 pub fn check_registry(reg: &RuntimeRegistry) -> Result<()> {
@@ -665,7 +669,7 @@ pub fn check_registry(reg: &RuntimeRegistry) -> Result<()> {
     let mut routes = BTreeSet::new();
     let mut ports = BTreeSet::new();
     for a in &reg.apps {
-        let env_ok = is_env(&a.env);
+        let env_ok = is_env(&a.env, takes_variable);
         let project_ok = match (&a.project, a.runtime.is_project()) {
             (Some(p), true) => {
                 (APP_PORT_MIN..=APP_PORT_MAX).contains(&p.port)
@@ -709,7 +713,7 @@ pub fn check_registry(reg: &RuntimeRegistry) -> Result<()> {
         if !is_name(&c.name)
             || !container_names.insert(c.name.as_str())
             || !is_container_image(&c.image)
-            || !is_env(&c.env)
+            || !is_env(&c.env, is_variable)
             || !publish_ok
             || c.mounts.len() > MAX_MOUNTS
             || !c.mounts.iter().all(is_mount)
@@ -2022,7 +2026,7 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
                 startup: startup.to_owned(),
                 domain_id,
                 path: path.to_owned(),
-                env: env_of(a.get("env").ok_or_else(bad_op)?)?,
+                env: env_of(a.get("env").ok_or_else(bad_op)?, &RESERVED_ENV)?,
                 enabled: false,
                 updated_at: String::new(),
                 project: None,
@@ -2197,7 +2201,7 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
             RuntimeOp::WebappConfigure {
                 name: name.to_owned(),
                 config,
-                env: env_of(c.get("env").ok_or_else(bad_op)?)?,
+                env: env_of(c.get("env").ok_or_else(bad_op)?, &RESERVED_ENV)?,
             }
         }
         "webapp.deploy" | "webapp.redeploy" => RuntimeOp::WebappDeploy {
@@ -2332,7 +2336,7 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
                     ],
                 ));
             }
-            let env = env_of(c.get("env").ok_or_else(bad_op)?)?;
+            let env = env_of(c.get("env").ok_or_else(bad_op)?, &[])?;
             if let Some(k) = env
                 .keys()
                 .find(|k| !crate::ctr_compose::is_container_env_key(k))
@@ -5568,6 +5572,39 @@ pub(crate) mod tests {
         );
         let paths: Vec<&str> = none.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["/etc/systemd/system/xpanel-ctrns-alice.service"]);
+    }
+
+    /// `PORT` is the server's to set for an application; in a container the image reads it.
+    #[test]
+    fn a_container_takes_the_names_the_server_sets_for_an_application() {
+        let mut c = web();
+        c["env"] = json!({ "PORT": "3000", "BUNDLE_PATH": "/gems" });
+        let reg = run(&[ctr_run(c)], false).unwrap();
+        let mut files = Vec::new();
+        compile_account_containers(
+            &account(),
+            &reg,
+            &limits(),
+            &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
+            &mut files,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut PartFailures::default(),
+        );
+        let said = |end: &str| {
+            &files
+                .iter()
+                .find(|f| f.path.ends_with(end))
+                .unwrap()
+                .content
+        };
+        assert!(said("xpanel-ctr-alice-web.service").contains(" --env BUNDLE_PATH --env PORT "));
+        let values = said("runtime/ctr-web.env");
+        assert!(
+            values.contains("PORT=") && values.contains("3000"),
+            "{values}"
+        );
+        assert!(values.contains("/gems"), "{values}");
     }
 
     #[test]

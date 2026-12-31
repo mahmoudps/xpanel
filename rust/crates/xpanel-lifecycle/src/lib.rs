@@ -7,6 +7,7 @@ pub mod error;
 pub mod inplace;
 pub mod kernel_quota;
 pub mod release;
+pub mod release_index;
 pub mod safe_path;
 #[cfg(test)]
 pub(crate) mod test_dir;

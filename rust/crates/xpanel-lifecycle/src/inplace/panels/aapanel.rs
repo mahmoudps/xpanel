@@ -1271,8 +1271,12 @@ mod tests {
     }
 
     fn whole_plan(fx: &Fixture) -> crate::inplace::model::Plan {
-        let installer =
-            ["--with-mariadb", "--management-hostname=panel.example.com"].map(str::to_owned);
+        let installer = [
+            "--with-mariadb",
+            "--with-ftp",
+            "--management-hostname=panel.example.com",
+        ]
+        .map(str::to_owned);
         let d = super::super::detect(fx).expect("detect");
         assert_eq!(d.panel, Panel::Aapanel);
         super::super::plan(fx, &d, &installer, &[]).expect("plan")

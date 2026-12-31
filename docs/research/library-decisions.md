@@ -241,7 +241,7 @@ Every dependency was verified on 2026-10-22 against the npm registry, repository
 
 - lego pdns provider: needs API rrset PATCH, which the BIND backend lacks
 - acme-client 5.4.0: stale, node-forge advisory
-- certbot 5.8.0: distro versions differ, Python
+- certbot 5.8.0: distro versions differ (1.22 to 5.5), Python. It ran the orders up to release 0.1.284; the crate `instant-acme` 0.8.6 (Apache-2.0) replaced it on 2026-12-31
 - @root/acme: MPL, dead
 
 **Mail, FTP, SSH, web engines (OS services)**

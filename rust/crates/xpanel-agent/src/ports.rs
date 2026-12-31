@@ -12,7 +12,7 @@ use xpanel_core::{
 };
 use xpanel_db::{AuditFileRecord, NewAuditEntry};
 use xpanel_state::GenerationStatus;
-use xpanel_state::types::GenerationIdentity;
+use xpanel_state::types::{GenerationIdentity, PartialPlanCaps};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -439,6 +439,8 @@ pub struct ExtendedAccountFields {
 pub struct AccountOverrides {
     #[serde(default)]
     pub resources: Option<PartialResourceLimits>,
+    #[serde(default)]
+    pub caps: Option<PartialPlanCaps>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -551,6 +553,24 @@ impl AccountRecord {
         }
         r
     }
+
+    pub fn effective_caps(&self, plan: &PlanRecord) -> PlanCaps {
+        let caps = &plan.caps;
+        let Some(own) = self.extra.limits.as_ref().and_then(|l| l.caps.as_ref()) else {
+            return caps.clone();
+        };
+        PlanCaps {
+            addon_domains: own.addon_domains.unwrap_or(caps.addon_domains),
+            alias_domains: own.alias_domains.unwrap_or(caps.alias_domains),
+            subdomains: own.subdomains.unwrap_or(caps.subdomains),
+            mailboxes: own.mailboxes.unwrap_or(caps.mailboxes),
+            forwarders: own.forwarders.unwrap_or(caps.forwarders),
+            mailing_lists: own.mailing_lists.unwrap_or(caps.mailing_lists),
+            ftp_accounts: own.ftp_accounts.unwrap_or(caps.ftp_accounts),
+            databases: own.databases.unwrap_or(caps.databases),
+            php_workers: own.php_workers.unwrap_or(caps.php_workers),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -647,29 +667,6 @@ pub struct ConfigGenerationRecord {
     pub rolled_back_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpgradeRecord {
-    pub id: String,
-    pub from_version: String,
-    pub to_version: String,
-    #[serde(default)]
-    pub from_schema_version: Option<u64>,
-    #[serde(default)]
-    pub to_schema_version: Option<u64>,
-    pub status: String,
-    #[serde(default)]
-    pub phase: Option<String>,
-    #[serde(default)]
-    pub error: Option<String>,
-    pub actor: String,
-    pub created_at: String,
-    #[serde(default)]
-    pub started_at: Option<String>,
-    #[serde(default)]
-    pub finished_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -789,7 +786,6 @@ pub trait AgentDbPort: Send + Sync {
     /// Tops up what the database keeps free inside its own files for a full disk.
     fn keep_room(&self) -> BoxFuture<'_, Result<()>>;
     fn audit_log_readable(&self) -> BoxFuture<'_, bool>;
-    fn list_upgrades(&self, limit: usize) -> BoxFuture<'_, Result<Vec<UpgradeRecord>>>;
     fn list_upgrade_audit(&self, limit: usize) -> BoxFuture<'_, Result<Vec<AuditFileRecord>>>;
     fn record_host_metrics(
         &self,

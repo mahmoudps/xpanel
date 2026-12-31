@@ -101,12 +101,14 @@
     "title": "Name your panel",
     "text": "The panel opens at this name in the browser. Point it at the server before you ask for the certificate.",
     "hostname": "Panel name",
-    "hint": "A name of your own domain, such as panel.example.com.",
+    "hint": "A name of your own domain, such as panel.example.com. Without a domain, enter the IPv4 address of this server.",
     "from": {
       "server": "Taken from the server's own host name. Change it if you want another.",
-      "reverse-dns": "Taken from the name your provider gave this address. Change it if you want another."
+      "reverse-dns": "Taken from the name your provider gave this address. Change it if you want another.",
+      "address": "This server has no name yet, so the panel opens at its address. If you have a domain, enter a name of it: it is easier to remember."
     },
     "invalid": "Use lowercase letters, digits, hyphens and dots, such as panel.example.com.",
+    "otherAddress": "This is not an address of this server. Enter its own public IPv4 address, or a name.",
     "records": "Names in the DNS",
     "check": "Check again",
     "record": "Add the record",
@@ -124,6 +126,7 @@
     },
     "certificate": "Get a free certificate during the install",
     "certificateText": "Let's Encrypt issues it, and it renews by itself. The panel then opens with no browser warning.",
+    "certificateAddress": "Let's Encrypt issues it for the address. It lasts six days, and the server renews it by itself. Keep port 80 open.",
     "terms": "I accept the Let's Encrypt terms of service.",
     "readTerms": "Read the terms",
     "termsMissing": "Accept the terms to get the certificate, or turn the certificate off.",

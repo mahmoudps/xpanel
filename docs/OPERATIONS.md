@@ -96,6 +96,8 @@ A call that starts a job (a backup, a restore, a scheduled run started by hand) 
 | `reseller list`, `reseller create <username>`, `reseller suspend <reseller>`, `reseller unsuspend <reseller>`, `reseller delete <reseller>` | Resellers, by id or user name. Deleting one ends its reseller access; it is refused while it owns other accounts, and an account of its name stays |
 | `account check`, `account repair <name>` | Check the accounts' saved state and host files; repair one account (`fixes` defaults to `["ownership","rerender"]`). Files its containers wrote as one of its sub-ids keep their owner |
 | `ssl renew` | Issue and renew the certificates that are due |
+| `ssl request <account> domain=example.com` | Order a certificate for one domain; `domain='*.example.com'` covers every subdomain too (`POST /api/accounts/{username}/certificates`). An account does it for itself with `xuapi ssl request example.com` |
+| `ssl panel name=panel.example.com acceptTerms:=true` | Order the panel's certificate for that name, or for an IPv4 address of this server that has no domain (`name=203.0.113.10`), and open the panel there (`POST /api/server/panel-access/certificate`). `acceptTerms` accepts the terms of Let's Encrypt |
 | `mailbox set-password <address> password=@-`, `ftp-login set-password <login> password=@-`, `database-user set-password <user> password=@-` | Set the password of a mailbox, an FTP login or a database user, read from standard input; without one the command is refused. `xuapi` has the same three for an account's own. A mailbox with FTP or Web Disk has one password for all of them. The report of an import names every login that needs a new one, and ends each line with its command |
 | `backup run`, `backup-schedule show`, `backup-schedule set enabled:=true frequency=daily` | Run the backup schedule now; show it; change the settings given and keep the others |
 | `root set-password password=@-` | Set root's own password for the panel, read from standard input; the system's root password stays. Root's sessions and API tokens end (`POST /api/auth/change-password`) |
@@ -243,6 +245,9 @@ An account has one list of addresses its databases can be reached from (**Remote
 lets in every database user of the account. An import puts an address there only when the source let all of them in from
 it; any other one is named in the report with the users that had it.
 
+A domain keeps the DKIM key of its old server when that is an RSA key of at least 2048 bits. A shorter one does not move:
+the report names it under DNS, and the new DKIM TXT record has to be published where the domain's DNS is elsewhere.
+
 Sites, databases, mailboxes and FTP logins keep their passwords where this server can check them; the report names every other login with the command that sets a new one. The owner of a moved account signs in to xPanel with the password of the old panel when its hash is one that sign-in checks here: SHA-512-crypt, as cPanel writes it, or bcrypt. The report says so for each account; one with another hash needs a new password before its owner signs in.
 
 Sign-in links, link codes and API tokens are issued only by a signed-in session or by root on the server's own command line, which the kernel proves over the local socket; an API token or a borrowed session never issues them. Treat a printed link or token as a password: it is shown once and the server keeps only its hash. `root set-password` works in the same place only. It follows the rules of the sign-in page (at least 8 characters, not the password already set) and leaves the same audit entry, `auth.password_changed`.
@@ -332,6 +337,38 @@ ZEN, SpamCop and PSBL (IPv6 addresses in ZEN only). Each answer is `pass`, `warn
 answer the large public ones, or that the resolver changes the answer; use a resolver of your own for it. **Mail quality** in xWHM shows the same results for all
 domains. It does not replace a message to an inbox at Gmail, Outlook and Yahoo.
 
+### Spam filter
+
+A new server has no spam filter: it is optional, because it takes memory. Install **Rspamd** in xWHM → Software →
+Software center. When the package job ends, the panel connects Postfix to it and applies the saved spam settings, or the
+defaults the pages show when nothing is saved. No other step is needed.
+
+| System | Rspamd in its own package sources |
+|---|---|
+| Debian 12, Debian 13 | 3.4, 3.12 |
+| Ubuntu 22.04, 24.04, 26.04 | 2.7, 3.8, 3.8 (`universe`) |
+| AlmaLinux, Rocky Linux 8, 9 and 10; CentOS Stream 9 and 10 | none, nor in EPEL: the page lists it as unavailable |
+
+- **What it costs.** About 140 to 180 MB of memory with one worker and its store, and up to 170 MB of disk. More workers
+  (xWHM → Email → Inbound spam protection → *Spamd daemon*) take about 65 MB each.
+- **What happens to a message.** Incoming mail from the marking score on (6 by default) gets the header
+  `X-Spam-Status: Yes` and goes to the Junk folder of the mailbox, where the quarantine page lists it. From the rejection
+  score on (15 by default) it is refused. A filter that does not answer stops no mail: Postfix delivers it unchecked.
+- **Whose scores apply.** An account without settings of its own follows the server. A message to several domains is judged
+  by one set of scores, because Rspamd applies one rule to a message.
+- **Greylisting** asks an unknown sender to come again after five minutes. A domain in the greylisting list delays every
+  unknown sender. For the others only doubtful mail waits, from the greylisting score on (4 by default); mail over the
+  marking score waits as well before it goes to Junk. Clear the score to stop that.
+- **Training** has an effect once the filter has seen 200 messages of each kind. One training takes the newest 500 messages
+  of the folder. The accounts of a server share what it learned.
+- **Closed doors.** The packaged controller of Rspamd takes orders from every local user. The panel moves it to a socket of
+  root alone, and gives the filter a Redis store of its own (`xpanel-spam-store.service`, 64 MB at most) that no account
+  can reach. The store needs the Redis or Valkey program of the server; without one there is no greylisting and no
+  training. A `worker-controller.inc` or `redis.conf` of your own in `/etc/rspamd/local.d` stays as it is.
+- **Outside requests.** Rspamd's packaged rules ask public block lists over DNS and the fuzzy-hash servers of its project.
+- **Removal.** Remove the package on the same page: the panel takes the filter out of Postfix. What it learned stays in
+  `/var/lib/xpanel-spam`.
+
 ### Reputation
 
 *Email → Mail quality → Reputation* asks the same block lists every night about each public address mail leaves from,
@@ -382,13 +419,30 @@ An upgrade installs the new release (`rust/bin/*` + `apps/ui/dist/` + `deploy/sy
 
 When an upgrade introduces new host tools or database migrations, use the installed controller to verify and extract the signed archive into a fresh root-owned directory outside the release tree. Use the authenticated candidate's `rust/bin/xpanel-ctl upgrade` with the same archive, digest, signing key path and key ID. Keep this controller available for recovery until the upgrade settles. An older controller can verify a newer archive without knowing how to install its new tools or migrations.
 
-The upgrade checks the active release's signed inventory and schema, verifies any existing candidate tree and compares the candidate's migration names, versions and checksums with the controller. It fences writers, saves a checked SQLite backup and the previous receipts, then migrates the database, installs the tools, renders units and switches the release. It publishes the journal only after checking the installed binaries and links, starting the services and timer, checking both service states and completing SQLite `quick_check`.
+The upgrade checks the active release's signed inventory and schema, verifies any existing candidate tree and compares the candidate's migration names, versions and checksums with the controller. It fences writers, saves a checked SQLite backup and the previous receipts, then migrates the database, installs the tools, renders units and switches the release. It publishes the journal only after checking the installed binaries and links, starting the services and timer, getting an answer from the agent and the API and completing SQLite `quick_check`. When one of them does not answer within 120 seconds, the previous release comes back with its database backup and the upgrade is reported as failed. A release that answers there and fails only afterwards is not undone: `xpanel-ctl rollback-release --release <version> --apply --yes` brings the previous one back.
 
-- **From xWHM:** **Server > Upgrade** (`xwhmapi server upgrade_preflight` / `xwhmapi server upgrade_start`) displays staged releases, runs preflight, and triggers the upgrade over `/run/xpanel-lifecycle/upgrade.sock`, waking the socket-activated `xpanel-lifecycle` coordinator.
+- **From xWHM:** **Server > Upgrade** (`xwhmapi server upgrade_preflight` / `xwhmapi server upgrade_start`) lists the newer releases, fetches one, runs preflight, and triggers the upgrade over `/run/xpanel-lifecycle/upgrade.sock`, waking the socket-activated `xpanel-lifecycle` coordinator.
 
-### Staging a release and automatic updates
+### Learning of a new release
 
-xPanel has no release feed and downloads nothing. A release is staged by extracting its signed archive beside the running one; the command verifies the publisher signature, the archive key and the digest first:
+Once a night, at a random moment of the nightly hour, the agent reads one file over HTTPS: `https://xpanel.atyaf.co/releases/index.json`, the signed list of releases. The request carries nothing about the server: no version, no identifier and no address beyond the connection itself. No service runs for it.
+
+- The list is taken only when a publisher key in `/etc/xpanel/release-keys.json` signed it and its sequence number is not lower than that of the last accepted one. A list with a wrong signature, a malformed one or an older one is refused, the last accepted list stays, and the audit log keeps `panel.release.index` as denied.
+- The list has no expiry. When someone keeps an old list in front of a server, the server sees no error, only no news: `issuedAt` in `xwhmapi update show` says when the publisher last signed it.
+- The server only tells: **Server > Upgrade** opens on the tab **Newer releases** with the published and the staged ones, and an alert goes out on the channels of **Alerts**. A release that fixes a security problem is marked, raises an alert `security-update` of its own as a warning, and keeps it open until the server runs a release with the fix. Other releases raise `update-available`.
+- **Check now** on the page, or `xwhmapi update check`, reads the list at once.
+
+Bring a published release to the server from the page, or by its number (the newest one unless named):
+
+```sh
+xwhmapi update fetch 0.1.290
+```
+
+The job downloads the archive, checks its digest, the publisher signature and the archive key, extracts it into a closed folder and then puts it at `/opt/xpanel/releases/<version>`. A failure at any step leaves nothing there. Fetching changes nothing of what runs: the upgrade is a step of its own.
+
+### Staging a release by hand
+
+A server without a way to the Internet takes a release from its signed archive. The command makes the same checks first:
 
 ```sh
 xpanel-ctl release extract --archive <archive> --manifest <manifest> --sha256 <digest> \
@@ -398,14 +452,18 @@ xpanel-ctl release extract --archive <archive> --manifest <manifest> --sha256 <d
 
 A release that is already in that folder, as after a rollback, is compared file by file and found there (`alreadyThere: true`). A folder that holds anything else is refused (`RELEASE_FOLDER_DIFFERS`) and stays as it is.
 
-**Server > Upgrade** lists staged releases newer than the running one and offers the newest. Release retention keeps them until they have been installed here once.
+Release retention keeps a staged release until it has been installed here once.
 
-With automatic updates on, the agent serves the updater time of **Server > Scheduled tasks** (UTC, `30 3 * * *` unless saved). It starts the newest staged release the policy admits: patches of the running minor version, releases of the running major version, or every newer release. A release of another major version also waits the saved number of days after this server first saw it staged. The upgrade is the same one the page starts, with the same preflight, database backup and restore on failure.
+The card **Upgrade status** names the last change of the release: its versions, when it ended, whether it succeeded or failed, and why a failed one was undone. `xwhmapi server upgrade_status` prints the same as `latest`, and the 25 newest changes as `history`. Both are read from the transition journals in `/var/lib/xpanel-lifecycle/installation-transitions/`, so a change made with `xpanel-ctl` is there too, and from the host jobs of the upgrades started from the panel, which tell who asked and why one was refused before it began.
+
+### Automatic updates
+
+The default is manual: the server tells, and you start each upgrade. **Update policy** offers two more: every release the policy admits, or only those that fix a security problem. With one of them on, the agent fetches the release right after the nightly check. It then serves the updater time of **Server > Scheduled tasks** (UTC, `30 3 * * *` unless saved). It starts the newest release on the server that the policy admits: patches of the running minor version, releases of the running major version, or every newer release. A release of another major version also waits the saved number of days after this server first saw it staged. The upgrade is the same one the page starts, with the same preflight, database backup and restore on failure.
 
 - It never starts while another job, a backup transfer or a lifecycle operation is active. It tries again every five minutes for one hour after the scheduled time, then waits for the next one.
 - A release that ran here before, or whose upgrade was already started here, is never taken again automatically. After a rollback or a failed upgrade, start it from the page.
 - The start is audited as `panel.upgrade.dispatch` by `system:updater`. The administrator address gets a mail when the update finishes, fails or could not start; the last result is also on the page and in `/var/lib/xpanel/updater.json`.
-- The policy names no security patches, because the signed release manifest does not mark them.
+- The security choice takes only the releases the signed list marks. The range of versions and the delay for a major version hold for them as well.
 
 ### Verifying API readiness after a release
 
@@ -589,11 +647,15 @@ Projects listen on a private port from `20000` to `29999`. nftables lets only th
 
 A project from a Git address is fetched over HTTPS or SSH from a public host on the standard port. The host is looked up before each fetch, every address of it must be public and of another server, and an HTTPS fetch is held to the address that was checked (from Git 2.37; Ubuntu 22.04 has an older one). Redirects are not followed; an HTTPS address without `.git` that fails is tried once more with it, as GitLab wants. A project saved with another address stays listed and cannot be fetched again.
 
+The variables of an application are given in its form, one `NAME=value` per line, by the account owner and by root. A name the server sets itself, such as `PORT`, is refused, and a value is one line.
+
+**Deployment webhook of a repository** (xPanel → *Git deployments*). A call pulls the tracked branch first, then runs `deployment.tasks` of `.cpanel.yml` on the new commit. The pull is the one of the *Pull* button: as the account, fast-forward only, from a clean working tree. When it is refused nothing is deployed, and the call answers with the reason; a repository without a remote deploys what it holds. One call runs at a time and one more waits, which then takes the newest commit; a call that comes while one waits already answers `"waiting": true`. The run goes on when the sender hangs up. Each run is in the audit log (`git.repo.deployed`), a failed one with its reason, and a deployed commit is in the list of releases.
+
 A container image the account lacks is downloaded before the change is applied, for at most 5 minutes, so a slow registry does not hold the other changes of the server; a download that fails changes nothing. A new stack or app whose apply is undone leaves no units and no `~/containers/<name>` folder, unless that folder was there before. *Start* and *Restart* clear the failed state of the units first, so they also work after a crash loop made systemd give up, and *Start* starts again what is on but stopped for good.
 
 The health check of an image (`HEALTHCHECK`) is not run: Podman runs it from a timer of the user's own systemd, which no account has. Its unit starts a container that ended again, by the restart policy of the container.
 
-A container or stack takes no variable that the server's own programs read, such as `PATH`, `HOME`, `LD_*`, `XDG_*`, `PODMAN_*`, `CONTAINERS_*`, `STORAGE_DRIVER` or `STORAGE_OPTS`. One saved before this rule still reaches its container and never Podman. The list of trusted registries governs what the panel pulls; it is no barrier against programs an account runs itself.
+The variables of a container are given in its form (xPanel → *Containers* → *Run container*), one `NAME=value` per line; a value is one line. The server sets none of its own there, so `PORT` is taken as the image needs it. A refusal names the variable and leaves the form as it was. A container or stack takes no variable that the server's own programs read, such as `PATH`, `HOME`, `LD_*`, `XDG_*`, `PODMAN_*`, `CONTAINERS_*`, `STORAGE_DRIVER` or `STORAGE_OPTS`. One saved before this rule still reaches its container and never Podman. The list of trusted registries governs what the panel pulls; it is no barrier against programs an account runs itself.
 
 On Debian 13 and Ubuntu 26.04 rootless containers reach the network through `slirp4netns`, which `/etc/containers/containers.conf.d/90-xpanel.conf` selects: AppArmor there keeps Podman's default, `pasta`, out of an account's network folder.
 
@@ -731,7 +793,7 @@ The installer issues one Let's Encrypt certificate for the management name, and 
 | Path | Contents |
 |---|---|
 | `/etc/xpanel/management-tls.json` | Host name, addresses and the accepted terms of the certificate authority |
-| `/etc/xpanel/management-acme` | ACME account and certificate store |
+| `/etc/xpanel/acme/panel` | ACME account, and `certificate.pem`: the panel's key and the certificate it was last given (`0600`, root only) |
 | `/var/lib/xpanel-management-tls` | Lifecycle state, challenge webroot and logs |
 | `/etc/nginx/conf.d/xpanel-management.conf` | The managed ingress |
 
@@ -744,10 +806,29 @@ xpanel-ctl tls access reset
 `xpanel-management-tls.timer` triggers `xpanel-ctl tls renew` twice a day; `tls apply` starts it, and so does every restart and update. `status` shows the saved settings, the certificate and whether nginx listens on the panel's ports (`listeners`; `ok` is false when a port is missing). `verify` observes the ingress without changes. `reset-access` returns the default ports and host names after a panel-access change locked you out; it restarts the panel and rolls back on failure. `active-command.json` and `active-transition.json` in the state directory mark an unresolved transition: inspect them, do not delete them. The [ingress guide](../deploy/nginx/README.md) has the full contract.
 
 A lost or damaged file of a certificate stops neither nginx nor the mail services: the agent looks at the files each
-minute and before every apply. The panel's pair is written again from certbot's copy in `/etc/xpanel/management-acme`.
+minute and before every apply. The panel's pair is written again from `/etc/xpanel/acme/panel/certificate.pem`.
 Where that copy is damaged too, the panel answers with the server's self-signed certificate, which browsers refuse, and
-the renewal starts at once; it puts the damaged copy into `management-acme/damaged-<time>/` and orders a new certificate.
+the renewal starts at once and orders a new certificate.
 **Server health** names the panel and every site in that state.
+
+A server without a domain has its panel on its public IPv4 address: `--management-hostname=203.0.113.10`, one of the
+`--management-address` values. Let's Encrypt gives an address a short-lived certificate (profile `shortlived`, about six
+days), which the same timer renews in the last half of its life; every other certificate is renewed in the last third.
+Port `80` must stay open for it. *Service certificates* in xWHM, or `xwhmapi ssl panel name=panel.example.com
+acceptTerms:=true`, moves the panel to a name later. The panel leaves its old name or address only when the new
+certificate is in place: a refused order changes nothing. Mail gets no certificate from an address.
+
+### The ACME client
+
+One client of xPanel's own, the crate `xpanel-acme`, orders every certificate: those of the sites (the agent) and the one of
+the panel (`xpanel-ctl tls`). No service runs for it. The accounts at the certificate authority are in `/etc/xpanel/acme/`
+(`sites/` and `panel/`, `0700`). A server that came from release 0.1.284 or earlier keeps its account at Let's Encrypt: the
+first order passes it to a new key, and the folder certbot used (`/etc/xpanel/certbot/accounts`,
+`/etc/xpanel/management-acme/accounts`) becomes `accounts-taken-over`. The certificates in place serve until their renewal,
+and the package `certbot` stays installed; xPanel no longer uses it. [Why, and how a rollback behaves](decisions/2026-12-31-acme-engine.md).
+
+`XPANEL_ACME_DIRECTORY` in the environment of `xpanel-agent.service` and of `xpanel-ctl tls` names another ACME directory,
+for a trial with the staging environment of Let's Encrypt.
 
 ### Site and service certificates
 
@@ -763,6 +844,7 @@ Certificates for hosted sites and Web Disk are separate from the management cert
 - **SSL storage.** The agent generates RSA 2048/4096 and ECDSA P-256/P-384 keys, signing requests and self-signed certificates with `/usr/bin/openssl`, and imports pasted keys and certificates. Key material reaches openssl on stdin only. Lists never carry PEM text; viewing one item returns its PEM to its own account, its reseller and root.
 - **Manual install.** A pasted certificate chain and key, or a stored certificate with its stored key and an optional CA bundle, is checked before anything is written: strict PEM, the site certificate first and each issuer after it (signatures verified), valid now, DNS names only, the key matching the certificate (RSA from 2048 bits, EC P-256 or P-384), and every name belonging to the account. The pair is written under a new certificate id, recorded as an upload bound to the domain, and applied to the web server in the same request; a failed apply is reported as an error.
 - **AutoSSL** checks every domain each 12 hours and requests the certificates that are missing or near their end, one after another. One order may take 5 minutes. The web server gets the new certificates every 25 orders, after two minutes when the orders are slow, and at the end of the run. The run stops where every further request would fail too: when the certificate authority takes no more requests from the server, or when the server's own DNS resolver does not answer. It goes on at the time the authority names, an hour later at least. A limit of one name, and a domain whose name servers are silent, leave the rest of the run as it is. The result of the run (`counts`), the page and the renewal log tell how many certificates were issued, how many were refused and the next step for each. A name that points to another server, such as a proxy (CDN) in front of this one, gets its certificate too when its requests arrive here: the agent puts a random word into the challenge folder and asks for it once over the name, at a public address only, for 5 seconds at most and without following a redirect to another name. Without the same word back the domain is left out, with that reason. The certificate leaves out a `www` name that leads to another server; the page and the log name it. A domain with mailboxes gets `mail.<domain>` in its certificate too, where that name points to this server; when the authority refuses the order because of that name, the domain gets its certificate without it. A certificate that is still good and lacks the name is ordered again at the end of the run, after every domain that needs one; an uploaded certificate, and one with names of other sites, stays as it is.
+- **Wildcard certificates.** A request for `*.example.com` (the switch *Cover every subdomain*, `xuapi ssl request '*.example.com'`, or `xwhmapi ssl request <account> domain='*.example.com'`) orders one certificate for `example.com` and `*.example.com`. The certificate authority checks it with a TXT record, `_acme-challenge.example.com`. The server writes that record into the zone when it hosts it, or into the zone at a connected Cloudflare account, asks every name server of the domain until each one answers with it, 2 minutes at most, and removes it after the order, also after a refused one. A record that an interrupted order left behind is removed within the hour. A domain whose DNS is anywhere else is refused, and the refusal names its name servers. AutoSSL orders a wildcard by itself for a domain with the wildcard site option, and renews a wildcard as one. When the DNS moved away meanwhile, the wildcard certificate stays until ten days before its end; then the domain gets a certificate for its own names, and the log says what was left out.
 - **Removal** unbinds the certificate from its domains, deletes the record and applies the change. The files stay on disk and nothing is revoked at the issuer.
 - **DKIM.** Every reconcile gives each hosted domain and mailbox domain a 2048-bit RSA key, `/etc/opendkim/keys/<domain>/<selector>.private` (`0600`, owner `opendkim`), generated with `/usr/bin/openssl`; a domain keeps its selector (`xpYYYYMM` when first signed). `/etc/opendkim/signing.json` holds only the public keys and a SHA-256 of each private key (so an unchanged key is not re-read with openssl), and `KeyTable`, `SigningTable`, `TrustedHosts` and the managed block of `/etc/opendkim.conf` name them. Postfix passes SMTP and local submissions, webmail and the mail of sites included, to the OpenDKIM milter, which signs them, also on a server without a mailbox. The zone of each domain publishes the key, and email authentication repair publishes a key only when the private key on disk still matches it. A host without `/usr/sbin/opendkim` gets no keys.
 - **Mail.** A mail program gets the certificate of the name it connects to. For each domain with mailboxes these are `<domain>`, `mail.`, `smtp.`, `imap.` and `pop.<domain>`, each with the certificate of the same account (or the management one) that covers it and lasts longest: one `local_name` block of Dovecot each, and one line each in `/etc/postfix/xpanel/tls_names` (`0600`, root only), which Postfix reads through `tls_server_sni_maps`. Every other name gets the certificate that covers the server hostname and lasts longest, out of the management certificate, the AutoSSL ones and the uploaded ones. Self-signed and expired ones do not count, and the management certificate counts only when `openssl verify` finds it trusted by this server. Dovecot gets `ssl = required`, and the Postfix fragments get the smtpd certificate with client submission on public `587` (STARTTLS) and `465` (implicit TLS). When only names of customers have a certificate, the ports are open too, and the server hostname shows the management certificate, or the server's self-signed one where there is none. Both services read the management pair where it lies, in `/etc/xpanel/management-certificates/<generation>/` (`0700`, root only); its key has no second copy. The agent looks for a new management certificate each minute, so an order or a renewal by `xpanel-ctl tls` reaches both services without a person, and an AutoSSL renewal reloads them with the web server.

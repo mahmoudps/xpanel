@@ -21147,7 +21147,6 @@
                         "type": "string"
                       },
                       "env": {
-                        "properties": {},
                         "type": "object"
                       },
                       "name": {
@@ -21176,7 +21175,6 @@
                   "container": {
                     "properties": {
                       "env": {
-                        "properties": {},
                         "type": "object"
                       },
                       "image": {
@@ -29156,7 +29154,7 @@
             ]
           }
         ],
-        "summary": "Accounts: certificates create",
+        "summary": "Order a certificate; give domain=example.com, or domain='*.example.com' to cover every subdomain",
         "tags": [
           "accounts"
         ],

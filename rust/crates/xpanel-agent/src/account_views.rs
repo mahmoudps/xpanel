@@ -43,6 +43,7 @@ pub fn build_account_live_resources(
         .count();
     let plan_obj = plan.map(|p| {
         let eff = acc.effective_resources(p);
+        let caps = acc.effective_caps(p);
         json!({
             "name": p.name,
             "resources": {
@@ -55,15 +56,15 @@ pub fn build_account_live_resources(
                 "memoryMb": limit_to_json(eff.memory_mb),
                 "maxProcesses": limit_to_json(eff.max_processes),
                 "cpuPercent": limit_to_json(eff.cpu_percent),
-                "phpWorkers": limit_to_json(p.caps.php_workers),
+                "phpWorkers": limit_to_json(caps.php_workers),
             },
             "caps": {
-                "addonDomains": limit_to_json(p.caps.addon_domains),
-                "subdomains": limit_to_json(p.caps.subdomains),
-                "aliases": limit_to_json(p.caps.alias_domains),
-                "mailboxes": limit_to_json(p.caps.mailboxes),
-                "databases": limit_to_json(p.caps.databases),
-                "ftpAccounts": limit_to_json(p.caps.ftp_accounts),
+                "addonDomains": limit_to_json(caps.addon_domains),
+                "subdomains": limit_to_json(caps.subdomains),
+                "aliases": limit_to_json(caps.alias_domains),
+                "mailboxes": limit_to_json(caps.mailboxes),
+                "databases": limit_to_json(caps.databases),
+                "ftpAccounts": limit_to_json(caps.ftp_accounts),
             },
         })
     });

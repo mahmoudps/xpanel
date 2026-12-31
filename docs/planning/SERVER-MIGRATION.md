@@ -1287,7 +1287,7 @@ The same plan fields carry these for every panel; a reader fills them from what 
   no `.user.ini` (`php-settings-above-site`), and a file whose sections do not pair up, which is left as it is
   (`htaccess-php-unread`). A sync writes no new `.user.ini`. A `.user.ini` that asks for a larger upload than this
   server lets in stays as it is and is named (`php-uploads-limited`); a domain's own size above the limit is kept and
-  reported as the limit it runs with (`php-setting-limited`).
+  reported as the limit it runs with (`php-setting-limited`), and so is a `memory_limit` above the memory of the account.
 - **PHP settings that not every site has.** The sites of an account on one PHP version share a PHP-FPM pool, which has
   the values of one of them. A restore therefore writes each value that differs between those sites to the `.user.ini`
   in the document root of the site that set it, below what the folder's own file and `.htaccess` set. A setting that
@@ -2035,7 +2035,8 @@ what it holds.
    run accepts it with the options it will get. Each account is read by the panel readers of sections 12 to 14 into the plan an import
    takes: the settings part of the panel stream (records only, no database dumps, no content; Plesk's from
    `pleskbackup -c`) is built in the snapshot folder, the homes are walked where they lie, and database facts are
-   read live (`information_schema`, `SHOW GRANTS`, `SHOW CREATE`). A refusal of the reader is the run's refusal. The package transaction is simulated (removal of the old panel's packages, install of xPanel's).
+   read live (`information_schema`, `SHOW GRANTS`, `SHOW CREATE`). A refusal of the reader is the run's refusal. The plan itself has simulated the removal of the old panel's packages: what
+   needs one of them goes with them and is held for the return like them, and one the server cannot do without refuses the plan.
    xPanel runs nginx (with Apache mpm-itk or OpenLiteSpeed), Postfix with OpenDKIM, Dovecot, PowerDNS with the BIND
    backend and Pure-FTPd: Exim, BIND `named`, vsftpd, ProFTPD and qmail are replaced, never adopted. A server xPanel
    runs too keeps its package, and its settings go to the quarantine (`/etc/dovecot`, Postfix's `main.cf` and
@@ -2112,7 +2113,8 @@ what it holds.
    warning that names what is missing and the step that ends it); the server takes mail for one address of each mail domain (`mail-accepted`, critical: asked
    with `VRFY`, nothing is sent); each mailbox counts the messages it had, in its own folders (cPanel's default inbox lies
    above those of the other mailboxes); every module a login needs is installed (`login`, critical); each server that
-   is enabled runs (`service`, a warning); each site serves the certificate it served
+   is enabled runs (`service`, a warning); a new shell that reads `/etc/profile` or `/etc/bashrc` finds the system's
+   programs (`shell`, a warning); each site serves the certificate it served
    before (`certificate`, by fingerprint). Another site status, served certificate or portal answer is critical; a
    certificate that had expired before is compared and named, never failed, as it
    served no site; a check that was `not probed` before is reported and never passed.
@@ -2340,7 +2342,11 @@ refused, and they are left out of the public API contract.
 
 ### 18.5 Rollback
 
-`rollback` (and the automatic one) reads the run's steps newest first and runs each `Undo`: each adopted account
+`rollback` (and the automatic one) reads the run's steps newest first and runs each `Undo`, with one exception:
+`packages-ahead` is undone before `settings` and `stop-units`, though it ran before them. rpm takes a settings file away
+with the package that owns it, one too that the server had without that package, so the settings come back after the last
+package went. A run that ended in `packages-ahead` never stopped the old panel: it gets the settings back that are gone,
+and the servers whose packages were raised start again. Each adopted account
 leaves xPanel's state (18.4.2), and before the host serves them no more, xPanel's nginx says "later" again as in
 18.3: 503 with `Retry-After` for every name no site answers, by HTTPS under the certificates the old panel served. It
 does so until it stops, and the copies of the certificates and their keys go then; an nginx the old panel had itself

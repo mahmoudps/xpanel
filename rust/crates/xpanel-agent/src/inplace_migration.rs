@@ -16,7 +16,7 @@ use crate::host_call::{self as call, HostCall, invalid, refused};
 use crate::host_jobs::{JobPlan, JobStep};
 use crate::routes::AgentAppState;
 
-const CTL: &str = "/opt/xpanel/current/rust/bin/xpanel-ctl";
+pub(crate) const CTL: &str = "/opt/xpanel/current/rust/bin/xpanel-ctl";
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 /// Every account's mapping is in a run's answer; the API takes up to 8 MiB from the agent.
 const ANSWER_LIMIT_BYTES: usize = 8 * 1024 * 1024 - 64 * 1024;

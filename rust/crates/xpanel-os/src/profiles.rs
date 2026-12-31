@@ -195,7 +195,6 @@ pub fn apt_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     );
     packages.insert(PackageRole::ApacheFcgi, str_vec(&["libapache2-mod-fcgid"]));
     packages.insert(PackageRole::Quota, str_vec(&["quota"]));
-    packages.insert(PackageRole::Acme, str_vec(&["certbot"]));
     // Jammy builds libmodsecurity3 but no nginx connector: libnginx-mod-http-modsecurity starts with noble.
     if os.version_id != "22.04" {
         packages.insert(
@@ -401,9 +400,8 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
     packages.insert(PackageRole::ApacheSuexec, str_vec(&["httpd"]));
     packages.insert(PackageRole::ApacheFcgi, str_vec(&["mod_fcgid"]));
     packages.insert(PackageRole::Quota, str_vec(&["quota"]));
-    packages.insert(PackageRole::Acme, str_vec(&["certbot"]));
-    // Neither Enterprise Linux 8 nor its EPEL builds the nginx connector.
-    if os.major >= 9 {
+    // Only the EPEL of Enterprise Linux 9 builds the nginx connector: 8 and 10 have none (read 2026-12-31).
+    if os.major == 9 {
         packages.insert(
             PackageRole::Modsecurity,
             // The distribution's rule set needs the Apache module; a rule vendor brings one instead.
@@ -465,7 +463,8 @@ pub fn dnf_profile_for_os(os: &SupportedOs) -> Result<XpanelOsProfile> {
             apache_vhost_dir: "/etc/httpd/conf.d".to_string(),
             apache_modules_conf: "/etc/httpd/conf.modules.d".to_string(),
             apache_user: "apache".to_string(),
-            apache_ctl: "/usr/sbin/apachectl".to_string(),
+            // The server itself: `apachectl` takes no other file to check on Enterprise Linux.
+            apache_ctl: "/usr/sbin/httpd".to_string(),
             nginx_root: "/etc/nginx".to_string(),
             nginx_vhost_dir: "/etc/nginx/conf.d".to_string(),
             nginx_user: "nginx".to_string(),
@@ -1431,7 +1430,6 @@ pub fn release_features(p: &XpanelOsProfile) -> Result<Vec<ReleaseFeature>> {
                     PackageRole::Sshd,
                     PackageRole::Nftables,
                     PackageRole::Quota,
-                    PackageRole::Acme,
                 ],
             )),
             selected_by: Vec::new(),

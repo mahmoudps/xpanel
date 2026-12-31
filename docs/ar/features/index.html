@@ -63,7 +63,7 @@
 <div>
 <section class="part" id="websites">
 <h2>المواقع</h2>
-<p class="intro">يستقبل nginx الزوار، ويشغّل Apache المواقع خلفه بدعم كامل لملفات ⁦.htaccess⁩. ويمكن أن يحل OpenLiteSpeed محل Apache.</p>
+<p class="intro">يستقبل nginx الزوار، ويشغّل Apache المواقع خلفه ويقرأ ملفات ⁦.htaccess⁩ فيها. ويمكن أن يحل OpenLiteSpeed محل Apache بعد أن تضيف مصدر حزمه.</p>
 <figure class="shot shot-websites">
 <p class="address" dir="ltr">https://panel.example.com:2083/domains</p>
 <picture>
@@ -75,13 +75,13 @@
 </figure>
 <ul class="items items-two">
 <li><strong>PHP لكل موقع</strong><span>عدة إصدارات معاً، ولكل منها إعداداته وإضافاته.</span></li>
-<li><strong>نسخ للتجربة</strong><span>جرّب التغيير على نسخة، وشاهد الفرق، ثم انقله إلى الموقع.</span></li>
-<li><strong>النشر من Git</strong><span>كل push يوصل الإصدار الجديد إلى الموقع.</span></li>
-<li><strong>التطبيقات</strong><span>برامج Node.js وPython وRuby بمتغيراتها وسجلها.</span></li>
-<li><strong>الحاويات</strong><span>حاويات وملفات compose بلا صلاحية root.</span></li>
-<li><strong>دليل التطبيقات</strong><span>WordPress وGitea وn8n وبرامج أخرى، كل منها في حاويات خاصة به.</span></li>
-<li><strong>التحويل والقواعد</strong><span>تحويل الروابط، ووكيل عكسي، ومحرر ⁦.htaccess⁩، ومجلدات محمية.</span></li>
-<li><strong>الإحصاءات</strong><span>AWStats وWebalizer، والزيارات الآن، وأبطأ صفحات الموقع.</span></li>
+<li><strong>نسخ للتجربة</strong><span>للمواقع حتى 500 ملف: عدّل نسخة، وشاهد الملفات المختلفة، ثم انقلها إلى الموقع.</span></li>
+<li><strong>النشر من Git</strong><span>انسخ مستودعاً عاماً. ومع كل push أو بنقرة تجلب اللوحة الجديد وتنفّذ خطوات النشر التي تكتبها.</span></li>
+<li><strong>التطبيقات</strong><span>برامج Node.js وPython وRuby، ولكل منها متغيّراته وسجله، متى توفرت بيئة تشغيلها على الخادم.</span></li>
+<li><strong>الحاويات</strong><span>تعمل بلا صلاحية root وتأخذ المتغيّرات التي تحددها. ويستطيع مدير الخادم تشغيل ملفات compose أيضاً.</span></li>
+<li><strong>دليل التطبيقات</strong><span>يستطيع مدير الخادم تثبيت WordPress وGitea وn8n وثلاثة غيرها، كل منها في حاويات خاصة به.</span></li>
+<li><strong>التحويل والقواعد</strong><span>تحويل الروابط ووكيل عكسي. ومع Apache محرر ⁦.htaccess⁩ ومجلدات محمية أيضاً.</span></li>
+<li><strong>الإحصاءات</strong><span>AWStats، وWebalizer حيث يتوفر في النظام، وسجل الزيارات أولاً بأول، وأبطأ صفحات الموقع.</span></li>
 </ul>
 </section>
 <section class="part" id="domains">
@@ -97,13 +97,13 @@
 </picture>
 </figure>
 <ul class="items items-two">
-<li><strong>محرر السجلات</strong><span>كل أنواع السجلات، مع استيراد النطاق كاملاً وتصديره.</span></li>
-<li><strong>DNSSEC</strong><span>نطاقات موقّعة، وسجل المسجّل جاهز للنسخ.</span></li>
+<li><strong>محرر السجلات</strong><span>ثلاثة عشر نوعاً من السجلات. ويستطيع مدير الخادم استيراد النطاق كاملاً وتصديره.</span></li>
+<li><strong>DNSSEC</strong><span>نطاقات موقّعة، مع رقم المفتاح والخوارزمية والبصمة التي تطلبها جهة التسجيل.</span></li>
 <li><strong>عنقود DNS</strong><span>عدة خوادم xPanel تجيب عن النطاقات نفسها.</span></li>
-<li><strong>AutoSSL</strong><span>شهادات للمواقع والبريد واللوحة نفسها.</span></li>
+<li><strong>AutoSSL</strong><span>شهادات للمواقع والبريد واللوحة نفسها. وتغطي شهادة واحدة كل النطاقات الفرعية إن أردت، وتأخذ اللوحة التي بلا نطاق شهادة لعنوانها.</span></li>
 <li><strong>شهاداتك الخاصة</strong><span>مخزن للمفاتيح والطلبات والشهادات في كل حساب.</span></li>
 <li><strong>DNS متغيّر</strong><span>اسم يتبع عنواناً يتغيّر في البيت أو المكتب.</span></li>
-<li><strong>انتهاء التسجيل</strong><span>تعرف اللوحة متى ينتهي كل نطاق وتنبّهك قبله.</span></li>
+<li><strong>انتهاء التسجيل</strong><span>حيث تنشر جهة التسجيل التاريخ، تنبّهك اللوحة قبل انتهاء النطاق بثلاثين يوماً.</span></li>
 </ul>
 </section>
 <section class="part" id="mail">
@@ -121,10 +121,10 @@
 <ul class="items items-two">
 <li><strong>الصناديق والقواعد</strong><span>تحويلات وردود الإجازة ومرشّحات وقوائم بريدية.</span></li>
 <li><strong>بريد موقّع</strong><span>توقيع DKIM، مع فحص SPF وDMARC وMX وDNS العكسي.</span></li>
-<li><strong>الحماية من المزعج</strong><span>مرشّح وقائمة رمادية، وحجر يفتحه كل مستخدم.</span></li>
+<li><strong>الحماية من المزعج</strong><span>على Debian وUbuntu يضيف مدير الخادم Rspamd من مركز البرامج: درجات للمزعج، وتأجيل للمرسل المجهول، وحجر يفتحه صاحب الحساب.</span></li>
 <li><strong>التقويم وجهات الاتصال</strong><span>تتزامن مع الهواتف والحواسيب عبر CalDAV وCardDAV.</span></li>
 <li><strong>السمعة</strong><span>تُسأل ثلاث قوائم حظر كل ليلة عن عناوين الخادم.</span></li>
-<li><strong>حدود الإرسال</strong><span>الصندوق الذي يرسل فجأة أكثر من المعتاد يُوقَف بريده، والقرار لك.</span></li>
+<li><strong>حدود الإرسال</strong><span>ما يزيد عن حد الصندوق من الرسائل يُحتجز، والقرار لمدير الخادم.</span></li>
 <li><strong>تتبّع الرسالة</strong><span>أين ذهبت ومتى، وبماذا ردّ الخادم الآخر.</span></li>
 </ul>
 </section>
@@ -145,13 +145,13 @@
 <li><strong>FTP وWeb Disk</strong><span>دخول FTP لمجلد واحد، والحساب قرصاً على الشبكة.</span></li>
 <li><strong>كامل وتزايدي</strong><span>أرشيف كامل، ثم ما تغيّر فقط.</span></li>
 <li><strong>وجهة النسخ</strong><span>قرص محلي، أو تخزين S3، أو SFTP، أو rsync، أو FTP عبر TLS.</span></li>
-<li><strong>استعادة جزء</strong><span>ملف أو مجلد أو قاعدة بيانات واحدة دون الباقي.</span></li>
-<li><strong>خادم ضائع</strong><span>خادم جديد يستلم الحسابات والإعدادات وبيانات الدخول من النسخ.</span></li>
+<li><strong>استعادة جزء</strong><span>ملفات مفردة ومجلدات صغيرة، أو قاعدة بيانات واحدة، دون الباقي.</span></li>
+<li><strong>خادم ضائع</strong><span>يمكن إرجاع الحسابات والإعدادات وبيانات الدخول على خادم جديد، خطوة بخطوة مع الدليل.</span></li>
 </ul>
 </section>
 <section class="part" id="databases">
 <h2>قواعد البيانات</h2>
-<p class="intro">MariaDB وPostgreSQL، ومعهما phpMyAdmin وphpPgAdmin بنقرة.</p>
+<p class="intro">MariaDB وPostgreSQL، مع دخول بنقرة إلى phpMyAdmin بعد أن يضيفه مدير الخادم.</p>
 <figure class="shot shot-queries">
 <p class="address" dir="ltr">https://panel.example.com:2083/databases/insights</p>
 <picture>
@@ -162,12 +162,12 @@
 </picture>
 </figure>
 <ul class="items items-two">
-<li><strong>الحدود</strong><span>اتصالات وثوانٍ لكل حساب، وتطبّقها MariaDB نفسها.</span></li>
-<li><strong>الاستعلامات البطيئة</strong><span>الأطول وقتاً، دون إظهار قيمها.</span></li>
+<li><strong>الحدود</strong><span>يحدد مدير الخادم عدد اتصالات مستخدم القاعدة ومدة الاستعلام الواحد.</span></li>
+<li><strong>الاستعلامات البطيئة</strong><span>بعد تشغيل السجل: الأطول وقتاً، دون إظهار قيمها.</span></li>
 <li><strong>اللقطات</strong><span>نسخة من قاعدة واحدة قبل تغيير خطر، يأخذها الزبون ويستعيدها.</span></li>
-<li><strong>حدود الحجم</strong><span>حد لكل قاعدة بيانات في الخطة.</span></li>
-<li><strong>Redis وMongoDB</strong><span>متصفح للمفاتيح، ومستخدمون ونسخ احتياطية.</span></li>
-<li><strong>الضبط والترقية</strong><span>إعدادات تناسب الذاكرة، وإصدارات أحدث من MariaDB.</span></li>
+<li><strong>حدود الحجم</strong><span>يستطيع مدير الخادم وضع حد لأي قاعدة MariaDB.</span></li>
+<li><strong>Redis وMongoDB</strong><span>لمدير الخادم: مفاتيح Redis ونسخه الاحتياطية، وقواعد MongoDB ومستخدموها ونسخها إن كانت مثبّتة لديك.</span></li>
+<li><strong>الضبط والترقية</strong><span>إعدادات تناسب الذاكرة، وتحديثات MariaDB بعد أخذ نسخة احتياطية.</span></li>
 </ul>
 </section>
 <section class="part" id="accounts">
@@ -185,11 +185,11 @@
 <ul class="items items-two">
 <li><strong>الخطط</strong><span>القرص والنقل والذاكرة والمعالج والصناديق وقواعد البيانات في خطة واحدة.</span></li>
 <li><strong>قوائم المميزات</strong><span>قرّر أي الأدوات يراها الزبون.</span></li>
-<li><strong>الموزّعون</strong><span>صلاحيات خاصة بهم، حتى الإجراء الواحد.</span></li>
-<li><strong>أعضاء الفريق</strong><span>يدعو الزبون غيره ويحدد ما يفتحه كل واحد.</span></li>
-<li><strong>سلة الحسابات</strong><span>الحساب المحذوف يمكن إرجاعه.</span></li>
-<li><strong>هويتك</strong><span>الشعار والألوان والسمات وقوالب الرسائل باللغتين.</span></li>
-<li><strong>تقرير أسبوعي</strong><span>رسالة لكل زبون بالاستخدام والنسخ وما يحتاج إلى انتباه.</span></li>
+<li><strong>الموزّعون</strong><span>أربع عشرة صلاحية، تُعطى واحدة واحدة.</span></li>
+<li><strong>أعضاء الفريق</strong><span>يدعو الزبون غيره، ولكل واحد دور: مدير أو مواقع أو بريد أو قواعد بيانات.</span></li>
+<li><strong>سلة الحسابات</strong><span>الحساب الذي في السلة يمكن إرجاعه ما دمت لم تحذفه نهائياً.</span></li>
+<li><strong>هويتك</strong><span>شعارك، وسمات ألوان تختار منها، وقوالب الرسائل باللغتين.</span></li>
+<li><strong>تقرير أسبوعي</strong><span>إن شغّلته تصل كل زبون رسالة بالاستخدام والنسخ وما يحتاج إلى انتباه.</span></li>
 </ul>
 </section>
 <section class="part" id="server">
@@ -205,18 +205,18 @@
 </picture>
 </figure>
 <ul class="items items-two">
-<li><strong>تقرير الصحة</strong><span>كل نتيجة مع سببها والخطوة التالية.</span></li>
-<li><strong>التنبيهات</strong><span>بالبريد أو Telegram أو webhook موقّع.</span></li>
-<li><strong>السجل الزمني</strong><span>المعالج والذاكرة والقرص والشبكة، وأبطأ الصفحات.</span></li>
-<li><strong>الخدمات</strong><span>حارس يعيد تشغيل ما توقف ويخبرك.</span></li>
-<li><strong>تحديثات النظام</strong><span>الحزم والتحديثات الأمنية، يدوياً أو كل ليلة.</span></li>
-<li><strong>إصلاح القواعد والقرص والبريد</strong><span>مركز الإصلاح، مع التراجع.</span></li>
-<li><strong>النقل بين الخوادم</strong><span>خادما xPanel مرتبطان ينقلان الحساب وهو يعمل.</span></li>
+<li><strong>تقرير الصحة</strong><span>كل نتيجة مع سببها وما قيس فيها.</span></li>
+<li><strong>التنبيهات</strong><span>بالبريد أو SMS أو Telegram أو Slack أو Discord أو webhook موقّع.</span></li>
+<li><strong>السجل الزمني</strong><span>المعالج والذاكرة والحمل والقرص عبر الزمن. وتظهر أبطأ صفحات الموقع في حسابه.</span></li>
+<li><strong>الخدمات</strong><span>حارس يخبرك بما توقف عن الرد، ويعيد تشغيله إن سمحت له.</span></li>
+<li><strong>تحديثات النظام</strong><span>الحزم يدوياً. والتحديثات الأمنية كل ليلة أيضاً إن شغّلت ذلك.</span></li>
+<li><strong>إصلاح القواعد والقرص والبريد</strong><span>مركز الإصلاح: نسخة من الجدول قبل إصلاحه، وتراجع عن تغيير سجلات DNS ومالكي الملفات.</span></li>
+<li><strong>النقل بين الخوادم</strong><span>خادما xPanel مرتبطان ينقلان الحساب بتوقف قصير في النهاية.</span></li>
 </ul>
 </section>
 <section class="part" id="automation">
 <h2>الأتمتة</h2>
-<p class="intro">المهمة في اللوحة والأمر واستدعاء API تفعل الشيء نفسه.</p>
+<p class="intro">معظم مهام اللوحة لها أمر واستدعاء في API أيضاً.</p>
 <figure class="shot shot-terminal">
 <p class="address" dir="ltr">https://panel.example.com:2087/whm/server/terminal</p>
 <picture>
@@ -228,11 +228,11 @@
 </figure>
 <ul class="items items-two">
 <li><strong>الأوامر</strong><span><bdi dir="ltr">1,300</bdi> أمر: ‏xwhmapi للخادم وxuapi للحساب.</span></li>
-<li><strong>HTTP API</strong><span><bdi dir="ltr">1,409</bdi> عملية في ثلاث وثائق OpenAPI.</span></li>
+<li><strong>HTTP API</strong><span><bdi dir="ltr">1,412</bdi> عملية في ثلاث وثائق OpenAPI.</span></li>
 <li><strong>حزم SDK</strong><span>بلغتي TypeScript وPython.</span></li>
 <li><strong>الرموز</strong><span>لصلاحيات تختارها، مع حد للاستدعاءات وتاريخ انتهاء.</span></li>
 <li><strong>خادم MCP</strong><span>يستخدم مساعدك الذكي اللوحة بالصلاحيات التي تعطيه إياها.</span></li>
-<li><strong>الخطافات وwebhooks</strong><span>يعمل برنامجك عند إنشاء حساب أو انتهاء نسخة احتياطية.</span></li>
+<li><strong>الخطافات وwebhooks</strong><span>يعمل برنامجك عند إنشاء حساب. ويخبرك webhook موقّع بانتهاء النسخة الاحتياطية.</span></li>
 <li><strong>مساعد الخادم</strong><span>اختياري، بمفتاحك الخاص لخدمة الذكاء التي تختارها.</span></li>
 </ul>
 </section>
@@ -251,9 +251,9 @@
 <div>
 <h3>ما يحتاجه الخادم</h3>
 <ul>
-<li>Ubuntu أو Debian أو AlmaLinux أو Rocky Linux أو CentOS Stream بأحد الإصدارات أدناه، وبمعمارية x86_64</li>
-<li>1 غيغابايت من الذاكرة للوحة، و2 غيغابايت مع البريد. وتحتاج مواقعك إلى ذاكرتها فوق ذلك.</li>
-<li>عنوان عام، واسم DNS للوحة، والمنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة</li>
+<li>Ubuntu أو Debian أو AlmaLinux أو Rocky Linux أو CentOS Stream بأحد الإصدارات أدناه، وبمعمارية x86_64. ويحتاج AlmaLinux 8 وRocky Linux 8 إلى أمر واحد وإعادة تشغيل أولاً.</li>
+<li>1 غيغابايت من الذاكرة للوحة، و2 غيغابايت مع البريد وقواعد البيانات، و5 غيغابايت خالية على القرص. وتحتاج مواقعك إلى مواردها فوق ذلك.</li>
+<li>عنوان عام على الخادم نفسه، واسم DNS للوحة، والمنافذ <bdi dir="ltr">80, 443, 2083, 2087, 2096</bdi> مفتوحة، ومعها 2085 أثناء الإعداد</li>
 </ul>
 </div>
 <table>

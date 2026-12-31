@@ -197,6 +197,11 @@ pub fn restore(host: &dyn Host, dir: &Path, run: &str, paths: &[PathBuf]) -> Res
         .try_for_each(|top| set_added_aside(host, run, top, &held))
 }
 
+/// Sets back each entry of the archive that is gone.
+pub fn restore_gone(host: &dyn Host, dir: &Path, run: &str) -> Result<()> {
+    unpack(host, &dir.join(ARCHIVE), run, |path| !exists(host, path)).map(|_| ())
+}
+
 /// Sets aside what lies below `top` and is not among `held`, the paths of the archive.
 fn set_added_aside(host: &dyn Host, run: &str, top: &Path, held: &HashSet<PathBuf>) -> Result<()> {
     let real = host.path(top);

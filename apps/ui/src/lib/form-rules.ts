@@ -31,6 +31,17 @@ export const isContainerName = (value: string): boolean => /^[a-z0-9](?:[a-z0-9-
 export const isEnvText = (text: string): boolean =>
   text.split('\n').every(line => /^\s*(?:#.*|[A-Za-z_][A-Za-z0-9_]{0,63}=.*)?$/.test(line.trim()))
 
+/** The variables of such a text; the last line of a name counts. */
+export function parseEnvText(text: string): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim()
+    const eq = line.indexOf('=')
+    if (!line.startsWith('#') && eq > 0) env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim()
+  }
+  return env
+}
+
 export function isWholeNumber(value: string, min: number, max: number): boolean {
   return /^\d{1,15}$/.test(value.trim()) && Number(value) >= min && Number(value) <= max
 }

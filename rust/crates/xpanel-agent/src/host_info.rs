@@ -5,7 +5,7 @@ use crate::HostMetricsCollector;
 use crate::bandwidth::BandwidthMeterService;
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
-use crate::executor::{AccountSliceMetrics, LinuxHostExecutor};
+use crate::executor::{AccountSliceMetrics, CommandResult, LinuxHostExecutor};
 use crate::ports::{
     AccountRecord, AgentDbPort, HostMetricsObservation, PlanRecord, is_account_home,
     is_valid_username, now_iso_millis_utc, now_iso_utc,
@@ -122,6 +122,13 @@ pub fn parse_meminfo(text: &str) -> Result<HostMemory> {
         total_bytes,
         available_bytes,
     })
+}
+
+/// The size, the used and the available bytes of the filesystem at `mount`, as `df -B1 -P` counts them.
+fn disk_space(mount: &str) -> Option<[u64; 3]> {
+    let fs = nix::sys::statvfs::statvfs(mount).ok()?;
+    let used = fs.blocks().saturating_sub(fs.blocks_free());
+    Some([fs.blocks(), used, fs.blocks_available()].map(|blocks| blocks * fs.fragment_size()))
 }
 
 pub fn parse_df(text: &str) -> Result<HostDisk> {
@@ -620,16 +627,10 @@ impl HostMetricsService {
         &self,
         traffic: Option<xpanel_db::repos::metrics::TrafficCounters>,
     ) -> Result<HostMetricsObservation> {
-        let df_cmd = vec![
-            "/usr/bin/df".to_string(),
-            "-B1".to_string(),
-            "-P".to_string(),
-            "/".to_string(),
-        ];
-        let (load_res, mem_res, df_res, stat_res, diskstats_res, proc_count) = tokio::join!(
+        let (load_res, mem_res, disk, stat_res, diskstats_res, proc_count) = tokio::join!(
             self.executor.read_file("/proc/loadavg"),
             self.executor.read_file("/proc/meminfo"),
-            self.executor.run_command(&df_cmd),
+            tokio::task::spawn_blocking(|| disk_space("/")),
             self.executor.read_file("/proc/stat"),
             self.executor.read_file("/proc/diskstats"),
             tokio::task::spawn_blocking(|| {
@@ -671,14 +672,10 @@ impl HostMetricsService {
                 obs.swap_free_bytes = Some(sf);
             }
         }
-        if let Ok(df) = df_res
-            && df.ok
-            && let Ok(parsed) = parse_df(&df.stdout)
-            && parsed.mount == "/"
-        {
-            obs.disk_total_bytes = Some(parsed.total_bytes);
-            obs.disk_used_bytes = Some(parsed.used_bytes);
-            obs.disk_available_bytes = Some(parsed.available_bytes);
+        if let Ok(Some([total, used, available])) = disk {
+            obs.disk_total_bytes = Some(total);
+            obs.disk_used_bytes = Some(used);
+            obs.disk_available_bytes = Some(available);
         }
         if let Ok(Some(cnt)) = proc_count
             && cnt > 0
@@ -1329,6 +1326,18 @@ pub struct HostServiceStatus {
     pub fpm: Option<HostFpmVersion>,
 }
 
+impl HostServiceStatus {
+    /// Whether the row stands for `unit`: by its name, or by the pattern of several.
+    pub(crate) fn names(&self, unit: &str) -> bool {
+        self.unit
+            .as_deref()
+            .is_some_and(|own| match own.split_once('*') {
+                Some((start, end)) => unit.starts_with(start) && unit.ends_with(end),
+                None => own == unit,
+            })
+    }
+}
+
 const HOST_SERVICES: &[(&str, &str, &[&str])] = &[
     ("nginx", "nginx", &["nginx.service"]),
     ("apache", "Apache", &["apache2.service", "httpd.service"]),
@@ -1361,24 +1370,32 @@ const INSTANCES: [(&str, &str); 2] = [
     ("postfix.service", "postfix@"),
 ];
 
-async fn list_instances(executor: &LinuxHostExecutor) -> Option<String> {
-    let argv: Vec<String> = [
+/// What systemd has in memory of `units`, names or patterns, a line each: `unit load active sub`. It is one
+/// question however many they are; `systemctl show` asks again for every unit.
+async fn list_units(executor: &LinuxHostExecutor, units: Vec<String>) -> Result<CommandResult> {
+    let mut argv: Vec<String> = [
+        "/usr/bin/systemctl",
         "list-units",
+        "--type=service",
         "--all",
         "--plain",
         "--no-legend",
         "--no-pager",
+        "--",
     ]
-    .iter()
-    .map(|a| (*a).to_owned())
-    .chain(INSTANCES.map(|(_, prefix)| format!("{prefix}*.service")))
-    .collect();
-    let argv = [vec!["/usr/bin/systemctl".to_owned()], argv].concat();
-    let listed = executor.run_command(&argv).await.ok()?;
-    listed.ok.then_some(listed.stdout)
+    .map(str::to_owned)
+    .into();
+    argv.extend(units);
+    executor.run_command(&argv).await
 }
 
-/// The instance of `unit` that does not run, with its state, from [`list_instances`]: one that
+fn instance_patterns() -> impl Iterator<Item = String> {
+    INSTANCES
+        .iter()
+        .map(|(_, prefix)| format!("{prefix}*.service"))
+}
+
+/// The instance of `unit` that does not run, with its state, from [`list_units`]: one that
 /// failed, or the first when none runs.
 fn down_instance<'a>(unit: &str, listed: &'a str) -> Option<(&'a str, &'a str)> {
     let (_, prefix) = INSTANCES.iter().find(|(frame, _)| *frame == unit)?;
@@ -1404,8 +1421,10 @@ pub(crate) async fn read_down_instance(
     unit: &str,
 ) -> Option<(String, String)> {
     INSTANCES.iter().find(|(frame, _)| *frame == unit)?;
-    let listed = list_instances(executor).await?;
-    down_instance(unit, &listed).map(|(unit, state)| (unit.to_owned(), state.to_owned()))
+    let listed = list_units(executor, instance_patterns().collect())
+        .await
+        .ok()?;
+    down_instance(unit, &listed.stdout).map(|(unit, state)| (unit.to_owned(), state.to_owned()))
 }
 
 /// Every PHP version a host may run, newest first.
@@ -1416,26 +1435,37 @@ fn php_versions_newest_first() -> impl Iterator<Item = &'static str> {
         .copied()
 }
 
-/// The load and active state of each unit in `units`, from one `systemctl show` that prints a
-/// blank-line separated block per unit, in the order asked. `None` when a block is missing.
-fn unit_states<'a>(stdout: &'a str, units: &[&'a str]) -> Option<BTreeMap<&'a str, [&'a str; 2]>> {
-    let blocks: Vec<[&str; 2]> = stdout
-        .trim()
-        .split("\n\n")
-        .map(|block| {
-            ["LoadState=", "ActiveState="].map(|key| {
-                block
-                    .lines()
-                    .find_map(|l| l.strip_prefix(key))
-                    .unwrap_or("")
-            })
+/// The load and active state of each unit in a [`list_units`] answer.
+fn listed_states(listed: &str) -> BTreeMap<&str, [&str; 2]> {
+    listed
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?, [words.next()?, words.next()?]))
         })
-        .collect();
-    (blocks.len() == units.len()).then(|| units.iter().copied().zip(blocks).collect())
+        .collect()
+}
+
+/// What a `systemctl show` says of each unit in `units`: a block for each in the order asked, with a
+/// blank line between two. `None` when a block is missing.
+fn unit_blocks(shown: &str, units: &[&str]) -> Option<Vec<(String, String)>> {
+    let blocks: Vec<&str> = shown.trim().split("\n\n").collect();
+    (blocks.len() == units.len()).then(|| {
+        let pairs = units.iter().zip(blocks);
+        pairs.map(|(u, b)| ((*u).into(), b.into())).collect()
+    })
+}
+
+/// The value of `key` in a unit's block of a `systemctl show`, empty when it has none.
+pub(crate) fn unit_property<'a>(block: &'a str, key: &str) -> &'a str {
+    block
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        .unwrap_or("")
 }
 
 /// The rows of the fixed services, each on the first of its units the host has, or on the instance
-/// of it that does not run (`instances`, from [`list_instances`]). Without unit states every row is
+/// of it that does not run (`instances`, from [`list_units`]). Without unit states every row is
 /// `unchecked`.
 fn service_rows(
     states: Option<&BTreeMap<&str, [&str; 2]>>,
@@ -1471,48 +1501,107 @@ fn service_rows(
         .collect()
 }
 
-pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<HostServiceStatus>> {
-    let units: Vec<&str> = HOST_SERVICES
+/// The services, and what systemd says of the units among them that do not run.
+pub(crate) struct HostServices {
+    pub rows: Vec<HostServiceStatus>,
+    /// Each of those units with its [`DOWN_PROPERTIES`].
+    pub down: Vec<(String, String)>,
+}
+
+/// What tells a service that stopped from one that is off: `server_health::stopped_services`.
+const DOWN_PROPERTIES: &str = "--property=LoadState,ActiveState,UnitFileState,WantedBy,TriggeredBy,\
+     NRestarts,InactiveEnterTimestampMonotonic,ActiveExitTimestampMonotonic";
+
+/// The units whose state the listing leaves open: one that does not run, and one that is installed
+/// and not loaded, which may be another name of a unit that runs.
+fn open_units<'a>(
+    states: &BTreeMap<&'a str, [&'a str; 2]>,
+    listed: &'a str,
+    installed: &dyn Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    let mut open = Vec::new();
+    for &(_, _, units) in HOST_SERVICES {
+        for &unit in units {
+            match states.get(unit) {
+                Some(["loaded", "active"]) => {
+                    open.extend(down_instance(unit, listed).map(|(instance, _)| instance));
+                    break;
+                }
+                Some(["loaded", active]) => {
+                    open.extend((*active != "failed").then_some(unit));
+                    break;
+                }
+                _ if installed(unit) => open.push(unit),
+                _ => {}
+            }
+        }
+    }
+    let pools = states.iter().filter(|(unit, [_, active])| {
+        unit.starts_with("xpanel-php-fpm-") && !matches!(*active, "active" | "failed")
+    });
+    open.extend(pools.map(|(unit, _)| *unit));
+    open
+}
+
+/// Whether systemd could load `unit`: a masked one is a link to nothing.
+fn unit_loads(unit: &str) -> bool {
+    let masked = |folder: &str| {
+        fs::read_link(Path::new(folder).join(unit)).is_ok_and(|to| to == Path::new("/dev/null"))
+    };
+    crate::mail_policy::unit_installed(unit)
+        && !masked("/etc/systemd/system")
+        && !masked("/run/systemd/system")
+}
+
+pub(crate) async fn read_services(executor: &LinuxHostExecutor) -> Result<HostServices> {
+    let units = HOST_SERVICES
         .iter()
         .flat_map(|(_, _, units)| units.iter().copied())
-        .collect();
-    let argv: Vec<String> = [
-        "/usr/bin/systemctl",
-        "show",
-        "-p",
-        "LoadState",
-        "-p",
-        "ActiveState",
-        "--",
-    ]
-    .iter()
-    .chain(&units)
-    .map(|a| (*a).to_owned())
-    .collect();
-    let (shown, instances, fpm_rows) = tokio::join!(
-        executor.run_command(&argv),
-        list_instances(executor),
-        read_fpm_version_rows(executor)
-    );
-    let shown = shown?;
-    let states = shown
-        .ok
-        .then(|| unit_states(&shown.stdout, &units))
-        .flatten();
-    let mut rows = service_rows(states.as_ref(), &instances.unwrap_or_default());
-    if let Some(apache_idx) = rows.iter().position(|r| r.id == "apache") {
-        let mut tail = rows.split_off(apache_idx + 1);
-        rows.extend(fpm_rows);
-        rows.append(&mut tail);
-    } else {
-        rows.extend(fpm_rows);
+        .chain(FPM_UNIT_PATTERNS)
+        .map(str::to_owned)
+        .chain(instance_patterns());
+    let listed = list_units(executor, units.collect()).await?;
+    let mut states = listed_states(&listed.stdout);
+    let open = open_units(&states, &listed.stdout, &unit_loads);
+    let mut down = listed.ok.then(Vec::new);
+    if listed.ok && !open.is_empty() {
+        let argv: Vec<String> = ["/usr/bin/systemctl", "show", DOWN_PROPERTIES, "--"]
+            .iter()
+            .chain(&open)
+            .map(|a| (*a).to_owned())
+            .collect();
+        let shown = executor.run_command(&argv).await?;
+        down = shown
+            .ok
+            .then(|| unit_blocks(&shown.stdout, &open))
+            .flatten();
     }
-    Ok(rows)
+    for (unit, block) in down.iter().flatten() {
+        let state = ["LoadState", "ActiveState"].map(|key| unit_property(block, key));
+        states.insert(unit, state);
+    }
+    let mut rows = service_rows(down.is_some().then_some(&states), &listed.stdout);
+    let versions = match &down {
+        Some(down) => fpm_version_rows(&states, down, &crate::mail_policy::unit_installed),
+        None => fpm_row("unchecked"),
+    };
+    let after_apache = rows
+        .iter()
+        .position(|r| r.id == "apache")
+        .map_or(rows.len(), |i| i + 1);
+    rows.splice(after_apache..after_apache, versions);
+    Ok(HostServices {
+        rows,
+        down: down.unwrap_or_default(),
+    })
+}
+
+pub async fn read_host_services(executor: &LinuxHostExecutor) -> Result<Vec<HostServiceStatus>> {
+    Ok(read_services(executor).await?.rows)
 }
 
 /// The PHP-FPM units the rows read: the distro's (`php8.3-fpm`, Remi's `php83-php-fpm`) and the
-/// per-account pools. Naming them keeps `list-unit-files` from walking every unit on the host,
-/// which took about a second on a host with many account units.
+/// per-account pools.
 const FPM_UNIT_PATTERNS: [&str; 2] = ["php*-fpm.service", "xpanel-php-fpm-*.service"];
 
 /// The one row that stands for PHP-FPM when no version has a row of its own.
@@ -1526,52 +1615,19 @@ fn fpm_row(state: &str) -> Vec<HostServiceStatus> {
     }]
 }
 
-async fn read_fpm_version_rows(executor: &LinuxHostExecutor) -> Vec<HostServiceStatus> {
-    let listing = |verb: &str, all: bool| -> Vec<String> {
-        ["/usr/bin/systemctl", verb, "--type=service"]
-            .into_iter()
-            .chain(all.then_some("--all"))
-            .chain(["--plain", "--no-legend", "--no-pager", "--"])
-            .chain(FPM_UNIT_PATTERNS)
-            .map(str::to_owned)
-            .collect()
-    };
-    let units_args = listing("list-units", true);
-    let files_args = listing("list-unit-files", false);
-    let (units, files) = tokio::join!(
-        executor.run_command(&units_args),
-        executor.run_command(&files_args),
-    );
-    match (units, files) {
-        (Ok(units), Ok(files)) if units.ok && files.ok => {
-            fpm_version_rows(&units.stdout, &files.stdout)
-        }
-        _ => fpm_row("unchecked"),
-    }
-}
-
-/// A row for every PHP version installed or in use, from `list-units` (`unit load active sub`) and
-/// `list-unit-files`. The sites run in the accounts' own units, so an installed version without one
-/// is `unused`: it has nothing to run. A version with several names them by the pattern systemctl
-/// reads.
-fn fpm_version_rows(units: &str, files: &str) -> Vec<HostServiceStatus> {
-    let states: BTreeMap<&str, &str> = units
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            Some((words.next()?, words.nth(1)?))
-        })
-        .collect();
-    let files: BTreeMap<&str, &str> = files
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            Some((words.next()?, words.next()?))
-        })
-        .collect();
+/// A row for every PHP version installed or in use, from the states of the units in memory and what
+/// systemd says of those that are `down`. The sites run in the accounts' own units, so an installed
+/// version without one is `unused`: it has nothing to run. A version with several names them by the
+/// pattern systemctl reads.
+fn fpm_version_rows(
+    states: &BTreeMap<&str, [&str; 2]>,
+    down: &[(String, String)],
+    installed: &dyn Fn(&str) -> bool,
+) -> Vec<HostServiceStatus> {
     // The pool of a suspended account, stopped on purpose; systemd may still list it.
     let stopped = |unit: &str, state: &str| {
-        state == "inactive" && files.get(unit).is_some_and(|s| *s == "disabled")
+        let off = |block: &str| unit_property(block, "UnitFileState") == "disabled";
+        state == "inactive" && down.iter().any(|(u, block)| u == unit && off(block))
     };
     let mut rows = Vec::new();
     for ver in php_versions_newest_first() {
@@ -1581,20 +1637,20 @@ fn fpm_version_rows(units: &str, files: &str) -> Vec<HostServiceStatus> {
             format!("php{compact}-php-fpm.service"),
         ]
         .into_iter()
-        .find(|unit| states.contains_key(unit.as_str()) || files.contains_key(unit.as_str()));
+        .find(|unit| states.contains_key(unit.as_str()) || installed(unit));
         let suffix = format!("-{ver}.service");
         let masters: Vec<(&str, &str)> = states
             .iter()
             .filter(|(unit, _)| unit.starts_with("xpanel-php-fpm-") && unit.ends_with(&suffix))
+            .map(|(unit, [_, state])| (*unit, *state))
             .filter(|(unit, state)| !stopped(unit, state))
-            .map(|(unit, state)| (*unit, *state))
             .collect();
         let count = |wanted: &str| masters.iter().filter(|(_, s)| *s == wanted).count();
         let (running, failed) = (count("active"), count("failed"));
         let (unit, state) = match (masters.as_slice(), packaged) {
             ([], None) => continue,
             ([], Some(unit)) => {
-                let running = states.get(unit.as_str()) == Some(&"active");
+                let running = states.get(unit.as_str()).is_some_and(|s| s[1] == "active");
                 (unit, if running { "active" } else { "unused" })
             }
             (some, _) => {
@@ -2224,21 +2280,13 @@ pub fn probe_host_capabilities_with_evidence(
         any(&awstats_bins) && present("/usr/bin/perl") && evidence.awstats_ok && all(&stats_runner);
     let webalizer_ready = present(webalizer_bin) && evidence.webalizer_ok && all(&stats_runner);
 
-    let acme_present = Path::new("/var/lib/xpanel/acme").is_dir()
-        || any(&[
-            "/usr/bin/certbot",
-            "/usr/bin/lego",
-            "/usr/local/bin/acme.sh",
-            "/root/.acme.sh/acme.sh",
-        ]);
-
     serde_json::json!({
         "linux-account": pass(present("/usr/sbin/useradd")),
         "apache": pass(any(&["/usr/sbin/apachectl", "/usr/sbin/apache2", "/usr/sbin/httpd"])),
         "mariadb": pass(any(&["/usr/bin/mariadb", "/usr/bin/mysql"])),
         "mail": pass(present("/usr/sbin/postfix") && any(&["/usr/sbin/dovecot", "/usr/bin/doveadm"])),
         "files": pass(files_ready),
-        "acme": pass(acme_present && evidence.acme_reachable),
+        "acme": pass(evidence.acme_reachable),
         "pdns": pass(any(&["/usr/bin/pdnsutil", "/usr/bin/pdns_control", "/usr/sbin/pdns_server"])),
         "backups": pass(present("/var/lib/xpanel")),
         "systemd": pass(present("/usr/bin/systemctl")),
@@ -2449,16 +2497,17 @@ mod tests {
 
     #[test]
     fn one_unit_read_gives_every_service_row() {
-        let units = ["nginx.service", "apache2.service", "httpd.service"];
-        let shown = "LoadState=loaded\nActiveState=active\n\nLoadState=not-found\nActiveState=inactive\n\nActiveState=failed\nLoadState=loaded\n";
-        let states = unit_states(shown, &units).unwrap();
-        let rows = service_rows(Some(&states), "");
+        let listed = "nginx.service loaded active running nginx\n\
+            apache2.service not-found inactive dead apache2.service\n\
+            httpd.service loaded failed failed Apache\n\
+            mariadb.service masked inactive dead mariadb.service\n";
+        let states = listed_states(listed);
+        let rows = service_rows(Some(&states), listed);
         let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
         assert_eq!(row("nginx").state, "active");
         assert_eq!(row("apache").state, "failed");
         assert_eq!(row("apache").unit.as_deref(), Some("httpd.service"));
         assert_eq!(row("mariadb").state, "not-installed");
-        assert!(unit_states("LoadState=loaded\nActiveState=active", &units).is_none());
         assert!(
             service_rows(None, "")
                 .iter()
@@ -2466,12 +2515,43 @@ mod tests {
         );
     }
 
+    /// Every minute asks this: a server where all runs must cost one question.
+    #[test]
+    fn only_what_does_not_run_is_asked_about_again() {
+        let runs = "nginx.service loaded active running nginx\n\
+            httpd.service loaded failed failed Apache\n\
+            mariadb.service loaded active running MariaDB\n\
+            postfix.service loaded active exited Postfix\n\
+            postfix@-.service loaded active running Postfix\n\
+            sshd.service not-found inactive dead sshd.service\n";
+        let open = |listed: &str, installed: &[&str]| -> Vec<String> {
+            let states = listed_states(listed);
+            let installed = |unit: &str| installed.contains(&unit);
+            let open = open_units(&states, listed, &installed);
+            open.into_iter().map(str::to_owned).collect()
+        };
+        assert!(open(runs, &["nginx.service", "mysql.service"]).is_empty());
+        // Installed and never started, or another name of a unit that runs.
+        assert_eq!(open(runs, &["redis.service"]), ["redis.service"]);
+        let down = runs
+            .replace("active running MariaDB", "inactive dead MariaDB")
+            .replace("active running Postfix", "inactive dead Postfix");
+        assert_eq!(open(&down, &[]), ["mariadb.service", "postfix@-.service"]);
+
+        let shown =
+            "LoadState=loaded\nActiveState=inactive\n\nActiveState=active\nLoadState=loaded\n";
+        let blocks = unit_blocks(shown, &["a.service", "b.service"]).unwrap();
+        assert_eq!(blocks[1].0, "b.service");
+        assert_eq!(unit_property(&blocks[1].1, "ActiveState"), "active");
+        assert_eq!(unit_property(&blocks[1].1, "WantedBy"), "");
+        assert!(unit_blocks(shown, &["a.service"]).is_none());
+    }
+
     #[test]
     fn a_unit_that_only_starts_its_instances_is_as_they_are() {
-        let units = ["postfix.service", "postgresql.service"];
-        let shown =
-            "LoadState=loaded\nActiveState=active\n\nLoadState=loaded\nActiveState=active\n";
-        let states = unit_states(shown, &units).unwrap();
+        let states = listed_states(
+            "postfix.service loaded active exited x\npostgresql.service loaded active exited x\n",
+        );
         let postgresql = |instances: &str| {
             let rows = service_rows(Some(&states), instances);
             let state = |id: &str| rows.iter().find(|r| r.id == id).unwrap().clone();
@@ -2498,6 +2578,21 @@ mod tests {
         // An older cluster left off beside the one in use.
         let beside = format!("postgresql@14-main.service loaded inactive dead Cluster\n{runs}");
         assert_eq!(postgresql(&beside), is("postgresql.service", "active"));
+    }
+
+    #[test]
+    fn disk_space_is_what_df_counts() {
+        let df = std::process::Command::new("df")
+            .args(["-B1", "-P", "/"])
+            .output()
+            .unwrap();
+        let df = parse_df(&String::from_utf8(df.stdout).unwrap()).unwrap();
+        let [total, used, available] = disk_space("/").unwrap();
+        assert_eq!(total, df.total_bytes);
+        // Other programs write meanwhile.
+        let near = |a: u64, b: u64| a.abs_diff(b) < total / 50;
+        assert!(near(used, df.used_bytes) && near(available, df.available_bytes));
+        assert_eq!(disk_space("/no/such/folder"), None);
     }
 
     #[test]
@@ -2555,12 +2650,12 @@ mod tests {
 
     #[test]
     fn a_php_version_no_site_uses_is_unused_and_every_row_names_its_units() {
-        let units = "php8.3-fpm.service loaded inactive dead The PHP 8.3 FastCGI Process Manager\n\
+        let listed = "php8.3-fpm.service loaded inactive dead The PHP 8.3 FastCGI Process Manager\n\
             xpanel-php-fpm-alice-8.3.service loaded active running x\n\
             xpanel-php-fpm-bob-8.3.service loaded active running x\n\
             xpanel-php-fpm-carol-8.4.service loaded failed failed x\n";
-        let files = "php8.1-fpm.service disabled enabled\nphp8.3-fpm.service disabled enabled\n";
-        let rows = fpm_version_rows(units, files);
+        let installed = |unit: &str| ["php8.1-fpm.service", "php8.3-fpm.service"].contains(&unit);
+        let rows = fpm_version_rows(&listed_states(listed), &[], &installed);
         let seen: Vec<_> = rows
             .iter()
             .map(|r| (r.label.as_str(), r.state.as_str(), r.unit.as_deref()))
@@ -2582,26 +2677,28 @@ mod tests {
             ]
         );
         assert_eq!(rows[1].fpm.as_ref().unwrap().masters, 2);
-        assert_eq!(fpm_version_rows("", "")[0].state, "not-installed");
+        assert!(rows[1].names("xpanel-php-fpm-bob-8.3.service"));
+        assert!(!rows[1].names("xpanel-php-fpm-carol-8.4.service"));
+        let none = fpm_version_rows(&BTreeMap::new(), &[], &|_| false);
+        assert_eq!(none[0].state, "not-installed");
     }
 
     /// A suspended account's pool is stopped and disabled; systemd may keep listing it.
     #[test]
     fn a_pool_stopped_with_its_account_does_not_make_a_php_version_inactive() {
-        let units = "xpanel-php-fpm-alice-8.3.service loaded active running x\n\
+        let listed = "xpanel-php-fpm-alice-8.3.service loaded active running x\n\
             xpanel-php-fpm-bob-8.3.service loaded inactive dead x\n";
-        let state = |files: &str| {
-            let row = fpm_version_rows(units, files).remove(0);
+        let states = listed_states(listed);
+        let bob = "xpanel-php-fpm-bob-8.3.service";
+        // It is the one unit systemd is asked more about.
+        assert_eq!(open_units(&states, listed, &|_| false), [bob]);
+        let state = |file: &str| {
+            let down = [(bob.to_owned(), format!("UnitFileState={file}"))];
+            let row = fpm_version_rows(&states, &down, &|_| false).remove(0);
             (row.state, row.fpm.unwrap().masters)
         };
-        let bob = |state: &str| {
-            format!(
-                "xpanel-php-fpm-alice-8.3.service enabled enabled\n\
-                 xpanel-php-fpm-bob-8.3.service {state} enabled\n"
-            )
-        };
-        assert_eq!(state(&bob("disabled")), ("active".to_string(), 1));
-        assert_eq!(state(&bob("enabled")), ("inactive".to_string(), 2));
+        assert_eq!(state("disabled"), ("active".to_string(), 1));
+        assert_eq!(state("enabled"), ("inactive".to_string(), 2));
     }
 
     #[test]

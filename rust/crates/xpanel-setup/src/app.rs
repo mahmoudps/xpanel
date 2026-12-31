@@ -466,7 +466,9 @@ async fn names(State(app): State<Shared>, Json(asked): Json<Name>) -> Result<Res
         let _ = std::process::Command::new("resolvectl")
             .arg("flush-caches")
             .output();
-        xpanel_os::web::panel_names(&asked.hostname).map(|name| {
+        let mut names = xpanel_os::web::panel_names(&asked.hostname).to_vec();
+        names.dedup();
+        let state_of = |name: String| {
             let addresses = addresses_of(&name);
             let state = match addresses.iter().filter(|a| own.contains(a)).count() {
                 _ if addresses.is_empty() => "missing",
@@ -479,7 +481,8 @@ async fn names(State(app): State<Shared>, Json(asked): Json<Name>) -> Result<Res
                 .filter(|a| state == "here" || !own.contains(a))
                 .collect();
             json!({ "name": name, "state": state, "addresses": shown })
-        })
+        };
+        names.into_iter().map(state_of).collect::<Vec<_>>()
     })
     .await
     .map_err(|_| Refusal(StatusCode::INTERNAL_SERVER_ERROR, "unread"))?;

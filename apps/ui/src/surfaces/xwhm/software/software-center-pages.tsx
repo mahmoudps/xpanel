@@ -228,7 +228,7 @@ function useSoftwareCenter(kind: CenterPageKind, locale: 'en' | 'ar') {
   }
 }
 
-function ComponentTable({
+export function ComponentTable({
   rows,
   locale,
   busy,
@@ -254,10 +254,12 @@ function ComponentTable({
         <div className="space-y-0.5">
           <div className="font-medium text-text">{r.name}</div>
           <div className="text-[12px] text-muted wrap-anywhere">
-            <Tech>{r.packages.map(name => {
-              const installed = r.installed.find(pkg => pkg.name === name)
-              return installed ? `${name} ${installed.versions.join(', ')}` : name
-            }).join(' · ')}</Tech>
+            {r.packages.length === 0 ? translate(locale, 'xwhmSoftware.softwareCenter.notOffered') : (
+              <Tech>{r.packages.map(name => {
+                const installed = r.installed.find(pkg => pkg.name === name)
+                return installed ? `${name} ${installed.versions.join(', ')}` : name
+              }).join(' · ')}</Tech>
+            )}
           </div>
         </div>
       ),

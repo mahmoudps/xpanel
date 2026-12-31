@@ -87,7 +87,7 @@ export function SpamPage(props: WorkspacePageProps) {
   const spamForm = useLiveForm(savedSpam, {
     inherit: true,
     enabled: true,
-    addHeaderScore: '5',
+    addHeaderScore: '6',
     spamBoxEnabled: true,
     autoDeleteScore: '',
     allowlist: [] as string[],

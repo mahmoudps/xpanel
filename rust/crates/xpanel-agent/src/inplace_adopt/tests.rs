@@ -1584,6 +1584,73 @@ fn an_immutable_folder_goes_to_the_trash_and_comes_back_immutable() {
     assert!(!fake.at("home/bob/.trash").exists());
 }
 
+/// cPanel keeps its own Trash at `~/.trash` too. It goes to the new one whole, with the other
+/// leftovers beside it, and the way back finds every byte where it was.
+#[test]
+fn the_old_panels_trash_goes_to_the_new_one_and_comes_back() {
+    for link in [false, true] {
+        let fake = Fake::new();
+        fake.write("home/bob/.cpanel/datastore/cache", "old panel cache");
+        fake.write("home/bob/old-trash", "a file of the customer");
+        fake.write("home/bob/kept/deleted.txt", "thrown away in cPanel");
+        let trash = fake.at("home/bob/.trash");
+        if link {
+            symlink("kept", &trash).unwrap();
+        } else {
+            fs::rename(fake.at("home/bob/kept"), &trash).unwrap();
+        }
+        let before = tree(&fake.at("home/bob"));
+        let adopt = json!({
+            "home": "/home/bob",
+            "homeTarget": "/home/bob",
+            "owners": { "uid": 1001, "gid": 1001 },
+            "edits": [
+                { "action": "trash", "path": "/home/bob/.cpanel" },
+                { "action": "trash", "path": "/home/bob/.trash" },
+            ],
+        });
+        let job = job(&fake, "cpanel", "bob", "/home/bob", adopt);
+
+        let changes = changes(&fake, &job);
+        for change in &changes {
+            // A run that stopped before it wrote the change down makes it again.
+            for _ in 0..2 {
+                run_change(&fake, &job, &change.name).unwrap();
+            }
+        }
+
+        assert!(fs::symlink_metadata(&trash).unwrap().is_dir());
+        let after = tree(&trash);
+        let bytes = |end: &str| {
+            let found = after.iter().find(|(path, _)| path.ends_with(end));
+            found.map(|(path, bytes)| (path.matches('/').count(), bytes.as_str()))
+        };
+        assert_eq!(
+            bytes(".item/datastore/cache"),
+            Some((2, "file old panel cache"))
+        );
+        if link {
+            assert_eq!(
+                fs::read_link(fake.at("home/bob/old-trash-2")).unwrap(),
+                Path::new("kept")
+            );
+        } else {
+            assert_eq!(
+                bytes(".item/deleted.txt"),
+                Some((1, "file thrown away in cPanel"))
+            );
+            assert!(
+                after
+                    .values()
+                    .any(|v| v.contains("\"name\":\"old-trash-2\""))
+            );
+        }
+
+        undo_all(&fake, &job, &changes);
+        assert_eq!(tree(&fake.at("home/bob")), before);
+    }
+}
+
 /// The calendars and contacts of the home are xPanel's own: the way back sets them aside with what
 /// came into them, beside cPanel's, which stay, and an earlier conversion's are kept.
 #[test]

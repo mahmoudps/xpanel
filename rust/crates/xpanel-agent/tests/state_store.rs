@@ -601,6 +601,34 @@ fn set_bandwidth_limits_updates_per_account_json_and_preserves_fields() {
 }
 
 #[test]
+fn an_account_is_shown_its_own_limits_over_those_of_its_plan() {
+    let dir = TempStateDir::new("xpanel-state-own-limits");
+    seed_canonical_tree(dir.path());
+    let mut account = read_json(dir.path(), "accounts/xpa1/account.json");
+    account["limits"]["caps"] = json!({ "phpWorkers": 35, "mailboxes": "unlimited" });
+    write_json(dir.path(), "accounts/xpa1/account.json", &account);
+    let store = FileDesiredStateStore::new(dir.path());
+    let account = store.get_account_by_username("xpa1").unwrap().unwrap();
+    let plan = store.get_plan(&account.account.plan_id).unwrap();
+
+    let shown = xpanel_agent::account_views::build_account_live_resources(
+        &store,
+        &account,
+        plan.as_ref(),
+        &json!({}),
+    );
+    let (resources, caps) = (&shown["plan"]["resources"], &shown["plan"]["caps"]);
+    assert_eq!(
+        (&resources["memoryMb"], &resources["phpWorkers"]),
+        (&json!(2048), &json!(35))
+    );
+    assert_eq!(
+        (&caps["mailboxes"], &caps["databases"]),
+        (&json!("unlimited"), &json!(10))
+    );
+}
+
+#[test]
 fn generation_snapshot_and_rollback_use_canonical_layout() {
     let dir = TempStateDir::new("xpanel-state-gen");
     seed_canonical_tree(dir.path());

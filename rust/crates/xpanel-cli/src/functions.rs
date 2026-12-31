@@ -5100,6 +5100,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "server",
+        "panel_access_certificate",
+        POST,
+        "/api/server/panel-access/certificate",
+    ),
+    f(
+        "server",
         "panel_access_service",
         POST,
         "/api/server/panel-access/service",
@@ -5492,6 +5498,8 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         "/api/server/tweak-settings",
     ),
     f("server", "upgrade", GET, "/api/server/upgrade"),
+    f("server", "upgrade_check", POST, "/api/server/upgrade/check"),
+    f("server", "upgrade_fetch", POST, "/api/server/upgrade/fetch"),
     f(
         "server",
         "upgrade_packages",

@@ -11,7 +11,8 @@ use xpanel_os::mail_policy::{self, MailPolicy, SpamEngine};
 
 use crate::executor::LinuxHostExecutor;
 use crate::journal::{Journal, journal_time, postfix_matches};
-use crate::ports::StateSnapshot;
+use crate::ports::{LiveEventScope, StateSnapshot};
+use crate::routes::AgentAppState;
 
 /// Every saved section and the archive policy of each of `snapshot`'s accounts, validated again;
 /// a malformed file stops the generation for review.
@@ -58,7 +59,81 @@ pub fn read_saved(state_root: &Path, snapshot: &StateSnapshot) -> Result<MailPol
             })?;
         policy.archives.insert(id.clone(), parsed);
     }
+    policy.account_spam = account_spam(snapshot);
     Ok(policy)
+}
+
+/// The saved spam settings of the account of each domain that has some. A record that does not
+/// hold is named by the routing plan.
+fn account_spam(snapshot: &StateSnapshot) -> BTreeMap<String, Value> {
+    let saved: HashMap<&str, Value> = snapshot
+        .mail_routing
+        .as_ref()
+        .and_then(|routing| routing.get("spamPolicies"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|rec| rec["scope"] == "account")
+        .filter_map(|rec| {
+            let settings = xpanel_os::mail_spam::account_record(rec).ok()?;
+            Some((rec["accountId"].as_str()?, settings))
+        })
+        .collect();
+    snapshot
+        .domains
+        .iter()
+        .filter_map(|d| {
+            let settings = saved.get(d.account_id.as_str())?;
+            Some((d.name.to_ascii_lowercase(), settings.clone()))
+        })
+        .collect()
+}
+
+/// What an account without spam settings of its own gets, while rspamd filters for this server.
+pub fn spam_defaults(policy: &MailPolicy, engine: Option<&SpamEngine>) -> Option<Value> {
+    let server = policy.sections.get("spam")?;
+    (engine == Some(&SpamEngine::Rspamd))
+        .then(|| xpanel_os::mail_spam::account_defaults(Some(server)))
+}
+
+/// The spam filter follows its package: one that was just installed takes the server's saved
+/// settings, or the defaults the pages show, and a removed one leaves the mail server. Until this
+/// ran, Postfix knows nothing of the filter.
+pub(crate) async fn follow_filter(
+    state: &AgentAppState,
+    actor: &str,
+) -> std::result::Result<(), String> {
+    if spam_engine() == Some(SpamEngine::Rspamd) {
+        save_missing_sections(state.store.root_dir(), actor).map_err(|e| e.message)?;
+    }
+    state
+        .reconciler
+        .reconcile_async(false, actor, LiveEventScope::default())
+        .await
+        .map(|_| ())
+        .map_err(|e| e.message)
+}
+
+fn save_missing_sections(state_root: &Path, actor: &str) -> Result<()> {
+    let store = xpanel_state::ServerSettingsStore::from_root(state_root);
+    for section in ["spam", "spamd"] {
+        let path = mail_policy::section_path(section);
+        if store.read_value_if_exists(&path)?.is_none() {
+            let saved = json!({
+                "section": section,
+                "policy": mail_policy::defaults(section),
+                "updatedAt": xpanel_state::now_iso_utc(),
+                "updatedBy": actor,
+            });
+            crate::state_store::write_state_setting(
+                state_root,
+                &xpanel_state::paths::server_file(&path),
+                &saved,
+                0o640,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Resolves the networks of the blocked countries from the installed GeoIP database (`database`,
@@ -451,8 +526,106 @@ pub async fn archive_retention(
     }))
 }
 
-/// Trains the spam filter with one mailbox's Junk folder (spam) or inbox (ham), run as the
-/// hosting account so it reads nothing the account cannot read itself.
+/// The messages one training takes: the newest, as many as fit.
+const LEARN_MESSAGES: usize = 500;
+const LEARN_MESSAGE_BYTES: u64 = 1024 * 1024;
+const LEARN_BYTES: u64 = 24 * 1024 * 1024;
+
+/// The names to take of a listing with one `time size name` in each line.
+fn newest_messages(listing: &str) -> Vec<String> {
+    let mut rows: Vec<(f64, u64, &str)> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ' ');
+            let (at, size) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+            Some((at, size, parts.next()?))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut left = LEARN_BYTES;
+    rows.into_iter()
+        .take(LEARN_MESSAGES)
+        .take_while(|(_, size, _)| {
+            // A tar pads each file to whole blocks after a header.
+            let room = left.checked_sub(size + 1024);
+            left = room.unwrap_or(0);
+            room.is_some()
+        })
+        .map(|(_, _, name)| name.to_owned())
+        .collect()
+}
+
+/// Puts the regular files of `tar` in the folder `to`, under names of our own.
+fn keep_messages(tar: &[u8], to: &Path) -> std::io::Result<usize> {
+    let mut kept = 0;
+    for entry in tar::Archive::new(tar).entries()? {
+        let mut entry = entry?;
+        if entry.header().entry_type().is_file() {
+            std::io::copy(
+                &mut entry,
+                &mut std::fs::File::create(to.join(kept.to_string()))?,
+            )?;
+            kept += 1;
+        }
+    }
+    Ok(kept)
+}
+
+/// Copies the newest messages of `folder` to `to`. Both programs run as the account, so they read
+/// nothing it cannot read itself, and a link in the folder stays a link.
+async fn copy_messages(
+    executor: &LinuxHostExecutor,
+    user: &str,
+    folder: &str,
+    to: &Path,
+) -> Result<usize> {
+    let failed = || {
+        XpanelError::new(
+            ErrorCode::ServiceUnavailable,
+            "the messages of this mailbox could not be read",
+        )
+    };
+    // A mailbox without junk so far has no such folder.
+    if !Path::new(folder).is_dir() {
+        return Ok(0);
+    }
+    let limit = format!("-{LEARN_MESSAGE_BYTES}c");
+    let argv = [
+        "/usr/bin/find",
+        folder,
+        "-maxdepth",
+        "1",
+        "-type",
+        "f",
+        "-size",
+        &limit,
+        "-printf",
+        "%T@ %s %f\\n",
+    ];
+    let listing = executor
+        .for_file_listing()
+        .run_command_as(&argv.map(str::to_owned), Some(user))
+        .await?;
+    if !listing.ok {
+        return Err(failed());
+    }
+    let names = newest_messages(&listing.stdout);
+    if names.is_empty() {
+        return Ok(0);
+    }
+    let mut argv: Vec<String> = ["/usr/bin/tar", "-C", folder, "-cf", "-", "--"]
+        .map(str::to_owned)
+        .into();
+    argv.extend(names);
+    let tar = LinuxHostExecutor::with_limits(60_000, 2 * LEARN_BYTES as usize)
+        .run_command_bytes(&argv, Some(user))
+        .await?
+        .ok_or_else(failed)?;
+    keep_messages(&tar, to).map_err(|_| failed())
+}
+
+/// Trains the spam filter with one mailbox's Junk folder (spam) or inbox (ham). SpamAssassin runs
+/// as the hosting account; rspamd takes orders from root only, over copies of the messages.
 pub async fn learn(
     executor: &LinuxHostExecutor,
     snapshot: &StateSnapshot,
@@ -470,7 +643,15 @@ pub async fn learn(
         spam_engine().ok_or_else(|| host_gated("no spam filter is installed on this server"))?;
     let folder = mail_policy::learn_folder(&account.home, &mailbox, spam)
         .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "invalid mailbox"))?;
-    let argv = mail_policy::learn_argv(&engine, spam, &account.home, &folder);
+    let controller =
+        Some(mail_policy::RSPAMD_CONTROLLER).filter(|socket| Path::new(socket).exists());
+    let copies = (engine == SpamEngine::Rspamd)
+        .then(|| crate::host_call::scratch("mail-training"))
+        .transpose()?;
+    let read_from = copies
+        .as_ref()
+        .map_or(folder.clone(), |dir| dir.0.display().to_string());
+    let argv = mail_policy::learn_argv(&engine, spam, &account.home, &read_from, controller);
     let program = argv
         .iter()
         .find(|a| a.ends_with("rspamc") || a.ends_with("sa-learn"));
@@ -479,9 +660,22 @@ pub async fn learn(
             "the spam filter's training program is not installed on this server",
         ));
     }
-    let res = executor
-        .run_command_as(&argv, Some(&account.username))
-        .await?;
+    let res = match &copies {
+        Some(dir) => {
+            if copy_messages(executor, &account.username, &folder, &dir.0).await? == 0 {
+                return Err(XpanelError::new(
+                    ErrorCode::NotFound,
+                    "this folder has no message to learn from",
+                ));
+            }
+            executor.run_command(&argv).await?
+        }
+        None => {
+            executor
+                .run_command_as(&argv, Some(&account.username))
+                .await?
+        }
+    };
     if !res.ok {
         return Err(XpanelError::new(
             ErrorCode::ServiceUnavailable,
@@ -1267,6 +1461,108 @@ mod tests {
         store.remove("mailx/marketing.json").unwrap();
         let policy = read_saved(&dir, &StateSnapshot::default()).unwrap();
         assert_eq!(policy.sections.keys().collect::<Vec<_>>(), ["relay"]);
+    }
+
+    #[test]
+    fn a_new_filter_takes_the_defaults_and_keeps_what_was_saved() {
+        let dir = crate::test_dir::TestDir::new("xpanel-spam-defaults");
+        let store = xpanel_state::ServerSettingsStore::from_root(dir.to_path_buf());
+        let mut own = mail_policy::defaults("spam");
+        own["headerScore"] = json!(7);
+        store
+            .write_json(
+                "mailx/spam.json",
+                &json!({ "section": "spam", "policy": own }),
+            )
+            .unwrap();
+        save_missing_sections(&dir, "root").unwrap();
+        let policy = read_saved(&dir, &StateSnapshot::default()).unwrap();
+        assert_eq!(policy.sections.get("spam").unwrap()["headerScore"], 7.0);
+        assert_eq!(
+            policy.sections.get("spamd"),
+            Some(&mail_policy::defaults("spamd"))
+        );
+        let unsaved = spam_defaults(&policy, Some(&SpamEngine::Rspamd)).unwrap();
+        assert_eq!(unsaved["addHeaderScore"], 7.0);
+        assert_eq!(spam_defaults(&policy, None), None);
+        assert_eq!(
+            spam_defaults(&Default::default(), Some(&SpamEngine::Rspamd)),
+            None
+        );
+    }
+
+    #[test]
+    fn each_domain_of_an_account_has_the_accounts_saved_scores() {
+        let domain = |name: &str, account: &str| {
+            serde_json::from_value(json!({
+                "id": name, "accountId": account, "name": name, "kind": "primary",
+                "docRoot": "public_html", "siteType": "static",
+            }))
+            .unwrap()
+        };
+        let snapshot = StateSnapshot {
+            domains: vec![
+                domain("A.example", "alice"),
+                domain("b.example", "alice"),
+                domain("c.example", "bob"),
+            ],
+            mail_routing: Some(json!({ "spamPolicies": [
+                { "scope": "account", "accountId": "alice", "updatedAt": "2026-12-31T00:00:00Z",
+                  "enabled": true, "addHeaderScore": 3 },
+                { "scope": "mailbox", "mailbox": "x@c.example", "inherit": true },
+            ] })),
+            ..Default::default()
+        };
+        let scores = account_spam(&snapshot);
+        assert_eq!(
+            scores.keys().collect::<Vec<_>>(),
+            ["a.example", "b.example"]
+        );
+        assert_eq!(scores["a.example"]["addHeaderScore"], 3.0);
+    }
+
+    #[test]
+    fn training_takes_the_newest_messages_that_fit() {
+        assert_eq!(
+            newest_messages("10.5 100 old\n30.1 100 new name:2,S\n20.0 100 mid\nbroken\n"),
+            ["new name:2,S", "mid", "old"]
+        );
+        let many: String = (0..600).map(|n| format!("{n}.0 10 m{n}\n")).collect();
+        let taken = newest_messages(&many);
+        assert_eq!((taken.len(), taken[0].as_str()), (LEARN_MESSAGES, "m599"));
+        let big: String = (0..40)
+            .map(|n| format!("{n}.0 {LEARN_MESSAGE_BYTES} m{n}\n"))
+            .collect();
+        assert_eq!(newest_messages(&big).len(), 23);
+        assert!(newest_messages("").is_empty());
+    }
+
+    #[test]
+    fn training_keeps_regular_files_only_under_its_own_names() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut add = |name: &str, kind: tar::EntryType, body: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(body.len() as u64);
+            header.set_mode(0o777);
+            if kind == tar::EntryType::Symlink {
+                header.set_link_name("/etc/shadow").unwrap();
+            }
+            tar.append_data(&mut header, name, body).unwrap();
+        };
+        add("cur/one", tar::EntryType::Regular, b"first");
+        add("link", tar::EntryType::Symlink, b"");
+        add("two", tar::EntryType::Regular, b"second");
+        let bytes = tar.into_inner().unwrap();
+        let dir = crate::test_dir::TestDir::new("xpanel-learn-copy");
+        assert_eq!(keep_messages(&bytes, &dir).unwrap(), 2);
+        let mut names: Vec<_> = std::fs::read_dir(&*dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["0", "1"]);
+        assert_eq!(std::fs::read(dir.join("1")).unwrap(), b"second");
     }
 
     #[tokio::test]

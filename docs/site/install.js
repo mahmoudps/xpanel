@@ -1,11 +1,12 @@
 const MODEL = {"releasesUrl":"https://github.com/mahmoudps/xpanel/releases","phpVersions":[{"version":"5.6","aptOnly":true},{"version":"7.0","aptOnly":true},{"version":"7.1","aptOnly":true},{"version":"7.2","aptOnly":true},{"version":"7.3","aptOnly":true},{"version":"7.4","aptOnly":false},{"version":"8.0","aptOnly":false},{"version":"8.1","aptOnly":false},{"version":"8.2","aptOnly":false},{"version":"8.3","aptOnly":false},{"version":"8.4","aptOnly":false},{"version":"8.5","aptOnly":false},{"version":"8.6","aptOnly":false}],"defaultPhp":"8.3","engines":[{"engine":"apache","mpm":"itk"}],"defaultEngine":"apache"}
 const buildCommand = function buildCommand(model, choices) {
-  // The management hostname follows install.sh: lowercase labels, at most 248 characters. A certificate
-  // follows `xpanel-ctl tls plan`: also no reserved suffix, and 1 to 4 distinct public addresses.
+  // The management hostname follows install.sh: lowercase labels, at most 248 characters, or the IPv4 address of a
+  // server without a domain, which a conversion does not take. A certificate follows `xpanel-ctl tls plan`: also no
+  // reserved suffix, 1 to 4 distinct public addresses, and the panel's own address among them.
   const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
   const reserved = ['.invalid', '.localhost', '.local', '.test', '.example']
   const hostname = (value) => value.length <= 248 && value.includes('.') && !address(value) &&
-    value.split('.').every((part) => label.test(part))
+    /\.[a-z][^.]*$/.test(value) && value.split('.').every((part) => label.test(part))
   const publicHostname = (value) => hostname(value) && !reserved.some((suffix) => value.endsWith(suffix))
   const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
   const ipv6 = (value) => {
@@ -61,12 +62,13 @@ const buildCommand = function buildCommand(model, choices) {
   // The command without any option asks for the name on its setup page. With options an install and the plan of a
   // conversion need it, and a dry run goes without it.
   const name = choices.hostname.trim()
-  if ((choices.tls ? publicHostname : hostname)(name)) args.push(`--management-hostname=${name}`)
+  const listed = choices.addresses.split(/[\s,]+/).filter(Boolean)
+  const own = ipv4.test(name) && choices.mode !== 'convert' && (!choices.tls || listed.includes(name))
+  if (own || (choices.tls ? publicHostname : hostname)(name)) args.push(`--management-hostname=${name}`)
   else if (name || choices.tls || choices.mode === 'convert' || (args.length && !args.includes('--dry-run'))) refuse('hostname', '--management-hostname=NAME')
   if (choices.tls) {
-    const addresses = choices.addresses.split(/[\s,]+/).filter(Boolean)
-    if (addresses.length >= 1 && addresses.length <= 4 && new Set(addresses).size === addresses.length &&
-      addresses.every(publicAddress)) args.push(...addresses.map((a) => `--management-address=${a}`))
+    if (listed.length >= 1 && listed.length <= 4 && new Set(listed).size === listed.length &&
+      listed.every(publicAddress)) args.push(...listed.map((a) => `--management-address=${a}`))
     else refuse('addresses', '--management-address=ADDRESS')
     if (choices.acceptAcmeTerms) args.push('--accept-acme-terms')
     else errors.push('acceptAcmeTerms')

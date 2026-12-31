@@ -1,6 +1,6 @@
 //! The domain `.htaccess` editor and the Web Directives pages built on it. The file lives in the
 //! account's document root and is read and written only through the confined account file helper.
-//! A candidate passes the account policy, then Apache's own parser (`apachectl -t` on a protected
+//! A candidate passes the account policy, then Apache's own parser (`-t` on a protected
 //! copy), and a save keeps the site answering: a 5xx or unreachable site after the write puts the
 //! previous file back. Each domain keeps its last 30 versions in a root-only history file.
 
@@ -703,7 +703,7 @@ impl TapDetail for XpanelError {
     }
 }
 
-/// The host side: the confined account file helper, `apachectl -t` and a loopback site probe.
+/// The host side: the confined account file helper, Apache's own `-t` and a loopback site probe.
 pub(crate) struct NativeHost<'a> {
     pub files: crate::directory_privacy::ConfinedFiles<'a>,
     pub executor: &'a crate::executor::LinuxHostExecutor,
@@ -895,15 +895,26 @@ mod tests {
         apache_ok: bool,
     }
 
-    /// The check runs a plain file only, and Debian and Ubuntu ship `apachectl` as a link.
+    /// The check runs a plain file only, and Debian and Ubuntu ship `apachectl` as a link; the
+    /// one of Enterprise Linux refuses `-f`.
     #[test]
-    fn the_program_that_checks_a_file_is_no_link_on_debian_and_ubuntu() {
-        for release in [
-            "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n",
-            "ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n",
+    fn the_program_that_checks_a_file_takes_one_on_every_system() {
+        for (release, program) in [
+            (
+                "ID=ubuntu\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\n",
+                "/usr/sbin/apache2ctl",
+            ),
+            (
+                "ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n",
+                "/usr/sbin/apache2ctl",
+            ),
+            (
+                "ID=almalinux\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=\"9.6\"\n",
+                "/usr/sbin/httpd",
+            ),
         ] {
             let profile = xpanel_os::profile_for_raw(release).unwrap();
-            assert_eq!(profile.paths.apache_ctl, "/usr/sbin/apache2ctl");
+            assert_eq!(profile.paths.apache_ctl, program);
         }
     }
 

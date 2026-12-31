@@ -22,6 +22,7 @@ import { StatusBadge } from '../../../components/StatusBadge.tsx'
 import { Switch } from '../../../components/Switch.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
+import { parseEnvText } from '../../../lib/form-rules.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { reasonLabel, stateLabel } from '../../../lib/state-labels.ts'
@@ -432,15 +433,6 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
     if (!activeAccount) return
     setSavingProj(true)
     try {
-      const env: Record<string, string> = {}
-      for (const rawLine of projEnvLines.split('\n')) {
-        const line = rawLine.trim()
-        if (!line || line.startsWith('#')) continue
-        const eq = line.indexOf('=')
-        if (eq > 0) {
-          env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim()
-        }
-      }
       await runAppOp(
         {
           op: 'project.save',
@@ -452,7 +444,7 @@ export function ApplicationProjectsPage(props: WorkspacePageProps) {
             startup: projStartup.trim(),
             domainId: projDomainId === '__none__' ? '' : projDomainId,
             path: projPath.trim() || '/',
-            env,
+            env: parseEnvText(projEnvLines),
             port: projPort.trim() ? Number.parseInt(projPort, 10) || null : null,
             openPort: projOpenPort,
             jdk: projRuntime === 'java' ? projJdk : null,

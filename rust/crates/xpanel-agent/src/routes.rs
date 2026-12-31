@@ -619,6 +619,8 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         .route("/host/upgrade/status", get(upgrade_status_handler))
         .route("/host/upgrade/preflight", post(upgrade_preflight_handler))
         .route("/host/upgrade/start", post(upgrade_start_handler))
+        .route("/host/upgrade/check", post(upgrade_check_handler))
+        .route("/host/upgrade/fetch", post(upgrade_fetch_handler))
         .route("/host/upgrade/packages", get(upgrade_packages_handler))
         .route(
             "/host/upgrade/packages/retry",
@@ -7579,6 +7581,48 @@ async fn upgrade_start_handler(
     .await
 }
 
+async fn upgrade_check_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let channel = crate::release_channel::check(&state, &caller.actor)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::OK, &channel))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpgradeFetchBody {
+    version: String,
+}
+
+async fn upgrade_fetch_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    if let Some(fenced) = check_lifecycle_fence(&state) {
+        return Ok(fenced);
+    }
+    let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let parsed: UpgradeFetchBody = parse_json_body(&body, &uri)?;
+    let accepted = crate::release_channel::fetch(&state, parsed.version.trim(), &caller.actor)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_no_store(StatusCode::ACCEPTED, &accepted))
+}
+
 async fn upgrade_packages_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -8401,7 +8445,8 @@ async fn host_panel_access_handler(
     Ok(json_response(StatusCode::OK, &out))
 }
 
-/// `POST /host/panel-access/apply`, `/confirm` and `/revert`: the panel binding trial.
+/// `POST /host/panel-access/apply`, `/confirm` and `/revert`: the panel binding trial;
+/// `/certificate`: the panel's name and its certificate.
 async fn host_panel_access_action_handler(
     State(state): State<Arc<AgentAppState>>,
     peer: Option<Extension<VerifiedRequestPeer>>,
@@ -8414,7 +8459,9 @@ async fn host_panel_access_action_handler(
     if let Some(fenced) = check_lifecycle_fence(&state) {
         return Ok(fenced);
     }
-    let _ = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+    let actor = require_root(&state, peer.as_deref(), &headers, &uri)
+        .await?
+        .actor;
     let parsed = parse_json_value(&body, &uri)?;
     with_route_timeout(
         state.route_timeout_ms.max(RECONCILE_ROUTE_TIMEOUT_MS),
@@ -8461,6 +8508,7 @@ async fn host_panel_access_action_handler(
                     Err(e) => Err(e),
                 },
                 "revert" => binding::revert(&*state).await,
+                "certificate" => binding::request_certificate(&state, &parsed, &actor).await,
                 _ => Err(xpanel_err(
                     ErrorCode::NotFound,
                     format!("panel access route /host/panel-access/{action} not found"),

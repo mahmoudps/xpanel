@@ -39,7 +39,7 @@ use xpanel_os::web_backend::{
     fpm_config_test, fpm_instance_dirs, fpm_paths, ols_config_test, ols_memory_dir,
     ols_server_config_path, ols_vhconf_path, render_apache_base, render_apache_post_vhost_include,
     render_apache_vhosts, render_fpm_master, render_fpm_pool, render_ols_account,
-    render_ols_server_config,
+    render_ols_server_config, share_php_pool,
 };
 use xpanel_os::{SupportedOs, ZoneRecord, ZoneRecordType, db as os_db};
 use xpanel_state::paths::AccountSetting;
@@ -540,7 +540,7 @@ pub(crate) fn to_os_server_settings(srv: &ServerSettingsRecord) -> ServerSetting
 }
 
 /// The PHP settings a pool runs with: a domain that keeps the built-in process settings takes
-/// the server's pool defaults, held within the account's plan.
+/// the server's pool defaults, held within the account's limits.
 fn pool_php_settings(
     domain_php: &xpanel_os::PhpSettings,
     settings: &ServerSettings,
@@ -553,7 +553,7 @@ fn pool_php_settings(
     {
         php.fpm = defaults.clone();
     }
-    hold_in_plan(&mut php, worker_cap, memory_mb);
+    hold_in_limits(&mut php, worker_cap, memory_mb);
     php
 }
 
@@ -565,8 +565,8 @@ pub(crate) fn pool_disabled_functions<'a>(
     all.into_iter().cloned().collect()
 }
 
-/// The plan can be smaller than when a site's workers and `memory_limit` were saved.
-fn hold_in_plan(php: &mut xpanel_os::PhpSettings, worker_cap: Option<Limit>, memory_mb: Limit) {
+/// The account's limits can be smaller than when a site's workers and `memory_limit` were saved.
+fn hold_in_limits(php: &mut xpanel_os::PhpSettings, worker_cap: Option<Limit>, memory_mb: Limit) {
     if let Some(Limit::Bounded(cap)) = worker_cap {
         let fpm = &mut php.fpm;
         fpm.max_children = fpm.max_children.min(u32::try_from(cap).unwrap_or(u32::MAX));
@@ -3288,6 +3288,22 @@ server {{\n\
     cal_names
 }
 
+/// Whether `compiled` was made from `script` as it is on disk now, by the installed compiler.
+fn compiled_since(script: &RenderedConfigFile, compiled: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let meta = |path: &str| std::fs::metadata(path).ok();
+    let made = meta(compiled).map(|m| (m.mtime(), m.mtime_nsec()));
+    let sources = [
+        meta(&script.path).map(|m| (m.mtime(), m.mtime_nsec())),
+        meta("/usr/bin/sievec").map(|m| (m.ctime(), m.ctime_nsec())),
+    ];
+    made.is_some()
+        && sources
+            .iter()
+            .all(|source| source.is_some() && *source <= made)
+        && std::fs::read_to_string(&script.path).is_ok_and(|text| text == script.content)
+}
+
 /// The `sieve_before` scripts of the routing plan in the root-owned policy tree, readable by the
 /// owning account only (LMTP delivers as the account), each compiled before Dovecot reloads:
 /// mailbox spam policies, and the posting check of each gated list with its rule file, which
@@ -3325,6 +3341,10 @@ fn push_before_scripts(
                     owner: "root".to_string(),
                     group: group.clone(),
                 });
+            }
+            // Every mailbox may have a script: one that did not change keeps its compiled form.
+            if compiled_since(&files[files.len() - 1], &svbin_path) {
+                return;
             }
             for argv in [
                 sievec,
@@ -3494,6 +3514,12 @@ pub(crate) fn compile_mail_stack(
     );
     let mailing_lists = records("mailingLists");
     let spam_policies = records("spamPolicies");
+    let mut policy = match state_root {
+        Some(root) => crate::mail_policy::read_saved(root, snapshot)?,
+        None => Default::default(),
+    };
+    let engine = crate::mail_policy::spam_engine();
+    ctx.spam_defaults = crate::mail_policy::spam_defaults(&policy, engine.as_ref());
     let mut plan = xpanel_os::mail_routing::plan_mail_routing(
         &ctx,
         &xpanel_os::mail_routing::RoutingRecords {
@@ -3516,10 +3542,6 @@ pub(crate) fn compile_mail_stack(
     }
     let mut hosted: BTreeSet<String> = domains_with_mail.keys().cloned().collect();
     hosted.extend(plan.domains.keys().cloned());
-    let mut policy = match state_root {
-        Some(root) => crate::mail_policy::read_saved(root, snapshot)?,
-        None => Default::default(),
-    };
     crate::mail_policy::resolve_country(
         &mut policy,
         Path::new(xpanel_os::geoip::GEOIP_DATABASE),
@@ -3861,7 +3883,6 @@ pub(crate) fn compile_mail_stack(
         push_rendered(files, o.sender_map.clone(), "root", "root");
         push_rendered(files, o.master.clone(), "root", "root");
     }
-    let engine = crate::mail_policy::spam_engine();
     let policy_maps = format!("{postfix_dir}/xpanel/mailx");
     let mut rendered_policy = xpanel_os::mail_policy::render(
         &policy,
@@ -3878,6 +3899,20 @@ pub(crate) fn compile_mail_stack(
     {
         rendered_policy.files.push(file);
         rendered_policy.engine_files = true;
+    }
+    if ctx.spam_defaults.is_some() {
+        let store = crate::account_runtime::CacheService::Redis
+            .binaries()
+            .iter()
+            .copied()
+            .find(|program| Path::new(program).is_file());
+        push_spam_store(
+            store,
+            |path| std::fs::read_to_string(path).ok(),
+            &mut rendered_policy,
+            files,
+            post_actions,
+        );
     }
     push_mail_policy(
         &rendered_policy,
@@ -4047,6 +4082,46 @@ fn backup_recipients(
         .collect()
 }
 
+/// The filter's closed controller, and its store when this server has a Redis `program`. A file
+/// that `read` finds without our mark is the administrator's own and stays.
+fn push_spam_store(
+    program: Option<&str>,
+    read: impl Fn(&str) -> Option<String>,
+    rendered: &mut xpanel_os::mail_policy::PolicyRender,
+    files: &mut Vec<RenderedConfigFile>,
+    post_actions: &mut Vec<HostAction>,
+) {
+    use xpanel_os::mail_policy::{MARKER, SPAM_STORE_UNIT};
+    let ours = |f: &xpanel_os::mail_policy::PolicyFile| {
+        read(&f.file.path).is_none_or(|text| text.starts_with(MARKER))
+    };
+    let [controller, store] = xpanel_os::mail_policy::rspamd_private_files();
+    if ours(&controller) {
+        rendered.files.push(controller);
+    }
+    let Some(program) = program.filter(|_| ours(&store)) else {
+        return;
+    };
+    rendered.files.push(store);
+    let path = format!("/etc/systemd/system/{SPAM_STORE_UNIT}");
+    files.push(root_file(
+        path.clone(),
+        xpanel_os::mail_policy::spam_store_unit(program),
+        0o644,
+    ));
+    post_actions.extend([
+        HostAction::SystemdDaemonReload,
+        HostAction::Systemd {
+            verb: "enable".to_string(),
+            unit: SPAM_STORE_UNIT.to_string(),
+        },
+        HostAction::RestartOnChange {
+            unit: SPAM_STORE_UNIT.to_string(),
+            inputs: vec![path],
+        },
+    ]);
+}
+
 /// The server mail policy's own tables and files, the configuration tests that guard them and
 /// the spam filter reload.
 fn push_mail_policy(
@@ -4164,7 +4239,12 @@ fn push_postfix_managed_blocks(
             (None, None) => continue,
         };
         let old = existing.as_deref().unwrap_or("");
-        if name == "main.cf" && mail::listen_settings(old) != mail::listen_settings(&content) {
+        let moved = if name == "main.cf" {
+            mail::listen_settings(old) != mail::listen_settings(&content)
+        } else {
+            mail::listen_services(old) != mail::listen_services(&content)
+        };
+        if moved {
             verb = Some("restart");
         } else if existing.as_deref() != Some(content.as_str()) {
             verb = verb.or(Some("reload-or-restart"));
@@ -5938,6 +6018,7 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                 max_processes: Limit::Bounded(64),
                 cpu_percent: Limit::Bounded(200),
             });
+        let worker_cap = plan.map(|p| acc.effective_caps(p).php_workers);
 
         // Linux user/group, home dirs, quota
         if server_settings.is_some() {
@@ -6302,8 +6383,7 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                                 for dflt in server_php_ini_defaults(settings, &d.php.version) {
                                     d.php.ini.entry(dflt.key).or_insert(dflt.value);
                                 }
-                                let workers = plan.map(|p| p.caps.php_workers);
-                                hold_in_plan(&mut d.php, workers, res.memory_mb);
+                                hold_in_limits(&mut d.php, worker_cap, res.memory_mb);
                                 d
                             })
                             .collect();
@@ -6314,7 +6394,7 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                             &os_prof,
                             &OlsPhpOptions {
                                 isolation: isolation.clone(),
-                                worker_cap: plan.map(|p| p.caps.php_workers),
+                                worker_cap,
                                 now_ms: None,
                                 page_scope: Some(page_scope),
                             },
@@ -6335,14 +6415,13 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                     }
 
                     // PHP-FPM per distinct FPM version used by account domains
-                    let mut fpm_versions: BTreeMap<String, &xpanel_os::PhpSettings> =
+                    let mut fpm_versions: BTreeMap<String, xpanel_os::PhpSettings> =
                         BTreeMap::new();
                     for d in &account_domains {
-                        if d.site_type == SiteType::Php
-                            && d.php.handler == PhpHandler::Fpm
-                            && !fpm_versions.contains_key(&d.php.version)
-                        {
-                            fpm_versions.insert(d.php.version.clone(), &d.php);
+                        if d.site_type == SiteType::Php && d.php.handler == PhpHandler::Fpm {
+                            let php =
+                                pool_php_settings(&d.php, settings, worker_cap, res.memory_mb);
+                            share_php_pool(&mut fpm_versions, php);
                         }
                     }
                     let has_probe = !fpm_versions.is_empty();
@@ -6356,13 +6435,7 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                         });
                     }
 
-                    for (ver, domain_php) in fpm_versions {
-                        let mut php_cfg = pool_php_settings(
-                            domain_php,
-                            settings,
-                            plan.map(|p| p.caps.php_workers),
-                            res.memory_mb,
-                        );
+                    for (ver, mut php_cfg) in fpm_versions {
                         php_cfg.disabled_functions = pool_disabled_functions(
                             account_domains
                                 .iter()
@@ -6372,7 +6445,7 @@ ExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n",
                         let pool_opts = FpmPoolOptions {
                             isolation: isolation.clone(),
                             max_memory_mb: Some(res.memory_mb),
-                            worker_cap: plan.map(|p| p.caps.php_workers),
+                            worker_cap,
                             request_terminate_timeout_sec: None,
                             apache_mpm: Some(settings.apache_mpm),
                             ini_defaults: server_php_ini_defaults(settings, &ver),
@@ -6844,6 +6917,74 @@ mod mariadb_settings_tests {
 }
 
 #[cfg(test)]
+mod spam_filter_tests {
+    use super::{HostAction, RenderedConfigFile, compiled_since, push_spam_store, root_file};
+    use xpanel_os::mail_policy::{MARKER, SPAM_STORE_UNIT};
+
+    const CONTROLLER: &str = "/etc/rspamd/local.d/worker-controller.inc";
+    const STORE: &str = "/etc/rspamd/local.d/redis.conf";
+
+    fn pushed(
+        program: Option<&str>,
+        read: impl Fn(&str) -> Option<String>,
+    ) -> (Vec<String>, Vec<RenderedConfigFile>, Vec<HostAction>) {
+        let (mut rendered, mut files, mut post) = Default::default();
+        push_spam_store(program, read, &mut rendered, &mut files, &mut post);
+        let own = rendered.files.into_iter().map(|f| f.file.path).collect();
+        (own, files, post)
+    }
+
+    #[test]
+    fn the_filter_gets_its_store_when_the_server_has_the_program() {
+        let (own, files, post) = pushed(Some("/usr/bin/valkey-server"), |_| None);
+        assert_eq!(own, [CONTROLLER, STORE]);
+        assert_eq!(files.len(), 1);
+        assert!(files[0].path.ends_with(SPAM_STORE_UNIT));
+        assert!(
+            files[0]
+                .content
+                .contains("ExecStart=/usr/bin/valkey-server --port 0")
+        );
+        assert!(matches!(post[0], HostAction::SystemdDaemonReload));
+        assert!(
+            matches!(&post[2], HostAction::RestartOnChange { unit, .. } if unit == SPAM_STORE_UNIT)
+        );
+
+        let (own, files, post) = pushed(None, |_| None);
+        assert_eq!(own, [CONTROLLER]);
+        assert!(files.is_empty() && post.is_empty());
+    }
+
+    #[test]
+    fn a_file_the_administrator_wrote_stays() {
+        let (own, files, _) = pushed(Some("/usr/bin/redis-server"), |path| {
+            Some(if path == STORE {
+                "servers = \"10.0.0.5\";".into()
+            } else {
+                format!("{MARKER}\nold")
+            })
+        });
+        assert_eq!(own, [CONTROLLER]);
+        assert!(files.is_empty());
+    }
+
+    #[test]
+    fn a_script_is_compiled_again_only_when_it_changed() {
+        let dir = crate::test_dir::TestDir::new("xpanel-sieve-kept");
+        let path = dir.join("a.sieve").display().to_string();
+        let compiled = dir.join("a.svbin").display().to_string();
+        let script = |text: &str| root_file(path.clone(), text, 0o640);
+        assert!(!compiled_since(&script("keep;"), &compiled));
+        std::fs::write(&path, "keep;").unwrap();
+        std::fs::write(&compiled, "").unwrap();
+        // Without the compiler on this host there is nothing to compare its age with.
+        let has_compiler = std::path::Path::new("/usr/bin/sievec").exists();
+        assert_eq!(compiled_since(&script("keep;"), &compiled), has_compiler);
+        assert!(!compiled_since(&script("discard;"), &compiled));
+    }
+}
+
+#[cfg(test)]
 mod site_mail_tests {
     use super::{SITE_SENDMAIL, push_postfix_managed_blocks, sendmail_property, site_mail_units};
 
@@ -6862,21 +7003,30 @@ mod site_mail_tests {
         let package = "inet_interfaces = localhost\ninet_protocols = all\n";
         std::fs::write(dir.join("main.cf"), package).unwrap();
         std::fs::write(dir.join("master.cf"), "smtp inet n - n - - smtpd\n").unwrap();
-        let verb = |main: &str| {
+        let with = |main: &str, master: &str| {
             let mut files = Vec::new();
-            let blocks = Some((main.to_owned(), "a = 1".to_owned()));
+            let blocks = Some((main.to_owned(), master.to_owned()));
             let verb = push_postfix_managed_blocks(&os_prof, blocks, &mut files).unwrap();
             files
                 .iter()
                 .for_each(|file| std::fs::write(&file.path, &file.content).unwrap());
             verb
         };
+        let closed = "127.0.0.1:587 inet n - n - - smtpd\n  -o a=1";
+        let verb = |main: &str| with(main, closed);
         assert_eq!(verb("myhostname = a.example"), Some("restart"));
         assert_eq!(verb("myhostname = a.example"), None);
         assert_eq!(verb("myhostname = b.example"), Some("reload-or-restart"));
         let policy = "myhostname = b.example\ninet_interfaces = 192.0.2.5";
         assert_eq!(verb(policy), Some("restart"));
         assert_eq!(verb("myhostname = b.example"), Some("restart"));
+        // The first trusted certificate opens the port of mail programs to every address.
+        let main = "myhostname = b.example";
+        let other = closed.replace("a=1", "a=2");
+        assert_eq!(with(main, &other), Some("reload-or-restart"));
+        let open = closed.replace("127.0.0.1:", "");
+        assert_eq!(with(main, &open), Some("restart"));
+        assert_eq!(with(main, &open), None);
     }
 
     #[test]

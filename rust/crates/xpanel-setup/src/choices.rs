@@ -2,7 +2,7 @@
 //! reaches a shell: the installer is run with an argument list, and the command shown to be copied
 //! holds only values these checks let through.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -57,8 +57,12 @@ pub struct Offer {
     pub modsecurity: bool,
 }
 
-/// The rule of `scripts/install.sh`: lowercase labels, two or more, the last one a word.
+/// The rule of `scripts/install.sh`: lowercase labels, two or more, the last one a word; or, on a
+/// server without a domain, its IPv4 address.
 pub fn is_panel_name(name: &str) -> bool {
+    if name.parse::<Ipv4Addr>().is_ok() {
+        return true;
+    }
     let label = |l: &str| {
         (1..=63).contains(&l.len())
             && l.bytes()
@@ -115,7 +119,8 @@ impl Choices {
                 .parse::<IpAddr>()
                 .is_ok_and(|a| offer.addresses.contains(&a))
         };
-        if !is_panel_name(&self.hostname) {
+        let own = |name: &str| name.parse::<Ipv4Addr>().is_err() || offered(name);
+        if !is_panel_name(&self.hostname) || !own(&self.hostname) {
             return Err(Refused::Name);
         }
         if !offer.php.contains(&self.php) {

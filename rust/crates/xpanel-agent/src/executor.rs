@@ -831,8 +831,12 @@ impl LinuxHostExecutor {
     }
 
     /// What a command that succeeded printed, byte for byte: a message may be in any encoding.
-    pub async fn run_command_bytes(&self, argv: &[String]) -> Result<Option<Vec<u8>>> {
-        let ended = self.run_raw(argv, None, None, None).await?;
+    pub async fn run_command_bytes(
+        &self,
+        argv: &[String],
+        run_as_user: Option<&str>,
+    ) -> Result<Option<Vec<u8>>> {
+        let ended = self.run_raw(argv, run_as_user, None, None).await?;
         Ok(ended.ok.then_some(ended.stdout))
     }
 

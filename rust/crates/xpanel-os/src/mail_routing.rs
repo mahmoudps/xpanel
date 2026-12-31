@@ -146,6 +146,8 @@ pub struct RoutingContext {
     pub mailbox_id: BTreeMap<String, String>,
     /// mailbox address to its plus addressing mode, `create` or `existing`
     pub plus_folders: BTreeMap<String, &'static str>,
+    /// The spam settings of an account that saved none, while a filter marks incoming mail.
+    pub spam_defaults: Option<Value>,
 }
 
 /// The saved routing records, as raw JSON: every field is checked here.
@@ -671,19 +673,12 @@ pub fn plan_mail_routing(ctx: &RoutingContext, records: &RoutingRecords<'_>) -> 
     for rec in records.spam_policies {
         let r = (|| {
             let account = s(rec, "accountId");
-            let mut fields = rec.as_object().cloned().unwrap_or_default();
             match s(rec, "scope") {
                 "account" => {
-                    for k in ["scope", "accountId", "updatedAt"] {
-                        fields.remove(k);
-                    }
-                    let settings = crate::mail_spam::account_settings(
-                        &crate::mail_spam::account_defaults(),
-                        &fields,
-                    )?;
-                    account_spam.insert(account, settings);
+                    account_spam.insert(account, crate::mail_spam::account_record(rec)?);
                 }
                 "mailbox" => {
+                    let mut fields = rec.as_object().cloned().unwrap_or_default();
                     for k in ["scope", "mailbox", "ownerAuthority", "updatedAt"] {
                         fields.remove(k);
                     }
@@ -717,7 +712,9 @@ pub fn plan_mail_routing(ctx: &RoutingContext, records: &RoutingRecords<'_>) -> 
 
     for (address, account) in &ctx.mailbox_owner {
         let (acc_spam, own_spam) = (
-            account_spam.get(account.as_str()),
+            account_spam
+                .get(account.as_str())
+                .or(ctx.spam_defaults.as_ref()),
             mailbox_spam.get(address),
         );
         if let Some(script) = crate::mail_spam::render_policy_script(
@@ -972,6 +969,7 @@ mod tests {
 
     fn ctx() -> RoutingContext {
         RoutingContext {
+            spam_defaults: None,
             domain_owner: [("a.test", "A"), ("b.test", "B")]
                 .map(|(d, o)| (d.to_owned(), o.to_owned()))
                 .into(),

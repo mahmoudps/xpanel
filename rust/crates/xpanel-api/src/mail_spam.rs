@@ -33,8 +33,14 @@ fn mailbox_record<'a>(list: &'a [Value], mailbox: &str, owner: &Value) -> Option
     })
 }
 
-fn settings_view(rec: Option<&Value>) -> Value {
-    let mut settings = rec.cloned().unwrap_or_else(account_defaults);
+/// What an account has until it saves its own settings.
+pub(crate) fn unsaved(store: &StateStore) -> Result<Value> {
+    let server = crate::mail_policy::stored(store, "spam")?;
+    Ok(account_defaults(server.as_ref().map(|s| &s["policy"])))
+}
+
+fn settings_view(settings: &Value) -> Value {
+    let mut settings = settings.clone();
     if let Some(o) = settings.as_object_mut() {
         o.remove("scope");
         o.remove("accountId");
@@ -62,10 +68,9 @@ fn requested_account(params: &Value) -> Option<String> {
 pub fn account_get(store: &StateStore, caller: &CallerContext, params: &Value) -> Result<Value> {
     let account_id = account_of(store, caller, requested_account(params).as_deref())?;
     let routing = store.get_mail_routing()?.unwrap_or_default();
-    Ok(settings_view(account_record(
-        policies(&routing),
-        &account_id,
-    )))
+    Ok(settings_view(
+        account_record(policies(&routing), &account_id).unwrap_or(&unsaved(store)?),
+    ))
 }
 
 pub fn account_put(
@@ -78,12 +83,13 @@ pub fn account_put(
     let change = object(body, "spam settings")?;
     let account_id = account_of(store, caller, requested_account(params).as_deref())?;
     let ctx = context(store)?;
+    let unsaved = unsaved(store)?;
     store.update_mail_routing(opts, |routing| {
         let before = routing.clone();
         let list = routing.spam_policies.get_or_insert_with(Vec::new);
         let current = account_record(list, &account_id)
-            .cloned()
-            .unwrap_or_else(account_defaults);
+            .unwrap_or(&unsaved)
+            .clone();
         let mut rec = account_settings(&current, change).map_err(invalid)?;
         rec["scope"] = json!("account");
         rec["accountId"] = json!(account_id);
@@ -91,12 +97,18 @@ pub fn account_put(
         list.retain(|r| !(r["scope"] == "account" && r["accountId"] == account_id.as_str()));
         list.push(rec.clone());
         check_change(&ctx, &records(&before), &records(routing))?;
-        Ok(settings_view(Some(&rec)))
+        Ok(settings_view(&rec))
     })
 }
 
-fn mailbox_view(list: &[Value], mailbox: &str, account_id: &str, su_id: &str) -> Value {
-    let inherited = inherited(account_record(list, account_id));
+fn mailbox_view(
+    list: &[Value],
+    unsaved: &Value,
+    mailbox: &str,
+    account_id: &str,
+    su_id: &str,
+) -> Value {
+    let inherited = inherited(account_record(list, account_id), unsaved);
     let mine = mailbox_record(list, mailbox, &authority(account_id, su_id));
     let preferences = mine.map(|r| {
         let mut p = r.clone();
@@ -138,6 +150,7 @@ pub fn mailbox_get(store: &StateStore, caller: &CallerContext) -> Result<Value> 
     let routing = store.get_mail_routing()?.unwrap_or_default();
     Ok(mailbox_view(
         policies(&routing),
+        &unsaved(store)?,
         &mailbox,
         &account_id,
         &su_id,
@@ -159,10 +172,11 @@ pub fn mailbox_put(
     let (mailbox, account_id, su_id) = mailbox_binding(store, caller)?;
     let owner = authority(&account_id, &su_id);
     let ctx = context(store)?;
+    let unsaved = unsaved(store)?;
     store.update_mail_routing(opts, |routing| {
         let before = routing.clone();
         let list = routing.spam_policies.get_or_insert_with(Vec::new);
-        let view = mailbox_view(list, &mailbox, &account_id, &su_id);
+        let view = mailbox_view(list, &unsaved, &mailbox, &account_id, &su_id);
         if view["revision"] != expected.as_str() {
             return Err(err(
                 ErrorCode::Conflict,
@@ -185,7 +199,7 @@ pub fn mailbox_put(
         list.retain(|r| !(r["scope"] == "mailbox" && r["mailbox"] == mailbox.as_str()));
         list.push(rec);
         check_change(&ctx, &records(&before), &records(routing))?;
-        let mut out = mailbox_view(policies(routing), &mailbox, &account_id, &su_id);
+        let mut out = mailbox_view(policies(routing), &unsaved, &mailbox, &account_id, &su_id);
         out["stateChanged"] = json!(true);
         Ok(out)
     })

@@ -7539,6 +7539,20 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
     },
     {
+      "method": "POST",
+      "path": "/api/server/panel-access/certificate",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
       "method": "GET",
       "path": "/api/server/panel-access",
       "surface": "api",
@@ -10232,6 +10246,34 @@
     {
       "method": "POST",
       "path": "/api/server/upgrade/packages/retry",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/upgrade/check",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/upgrade/fetch",
       "surface": "api",
       "resource": "server",
       "requiredScope": "server:write",

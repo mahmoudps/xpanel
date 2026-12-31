@@ -149,7 +149,7 @@ with zero Node.js dependencies.
 
 Configuration is `/etc/xpanel/management-tls.json`; lifecycle state is
 `/var/lib/xpanel-management-tls`, and the dedicated ACME scope is
-`/etc/xpanel/management-acme`. The managed ingress and protected secret include
+`/etc/xpanel/acme/panel`. The managed ingress and protected secret include
 are `/etc/nginx/conf.d/xpanel-management.conf` and
 `/etc/nginx/xpanel-management/ingress-secret.conf`.
 

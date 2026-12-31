@@ -15,8 +15,9 @@ import { TermsCheck } from './TermsCheck.tsx'
 await loadNamespace('setup')
 
 const TONES: Record<NameState, StatusTone> = { here: 'ok', elsewhere: 'warn', missing: 'neutral' }
-/** The rule scripts/install.sh holds: lowercase labels, two or more, the last one a word. */
+/** The rule scripts/install.sh holds: lowercase labels, two or more, the last one a word; or an IPv4 address. */
 const NAME = /^(?=.{1,248}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
+const ADDRESS = /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(?!$)|$)){4}$/
 
 export function NameStep({ survey, choices, onChange, onBack, onNext }: {
   readonly survey: Survey
@@ -31,13 +32,15 @@ export function NameStep({ survey, choices, onChange, onBack, onNext }: {
   const [asking, setAsking] = useState(false)
   const [round, setRound] = useState(0)
   const [stopped, setStopped] = useState(false)
-  const valid = NAME.test(choices.hostname)
+  // A server without a domain has the panel on its own address, which needs no record and has no names before it.
+  const address = ADDRESS.test(choices.hostname)
+  const valid = address ? survey.addresses.includes(choices.hostname) : NAME.test(choices.hostname)
   // The two names before it only spare the port in the address, so nothing waits for them.
-  const pointed = names?.find(item => item.name === choices.hostname)?.state === 'here'
+  const pointed = address || names?.find(item => item.name === choices.hostname)?.state === 'here'
 
   // The names are looked up from the server itself, as the certificate's issuer will find them, and again and again.
   useEffect(() => {
-    if (!valid) { setNames(null); return }
+    if (!valid || address) { setNames(null); return }
     const stop = new AbortController()
     const ask = () => {
       setAsking(true)
@@ -48,7 +51,7 @@ export function NameStep({ survey, choices, onChange, onBack, onNext }: {
     const first = window.setTimeout(ask, 400)
     const again = window.setInterval(ask, 15_000)
     return () => { stop.abort(); window.clearTimeout(first); window.clearInterval(again) }
-  }, [choices.hostname, valid, round])
+  }, [choices.hostname, valid, address, round])
 
   const go = () => {
     if (!form.check()) return
@@ -66,7 +69,7 @@ export function NameStep({ survey, choices, onChange, onBack, onNext }: {
             label={t('setup.name.hostname')}
             required
             hint={t(suggested ? `setup.name.from.${survey.hostnameSource}` : 'setup.name.hint')}
-            problem={choices.hostname && !valid ? t('setup.name.invalid') : null}
+            problem={choices.hostname && !valid ? t(address ? 'setup.name.otherAddress' : 'setup.name.invalid') : null}
           >
             {({ id, describedBy, invalid }) => (
               <Input id={id} aria-describedby={describedBy} aria-invalid={invalid} technicalLtr autoComplete="off" value={choices.hostname} placeholder="panel.example.com"
@@ -74,7 +77,7 @@ export function NameStep({ survey, choices, onChange, onBack, onNext }: {
             )}
           </Field>
 
-          {valid && (
+          {valid && !address && (
             <section aria-labelledby="setup-names" className="rounded-control border border-line">
               <header className="flex flex-wrap items-center gap-3 border-b border-line bg-subtle px-4 py-2">
                 <h3 id="setup-names" className="text-[14px] leading-(--ds-lh-14) font-semibold">{t('setup.name.records')}</h3>
@@ -103,7 +106,7 @@ export function NameStep({ survey, choices, onChange, onBack, onNext }: {
           )}
 
           <section className="rounded-control border border-line p-4">
-            <Switch checked={choices.certificate} onCheckedChange={certificate => { onChange({ ...choices, certificate }); setStopped(false) }} label={t('setup.name.certificate')} description={t('setup.name.certificateText')} />
+            <Switch checked={choices.certificate} onCheckedChange={certificate => { onChange({ ...choices, certificate }); setStopped(false) }} label={t('setup.name.certificate')} description={t(address ? 'setup.name.certificateAddress' : 'setup.name.certificateText')} />
             {choices.certificate && (
               <div className="mt-4 border-t border-line pt-4">
                 <TermsCheck choices={choices} describedBy={stopped && !choices.acceptTerms ? 'setup-stopped' : undefined} onChange={changed => { onChange(changed); setStopped(false) }} />

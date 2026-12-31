@@ -16,6 +16,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 use xpanel_core::{AuditOutcome, ErrorCode, Result, StoredMessage, msgid};
 use xpanel_db::NewAuditEntry;
+use xpanel_lifecycle::transition::{LifecyclePaths, TransitionJournal, newest_journals};
 use xpanel_state::update_policy::version;
 
 use crate::crypto_util::{base64_decode, constant_time_eq, sha256_hex};
@@ -37,6 +38,25 @@ pub const UPGRADE_IPC_PREFIX: &[u8] = b"xpanel-upgrade-ipc-v1\0";
 pub const MAX_IPC_LINE_BYTES: usize = 4096;
 pub const IPC_TIMEOUT_MS: u64 = 10_000;
 pub const MIN_UPGRADE_FREE_BYTES: u64 = 512 * 1024 * 1024;
+pub const UPGRADE_JOB: &str = "panel.upgrade";
+/// How many changes of the release the history names.
+const HISTORY_LIMIT: usize = 25;
+
+/// A change of the release: an upgrade, or a way back to an older release.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeRecord {
+    pub id: String,
+    pub from_version: String,
+    pub to_version: String,
+    /// The state of a job; a change that failed left the release it began with.
+    pub status: String,
+    pub error: Option<String>,
+    /// Who asked for it in the panel; none for a change from the command line.
+    pub actor: Option<String>,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,17 +202,7 @@ impl LifecycleClient {
                 .flatten()
                 .unwrap_or_else(|| serde_json::json!({ "active": false }));
         let retirement_pending = Path::new(DEFAULT_LIFECYCLE_RETIREMENT_PATH).exists();
-        let upgrades = self.db.list_upgrades(20).await?;
-        let last_upgrade = upgrades.first().cloned();
-        let rewind = upgrades.iter().find(|u| u.status == "completed").map(|u| {
-            serde_json::json!({
-                "available": true,
-                "upgradeId": u.id,
-                "fromVersion": u.from_version,
-                "toVersion": u.to_version,
-                "finishedAt": u.finished_at,
-            })
-        });
+        let last_upgrade = self.upgrade_history().await?.into_iter().next();
         let trust = self.inspect_trust_material();
         let staged = self.staged_releases();
         let availability = self.probe_availability().await;
@@ -214,8 +224,12 @@ impl LifecycleClient {
             "retirementPending": retirement_pending,
             "maintenance": maintenance,
             "lastUpgrade": last_upgrade,
-            "rewind": rewind.unwrap_or_else(|| serde_json::json!({ "available": false })),
             "trust": trust,
+            "channel": crate::release_channel::view(
+                &crate::site_software::CatalogPaths::default(),
+                &self.current_version,
+                &staged,
+            ),
             "staged": staged,
             "updater": read_json_if_exists::<serde_json::Value>(Path::new(crate::updater::UPDATER_LEDGER))
                 .ok()
@@ -234,21 +248,11 @@ impl LifecycleClient {
                 .flatten()
                 .unwrap_or_else(|| serde_json::json!({ "active": false }));
         let retirement_pending = Path::new(DEFAULT_LIFECYCLE_RETIREMENT_PATH).exists();
-        let history = self.db.list_upgrades(25).await?;
-        let latest = history.first().cloned();
+        let history = self.upgrade_history().await?;
         let progress =
             read_json_if_exists::<serde_json::Value>(Path::new(DEFAULT_LIFECYCLE_PROGRESS_PATH))
                 .ok()
                 .flatten();
-        let rewind = history.iter().find(|u| u.status == "completed").map(|u| {
-            serde_json::json!({
-                "available": true,
-                "upgradeId": u.id,
-                "fromVersion": u.from_version,
-                "toVersion": u.to_version,
-                "finishedAt": u.finished_at,
-            })
-        });
 
         let operator_live = self.probe_operator_socket().await.ok();
         let logs = self.read_lifecycle_logs().await;
@@ -267,12 +271,20 @@ impl LifecycleClient {
                 "version": self.current_version,
                 "revision": revision,
             },
-            "rewind": rewind.unwrap_or_else(|| serde_json::json!({ "available": false })),
-            "latest": latest,
+            "latest": history.first(),
             "history": history,
             "progress": operator_live.as_ref().and_then(|v| v.get("progress")).cloned().or(progress),
             "logs": logs,
         }))
+    }
+
+    async fn upgrade_history(&self) -> Result<Vec<UpgradeRecord>> {
+        let jobs = self
+            .db
+            .list_durable_jobs(Some(UPGRADE_JOB), None, HISTORY_LIMIT)
+            .await?;
+        let journals = newest_journals(&LifecyclePaths::default(), HISTORY_LIMIT);
+        Ok(upgrade_history(journals, jobs))
     }
 
     pub async fn preflight(
@@ -324,7 +336,7 @@ impl LifecycleClient {
         if newer && !staged {
             reasons.push(serde_json::json!({
                 "code": "PRECONDITION_FAILED",
-                "message": msgid("this release is not on the server; extract its signed archive there first: xpanel-ctl release extract --archive <archive> --manifest <manifest> --sha256 <digest> --hmac-key-file /etc/xpanel/release-hmac.key --keys-file /etc/xpanel/release-keys.json --dest /opt/xpanel/releases/<version>"),
+                "message": msgid("this release is not on the server; fetch it first with xwhmapi update fetch, or extract its signed archive there: xpanel-ctl release extract --archive <archive> --manifest <manifest> --sha256 <digest> --hmac-key-file /etc/xpanel/release-hmac.key --keys-file /etc/xpanel/release-keys.json --dest /opt/xpanel/releases/<version>"),
             }));
         }
 
@@ -526,7 +538,7 @@ impl LifecycleClient {
         );
         let job_record = DurableJobRecord {
             id: job_id.clone(),
-            kind: "panel.upgrade".to_string(),
+            kind: UPGRADE_JOB.to_string(),
             reference_code: Some(reference_code.clone()),
             status: "queued".to_string(),
             actor: actor.to_string(),
@@ -955,6 +967,60 @@ impl LifecycleClient {
     }
 }
 
+/// The changes of the release, newest first. Each one that began has a journal, wherever it was
+/// asked for. One the panel asked for has a job under the same id too: it names who asked, and it
+/// alone tells of a change that was refused before it began.
+fn upgrade_history(
+    journals: Vec<TransitionJournal>,
+    jobs: Vec<DurableJobRecord>,
+) -> Vec<UpgradeRecord> {
+    let mut changes: BTreeMap<String, UpgradeRecord> = jobs
+        .into_iter()
+        .map(|job| {
+            let version = |key: &str| job.detail[key].as_str().unwrap_or_default().to_owned();
+            let open = matches!(job.status.as_str(), "queued" | "running");
+            let record = UpgradeRecord {
+                id: job.id.clone(),
+                from_version: version("fromVersion"),
+                to_version: version("targetVersion"),
+                status: job.status,
+                error: job.error,
+                actor: Some(job.actor),
+                created_at: job.created_at,
+                finished_at: (!open).then_some(job.updated_at),
+            };
+            (job.id, record)
+        })
+        .collect();
+    for journal in journals {
+        let job = changes.remove(&journal.operation_id);
+        let ended = journal.phase == "published";
+        let undone = journal.selected.as_deref() == Some("previous");
+        let (actor, reason) = job.map_or((None, None), |job| (job.actor, job.error));
+        let record = UpgradeRecord {
+            id: journal.operation_id.clone(),
+            from_version: journal.previous_version,
+            to_version: journal.target_version,
+            status: match (ended, undone) {
+                (false, _) => "running",
+                (true, true) => "failed",
+                (true, false) => "succeeded",
+            }
+            .to_owned(),
+            // The journals of older releases do not hold the reason.
+            error: journal.error.or(reason).filter(|_| ended && undone),
+            actor,
+            created_at: journal.created_at,
+            finished_at: ended.then_some(journal.updated_at),
+        };
+        changes.insert(journal.operation_id, record);
+    }
+    let mut history: Vec<_> = changes.into_values().collect();
+    history.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    history.truncate(HISTORY_LIMIT);
+    history
+}
+
 fn staged_releases(releases_dir: &Path, current: &str) -> Vec<String> {
     let Some(current) = version(current) else {
         return Vec::new();
@@ -1219,6 +1285,82 @@ mod tests {
         std::fs::create_dir(dir.join("0.4.0")).unwrap();
         assert_eq!(staged_releases(&dir, "0.1.9"), ["0.2.0", "0.1.10"]);
         assert!(staged_releases(&dir, "unknown").is_empty());
+    }
+
+    #[test]
+    fn the_history_names_each_change_of_the_release_with_its_result_and_reason() {
+        let job = |id: &str, status: &str, error: Option<&str>, at: &str| -> DurableJobRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "kind": UPGRADE_JOB, "status": status, "actor": "root", "error": error,
+                "detail": { "fromVersion": "0.1.9", "targetVersion": "0.1.10" },
+                "createdAt": at, "updatedAt": at,
+            }))
+            .unwrap()
+        };
+        let journal = |id: &str, phase: &str, selected: &str, error: Option<&str>, at: &str| {
+            serde_json::from_value::<TransitionJournal>(serde_json::json!({
+                "schemaVersion": 2, "kind": "xpanel-installation-transition", "operationId": id,
+                "phase": phase, "selected": selected, "previousVersion": "0.1.9",
+                "previousTarget": "", "targetVersion": "0.1.10", "targetRoot": "",
+                "targetArchiveSha256": "", "targetManifestSha256": "", "dbBackupPath": "",
+                "dbBackupSha256": "", "error": error, "createdAt": at, "updatedAt": at,
+            }))
+            .unwrap()
+        };
+        let journals = vec![
+            journal("open", "publishing", "target", None, "7"),
+            // The job's end was not saved yet, or was saved as cut: the journal knows better.
+            journal("done", "published", "target", None, "6"),
+            journal("shell", "published", "previous", Some("no answer"), "4"),
+            // An older release undid this one and kept the reason in the job alone.
+            journal("undone", "published", "previous", None, "3"),
+        ];
+        let jobs = vec![
+            job("open", "running", None, "7"),
+            job("done", "failed", Some("cut"), "6"),
+            job("refused", "failed", Some("nginx refused"), "5"),
+            job("undone", "failed", Some("no start"), "3"),
+        ];
+        let history = upgrade_history(journals, jobs);
+        assert!(
+            history
+                .iter()
+                .all(|c| (c.from_version.as_str(), c.to_version.as_str()) == ("0.1.9", "0.1.10"))
+        );
+        let told: Vec<_> = history
+            .iter()
+            .map(|c| {
+                (
+                    c.id.as_str(),
+                    c.status.as_str(),
+                    c.error.as_deref(),
+                    c.actor.as_deref(),
+                    c.finished_at.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("open", "running", None, Some("root"), None),
+                ("done", "succeeded", None, Some("root"), Some("6")),
+                (
+                    "refused",
+                    "failed",
+                    Some("nginx refused"),
+                    Some("root"),
+                    Some("5")
+                ),
+                ("shell", "failed", Some("no answer"), None, Some("4")),
+                (
+                    "undone",
+                    "failed",
+                    Some("no start"),
+                    Some("root"),
+                    Some("3")
+                ),
+            ]
+        );
     }
 
     #[tokio::test]

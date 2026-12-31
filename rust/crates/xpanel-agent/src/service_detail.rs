@@ -4,6 +4,7 @@
 //! Nothing here is inferred: a value that cannot be read is reported as such.
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
@@ -14,13 +15,15 @@ use crate::dns_host::{HostRun, PDNS_CONTROL, PDNSUTIL};
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::host_info::HostServiceStatus;
 use crate::ports::now_iso_millis_utc;
+use crate::ssl_store::{ParsedCertificate, parse_certificate};
 
 pub const MANAGEMENT_INGRESS_CONF: &str = "/etc/nginx/conf.d/xpanel-management.conf";
 const MANAGEMENT_PORTS: [u16; 4] = [443, 2083, 2087, 2096];
 const MANAGEMENT_CERT_DIR: &str = "/etc/xpanel/management-certificates/";
 const MAX_CERTIFICATE_BYTES: u64 = 64 * 1024;
 const MAX_CONFIG_BYTES: usize = 256 * 1024;
-const EXPIRY_WARNING_DAYS: i64 = 30;
+/// Less for a certificate that lives less than 90 days: the last third of its life.
+const EXPIRY_WARNING_MS: i64 = 30 * 86_400_000;
 const MAX_ZONE_ENTRIES: usize = 5000;
 const MAX_ZONE_ROWS: usize = 2000;
 const MAX_ZONE_FILE_BYTES: u64 = 1024 * 1024;
@@ -141,6 +144,23 @@ fn covers(names: &[String], host: &str) -> bool {
     })
 }
 
+/// The certificate in `block`. The last one stays read: the panel's own is looked at every minute.
+fn leaf(block: &str) -> Option<ParsedCertificate> {
+    static LAST: Mutex<Option<ParsedCertificate>> = Mutex::new(None);
+    leaf_after(
+        &mut LAST.lock().unwrap_or_else(PoisonError::into_inner),
+        block,
+    )
+}
+
+/// [`leaf`], where `last` holds the certificate read before.
+fn leaf_after(last: &mut Option<ParsedCertificate>, block: &str) -> Option<ParsedCertificate> {
+    if last.as_ref().is_none_or(|c| c.pem != block) {
+        *last = Some(parse_certificate(block).ok()?);
+    }
+    last.clone()
+}
+
 /// Leaf certificate facts only; the PEM itself is not returned. A private key beside the
 /// certificates (pure-ftpd keeps both in one file) is not read as part of a block.
 fn certificate_facts(pem: &str, hostname: Option<&str>, now_ms: i64) -> Option<Value> {
@@ -149,7 +169,7 @@ fn certificate_facts(pem: &str, hostname: Option<&str>, now_ms: i64) -> Option<V
         .filter_map(|b| b.find("-----BEGIN CERTIFICATE-----").map(|at| &b[at..]))
         .map(|b| b.trim().to_owned())
         .collect();
-    let leaf = crate::ssl_store::parse_certificate(blocks.first()?).ok()?;
+    let leaf = leaf(blocks.first()?)?;
     let not_after_ms = parse_iso_ms(&leaf.not_after)?;
     parse_iso_ms(&leaf.not_before)?;
     let fingerprint = leaf
@@ -160,7 +180,8 @@ fn certificate_facts(pem: &str, hostname: Option<&str>, now_ms: i64) -> Option<V
         .map(|c| String::from_utf8_lossy(c).into_owned())
         .collect::<Vec<_>>()
         .join(":");
-    let names: Vec<String> = leaf.names.iter().take(100).map(|n| clean(n, 253)).collect();
+    let names = leaf.names.iter().chain(&leaf.addresses);
+    let names: Vec<String> = names.take(100).map(|n| clean(n, 253)).collect();
     Some(json!({
         "subject": clean(&leaf.subject, 512),
         "issuer": clean(&leaf.issuer, 512),
@@ -185,7 +206,7 @@ fn warnings_for(
         let before = c["notBefore"].as_str().and_then(parse_iso_ms).unwrap_or(0);
         if now_ms > after {
             out.push("expired");
-        } else if c["daysLeft"].as_i64().unwrap_or(0) <= EXPIRY_WARNING_DAYS {
+        } else if after - now_ms <= EXPIRY_WARNING_MS.min((after - before) / 3) {
             out.push("expiring");
         }
         if now_ms < before {
@@ -819,6 +840,21 @@ mod tests {
         async fn read(&self, path: &str) -> Option<String> {
             self.files.get(path).cloned()
         }
+    }
+
+    #[test]
+    fn a_certificate_stays_read_until_another_is_there() {
+        let (_, first) = crate::ssl_store::test_pair(&["panel.example.test"]);
+        let (_, second) = crate::ssl_store::test_pair(&["mail.example.test"]);
+        let mut last = None;
+        let mut names = |pem: &str| leaf_after(&mut last, pem.trim()).unwrap().names;
+        assert_eq!(names(&first), ["panel.example.test"]);
+        assert_eq!(names(&second), ["mail.example.test"]);
+        assert_eq!(names(&first), ["panel.example.test"]);
+        // The same one is not read again: what is held comes back as it is.
+        last.as_mut().unwrap().names = vec!["held".into()];
+        assert_eq!(leaf_after(&mut last, first.trim()).unwrap().names, ["held"]);
+        assert!(leaf("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----").is_none());
     }
 
     #[test]

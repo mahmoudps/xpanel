@@ -793,6 +793,7 @@
     "component": "المكوّن",
     "category": "الفئة",
     "footprint": "الاستهلاك المقدر",
+    "notOffered": "لا توفره مصادر حزم هذا النظام",
     "packageChangePreview": "معاينة تغييرات الحزم",
     "reviewPackageTransactionBeforeSubmitting": "راجع معاملة الحزم قبل إرسال مهمة الخادم.",
     "transactionRefusedReason": "تم رفض المعاملة: {reason}",

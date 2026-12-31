@@ -1,7 +1,7 @@
 // The forms of the xWHM service, security and server pages in the built interface, on synthetic data offline: the
 // header saves only the form on the screen, every form has its own save, an edit outlives a change of the tab, a
 // firewall prefix list is never replaced unseen, the firewall and the WAF are set by dragging, levels and one press, websites are cleaned file by file, the server is repaired
-// line by line and taken back, the block lists are asked on request and name each address they hold, the SSH form saves as one and asks before it closes a way in, every
+// line by line and taken back, the block lists are asked on request and name each address they hold, the SSH form saves as one and asks before it closes a way in, the panel's certificate and a wildcard are ordered, every
 // changed page template is saved, the quotas start where the page says, an S3 key for backups is saved and cleared from
 // the screen, and a DNS report reads every zone.
 import assert from 'node:assert/strict'
@@ -815,6 +815,43 @@ async function blockListsAreAsked(browser, language, width) {
   await context.close()
 }
 
+async function certificatesAreOrdered(browser, language, width, picture = async () => {}) {
+  const { serviceCertificates: text, shell } = TEXT[language]
+  const run = catalog(`sslStore/${language}.json`).run
+  const { sslCertificates: ssl } = catalog(`xwhmMail/${language}.json`)
+  const stored = completeReply('xwhm', '/api/certificate-workspace', undefined, { mode: 'short', now })
+  const domains = [{ ...stored.domains[0], accountId: stored.accounts[0].id, name: 'northwind.example' }]
+  const { context, page, sent } = await open(browser, language, width, { 'GET /api/certificate-workspace': { ...stored, domains } })
+  const main = page.getByRole('main')
+  const dialog = page.getByRole('dialog')
+  const last = key => sent.filter(one => one.key === key).at(-1)?.body
+
+  // The panel's certificate: the name the page is open at, asked for once the terms are accepted; another name moves the panel.
+  await page.goto(`${origin}/whm/services/certificates`)
+  await main.getByRole('button', { name: shell.moreActions }).first().click()
+  await page.getByRole('menuitem', { name: text.panelCertificate, exact: true }).click()
+  const name = dialog.getByRole('textbox')
+  await expect(name).toHaveValue('whm.invalid')
+  const order = dialog.getByRole('button', { name: text.requestCertificate, exact: true })
+  await expect(order).toBeDisabled()
+  await expect(dialog.getByRole('status')).toHaveCount(0)
+  await name.fill('203.0.113.10')
+  await expect(dialog.getByRole('status')).toContainText('https://203.0.113.10:2087')
+  await dialog.getByRole('checkbox').check()
+  await picture(page, 'panel')
+  await order.click()
+  await expect.poll(() => last('POST /api/server/panel-access/certificate')).toEqual({ name: '203.0.113.10', acceptTerms: true })
+
+  // A wildcard is asked for by one switch beside the domain.
+  await page.goto(`${origin}/whm/ssl`)
+  await main.getByRole('button', { name: ssl.issueAcme, exact: true }).first().click()
+  await dialog.getByRole('switch', { name: run.wildcard }).click()
+  await picture(page, 'wildcard')
+  await dialog.getByRole('button', { name: ssl.issueCertificateButton, exact: true }).click()
+  await expect.poll(() => last(`POST /api/accounts/${stored.accounts[0].username}/certificates`)?.domain).toBe('*.northwind.example')
+  await context.close()
+}
+
 const browser = await chromium.launch()
 try {
   await Promise.all(['en', 'ar'].flatMap(language => [1440, 390].map(async (width) => {
@@ -827,6 +864,7 @@ try {
     await databasesAreLimited(browser, language, width)
     await blockListsAreAsked(browser, language, width)
     await sshFormSavesAsOne(browser, language, width)
+    await certificatesAreOrdered(browser, language, width)
     await everyChangedTemplateIsSaved(browser, language, width)
     await quotasStartWhereThePageSays(browser, language, width)
     await s3KeyIsSaved(browser, language, width)

@@ -148,7 +148,7 @@ pub const HEALTH_RULE_IDS: [&str; 10] = [
     "bandwidth",
 ];
 
-pub const RULES: [RuleSpec; 29] = [
+pub const RULES: [RuleSpec; 30] = [
     rule(
         "load",
         Monitoring,
@@ -305,6 +305,15 @@ pub const RULES: [RuleSpec; 29] = [
         Condition,
         Some(Warning),
         Some(bound("count", true, 10.0, 100_000.0, 200.0)),
+        0,
+        false,
+    ),
+    rule(
+        "security-update",
+        Security,
+        Condition,
+        Some(Warning),
+        None,
         0,
         false,
     ),

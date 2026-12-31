@@ -156,13 +156,13 @@ test('install.sh refuses a live install without a usable panel name before it lo
   const file = join(dir, 'os-release')
   writeFileSync(file, 'ID=ubuntu\nVERSION_ID="24.04"\n')
   const run = (...args) => spawnSync('bash', [installer, `--os-release=${file}`, '--new-install', ...args], { encoding: 'utf8' })
-  for (const args of [[], ['--management-hostname='], ['--management-hostname=panel'], ['--management-hostname=Panel.example.com'], ['--management-hostname=panel.example.com;id'], ['--management-hostname=192.0.2.10']]) {
+  for (const args of [[], ['--management-hostname='], ['--management-hostname=panel'], ['--management-hostname=Panel.example.com'], ['--management-hostname=panel.example.com;id'], ['--management-hostname=192.0.2'], ['--management-hostname=192.0.2.256'], ['--in-place-run', '--management-hostname=192.0.2.10']]) {
     const refused = run(...args)
     assert.equal(refused.status, 1)
     assert.match(refused.stderr, /The panel needs the name it answers on: add --management-hostname=NAME/, args.join(' '))
   }
-  // With a name it goes on, to the next check: the root user.
-  assert.match(run('--management-hostname=panel.example.test').stderr, /must be run as root/)
+  // With a name, or the address of a server without one, it goes on to the next check: the root user.
+  for (const name of ['panel.example.test', '192.0.2.10']) assert.match(run(`--management-hostname=${name}`).stderr, /must be run as root/)
   const plan = spawnSync('bash', [installer, `--os-release=${file}`, '--dry-run'], { encoding: 'utf8' })
   assert.equal(plan.status, 0, plan.stderr)
   assert.match(plan.stdout, /To install, add --management-hostname=NAME/)
@@ -182,10 +182,13 @@ test('install.sh takes the certificate step with every management option but the
 })
 
 test('the last words of an install say how to get the certificate that is missing', linux, () => {
-  const note = readFileSync(installer, 'utf8').match(/^closing_note\(\) \{\n[\s\S]*?^\}/m)?.[0]
-  assert.ok(note, 'closing_note is missing from install.sh')
-  const say = (state) => spawnSync('bash', ['-c', `${note}\nMANAGEMENT_NAME=panel.example.com ROOT_PASSWORD_FILE=/root/xpanel-root-password
-MANAGEMENT_TLS_ARGS=(--management-hostname=panel.example.com --management-address=192.0.2.10); closing_note "$1"`, 'bash', state], { encoding: 'utf8' }).stdout
+  const source = readFileSync(installer, 'utf8')
+  const note = ['is_ipv4', 'closing_note'].map((name) => source.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}`, 'm'))?.[0]).join('\n')
+  assert.doesNotMatch(note, /undefined/, 'closing_note is missing from install.sh')
+  const say = (state, name = 'panel.example.com') => spawnSync('bash', ['-c', `${note}\nMANAGEMENT_NAME=${name} ROOT_PASSWORD_FILE=/root/xpanel-root-password
+MANAGEMENT_TLS_ARGS=(--management-hostname=${name} --management-address=192.0.2.10); closing_note "$1"`, 'bash', state], { encoding: 'utf8' }).stdout
+  // An address needs no record, only its port.
+  assert.match(say('later', '192.0.2.10'), /certificate\. Open port 80, then run:\n.*--management-hostname=192\.0\.2\.10 --management-address=192\.0\.2\.10 /)
   assert.doesNotMatch(say('issued'), /tls apply|no certificate/)
   assert.match(say('later'), /tls apply --management-hostname=panel\.example\.com --management-address=<public address>/)
   assert.match(say('refused'), /no certificate yet: the reason is above/)
@@ -212,10 +215,14 @@ test('the management name and addresses follow the rules xpanel-ctl tls plan enf
     ...defaultChoices(model), tls: true, hostname, addresses, acceptAcmeTerms: true,
   }).errors
   assert.deepEqual(tls('panel.example.org', '203.0.113.7 2001:db8::7'), [])
-  for (const hostname of ['Panel.Example.org', 'panel', 'panel.local', 'panel.test', 'panel.example', '203.0.113.7',
+  for (const hostname of ['Panel.Example.org', 'panel', 'panel.local', 'panel.test', 'panel.example', '203.0.113.8', '203.0.113',
     '-panel.example.org', `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(57)}.org`]) {
     assert.deepEqual(tls(hostname, '203.0.113.7'), ['hostname'], hostname)
   }
+  // A server without a domain has the panel on one of its own addresses; a conversion keeps its name.
+  assert.deepEqual(tls('203.0.113.7', '203.0.113.7 2001:db8::7'), [])
+  const converted = { ...defaultChoices(model), mode: 'convert', hostname: '203.0.113.7' }
+  assert.deepEqual(buildCommand(model, converted).errors, ['hostname'])
   for (const addresses of ['10.0.0.5', '192.168.1.2', '172.16.0.1', '100.64.0.1', '169.254.1.1', '127.0.0.1', '0.0.0.0',
     '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'ff02::1', '::ffff:203.0.113.7', '203.0.113.7 203.0.113.7',
     '203.0.113.1 203.0.113.2 203.0.113.3 203.0.113.4 203.0.113.5', '']) {

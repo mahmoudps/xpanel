@@ -183,8 +183,8 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
     enabled: true,
     spamBoxEnabled: true,
     autoDeleteSpam: false,
-    addHeaderScore: '5.0',
-    rewriteSubjectScore: '6.0',
+    addHeaderScore: '6.0',
+    rewriteSubjectScore: '100',
     greylistScore: '4.0',
     rejectScore: '15.0',
     autoDeleteScore: '12.0',
@@ -591,6 +591,7 @@ export function SpamFiltersPage(props: WorkspacePageProps) {
                           )}
                         </Field>
                       </div>
+                      <p className="text-[13px] text-muted">{t('xpanelEmail.spamFilters.scoreNever')}</p>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-line">
                         <Field

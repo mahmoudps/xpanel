@@ -20,10 +20,10 @@ use super::parts::{Adoption, AdoptionList, Parts, RunCtx};
 use super::system::{
     CRON_SPOOL, DATA_PATHS, DATABASE_STOP, DNF_CONFIG, DNS_UNITS, FTP_UNITS, JOURNAL_DIR,
     JOURNAL_FILE, MAIL_QUEUE, MAIL_UNITS, MYSQL_DATA, PROGRAM_STOP, Packager, QUARANTINE_BASE,
-    ROOT_CRONTABS, ROOT_SHELL_FILES, SCHEDULER_UNITS, SETTINGS, SNAPSHOT_BASE, SSHD_CONFIG,
-    START_SERVERS, START_SITES, SYSTEM_UNITS, TEMP_DIR, UnitState, WEB_UNITS, WORK_BASE,
-    XPANEL_PATHS, XPANEL_START, end_programs, exists, expand, forget_alternatives, guard,
-    is_database_server_package, is_database_server_source, is_database_unit, is_setting,
+    ROOT_CRONTABS, ROOT_SHELL_FILES, SCHEDULER_UNITS, SETTINGS, SHELL_FILES, SNAPSHOT_BASE,
+    SSHD_CONFIG, START_SERVERS, START_SITES, SYSTEM_UNITS, TEMP_DIR, UnitState, WEB_UNITS,
+    WORK_BASE, XPANEL_PATHS, XPANEL_START, end_programs, exists, expand, forget_alternatives,
+    guard, is_database_server_package, is_database_server_source, is_database_unit, is_setting,
     is_trigger_unit, last_line, move_path, nginx_answers_later, now, outermost,
     overlaid_alternatives, php_links, php_units, private_dir, put_links, quarantine_target,
     queued_in, queued_letters, replace_file, run, run_ok, same_filesystem, say, server_path,
@@ -176,8 +176,9 @@ pub enum Act<'p> {
     PackageSettings,
     /// Takes the old panel's lines out of root's schedule: what they call lies in the quarantine.
     RootSchedule,
-    /// Empties the lines of root's shell files that read a file which left with the old panel:
-    /// each sign-in, and each command over SSH, would print an error.
+    /// Empties the lines of root's shell files that read a file which left with the old panel, and
+    /// takes cPanel's blocks out of those every shell reads: each sign-in, and each command over SSH,
+    /// would print an error or find no program.
     RootShell,
     Quarantine {
         from: PathBuf,
@@ -552,7 +553,7 @@ impl Planner<'_> {
             )
             .filter_map(|(u, disable)| state(u).map(|s| (s, disable)))
             .collect();
-        let restore: Vec<PathBuf> = match known("settings")? {
+        let restore: Vec<PathBuf> = match known(SETTINGS_STEP)? {
             Some(Undo::Restore { paths }) => paths,
             _ => self.restore_paths(archived)?,
         };
@@ -602,10 +603,11 @@ impl Planner<'_> {
                 },
                 act: Act::StopUnits(stop),
             },
-            // Undone after the old panel's folders and packages came back, xPanel is gone and its
-            // agent changes nothing any more: what then differs from the snapshot is put right.
+            // Undone after the old panel's folders and packages came back, xPanel and the packages
+            // fetched ahead are gone and its agent changes nothing any more: what then differs from
+            // the snapshot is put right.
             Planned {
-                name: "settings".into(),
+                name: SETTINGS_STEP.into(),
                 undo: Undo::Restore { paths: restore },
                 act: Act::Recorded,
             },
@@ -836,7 +838,8 @@ const CSF_SETTINGS: &str = "/etc/csf/csf.conf";
 const SERVE_STEP: &str = "serve-accounts";
 
 /// The step that brings the packages of the install while the old panel still serves.
-const PACKAGES_AHEAD: &str = "packages-ahead";
+pub const PACKAGES_AHEAD: &str = "packages-ahead";
+pub const SETTINGS_STEP: &str = "settings";
 /// How many accounts one apply brings to the host: the agent ends an activation after ten minutes
 /// (`ACTIVATION_DEADLINE`), and each account brings its folders, units and tests.
 const SERVED_AT_ONCE: usize = 100;
@@ -1195,13 +1198,8 @@ impl<'a> Engine<'a> {
         self.enter(Phase::Stage)?;
         self.step(Phase::Stage, "stage", &Undo::None, || {
             private_dir(self.host, &self.ctx.work)?;
-            let notices = self.parts.stage(
-                self.host,
-                &self.ctx,
-                &self.run.plan,
-                &self.run.options.installer_args,
-            )?;
-            to_json(&notices).map(Some)
+            let args = &self.run.options.installer_args;
+            (self.parts.stage(self.host, &self.ctx, &self.run.plan, args)).map(|()| None)
         })?;
         for account in &self.run.plan.inventory.accounts {
             self.adoption(account)?;
@@ -1391,6 +1389,13 @@ impl<'a> Engine<'a> {
                         replace_file(host, file, &settings)?;
                     }
                 }
+                for file in SHELL_FILES.map(Path::new) {
+                    if let Ok(text) = std::fs::read_to_string(host.path(file))
+                        && let Some(settings) = panels::cpanel::without_shell_blocks(&text)
+                    {
+                        replace_file(host, file, &settings)?;
+                    }
+                }
                 Ok(None)
             }
             Act::RootSchedule => {
@@ -1399,7 +1404,8 @@ impl<'a> Engine<'a> {
                 let others = (plan.notices.iter())
                     .filter(|n| n.code == panels::WITHOUT_DOMAIN)
                     .filter_map(|n| n.subject.as_deref().filter(|user| valid_user(user)));
-                let tabs = ROOT_CRONTABS.into_iter().map(PathBuf::from);
+                let tabs = ROOT_CRONTABS.into_iter().chain(["/etc/crontab"]);
+                let tabs = tabs.map(PathBuf::from);
                 for tab in tabs.chain(others.flat_map(crontabs)) {
                     let Ok(text) = std::fs::read_to_string(host.path(&tab)) else {
                         continue;
@@ -1899,7 +1905,8 @@ fn dry_run(host: &dyn Host, parts: &dyn Parts, req: &ApplyRequest) -> Result<Val
     private_dir(host, Path::new(JOURNAL_DIR))?;
     private_dir(host, &ctx.work)?;
     let _work = DryWork(host.path(&ctx.work));
-    let mut notices = parts.stage(host, &ctx, &plan, &req.installer_args)?;
+    parts.stage(host, &ctx, &plan, &req.installer_args)?;
+    let mut notices = Vec::new();
     let adoptions = plan
         .inventory
         .accounts

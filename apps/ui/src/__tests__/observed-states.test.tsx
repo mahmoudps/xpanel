@@ -14,6 +14,7 @@ import { AccountIsolationPage } from '../surfaces/xwhm/security/AccountIsolation
 import { FirewallPage } from '../surfaces/xwhm/security/FirewallPage.tsx'
 import { SecurityAdvisorPage } from '../surfaces/xwhm/security/SecurityAdvisorPage.tsx'
 import { WafPage } from '../surfaces/xwhm/security/WafPage.tsx'
+import { newerReleases, type ReleaseChannelView } from '../surfaces/xwhm/server/ReleaseChannel.tsx'
 import UpgradePage from '../surfaces/xwhm/server/UpgradePage.tsx'
 import { renderLoaded } from './live-loaders.ts'
 
@@ -167,6 +168,57 @@ describe('a status is what the host runs, not what is saved', () => {
     expect(blocked).toContain('the service did not answer')
     expect(blocked).not.toContain('>Verified<')
     expect(await render({ trust: { publicKeyPresent: false } })).toContain('No publisher key')
+  })
+
+  it('lists published and staged releases together, and marks a security fix', async () => {
+    const release = { date: '2027-01-12', security: false, staged: false }
+    const channel = {
+      state: 'read', reason: null, checkedAt: '2027-01-14T02:47:12Z', nextCheckAt: null,
+      releases: [{ ...release, version: '0.1.10' }, { ...release, version: '0.1.9', security: true, staged: true }],
+    }
+    const plan = {
+      revision: 'r', current: { version: '0.1.8' }, staged: ['0.1.11', '0.1.9'], channel, availability: { available: true }, trust: { publicKeyPresent: true },
+    }
+    expect(newerReleases(channel as ReleaseChannelView, plan.staged).map(({ version, staged, date }) => [version, staged, date])).toEqual([
+      ['0.1.11', true, null], ['0.1.10', false, '2027-01-12'], ['0.1.9', true, '2027-01-12'],
+    ])
+    const render = async (change: object) => {
+      reply({
+        '/api/server/update-preferences': { revision: 'p', tier: 'stable', updates: 'security', majorDelayDays: 0 },
+        '/api/server/upgrade': { ...plan, channel: { ...channel, ...change } },
+      })
+      return text(await renderLoaded(page(UpgradePage as ComponentType<WorkspacePageProps>, '/whm/server/upgrade')))
+    }
+    const shown = await render({})
+    expect(shown).toContain('Security fix')
+    expect(shown).toContain('Automatic for security releases only')
+    expect(shown).toContain('Last check 2027-01-14 02:47')
+    expect(shown.match(/Fetch(?!ed)/g)).toHaveLength(1)
+    expect(shown.match(/Start upgrade/g)).toHaveLength(2)
+    expect(await render({ reason: 'index_older' })).toContain('The list of releases is older than the last accepted one')
+  })
+
+  it('names the last change of the release with its versions, result and reason', async () => {
+    const change = {
+      id: 'c1', fromVersion: '0.1.284', toVersion: '0.1.285', status: 'failed', error: 'the panel did not answer',
+      actor: 'root', createdAt: '2026-12-31T08:00:00.000Z', finishedAt: '2026-12-31T08:04:00.000Z',
+    }
+    const render = async (latest: object | null) => {
+      reply({
+        '/api/server/update-preferences': { revision: 'p', tier: 'stable', updates: 'manual', majorDelayDays: 0 },
+        '/api/server/upgrade': { revision: 'r', current: { version: '0.1.284' }, staged: [], availability: { available: true }, trust: { publicKeyPresent: true } },
+        '/api/server/upgrade/status': { latest, history: latest ? [latest] : [] },
+      })
+      return text(await renderLoaded(page(UpgradePage as ComponentType<WorkspacePageProps>, '/whm/server/upgrade')))
+    }
+    const failed = await render(change)
+    expect(failed).toMatch(/Last change: 0\.1\.284 to 0\.1\.285, 2026-12-31 \d\d:\d\d.*\. Failed/)
+    expect(failed).toContain('the panel did not answer')
+    expect(failed).toContain('Upgrade statusFailed')
+    expect(await render({ ...change, status: 'succeeded', error: null })).toMatch(/0\.1\.284 to 0\.1\.285.*\. Succeeded/)
+    const never = await render(null)
+    expect(never).toContain('Upgrade statusIdle')
+    expect(never).not.toContain('Last change')
   })
 })
 

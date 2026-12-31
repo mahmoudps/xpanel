@@ -489,6 +489,7 @@ pub fn plan(
     let services = account_services(host, &accounts, &retired, &mut notices)?;
     notices.extend(php_command_notice(host, &retired));
     mail_notices(host, installer, &mut notices)?;
+    refusals.extend(options_missing(installer, &accounts));
     notices.extend(submission_notice(
         installer,
         server.hostname.as_deref(),
@@ -496,6 +497,9 @@ pub fn plan(
     ));
     if panel == Panel::Hestia {
         hestia::ending_notices(host, &retired, &mut notices);
+    }
+    if panel == Panel::Cpanel {
+        notices.extend(cpanel::front_notice(host, &retired));
     }
     let refused = checks::refused_certificates(host, &accounts);
     if !refused.is_empty() {
@@ -523,6 +527,16 @@ pub fn plan(
         &mut notices,
         &mut refusals,
     )?;
+    let kept = notices.iter().any(|n| n.code == "database-server-kept");
+    if kept && keeps_mysql(detection) && installer.iter().any(|o| o == WITH_MARIADB) {
+        notices.push(notice(
+            "mariadb-option-left-out",
+            format!(
+                "{WITH_MARIADB} is left out: this server keeps its MySQL, and the installer would start a MariaDB beside it"
+            ),
+            None,
+        ));
+    }
     let waiting = existing(host, stack::WAITING_MAIL.iter()).len();
     if waiting > 0 {
         notices.push(notice(
@@ -925,6 +939,59 @@ fn php_command_notice(host: &dyn Host, retired: &Retired) -> Option<Notice> {
         ),
         None,
     ))
+}
+
+/// What the accounts have and the installer is not told to serve. Without its mail service the run
+/// fails at its last check and goes back; zones and FTP logins would stop answering.
+fn options_missing(installer: &[String], accounts: &[Account]) -> Vec<Notice> {
+    let has = |o: &str| installer.iter().any(|i| i == o);
+    let mut out = Vec::new();
+    let mut missing = |code: &str, what: &str, names: Vec<&str>, add: &str| {
+        if let Some(first) = names.first() {
+            let count = names.len();
+            out.push(notice(
+                code,
+                format!("this server has {what} ({count}), such as {first}: {add}"),
+                None,
+            ));
+        }
+    };
+    if !has("--with-mail") {
+        let mailboxes = accounts.iter().flat_map(|a| &a.mailboxes);
+        missing(
+            "mail-option-missing",
+            "mailboxes",
+            mailboxes.map(|m| m.address.as_str()).collect(),
+            "add --with-mail to the options of the installer, or no mail service would open them",
+        );
+    }
+    if !has("--without-dns") && !has("--with-dns") {
+        let zones = accounts.iter().flat_map(|a| &a.zones);
+        missing(
+            "dns-option-missing",
+            "DNS zones",
+            zones.map(String::as_str).collect(),
+            "add --with-dns and --dns-address=<public address of this server> to the options of the installer, or --without-dns where other name servers answer for all of them",
+        );
+    }
+    if !has("--without-ftp") && !has("--with-ftp") {
+        let logins = accounts.iter().flat_map(|a| &a.ftp_users);
+        missing(
+            "ftp-option-missing",
+            "FTP logins",
+            logins.map(|f| f.name.as_str()).collect(),
+            "add --with-ftp to the options of the installer, or --without-ftp where nobody uses them any more",
+        );
+    }
+    // Its dry run does not ask for it.
+    if has("--with-dns") && option(installer, "--dns-address=").is_none() {
+        out.push(notice(
+            "dns-address-missing",
+            "--with-dns also needs --dns-address=<public address of this server>, or the installer ends once the old panel has stopped".to_owned(),
+            None,
+        ));
+    }
+    out
 }
 
 /// What the server's mail does after the conversion that it did not do before.
@@ -1394,6 +1461,13 @@ fn mariadb_too_old(running: Option<&str>, package: Option<&DatabaseServer>) -> O
         ),
         Some(version),
     ))
+}
+
+pub(super) const WITH_MARIADB: &str = "--with-mariadb";
+
+/// Whether the database server that stays is MySQL, not MariaDB.
+pub(super) fn keeps_mysql(d: &Detection) -> bool {
+    d.database.as_ref().is_some_and(|s| s.engine == "mysql")
 }
 
 /// The database server's notices: an engine MariaDB cannot open, the server kept as it is, and
@@ -1868,6 +1942,9 @@ fn retired(
     })
 }
 
+/// The way out where no conversion is open.
+pub const MOVE_INSTEAD: &str = "The accounts can still move: install xPanel on a new server and take them from there (xWHM, Transfers, or xwhmapi import server <this server> --all)";
+
 /// The refusals the system itself gives: its version, a container, several panels, xPanel
 /// already here, and the sign-in left when the old panel's users go.
 fn refuse_system(host: &dyn Host, d: &Detection, f: &PanelFacts, out: &mut Vec<Notice>) {
@@ -1875,7 +1952,7 @@ fn refuse_system(host: &dyn Host, d: &Detection, f: &PanelFacts, out: &mut Vec<N
         out.push(notice(
             "os-unsupported",
             format!(
-                "xPanel installs on Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, AlmaLinux and Rocky Linux 8, 9 and 10, and CentOS Stream 9 and 10, not on {} {}",
+                "xPanel installs on Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, AlmaLinux and Rocky Linux 8, 9 and 10, and CentOS Stream 9 and 10, not on {} {}. {MOVE_INSTEAD}",
                 d.os.id, d.os.version_id
             ),
             None,
@@ -2649,7 +2726,11 @@ fn account_notices(a: &Account, read: &Value) -> Vec<Notice> {
             Some(Notice {
                 // An import leaves the tasks paused; `task_notices` says what a conversion does.
                 code: text(&u["code"]).filter(|c| !c.is_empty() && c != "cron-paused")?,
-                message: text(&u["message"]).unwrap_or_default(),
+                message: [&u["message"], &u["snippet"]]
+                    .into_iter()
+                    .filter_map(text)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 subject: Some(a.user.clone()),
             })
         })
@@ -3000,6 +3081,54 @@ fn rivals(host: &dyn Host, incoming: &[String]) -> Result<Vec<String>> {
             return Ok(names);
         }
         names.extend(more);
+    }
+}
+
+/// The installed packages that need one of those the plan retires. They go with them, and come back
+/// with them on a return: rpm removes none by itself. The plan refuses where the server cannot do
+/// without one: its database server, its way in and what dnf itself never removes.
+pub(super) fn take_dependents(host: &dyn Host, packager: Packager, plan: &mut Plan) {
+    let taken = match packager.removal_takes(host, &plan.retired.packages) {
+        Ok(taken) if taken.is_empty() => return,
+        Ok(taken) => taken,
+        Err(why) => {
+            plan.refusals.push(notice(
+                "package-removal-untried",
+                format!("the removal of the old panel's packages could not be tried: {why}"),
+                None,
+            ));
+            return;
+        }
+    };
+    let mut protected = vec!["openssh-server".to_owned()];
+    for file in existing(host, [&"/etc/dnf/protected.d/*.conf"].into_iter()) {
+        let text = read_text(host, &file.to_string_lossy()).unwrap_or_default();
+        protected.extend(text.lines().map(|l| l.trim().to_owned()));
+    }
+    let needed = |p: &&String| stack::kept(p) || protected.iter().any(|g| glob_match(g, p));
+    let kept: Vec<String> = taken.iter().filter(needed).cloned().collect();
+    if !kept.is_empty() {
+        plan.refusals.push(notice(
+            "removal-takes-needed",
+            format!(
+                "removing the old panel's packages would also remove {}, which this server needs: install the system's own package of what they take from the old panel's, then plan again",
+                kept.join(", ")
+            ),
+            None,
+        ));
+        return;
+    }
+    plan.notices.push(notice(
+        "packages-removed-with-panel",
+        format!(
+            "these packages need one of the old panel's and go with them: {}. What xPanel needs of them comes back with it; install the others again afterwards where you use them",
+            taken.join(", ")
+        ),
+        None,
+    ));
+    if packager == Packager::Dnf {
+        plan.retired.packages.extend(taken);
+        plan.retired.packages.sort();
     }
 }
 

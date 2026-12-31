@@ -1,18 +1,18 @@
 //! AutoSSL: issues and renews Let's Encrypt certificates for hosted domains.
 //!
-//! Each certificate is a certbot lineage `xpanel-<certificate id>` kept in a private certbot
-//! configuration (never the distro's `/etc/letsencrypt`, so the distro renewal timer does not
-//! touch it). HTTP-01 tokens are written into the challenge directory every vhost already serves
-//! at `/.well-known/acme-challenge/`. The issued files are copied to `/etc/xpanel/ssl/<id>/`, the
-//! certificate record is stored in desired state, and the web server is reconciled.
+//! Orders go through `xpanel-acme`. HTTP-01 tokens are written into the challenge directory every
+//! vhost already serves at `/.well-known/acme-challenge/`; a wildcard is proved with a DNS record
+//! (`acme_dns`). The issued pair replaces the one in `/etc/xpanel/ssl/<id>/` only once it is
+//! complete, the certificate record is stored in desired state, and the web server is reconciled.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use xpanel_acme::{AUTHORITY_HOST, Engine, Request, WebRoot};
 use xpanel_core::{AccountStatus, ErrorCode, Result, XpanelError};
 use xpanel_os::web::{
     DEFAULT_TLS_CERT, DEFAULT_TLS_KEY, XP_ACME_DIR, XP_SSL_DIR, cert_covers, pair_intact,
@@ -27,16 +27,16 @@ use xpanel_state::{
     atomic_write_json, now_iso_utc, read_json_if_exists,
 };
 
+use crate::acme_dns::{self, Zone, ZoneProofs};
 use crate::error::xpanel_err;
-use crate::executor::{CommandResult, LinuxHostExecutor};
+use crate::executor::LinuxHostExecutor;
 use crate::routes::AgentAppState;
 
-const CERTBOT: &str = "/usr/bin/certbot";
 const OPENSSL: &str = "/usr/bin/openssl";
-const CERTBOT_CONFIG_DIR: &str = "/etc/xpanel/certbot";
-const CERTBOT_WORK_DIR: &str = "/var/lib/xpanel/certbot-work";
-const CERTBOT_LOGS_DIR: &str = "/var/log/xpanel/certbot";
-const CERTBOT_WEBROOT: &str = "/var/lib/xpanel/certbot-webroot";
+/// The account the certificates of sites are ordered with.
+const ACME_STORE: &str = "/etc/xpanel/acme/sites";
+/// Where releases up to 0.1.284 kept it.
+const CERTBOT_STORE: &str = "/etc/xpanel/certbot";
 
 /// Makes the server's own certificate again when it is lost or damaged, self-signed as `install.sh` makes it:
 /// nginx starts with no site at all while a file that its settings name is missing.
@@ -96,12 +96,8 @@ fn default_certificate_argv() -> Vec<String> {
     .to_vec()
 }
 
-/// The authority certbot asks, whose name every working resolver finds.
-const AUTHORITY_HOST: &str = "acme-v02.api.letsencrypt.org";
 /// How long one question may take whether requests for a name arrive here.
 const PROOF_SECS: u64 = 5;
-/// One order: the request, the answer to its challenge and the wait for the authority.
-const ORDER_TIMEOUT: Duration = Duration::from_secs(300);
 /// How many new certificates wait for one reload of the web server, and how long the first of
 /// them waits when the authority answers slowly.
 const APPLY_EVERY: usize = 25;
@@ -109,6 +105,9 @@ const APPLY_WITHIN: Duration = Duration::from_secs(120);
 
 const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 86_400_000;
+/// A wildcard certificate that cannot be renewed as one stays until this long before its end; then
+/// the domain gets one for its own names.
+const WILDCARD_KEPT_MS: i64 = 10 * DAY_MS;
 
 /// Saved AutoSSL policy, with the defaults the xWHM page shows when nothing is saved.
 #[derive(Debug, Clone)]
@@ -163,6 +162,8 @@ pub struct DomainRef<'a> {
     pub name: &'a str,
     pub account_id: &'a str,
     pub suspended: bool,
+    /// The certificate it is served with, where one is chosen.
+    pub certificate_id: Option<&'a str>,
 }
 
 /// Pure due-check: is there a covering certificate that stays valid beyond the renewal window?
@@ -190,10 +191,14 @@ pub fn decide(
     }
     let covering: Vec<&StoredCertificate> =
         certs.iter().filter(|c| covers(c, domain.name)).collect();
-    let threshold = now_ms + policy.renew_days * DAY_MS;
-    if covering
+    // A good wildcard does not renew the certificate that the domain is served with.
+    let own = covering
         .iter()
-        .any(|c| files_present(c) && parse_iso_ms(&c.not_after).is_some_and(|t| t > threshold))
+        .find(|c| domain.certificate_id == Some(c.id.as_str()));
+    if own
+        .map_or(&covering[..], std::slice::from_ref)
+        .iter()
+        .any(|c| files_present(c) && !renewal_due(c, policy, now_ms))
     {
         return Decision::Skip(AutoSslReason::Valid);
     }
@@ -204,12 +209,37 @@ pub fn decide(
     {
         return Decision::Skip(AutoSslReason::UploadKept);
     }
-    // Renew an AutoSSL lineage in place; never overwrite an uploaded certificate.
+    // Renew an AutoSSL certificate in place; never overwrite an uploaded one, nor the wildcard of
+    // the domain above.
     let reuse_id = covering
         .iter()
-        .find(|c| c.source == CertificateSource::Acme)
+        .find(|c| c.source == CertificateSource::Acme && is_of(c, domain.name))
         .map(|c| c.id.clone());
     Decision::Issue { reuse_id }
+}
+
+/// Whether the end of a certificate is within the renewal window. The window never takes more than
+/// two thirds of its lifetime: a short one would be ordered anew at every run.
+fn renewal_due(c: &StoredCertificate, policy: &AutoSslPolicy, now_ms: i64) -> bool {
+    let Some(end) = parse_iso_ms(&c.not_after) else {
+        return true;
+    };
+    let start = c.not_before.as_deref().and_then(parse_iso_ms);
+    let window = policy.renew_days * DAY_MS;
+    end - now_ms <= start.map_or(window, |start| window.min((end - start) * 2 / 3))
+}
+
+/// Whether the certificate was made for this domain, not only covers it with a wildcard.
+fn is_of(c: &StoredCertificate, domain: &str) -> bool {
+    c.names.iter().any(|n| n == domain)
+}
+
+fn wildcard_of(domain: &str) -> String {
+    format!("*.{domain}")
+}
+
+fn has_wildcard(c: &StoredCertificate, domain: &str) -> bool {
+    c.names.contains(&wildcard_of(domain))
 }
 
 fn covers(c: &StoredCertificate, host: &str) -> bool {
@@ -305,12 +335,18 @@ trait CertificateHost: Sync {
     /// Whether another server at this address, such as a proxy, sends what it is asked for the
     /// name on to this one.
     fn passes_on(&self, name: &str, address: IpAddr) -> impl Future<Output = bool> + Send;
-    /// One order at the authority, from the request to the issued files.
-    fn certbot(&self, argv: &[String]) -> impl Future<Output = Result<CommandResult>> + Send;
+    /// The zone whose records can prove a wildcard of the domain.
+    fn zone(&self, domain: &Domain) -> impl Future<Output = Result<Zone>> + Send;
+    /// One order at the authority, proved over HTTP or, for a wildcard, in the zone of its domain.
+    fn order(
+        &self,
+        names: &[String],
+        zone: Option<(&Domain, Zone)>,
+    ) -> impl Future<Output = std::result::Result<Issued, xpanel_acme::Error>> + Send;
     fn install(
         &self,
         id: &str,
-        lineage: &str,
+        issued: &Issued,
     ) -> impl Future<Output = Result<InstalledFiles>> + Send;
     /// Serves the installed certificates.
     fn apply(&self) -> impl Future<Output = Value> + Send;
@@ -354,17 +390,38 @@ impl CertificateHost for AgentAppState {
         }
     }
 
-    async fn certbot(&self, argv: &[String]) -> Result<CommandResult> {
-        LinuxHostExecutor {
-            timeout: ORDER_TIMEOUT,
-            ..self.executor.as_ref().clone()
-        }
-        .run_command(argv)
-        .await
+    async fn zone(&self, domain: &Domain) -> Result<Zone> {
+        acme_dns::find_zone(self, domain).await
     }
 
-    async fn install(&self, id: &str, lineage: &str) -> Result<InstalledFiles> {
-        install_files(self, id, lineage).await
+    async fn order(
+        &self,
+        names: &[String],
+        zone: Option<(&Domain, Zone)>,
+    ) -> std::result::Result<Issued, xpanel_acme::Error> {
+        let engine = Engine::new(ACME_STORE, CERTBOT_STORE);
+        let key = xpanel_acme::new_key()?;
+        let request = Request {
+            names,
+            key_pem: &key,
+            profile: None,
+        };
+        let chain = match zone {
+            Some((domain, zone)) => {
+                let mut records = ZoneProofs::new(self, zone, domain);
+                engine.order(&request, &mut records).await?
+            }
+            None => {
+                engine
+                    .order(&request, &mut WebRoot::new(XP_ACME_DIR))
+                    .await?
+            }
+        };
+        Ok(Issued { chain, key })
+    }
+
+    async fn install(&self, id: &str, issued: &Issued) -> Result<InstalledFiles> {
+        install_files(self, id, issued).await
     }
 
     async fn apply(&self) -> Value {
@@ -430,6 +487,21 @@ enum Refused {
 impl From<XpanelError> for Refused {
     fn from(e: XpanelError) -> Self {
         Self::Name(e)
+    }
+}
+
+impl From<xpanel_acme::Error> for Refused {
+    fn from(e: xpanel_acme::Error) -> Self {
+        match e {
+            xpanel_acme::Error::Authority(said) => match authority_resumes(&said, now_ms()) {
+                Some(until) => Self::Authority(until),
+                None => Self::Order(said),
+            },
+            xpanel_acme::Error::Timeout => Self::Timeout,
+            xpanel_acme::Error::Host(said) => {
+                Self::Name(xpanel_err(ErrorCode::ServiceUnavailable, said))
+            }
+        }
     }
 }
 
@@ -499,8 +571,8 @@ fn iso_of(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// When the authority takes requests from this server again, if what certbot `said` is a limit of
-/// the server. A limit of one name or one set of names leaves the others free. An hour at least:
+/// When the authority takes requests from this server again, if what it `said` is a limit of the
+/// server. A limit of one name or one set of names leaves the others free. An hour at least:
 /// the allowance comes back a request at a time, and a run is worth more than one.
 fn authority_resumes(said: &str, now_ms: i64) -> Option<i64> {
     let line = said.lines().find(|l| {
@@ -621,15 +693,21 @@ fn mail_host(store: &StateStore, domain: &Domain) -> Result<Option<String>> {
     Ok(asked.then_some(name))
 }
 
-/// The AutoSSL certificate of a domain that lacks the domain's name for mail. A domain with an
-/// uploaded certificate has none: a new one in its place would take the uploaded one away.
-fn without_mail_host(
+/// The AutoSSL certificate of a domain that lacks a name it should hold: the one for mail, or the
+/// wildcard of a domain that serves every subdomain. A domain with an uploaded certificate has
+/// none: a new one in its place would take the uploaded one away.
+fn incomplete(
     store: &StateStore,
     domain: &Domain,
     certs: &[StoredCertificate],
 ) -> Result<Option<String>> {
-    let own = [domain.name.clone(), format!("www.{}", domain.name)];
     let mail = format!("mail.{}", domain.name);
+    let own = [
+        domain.name.clone(),
+        format!("www.{}", domain.name),
+        mail.clone(),
+        wildcard_of(&domain.name),
+    ];
     let mut covering = certs.iter().filter(|c| covers(c, &domain.name));
     // One with names of other sites too would lose them.
     let first = covering
@@ -639,103 +717,29 @@ fn without_mail_host(
     let Some(first) = first else {
         return Ok(None);
     };
-    let uploaded = covering.any(|c| c.source != CertificateSource::Acme);
-    if uploaded || certs.iter().any(|c| covers(c, &mail)) || mail_host(store, domain)?.is_none() {
+    if covering.any(|c| c.source != CertificateSource::Acme) {
         return Ok(None);
     }
-    Ok(Some(first.id.clone()))
+    let lacks = (domain.wildcard && !has_wildcard(first, &domain.name))
+        || (!certs.iter().any(|c| covers(c, &mail)) && mail_host(store, domain)?.is_some());
+    Ok(lacks.then(|| first.id.clone()))
 }
 
-fn ensure_webroot() -> Result<()> {
-    let wk = Path::new(CERTBOT_WEBROOT).join(".well-known");
-    std::fs::create_dir_all(&wk)
-        .and_then(|_| std::fs::create_dir_all(XP_ACME_DIR))
-        .and_then(|_| std::fs::create_dir_all(CERTBOT_LOGS_DIR))
-        .map_err(|e| {
-            xpanel_err(
-                ErrorCode::ServiceUnavailable,
-                format!("ACME directories: {e}"),
-            )
-        })?;
-    let link = wk.join("acme-challenge");
-    if std::fs::read_link(&link).ok().as_deref() != Some(Path::new(XP_ACME_DIR)) {
-        let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(XP_ACME_DIR, &link).map_err(|e| {
-            xpanel_err(
-                ErrorCode::ServiceUnavailable,
-                format!("ACME webroot link: {e}"),
-            )
-        })?;
-    }
-    Ok(())
-}
-
-async fn run_certbot(
-    host: &impl CertificateHost,
-    lineage: &str,
-    names: &[String],
-) -> std::result::Result<(), Refused> {
-    let mut argv: Vec<String> = [
-        CERTBOT,
-        "certonly",
-        "--non-interactive",
-        "--agree-tos",
-        "--register-unsafely-without-email",
-        "--webroot",
-        "--webroot-path",
-        CERTBOT_WEBROOT,
-        "--cert-name",
-        lineage,
-        "--key-type",
-        "ecdsa",
-        "--force-renewal",
-        "--config-dir",
-        CERTBOT_CONFIG_DIR,
-        "--work-dir",
-        CERTBOT_WORK_DIR,
-        "--logs-dir",
-        CERTBOT_LOGS_DIR,
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    for n in names {
-        argv.push("-d".to_string());
-        argv.push(n.clone());
-    }
-    let out = host.certbot(&argv).await?;
-    if out.ok {
-        return Ok(());
-    }
-    let said = format!("{}\n{}", out.stderr, out.stdout);
-    if let Some(until) = authority_resumes(&said, now_ms()) {
-        return Err(Refused::Authority(until));
-    }
-    if out.stderr == "command timed out" {
-        return Err(Refused::Timeout);
-    }
-    // An answer of the authority itself stands alone on the line after this one.
-    let detail = match said.split_once("An unexpected error occurred:\n") {
-        Some((_, rest)) => rest.lines().next().unwrap_or_default().to_owned(),
-        None => said
-            .lines()
-            .filter(|l| l.contains("Detail:") || l.contains("Error") || l.contains("error"))
-            .take(3)
-            .collect::<Vec<_>>()
-            .join(" "),
-    };
-    Err(Refused::Order(detail.trim().to_owned()))
+/// A new key and the chain the authority issued for it.
+struct Issued {
+    chain: String,
+    key: String,
 }
 
 struct InstalledFiles {
     cert_path: String,
     key_path: String,
+    not_before: Option<String>,
     not_after: String,
     fingerprint: Option<String>,
 }
 
-async fn install_files(state: &AgentAppState, id: &str, lineage: &str) -> Result<InstalledFiles> {
-    let live = Path::new(CERTBOT_CONFIG_DIR).join("live").join(lineage);
+async fn install_files(state: &AgentAppState, id: &str, issued: &Issued) -> Result<InstalledFiles> {
     let dir = Path::new(XP_SSL_DIR).join(id);
     let io = |e: std::io::Error| {
         xpanel_err(
@@ -747,12 +751,32 @@ async fn install_files(state: &AgentAppState, id: &str, lineage: &str) -> Result
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
     let cert_path = dir.join("fullchain.pem");
     let key_path = dir.join("privkey.pem");
-    for (src, dst) in [("fullchain.pem", &cert_path), ("privkey.pem", &key_path)] {
-        // Write beside, then rename, so nginx never reads a half-written pair member.
-        let tmp = dst.with_extension("pem.new");
-        std::fs::copy(live.join(src), &tmp).map_err(io)?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(io)?;
-        std::fs::rename(&tmp, dst).map_err(io)?;
+    let beside = |file: &Path| file.with_extension("pem.new");
+    let pair = [(&key_path, &issued.key), (&cert_path, &issued.chain)];
+    // Both are complete beside the old pair before either takes its place.
+    for (file, text) in pair {
+        let mut new = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(beside(file))
+            .map_err(io)?;
+        std::io::Write::write_all(&mut new, text.as_bytes())
+            .and_then(|()| new.sync_all())
+            .map_err(io)?;
+    }
+    if !pair_intact(
+        &beside(&cert_path).to_string_lossy(),
+        &beside(&key_path).to_string_lossy(),
+    ) {
+        return Err(xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "the certificate authority sent no readable certificate; the one in place stays",
+        ));
+    }
+    for (file, _) in pair {
+        std::fs::rename(beside(file), file).map_err(io)?;
     }
     let cert_s = cert_path.to_string_lossy().to_string();
     let out = state
@@ -763,22 +787,23 @@ async fn install_files(state: &AgentAppState, id: &str, lineage: &str) -> Result
             "-in".to_string(),
             cert_s.clone(),
             "-noout".to_string(),
-            "-enddate".to_string(),
+            "-dates".to_string(),
             "-fingerprint".to_string(),
             "-sha256".to_string(),
         ])
         .await?;
-    let not_after = out
-        .stdout
-        .lines()
-        .find(|l| l.starts_with("notAfter="))
-        .and_then(openssl_date_to_iso)
-        .ok_or_else(|| {
-            xpanel_err(
-                ErrorCode::ServiceUnavailable,
-                "issued certificate has no readable expiry",
-            )
-        })?;
+    let date = |name: &str| {
+        let mut lines = out.stdout.lines();
+        lines
+            .find(|l| l.starts_with(name))
+            .and_then(openssl_date_to_iso)
+    };
+    let not_after = date("notAfter=").ok_or_else(|| {
+        xpanel_err(
+            ErrorCode::ServiceUnavailable,
+            "issued certificate has no readable expiry",
+        )
+    })?;
     let fingerprint = out
         .stdout
         .lines()
@@ -787,6 +812,7 @@ async fn install_files(state: &AgentAppState, id: &str, lineage: &str) -> Result
     Ok(InstalledFiles {
         cert_path: cert_s,
         key_path: key_path.to_string_lossy().to_string(),
+        not_before: date("notBefore="),
         not_after,
         fingerprint,
     })
@@ -858,28 +884,99 @@ async fn apply_web_config(state: &AgentAppState) -> Value {
     }
 }
 
+/// What one request is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// The domain needs a certificate.
+    Due,
+    /// Its owner asks for every subdomain too, so no other certificate will do.
+    Wildcard,
+    /// Its certificate is good and only lacks a name.
+    MoreNames,
+}
+
+/// An order for the domain and all its subdomains, proved in its DNS zone.
+async fn order_wildcard(
+    host: &impl CertificateHost,
+    domain: &Domain,
+    names: &[String],
+) -> std::result::Result<Issued, Refused> {
+    let zone = host.zone(domain).await?;
+    crate::job_progress::phase("order");
+    Ok(host.order(names, Some((domain, zone))).await?)
+}
+
 /// Requests, installs and records a certificate for one domain. Returns the result row; a
-/// domain whose names do not point here comes back `skipped` without contacting the CA. With
-/// `for_mail` the certificate is still good and asked again only to have the name for mail.
+/// domain whose names do not point here comes back `skipped` without contacting the CA.
 async fn issue_for(
     host: &impl CertificateHost,
     store: &StateStore,
     domain: &Domain,
     acc: &StoredAccount,
     reuse_id: Option<String>,
-    for_mail: bool,
+    purpose: Purpose,
 ) -> std::result::Result<Value, Refused> {
+    let certs = store.list_certificates(Some(&domain.account_id))?;
+    let current = certs.iter().find(|c| Some(&c.id) == reuse_id.as_ref());
+    let id = (reuse_id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    crate::job_progress::phase("names");
+    let mut left_out = Vec::new();
+    let held = current.is_some_and(|c| has_wildcard(c, &domain.name));
+    if purpose == Purpose::Wildcard || held || domain.wildcard {
+        let names = vec![domain.name.clone(), wildcard_of(&domain.name)];
+        match order_wildcard(host, domain, &names).await {
+            Ok(issued) => {
+                return serve(
+                    host,
+                    store,
+                    domain,
+                    acc,
+                    &id,
+                    names,
+                    AcmeChallenge::Dns01,
+                    &issued,
+                )
+                .await;
+            }
+            Err(e)
+                if purpose == Purpose::Wildcard
+                    || e.stops_until().is_some()
+                    || matches!(e, Refused::Timeout) =>
+            {
+                return Err(e);
+            }
+            Err(e) => {
+                let said = e.detail();
+                tracing::warn!(domain = %domain.name, %said, "no wildcard certificate");
+                let left = |c: &StoredCertificate| {
+                    parse_iso_ms(&c.not_after).unwrap_or_default() - now_ms()
+                };
+                if held && current.is_some_and(|c| files_present(c) && left(c) > WILDCARD_KEPT_MS) {
+                    return Ok(json!({
+                        "domain": domain.name,
+                        "username": acc.username,
+                        "outcome": "skipped",
+                        "reason": AutoSslReason::WildcardKept,
+                        "error": said,
+                    }));
+                }
+                left_out.push(wildcard_of(&domain.name));
+            }
+        }
+    }
     let pool = store.get_ip_pool()?;
     let bound = [
         domain.ipv4.as_deref().or(Some(&acc.ipv4)),
         domain.ipv6.as_deref().or(acc.ipv6.as_deref()),
     ];
     let served = served_ips(bound, &pool);
-    crate::job_progress::phase("names");
     let expected = public_ips(bound, &pool);
+    let has = |name: &String| current.is_some_and(|c| covers(c, name));
     let asked = names_to_request(host, domain, mail_host(store, domain)?, &served).await?;
-    let (mut names, mut left_out, mail) = match asked {
-        Names::Request { mail: None, .. } if for_mail => {
+    let (mut names, mail) = match asked {
+        Names::Request { mail, .. }
+            if purpose == Purpose::MoreNames && mail.as_ref().is_none_or(has) =>
+        {
             return Ok(skipped_row(
                 &domain.name,
                 &acc.username,
@@ -888,9 +985,12 @@ async fn issue_for(
         }
         Names::Request {
             names,
-            left_out,
+            left_out: elsewhere,
             mail,
-        } => (names, left_out, mail),
+        } => {
+            left_out.extend(elsewhere);
+            (names, mail)
+        }
         Names::Skip(reason, found) => {
             return Ok(json!({
                 "domain": domain.name,
@@ -902,44 +1002,44 @@ async fn issue_for(
             }));
         }
     };
-    let id = reuse_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let lineage = format!("xpanel-{id}");
-    // certbot places the order, answers the HTTP-01 challenge and waits for the CA in one run.
     crate::job_progress::phase("order");
-    match (run_certbot(host, &lineage, &names).await, mail) {
+    let ordered = host.order(&names, None).await.map_err(Refused::from);
+    let issued = match (ordered, mail) {
         // A name for mail that the authority does not reach must not cost the site its certificate.
-        (Err(Refused::Order(said)), Some(mail)) if !for_mail => {
+        (Err(Refused::Order(said)), Some(mail)) if purpose != Purpose::MoreNames => {
             tracing::warn!(name = %mail, %said, "the certificate is requested without the name for mail");
             names.retain(|n| *n != mail);
             left_out.push(mail);
-            run_certbot(host, &lineage, &names).await?;
+            host.order(&names, None).await?
         }
-        (done, _) => done?,
-    }
-    crate::job_progress::phase("install");
-    let files = host.install(&id, &lineage).await?;
-    store.upsert_certificate(
-        &NewCertificate {
-            id: Some(id.clone()),
-            account_id: Some(domain.account_id.clone()),
-            names: names.clone(),
-            source: CertificateSource::Acme,
-            challenge: Some(AcmeChallenge::Http01),
-            not_before: None,
-            not_after: files.not_after.clone(),
-            auto_renew: true,
-            cert_path: files.cert_path,
-            key_path: files.key_path,
-            chain_path: None,
-            fingerprint_sha256: files.fingerprint,
-        },
-        &MutationOptions::default(),
-    )?;
-    if domain.certificate_id.as_deref() != Some(id.as_str()) {
+        (ordered, _) => ordered?,
+    };
+    let http = AcmeChallenge::Http01;
+    let mut row = serve(host, store, domain, acc, &id, names, http, &issued).await?;
+    row["leftOut"] = json!(left_out);
+    row["expected"] = json!(expected);
+    Ok(row)
+}
+
+/// Installs an issued certificate and gives it to its domain.
+#[allow(clippy::too_many_arguments)]
+async fn serve(
+    host: &impl CertificateHost,
+    store: &StateStore,
+    domain: &Domain,
+    acc: &StoredAccount,
+    id: &str,
+    names: Vec<String>,
+    challenge: AcmeChallenge,
+    issued: &Issued,
+) -> std::result::Result<Value, Refused> {
+    let account = Some(domain.account_id.clone());
+    let files = keep(host, store, id, account, &names, challenge, issued).await?;
+    if domain.certificate_id.as_deref() != Some(id) {
         store.update_domain(
             &domain.id,
             &DomainPatch {
-                certificate_id: Some(Some(id.clone())),
+                certificate_id: Some(Some(id.to_owned())),
                 ..DomainPatch::default()
             },
             &MutationOptions::default(),
@@ -950,11 +1050,43 @@ async fn issue_for(
         "username": acc.username,
         "outcome": "issued",
         "names": names,
-        "leftOut": left_out,
-        "expected": expected,
+        "leftOut": [],
+        "expected": [],
         "certificateId": id,
         "notAfter": files.not_after,
     }))
+}
+
+/// Installs the files of an issued certificate and records it.
+async fn keep(
+    host: &impl CertificateHost,
+    store: &StateStore,
+    id: &str,
+    account_id: Option<String>,
+    names: &[String],
+    challenge: AcmeChallenge,
+    issued: &Issued,
+) -> Result<InstalledFiles> {
+    crate::job_progress::phase("install");
+    let files = host.install(id, issued).await?;
+    store.upsert_certificate(
+        &NewCertificate {
+            id: Some(id.to_owned()),
+            account_id,
+            names: names.to_vec(),
+            source: CertificateSource::Acme,
+            challenge: Some(challenge),
+            not_before: files.not_before.clone(),
+            not_after: files.not_after.clone(),
+            auto_renew: true,
+            cert_path: files.cert_path.clone(),
+            key_path: files.key_path.clone(),
+            chain_path: None,
+            fingerprint_sha256: files.fingerprint.clone(),
+        },
+        &MutationOptions::default(),
+    )?;
+    Ok(files)
 }
 
 /// The steps of one domain's certificate request (`ssl.issue`), in the order [`issue`] enters them.
@@ -966,11 +1098,13 @@ pub struct IssueRequest {
     acc: StoredAccount,
     domain: Domain,
     reuse_id: Option<String>,
+    purpose: Purpose,
 }
 
-/// Refuses at once a request for a domain that is not the account's, a wildcard, a suspended
-/// account or domain, a certificate that is not an AutoSSL one of the account, or a request while
-/// another AutoSSL request runs. `certificate_id` names the AutoSSL certificate to renew in place.
+/// Refuses at once a request for a domain that is not the account's, a suspended account or
+/// domain, a certificate that is not an AutoSSL one of the domain, or a request while another
+/// AutoSSL request runs. `*.example.com` asks for a certificate of `example.com` with all its
+/// subdomains. `certificate_id` names the AutoSSL certificate to renew in place.
 pub fn prepare_issue(
     state: &AgentAppState,
     account_id: &str,
@@ -981,18 +1115,16 @@ pub fn prepare_issue(
     let acc = store
         .get_account_by_id(account_id)?
         .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "account not found"))?;
-    let wanted = domain_name.trim().to_ascii_lowercase();
+    let asked = domain_name.trim().to_ascii_lowercase();
+    let (wanted, purpose) = match asked.strip_prefix("*.") {
+        Some(domain) => (domain, Purpose::Wildcard),
+        None => (asked.as_str(), Purpose::Due),
+    };
     let domain = store
         .list_domains(Some(account_id))?
         .into_iter()
         .find(|d| d.name == wanted)
         .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "domain not found on this account"))?;
-    if domain.name.starts_with("*.") {
-        return Err(xpanel_err(
-            ErrorCode::Validation,
-            "wildcard names need DNS validation, which AutoSSL does not do",
-        ));
-    }
     if acc.status != AccountStatus::Active || domain.suspended {
         return Err(xpanel_err(
             ErrorCode::Conflict,
@@ -1011,11 +1143,17 @@ pub fn prepare_issue(
                     "only AutoSSL certificates can be renewed here",
                 ));
             }
+            if !is_of(cert, wanted) {
+                return Err(xpanel_err(
+                    ErrorCode::Validation,
+                    "the certificate is not one of this domain",
+                ));
+            }
             Some(cert.id.clone())
         }
         None => certs
             .iter()
-            .find(|c| c.source == CertificateSource::Acme && covers(c, &domain.name))
+            .find(|c| c.source == CertificateSource::Acme && is_of(c, wanted))
             .map(|c| c.id.clone()),
     };
     if !try_start_run() {
@@ -1024,12 +1162,12 @@ pub fn prepare_issue(
             "an AutoSSL run is already in progress",
         ));
     }
-    ensure_webroot().inspect_err(|_| finish_run())?;
     Ok(IssueRequest {
         store,
         acc,
         domain,
         reuse_id,
+        purpose,
     })
 }
 
@@ -1042,11 +1180,16 @@ pub async fn issue(state: &AgentAppState, request: IssueRequest) -> Result<Value
         acc,
         domain,
         reuse_id,
+        purpose,
     } = request;
     crate::job_progress::item(Some(&domain.name));
-    let outcome = issue_for(state, &store, &domain, &acc, reuse_id, false).await;
+    acme_dns::remove_placed(state).await;
+    let outcome = issue_for(state, &store, &domain, &acc, reuse_id, purpose).await;
     finish_run();
     let row = outcome.map_err(Refused::into_error)?;
+    if let Some(said) = row["error"].as_str() {
+        return Err(xpanel_err(ErrorCode::PreconditionFailed, said));
+    }
     if row["outcome"] != "issued" {
         return Err(not_pointing_here(&domain.name, &row));
     }
@@ -1085,7 +1228,7 @@ fn not_pointing_here(name: &str, row: &Value) -> XpanelError {
 
 /// Requests, installs and records the certificate of one WHM domain forward. No account or hosted
 /// site owns the name, so the record has no account; requests for the name must arrive at the
-/// forward's own address. `reuse_id` renews that lineage in place.
+/// forward's own address. `reuse_id` renews that certificate in place.
 async fn issue_forward_cert(
     host: &impl CertificateHost,
     store: &StateStore,
@@ -1104,29 +1247,19 @@ async fn issue_forward_cert(
         )));
     }
     let id = reuse_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let lineage = format!("xpanel-{id}");
     let names = vec![forward.domain.clone()];
     crate::job_progress::phase("order");
-    run_certbot(host, &lineage, &names).await?;
-    crate::job_progress::phase("install");
-    let files = host.install(&id, &lineage).await?;
-    store.upsert_certificate(
-        &NewCertificate {
-            id: Some(id.clone()),
-            account_id: None,
-            names: names.clone(),
-            source: CertificateSource::Acme,
-            challenge: Some(AcmeChallenge::Http01),
-            not_before: None,
-            not_after: files.not_after.clone(),
-            auto_renew: true,
-            cert_path: files.cert_path,
-            key_path: files.key_path,
-            chain_path: None,
-            fingerprint_sha256: files.fingerprint.clone(),
-        },
-        &MutationOptions::default(),
-    )?;
+    let issued = host.order(&names, None).await?;
+    let files = keep(
+        host,
+        store,
+        &id,
+        None,
+        &names,
+        AcmeChallenge::Http01,
+        &issued,
+    )
+    .await?;
     Ok(json!({
         "id": id,
         "names": names,
@@ -1164,7 +1297,6 @@ pub async fn issue_forward(state: &AgentAppState, domain: &str) -> Result<Value>
             "an AutoSSL run is already in progress",
         ));
     }
-    ensure_webroot().inspect_err(|_| finish_run())?;
     let outcome = issue_forward_cert(state, &store, forward, reuse_id).await;
     finish_run();
     let certificate = outcome.map_err(Refused::into_error)?;
@@ -1186,7 +1318,7 @@ pub async fn run(state: &AgentAppState, account_id: Option<&str>, manual: bool) 
     if !policy.enabled && !manual {
         return Ok(json!({ "state": "disabled", "startedAt": now_iso_utc() }));
     }
-    ensure_webroot()?;
+    acme_dns::remove_placed(state).await;
     let record = run_for(state, &store, &policy, account_id, manual).await?;
     if account_id.is_none() {
         let path: PathBuf = server_path(&root, AUTOSSL_RUN_FILE);
@@ -1213,17 +1345,16 @@ async fn run_for(
     let mut waiting = 0;
     let mut applied = tokio::time::Instant::now();
     let mut reconcile = json!({ "state": "not-needed" });
-    // Good certificates without the name for mail, with the place of the domain's row.
-    let mut for_mail = Vec::new();
-    let domains = store.live().list_domains(account_id)?;
+    // Good certificates that lack a name, with the place of the domain's row.
+    let mut lacking = Vec::new();
+    let mut domains = store.live().list_domains(account_id)?;
+    // A domain goes before its subdomains: its new wildcard may be all they need.
+    domains.sort_by_key(|d| d.name.matches('.').count());
     let count = domains.len() as u64;
     for (done, domain) in domains.into_iter().enumerate() {
         // A manual run is a job: it shows the domain it checks and how many are left.
         crate::job_progress::units(done as u64, Some(count), "domains");
         crate::job_progress::item(Some(&domain.name));
-        if domain.name.starts_with("*.") {
-            continue;
-        }
         let Some(acc) = store.get_account_by_id(&domain.account_id)? else {
             continue;
         };
@@ -1233,6 +1364,7 @@ async fn run_for(
                 name: &domain.name,
                 account_id: &domain.account_id,
                 suspended: domain.suspended,
+                certificate_id: domain.certificate_id.as_deref(),
             },
             acc.status == AccountStatus::Active,
             policy,
@@ -1244,16 +1376,16 @@ async fn run_for(
         let reuse_id = match decision {
             Decision::Skip(reason) => {
                 if reason == AutoSslReason::Valid
-                    && let Some(id) = without_mail_host(store, &domain, &certs)?
+                    && let Some(id) = incomplete(store, &domain, &certs)?
                 {
-                    for_mail.push((results.len(), domain.clone(), acc.clone(), id));
+                    lacking.push((results.len(), domain.clone(), acc.clone(), id));
                 }
                 results.push(skipped_row(&domain.name, &acc.username, reason));
                 continue;
             }
             Decision::Issue { reuse_id } => reuse_id,
         };
-        match issue_for(host, store, &domain, &acc, reuse_id, false).await {
+        match issue_for(host, store, &domain, &acc, reuse_id, Purpose::Due).await {
             Ok(row) if row["outcome"] == "issued" => {
                 issued += 1;
                 waiting += 1;
@@ -1288,10 +1420,7 @@ async fn run_for(
             else {
                 continue;
             };
-            let due = !files_present(cert)
-                || parse_iso_ms(&cert.not_after)
-                    .is_none_or(|t| t - now_ms <= policy.renew_days * DAY_MS);
-            if !due {
+            if files_present(cert) && !renewal_due(cert, policy, now_ms) {
                 continue;
             }
             match issue_forward_cert(host, store, &forward, Some(cert.id.clone())).await {
@@ -1312,12 +1441,12 @@ async fn run_for(
         }
     }
     // Last, so that a limit of the authority takes no certificate from a site that has none.
-    for (row, domain, acc, id) in for_mail {
+    for (row, domain, acc, id) in lacking {
         if stopped.is_some() {
             break;
         }
         crate::job_progress::item(Some(&domain.name));
-        match issue_for(host, store, &domain, &acc, Some(id), true).await {
+        match issue_for(host, store, &domain, &acc, Some(id), Purpose::MoreNames).await {
             Ok(done) => {
                 let new = u64::from(done["outcome"] == "issued");
                 issued += new;
@@ -1328,7 +1457,7 @@ async fn run_for(
             Err(e) => {
                 stopped = e.stops_until().map(|until| (e.reason(), until));
                 let said = e.detail();
-                tracing::warn!(domain = %domain.name, %said, "the certificate has no name for mail");
+                tracing::warn!(domain = %domain.name, %said, "the certificate still lacks a name");
             }
         }
         if waiting == APPLY_EVERY || (waiting > 0 && applied.elapsed() >= APPLY_WITHIN) {
@@ -1377,6 +1506,7 @@ mod tests {
             name,
             account_id: "a1",
             suspended: false,
+            certificate_id: None,
         }
     }
 
@@ -1438,7 +1568,7 @@ mod tests {
         );
     }
 
-    /// A certbot, a resolver and a web server that write down what they are asked.
+    /// An authority, a resolver and a web server that write down what they are asked.
     #[derive(Default)]
     struct FakeHost {
         /// Names that point to another server.
@@ -1449,10 +1579,12 @@ mod tests {
         silent: Vec<String>,
         /// The silent ones answer like names that do not exist, as with `myhostname`.
         unknown: bool,
-        /// What certbot prints from this order on, counted from 1.
+        /// What the authority answers from this order on, counted from 1.
         refuses: Option<(usize, &'static str)>,
         /// A name the authority does not reach.
         unreached: Option<&'static str>,
+        /// Whether the DNS of the names is this server's to change.
+        zone: bool,
         lookups: Mutex<Vec<String>>,
         orders: Mutex<Vec<String>>,
         order_takes: Duration,
@@ -1484,28 +1616,42 @@ mod tests {
             self.proxied.iter().any(|s| s == name)
         }
 
-        async fn certbot(&self, argv: &[String]) -> Result<CommandResult> {
+        async fn zone(&self, domain: &Domain) -> Result<Zone> {
+            let elsewhere = || xpanel_err(ErrorCode::PreconditionFailed, "the DNS is elsewhere");
+            assert!(!domain.name.starts_with("*."));
+            self.zone.then(Zone::default).ok_or_else(elsewhere)
+        }
+
+        async fn order(
+            &self,
+            names: &[String],
+            zone: Option<(&Domain, Zone)>,
+        ) -> std::result::Result<Issued, xpanel_acme::Error> {
+            let wildcard = names.iter().any(|n| n.starts_with("*."));
+            assert_eq!(wildcard, zone.is_some(), "{names:?}");
             tokio::time::sleep(self.order_takes).await;
             let mut orders = self.orders.lock().unwrap();
-            orders.push(argv.last().unwrap().clone());
-            let unreached = self.unreached.is_some_and(|n| argv.iter().any(|a| a == n));
+            orders.push(names.last().unwrap().clone());
+            let unreached = self.unreached.is_some_and(|n| names.iter().any(|a| a == n));
             let said = self
                 .refuses
                 .filter(|(from, _)| orders.len() >= *from)
                 .map(|(_, said)| said)
-                .or(unreached.then_some("Detail: 192.0.2.10: Invalid response: 404"));
-            Ok(CommandResult {
-                ok: said.is_none(),
-                code: i32::from(said.is_some()),
-                stdout: String::new(),
-                stderr: said.unwrap_or_default().to_owned(),
-            })
+                .or(unreached.then_some("192.0.2.10: Invalid response: 404"));
+            match said {
+                Some(said) => Err(xpanel_acme::Error::Authority(said.to_owned())),
+                None => Ok(Issued {
+                    chain: String::new(),
+                    key: String::new(),
+                }),
+            }
         }
 
-        async fn install(&self, id: &str, _lineage: &str) -> Result<InstalledFiles> {
+        async fn install(&self, id: &str, _issued: &Issued) -> Result<InstalledFiles> {
             Ok(InstalledFiles {
                 cert_path: format!("{XP_SSL_DIR}/{id}/fullchain.pem"),
                 key_path: format!("{XP_SSL_DIR}/{id}/privkey.pem"),
+                not_before: None,
                 not_after: "2099-01-01T00:00:00.000Z".to_owned(),
                 fingerprint: None,
             })
@@ -1570,8 +1716,31 @@ mod tests {
                 .unwrap()
         }
 
+        /// Makes the site serve every subdomain.
+        fn is_wildcard(&self, site: &str) {
+            let domain = self.store.get_domain(site).unwrap().unwrap();
+            let patch = DomainPatch {
+                wildcard: Some(true),
+                ..DomainPatch::default()
+            };
+            self.store
+                .update_domain(&domain.id, &patch, &MutationOptions::default())
+                .unwrap();
+        }
+
         /// Saves a certificate with files, valid for long, and gives it to the site.
         fn has(&self, dir: &Path, site: &str, source: CertificateSource, names: &[&str]) {
+            self.has_until(dir, site, source, names, "2099-01-01T00:00:00.000Z");
+        }
+
+        fn has_until(
+            &self,
+            dir: &Path,
+            site: &str,
+            source: CertificateSource,
+            names: &[&str],
+            not_after: &str,
+        ) {
             let file = |name: &str, kind: &str| {
                 let path = dir.join(format!("{site}-{name}"));
                 let pem = format!("-----BEGIN {kind}-----\nMAA=\n-----END {kind}-----\n");
@@ -1586,9 +1755,13 @@ mod tests {
                 account_id: Some(domain.account_id.clone()),
                 names: names.iter().map(|n| (*n).to_owned()).collect(),
                 source,
-                challenge: acme.then_some(AcmeChallenge::Http01),
+                challenge: acme.then_some(if names.iter().any(|n| n.starts_with("*.")) {
+                    AcmeChallenge::Dns01
+                } else {
+                    AcmeChallenge::Http01
+                }),
                 not_before: None,
-                not_after: "2099-01-01T00:00:00.000Z".to_owned(),
+                not_after: not_after.to_owned(),
                 auto_renew: acme,
                 cert_path: file("fullchain.pem", "CERTIFICATE"),
                 key_path: file("privkey.pem", "PRIVATE KEY"),
@@ -1695,9 +1868,88 @@ mod tests {
         assert_eq!(sites.run(&host).await["stopped"], "rate-limited");
     }
 
-    /// What certbot prints when the authority refuses an order.
-    const NEW_ORDERS: &str = "Saving debug log to /var/log/xpanel/certbot/letsencrypt.log\nAn unexpected error occurred:\ntoo many new orders (300) from this account in the last 3h0m0s, retry after 2098-12-25 18:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/#new-orders-per-account\nAsk for help or search for solutions at https://community.letsencrypt.org.";
-    const ONE_NAME: &str = "An unexpected error occurred:\ntoo many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2098-12-25 18:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/#new-certificates-per-exact-set-of-identifiers";
+    /// What the authority answers when it refuses an order.
+    const NEW_ORDERS: &str = "too many new orders (300) from this account in the last 3h0m0s, retry after 2098-12-25 18:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/#new-orders-per-account";
+    const ONE_NAME: &str = "too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after 2098-12-25 18:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/#new-certificates-per-exact-set-of-identifiers";
+
+    #[tokio::test]
+    async fn a_domain_that_serves_every_subdomain_gets_a_wildcard_where_its_dns_is_here() {
+        let sites = MailSites::new(2, 1);
+        sites.is_wildcard("s000.test");
+        let host = FakeHost {
+            zone: true,
+            ..FakeHost::default()
+        };
+        let run = sites.run(&host).await;
+        let row = &run["results"][0];
+        assert_eq!(row["names"], json!(["s000.test", "*.s000.test"]));
+        assert_eq!(row["leftOut"], json!([]));
+        assert_eq!(
+            *host.orders.lock().unwrap(),
+            ["*.s000.test", "www.s001.test"]
+        );
+        // Its names are not looked up: the DNS record proves them.
+        assert!(
+            !host
+                .lookups
+                .lock()
+                .unwrap()
+                .contains(&"s000.test".to_owned())
+        );
+        let saved = sites.store.list_certificates(None).unwrap();
+        let of = |name: &str| saved.iter().find(|c| is_of(c, name)).unwrap().challenge;
+        assert_eq!(of("s000.test"), Some(AcmeChallenge::Dns01));
+        assert_eq!(of("s001.test"), Some(AcmeChallenge::Http01));
+
+        // Elsewhere it gets the names that lead here, and the row tells what is missing.
+        let sites = MailSites::new(1, 0);
+        sites.is_wildcard("s000.test");
+        let host = FakeHost::default();
+        let row = &sites.run(&host).await["results"][0];
+        assert_eq!(row["names"], json!(["s000.test", "www.s000.test"]));
+        assert_eq!(row["leftOut"], json!(["*.s000.test"]));
+    }
+
+    #[tokio::test]
+    async fn a_certificate_grows_to_the_wildcard_and_does_not_shrink_while_it_is_good() {
+        use CertificateSource::Acme;
+        let files = crate::test_dir::TestDir::new("xpanel-autossl-wildcard");
+        let sites = MailSites::new(1, 0);
+        sites.is_wildcard("s000.test");
+        sites.has(&files, "s000.test", Acme, &["s000.test", "www.s000.test"]);
+        let host = FakeHost {
+            zone: true,
+            ..FakeHost::default()
+        };
+        assert_eq!(sites.run(&host).await["results"][0]["outcome"], "issued");
+        assert_eq!(*host.orders.lock().unwrap(), ["*.s000.test"]);
+        // No DNS here: the good certificate stays, and nothing is ordered.
+        let sites = MailSites::new(1, 0);
+        sites.is_wildcard("s000.test");
+        sites.has(&files, "s000.test", Acme, &["s000.test", "www.s000.test"]);
+        let host = FakeHost::default();
+        assert_eq!(sites.run(&host).await["results"][0]["reason"], "valid");
+        assert!(host.orders.lock().unwrap().is_empty());
+
+        // A wildcard due for renewal, whose DNS moved away.
+        let ends_in = |days: i64| iso_of(now_ms() + days * DAY_MS);
+        for (days, outcome) in [(20, "skipped"), (5, "issued")] {
+            let sites = MailSites::new(1, 0);
+            let names = ["s000.test", "*.s000.test"];
+            sites.has_until(&files, "s000.test", Acme, &names, &ends_in(days));
+            let host = FakeHost::default();
+            let run = sites.run(&host).await;
+            let row = &run["results"][0];
+            assert_eq!(row["outcome"], outcome, "{days}");
+            if outcome == "skipped" {
+                assert_eq!(row["reason"], "wildcard-kept");
+                assert_eq!(row["error"], "the DNS is elsewhere");
+                assert!(host.orders.lock().unwrap().is_empty());
+            } else {
+                assert_eq!(row["leftOut"], json!(["*.s000.test"]));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn a_run_stops_when_the_authority_takes_no_more_orders() {
@@ -1952,7 +2204,7 @@ mod tests {
                 reuse_id: Some("c1".into())
             }
         );
-        // An expiring upload is replaced by a new lineage, never overwritten.
+        // An expiring upload is replaced by a new certificate, never overwritten.
         assert_eq!(
             decide(&d, true, &p, "u", std::slice::from_ref(&upload), now, &yes),
             Decision::Issue { reuse_id: None }
@@ -2008,6 +2260,39 @@ mod tests {
         assert_eq!(
             decide(&d, true, &excl_acc, "u", &[], now, &yes),
             Decision::Skip(AutoSslReason::Excluded)
+        );
+    }
+
+    #[test]
+    fn a_short_certificate_is_renewed_after_a_third_of_its_life() {
+        let p = AutoSslPolicy::from_value(None);
+        let end = "2027-01-07T00:00:00.000Z";
+        let mut short = cert("c1", &["a.test"], end, CertificateSource::Acme);
+        short.not_before = Some("2027-01-01T00:00:00.000Z".into());
+        let at = |day: &str| parse_iso_ms(day).unwrap();
+        assert!(!renewal_due(&short, &p, at("2027-01-02T00:00:00Z")));
+        assert!(renewal_due(&short, &p, at("2027-01-03T00:00:01Z")));
+        // A longer one follows the window of the policy.
+        short.not_before = Some("2026-10-09T00:00:00.000Z".into());
+        assert!(renewal_due(&short, &p, at("2026-12-20T00:00:00Z")));
+        assert!(!renewal_due(&short, &p, at("2026-12-01T00:00:00Z")));
+    }
+
+    #[test]
+    fn the_wildcard_of_the_domain_above_is_not_renewed_for_a_subdomain() {
+        let p = AutoSslPolicy::from_value(None);
+        let now = parse_iso_ms("2027-01-01T00:00:00Z").unwrap();
+        let near = "2027-01-10T00:00:00.000Z";
+        let above = cert(
+            "w",
+            &["example.test", "*.example.test"],
+            near,
+            CertificateSource::Acme,
+        );
+        let shop = domain("shop.example.test");
+        assert_eq!(
+            decide(&shop, true, &p, "u", &[above], now, &|_| true),
+            Decision::Issue { reuse_id: None }
         );
     }
 

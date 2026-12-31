@@ -335,6 +335,7 @@
     "greylistScore": "Greylist score",
     "rejectScore": "Reject score",
     "autodeleteScore": "Auto-delete score",
+    "scoreNever": "A message never reaches a score of 100: enter it to leave an action out.",
     "allowlistWhitelist": "Allowlist (whitelist)",
     "addressesDomainsCidrsOnePer": "Addresses, domains, or CIDRs, one per line.",
     "blocklistBlacklist": "Blocklist (blacklist)",

@@ -3,16 +3,17 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::unistd::geteuid;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -279,7 +280,8 @@ pub struct ParticipantHandle {
     sock_dev: u64,
     sock_ino: u64,
     sock_uid: u32,
-    shutdown: Arc<AtomicBool>,
+    /// The thread ends when this closes.
+    running: Option<UnixStream>,
     thread: Option<JoinHandle<()>>,
     closed: bool,
 }
@@ -294,7 +296,7 @@ impl ParticipantHandle {
             return Ok(());
         }
         self.closed = true;
-        self.shutdown.store(true, Ordering::Release);
+        self.running = None;
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -331,6 +333,19 @@ impl ParticipantHandle {
 impl Drop for ParticipantHandle {
     fn drop(&mut self) {
         let _ = self.shutdown_and_unlink();
+    }
+}
+
+/// Sleeps until a peer connects to `listener`; `false` once the other end of `ended` closed.
+fn peer_waits(listener: &UnixListener, ended: &UnixStream) -> bool {
+    loop {
+        let mut fds =
+            [listener.as_fd(), ended.as_fd()].map(|fd| PollFd::new(fd, PollFlags::POLLIN));
+        match poll(&mut fds, PollTimeout::NONE) {
+            Ok(_) => return fds[1].any() == Some(false),
+            Err(Errno::EINTR) => {}
+            Err(_) => return false,
+        }
     }
 }
 
@@ -1204,8 +1219,10 @@ impl LifecycleAdmissionController {
             mode: parent_pin.mode,
         });
 
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let shutdown_flag = Arc::clone(&shutdown);
+        let (running, ended) = UnixStream::pair().map_err(|e| {
+            let _ = fs::remove_file(&sock_path);
+            LifecycleAdmissionError::Failed(format!("LIFECYCLE_PARTICIPANT_BIND_FAILED: {e}"))
+        })?;
         let controller = self.clone();
         let role_owned = role.to_owned();
 
@@ -1213,7 +1230,8 @@ impl LifecycleAdmissionController {
             .name(format!("xpanel-lifecycle-{role_owned}"))
             .spawn(move || {
                 let mut worker_handles: Vec<JoinHandle<()>> = Vec::new();
-                while !shutdown_flag.load(Ordering::Acquire) {
+                // Asleep until somebody connects or the participant closes.
+                while peer_waits(&listener, &ended) {
                     let mut i = 0;
                     while i < worker_handles.len() {
                         if worker_handles[i].is_finished() {
@@ -1251,9 +1269,7 @@ impl LifecycleAdmissionController {
                                 worker_handles.push(wh);
                             }
                         }
-                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(25));
-                        }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                         Err(_) => break,
                     }
                 }
@@ -1272,7 +1288,7 @@ impl LifecycleAdmissionController {
             sock_dev: sock_meta.dev(),
             sock_ino: sock_meta.ino(),
             sock_uid: sock_meta.uid(),
-            shutdown,
+            running: Some(running),
             thread: Some(handle),
             closed: false,
         })
@@ -1282,7 +1298,7 @@ impl LifecycleAdmissionController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_SEQ: AtomicUsize = AtomicUsize::new(1);
 
@@ -1496,6 +1512,37 @@ mod tests {
 
         fs::set_permissions(&barrier_path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(ctrl.read_barrier().unwrap().is_some());
+    }
+
+    /// It runs in both services for as long as they do: a poll of the socket was close to half of the
+    /// agent's idle processor time and nearly all of the API's.
+    #[test]
+    fn the_participant_sleeps_until_a_peer_connects_or_it_closes() {
+        let switches = || -> u64 {
+            let status = fs::read_to_string("/proc/thread-self/status").unwrap();
+            let line = status
+                .lines()
+                .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"));
+            line.unwrap().trim().parse().unwrap()
+        };
+        let dir = TempLifecycleDir::new();
+        let path = dir.join("participant.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (running, ended) = UnixStream::pair().unwrap();
+        let waiter = thread::spawn(move || {
+            let before = switches();
+            let peer = peer_waits(&listener, &ended);
+            let woken = switches() - before;
+            drop(listener.accept().unwrap());
+            (peer, woken, peer_waits(&listener, &ended))
+        });
+        thread::sleep(Duration::from_millis(200));
+        let _peer = UnixStream::connect(&path).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        drop(running);
+        let (peer, woken, after_close) = waiter.join().unwrap();
+        assert!(peer && !after_close);
+        assert!(woken <= 2, "woke {woken} times while nobody connected");
     }
 
     #[test]

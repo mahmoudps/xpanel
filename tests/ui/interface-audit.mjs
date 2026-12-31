@@ -534,6 +534,9 @@ const KEPT = [
   { route: '/whm/server/nodes', signal: 'uneven-peers', size: 30, reason: 'only a server with a single member' },
   { route: '/whm/server/trusted-proxies', signal: 'outer-gap', size: 303, reason: 'no active range to list' },
   { route: '/whm/server/terminal', signal: 'inner-gap', size: 397, reason: 'the console is empty before sign-in' },
+  { route: '/whm/server/upgrade', signal: 'first-screen', size: 562, reason: 'the state of the upgrade stands above the list of releases' },
+  { route: '/whm/server/upgrade', signal: 'inner-gap', size: 143, reason: 'on a phone the count of missing packages stands beside the longer record of the last upgrade' },
+  { route: '/whm/services/certificates', signal: 'first-screen', size: 357, reason: 'a notice of a closed service stands above the table' },
 ]
 const sizeOf = {
   'inner-gap': ({ inner }) => Math.max(0, ...inner.flatMap(({ space, hole, height, peer }) => [space > (peer ? height / 2 : LIMITS.inner) ? space : 0, hole > LIMITS.hole ? hole : 0])),

@@ -282,6 +282,7 @@ pub struct ParsedCertificate {
     pub common_name: Option<String>,
     pub issuer_name: Option<String>,
     pub names: Vec<String>,
+    pub addresses: Vec<String>,
     /// A subjectAltName entry other than a DNS name (IP, email, URI).
     pub other_names: bool,
     pub ca: bool,
@@ -406,6 +407,8 @@ pub fn parse_certificate(block: &str) -> Result<ParsedCertificate> {
         .collect();
     let other_names = entries.iter().any(|e| !e.starts_with("DNS:"));
     let names = dns_names(entries.iter().filter_map(|e| e.strip_prefix("DNS:")));
+    let addresses = entries.iter().filter_map(|e| e.strip_prefix("IP Address:"));
+    let addresses = addresses.map(str::to_owned).collect();
     let ca = extension_value(&out, "X509v3 Basic Constraints")
         .is_some_and(|v| v.split(',').any(|p| p.trim() == "CA:TRUE"));
     Ok(ParsedCertificate {
@@ -415,6 +418,7 @@ pub fn parse_certificate(block: &str) -> Result<ParsedCertificate> {
         subject,
         issuer,
         names,
+        addresses,
         other_names,
         ca,
         not_before,

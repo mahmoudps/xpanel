@@ -254,6 +254,7 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "certificate_workspace.delete" => Some("Deleted a certificate"),
         "certificates.delete" => Some("Deleted a certificate"),
         "certificates.install" => Some("Installed a certificate"),
+        "certificates.requested" => Some("Requested a certificate"),
         "cli.reindex" => Some("Rebuilt the index"),
         "cluster.config.applied" => Some("Applied configuration pushed by the master"),
         "cluster.config.rolled_back" => Some("Rolled back configuration pushed by the master"),
@@ -586,6 +587,8 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "panel.languages.copy_removed" => Some("Deleted a locale copy"),
         "panel.languages.update" => Some("Updated the offered languages"),
         "panel.languages.updated" => Some("Updated the offered languages"),
+        "panel.release.fetch" => Some("Started fetching a published release"),
+        "panel.release.index" => Some("Read the signed release index"),
         "panel.settings.put" => Some("Updated panel settings"),
         "panel.settings.updated" => Some("Updated panel settings"),
         "panel.upgrade.dispatch" => Some("Sent a panel upgrade to the lifecycle service"),
@@ -890,6 +893,9 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "server.panel_access.binding_applied" => Some("Moved the panel address"),
         "server.panel_access.binding_confirmed" => Some("Kept the new panel address"),
         "server.panel_access.binding_reverted" => Some("Went back to the previous panel address"),
+        "server.panel_access.certificate_requested" => {
+            Some("Requested the certificate of the panel")
+        }
         "server.panel_access.gate_saved" => Some("Saved the panel access rules"),
         "server.panel_access.reset" => Some("Reset panel access from the server shell"),
         "server.panel_access.service_requested" => Some("Reloaded or restarted the panel service"),
@@ -1045,6 +1051,8 @@ pub fn audit_label_msgid(action: &str) -> Option<&'static str> {
         "server.tuning.revert" => Some("Reverted the server tuning"),
         "server.tweak_settings.put" => Some("Changed the tweak settings"),
         "server.update_preferences.saved" => Some("Saved the update preferences"),
+        "server.upgrade.check" => Some("Checked for a new release"),
+        "server.upgrade.fetch" => Some("Requested a published release"),
         "server.upgrade.packages" => Some("Requested the packages of the installed release"),
         "server.upgrade.preflight" => Some("Ran upgrade preflight"),
         "server.upgrade.read" => Some("Read upgrade status"),

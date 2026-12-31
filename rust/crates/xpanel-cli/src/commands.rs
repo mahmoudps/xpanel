@@ -326,8 +326,32 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/server/upgrade",
         None,
         &[],
-        "Show the installed xPanel version and the release on offer",
+        "Show the installed xPanel version and the releases on offer",
     ),
+    c(
+        "update",
+        "check",
+        Post,
+        "/api/server/upgrade/check",
+        None,
+        &[],
+        "Read the signed release index now",
+    ),
+    c(
+        "update",
+        "fetch",
+        Post,
+        "/api/server/upgrade/fetch",
+        Some("version"),
+        &[],
+        "Bring a published release to this server, the newest one unless named",
+    )
+    .takes(&[Take::Read {
+        sent: "version",
+        method: Get,
+        from: "/api/server/upgrade",
+        pointer: "/channel/releases/0/version",
+    }]),
     c(
         "package-update",
         "list",
@@ -1216,6 +1240,24 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         None,
         &[],
         "Issue and renew the certificates that are due",
+    ),
+    c(
+        "ssl",
+        "request",
+        Post,
+        "/api/accounts/{account}/certificates",
+        Some("account"),
+        &[],
+        "Order a certificate; give domain=example.com, or domain='*.example.com' to cover every subdomain",
+    ),
+    c(
+        "ssl",
+        "panel",
+        Post,
+        "/api/server/panel-access/certificate",
+        None,
+        &[],
+        "Order the panel's certificate: name=panel.example.com, or name=ADDRESS without a domain, and acceptTerms:=true",
     ),
     c(
         "ssl",
@@ -2356,6 +2398,15 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "Delete a scheduled task",
     ),
     c(
+        "ssl",
+        "request",
+        Post,
+        "/api/accounts/{account}/certificates",
+        Some("domain"),
+        &[],
+        "Order a certificate for a domain, or for '*.example.com' to cover every subdomain",
+    ),
+    c(
         "backup",
         "list",
         Get,
@@ -2614,7 +2665,9 @@ mod tests {
                     serde_json::from_str::<serde_json::Value>(json).expect("default is JSON");
                 }
                 let filled = |name: &str| {
-                    cmd.target == Some(name) || cmd.takes.iter().any(|take| {
+                    // An account's own command fills in the account that is signed in.
+                    (command == CliApiCommand::Xuapi && name == "account")
+                        || cmd.target == Some(name) || cmd.takes.iter().any(|take| {
                         matches!(take, Take::As { given, sent } | Take::Entry { given, sent, .. }
                                 if *sent == name && cmd.target == Some(*given))
                     })

@@ -113,15 +113,15 @@ pub trait Parts {
 
     fn facts(&self, panel: Panel) -> Result<&'static PanelFacts>;
 
-    /// While the old panel serves: reads every account as an import would, simulates the package
-    /// transaction and runs the installer's own dry run. A refusal is an error.
+    /// While the old panel serves: signs in to the database server that stays and runs the
+    /// installer's own dry run. A refusal is an error.
     fn stage(
         &self,
         host: &dyn Host,
         run: &RunCtx,
         plan: &Plan,
         installer_args: &[String],
-    ) -> Result<Vec<Notice>>;
+    ) -> Result<()>;
 
     /// Probes every site, mailbox, database, zone and portal. A probe fills `before` in the
     /// `Before` pass and `after` in the others; the engine compares the passes.
