@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.1.284",
+    "notes": [
+      "The php.ini pages of the server and of each website show the values PHP runs with where nobody saved one, and save only what you change.",
+      "The server's php.ini page reads and saves every installed PHP version, not only the default one.",
+      "The line at the foot of every page opens a window with the license of xPanel, who made it and where its source is. The switch in Branding that hid this line is gone.",
+      "A plan can be changed from the command line by its name: xwhmapi plan update. The lists of domains, DNS zones, database users and mailboxes take account= for one account.",
+      "Tables keep a readable width for their long column on a tablet or in a small window, among them the firewall events, the jobs and the plans. A table wider than its card keeps the buttons of its rows in sight while the other columns scroll.",
+      "The storage and upload bars of xMail look the same in every browser, the terminal of xWHM no longer widens the page in Arabic, and a long mailbox name stays on one line in the top bar."
+    ]
+  },
+  {
     "version": "0.1.283",
     "notes": [
       "The site cleaner looks for harmful code in websites every night. It shows a file before and after, puts the publisher's original back, and keeps what it changed for 30 days.",

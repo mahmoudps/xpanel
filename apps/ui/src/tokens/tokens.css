@@ -1281,6 +1281,11 @@ main:has(.ds-skeleton) + .ds-footer {
   }
 }
 
+/* A name cut to one line has no place to break: a browser breaks at a wbr even where the text may not wrap. */
+.truncate:not(.ds-table *) wbr {
+  display: none;
+}
+
 /* The actions of a row. Beside its neighbours each place is a table cell of its own, as narrow as its widest button in
    any row, so the same action stands under itself and an action a row lacks leaves its place empty. */
 @media (min-width: 40.0625rem) {
@@ -1320,6 +1325,49 @@ main:has(.ds-skeleton) + .ds-footer {
 
   tr[data-selected]:hover > .ds-row-actions > * {
     background-color: transparent;
+  }
+}
+
+/* A table wider than its card: the actions stay in sight while the other columns scroll sideways under their edge. */
+@media (min-width: 40.0625rem) {
+  .ds-table-wrap[data-wide] {
+    scroll-padding-inline-end: var(--ds-actions, 0);
+  }
+
+  [data-wide] thead th[data-cell="actions"] {
+    inset-inline-end: 0;
+    z-index: 11;
+  }
+
+  [data-wide] .ds-row-actions > * {
+    position: sticky;
+    inset-inline-end: 0;
+    z-index: 1;
+    background-color: var(--surface);
+  }
+
+  [data-wide] .ds-row-actions > :nth-last-child(2) {
+    inset-inline-end: var(--ds-after-1);
+  }
+
+  [data-wide] .ds-row-actions > :nth-last-child(3) {
+    inset-inline-end: var(--ds-after-2);
+  }
+
+  [data-wide] .ds-row-actions > :nth-last-child(4) {
+    inset-inline-end: var(--ds-after-3);
+  }
+
+  [data-wide] :is(thead th[data-cell="actions"], .ds-row-actions > :first-child) {
+    border-inline-start: 1px solid var(--line);
+  }
+
+  [data-wide] tr:hover > .ds-row-actions > * {
+    background-color: var(--subtle);
+  }
+
+  [data-wide] tr[data-selected] > .ds-row-actions > * {
+    background: linear-gradient(var(--accent-soft), var(--accent-soft)) var(--surface);
   }
 }
 

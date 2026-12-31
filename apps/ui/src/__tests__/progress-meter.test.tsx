@@ -62,6 +62,13 @@ describe('ProgressBar', () => {
   })
 })
 
+it('is the one bar of the panel, beside the one of the installation', () => {
+  // A bare element is drawn grey all over in some browsers.
+  const sources: Record<string, string> = import.meta.glob(['../**/*.tsx', '!./**'], { query: '?raw', import: 'default', eager: true })
+  const bare = Object.keys(sources).filter(path => /<progress\b/.test(sources[path]!))
+  expect(bare.sort()).toEqual(['../components/ProgressMeter.tsx', '../setup/InstallScreen.tsx'])
+})
+
 describe('ProgressMeter', () => {
   it('shows the steps, bytes, speed and time left the server measured', () => {
     const html = render(

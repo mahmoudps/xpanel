@@ -633,6 +633,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.contains(" /host/databases/")
                     || head.contains(" /host/php/")
                     || head.starts_with("GET /host/php-installed ")
+                    || head.starts_with("GET /host/php-settings?")
                     || head.contains(" /backups/runs ")
                     || head.contains(" /host/software/")
                     || (head.starts_with("POST /accounts/") && head.contains("/backups"))
@@ -861,6 +862,8 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         Box::leak(json!({ "versions": versions }).to_string().into_boxed_str())
                     } else if head.starts_with("GET /host/php-installed ") {
                         r#"{"versions":["8.2","8.3"]}"#
+                    } else if head.starts_with("GET /host/php-settings?version=8.3 ") {
+                        r#"{"settings":{"memory_limit":"128M","max_execution_time":"30"}}"#
                     } else if head.starts_with("GET /host/php/manage ")
                         && let Ok(php) = fs::read_to_string(drop_log.with_file_name("host-php"))
                     {
@@ -12124,6 +12127,16 @@ async fn server_php_settings_are_saved_bound_and_applied() {
     // Server php.ini values: checked by the directive rules, blanks dropped.
     let (_, ini) = call(Method::GET, "/api/server/php/ini", None).await;
     assert_eq!(ini["version"], json!("8.3"));
+    // Beside them stands what PHP itself runs with; a version the host does not answer for has none.
+    assert_eq!(
+        ini["defaults"],
+        json!({ "memory_limit": "128M", "max_execution_time": "30" })
+    );
+    let (_, other) = call(Method::GET, "/api/server/php/ini?version=8.2", None).await;
+    assert_eq!(
+        (&other["version"], &other["defaults"]),
+        (&json!("8.2"), &json!({}))
+    );
     let (st, bad) = call(Method::POST, "/api/server/php/ini/apply", Some(json!({ "version": "8.3", "ini": { "open_basedir": "/" }, "expectedRevision": ini["revision"] }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
     let (st, applied) = call(Method::POST, "/api/server/php/ini/apply", Some(json!({ "version": "8.3", "ini": { "memory_limit": "256M", "display_errors": "" }, "expectedRevision": ini["revision"] }))).await;
@@ -12253,6 +12266,13 @@ async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
     assert!(!agent_log(&fix).contains("/state/apply"), "nothing applied");
 
     // The account owner edits the values of its own pool.
+    let store = test_store(&fix);
+    let mut settings = store.get_server_settings().unwrap().unwrap().settings;
+    let own = BTreeMap::from([("memory_limit".to_owned(), "256M".to_owned())]);
+    settings.php_ini = Some(BTreeMap::from([("8.3".to_owned(), own)]));
+    store
+        .save_server_settings(&settings, None, &MutationOptions::default())
+        .unwrap();
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
@@ -12268,6 +12288,11 @@ async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
     .await;
     assert_eq!(st, StatusCode::OK, "{view}");
     assert_eq!(view["domainName"], json!("alice.example.test"));
+    // What the pool runs with where the site says nothing: the server's value before PHP's own.
+    assert_eq!(
+        view["defaults"],
+        json!({ "memory_limit": "256M", "max_execution_time": "30", "upload_max_filesize": "128M", "post_max_size": "128M" })
+    );
     let (st, over) = authed_request(
         &router,
         EntryPoint::Xpanel,

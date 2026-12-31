@@ -1911,6 +1911,56 @@ pub fn fpm_versions(state: &AgentAppState) -> Result<Vec<&'static str>> {
         .collect())
 }
 
+/// The settings the pages of php.ini show, beside the two upload sizes, which are the server's own.
+const SHOWN_PHP_SETTINGS: [&str; 5] = [
+    "memory_limit",
+    "max_execution_time",
+    "max_input_vars",
+    "display_errors",
+    "date.timezone",
+];
+
+/// `GET /host/php-settings?version=`: what a page runs with where nobody set a value. The program
+/// that runs the pages is asked: the command line reads another php.ini and has no time limit.
+pub async fn php_settings(
+    state: &AgentAppState,
+    version: &str,
+) -> Result<BTreeMap<String, String>> {
+    let profile = profile(state)?;
+    let program = match crate::web_stack::saved_engine(state)?.as_str() {
+        "openlitespeed" => profile.lsphp_binary(version)?,
+        _ => profile.php_fpm_binary(version)?,
+    };
+    let said = state
+        .executor
+        .run_command(&[program, "-i".to_owned()])
+        .await?;
+    Ok(settings_in_phpinfo(&said.stdout))
+}
+
+/// The shown settings in the text of `phpinfo()`, whose lines read `name => here => php.ini`. The
+/// last one counts: `lsphp -i` works like the command line, where nothing has a time limit "here".
+fn settings_in_phpinfo(info: &str) -> BTreeMap<String, String> {
+    let mut settings = BTreeMap::new();
+    for line in info.lines() {
+        let mut parts = line.split(" => ");
+        let (Some(name), Some(value)) = (parts.next(), parts.nth(1)) else {
+            continue;
+        };
+        if !SHOWN_PHP_SETTINGS.contains(&name) {
+            continue;
+        }
+        let value = match (name, value.trim()) {
+            // Without a time zone PHP works in UTC.
+            ("date.timezone", "no value") => "UTC",
+            (_, "no value") => continue,
+            (_, value) => value,
+        };
+        settings.insert(name.to_owned(), value.to_owned());
+    }
+    settings
+}
+
 /// `GET /host/php/manage`: installed versions, their packages and what can be installed.
 pub async fn php_manage_view(state: &AgentAppState) -> Result<Value> {
     let family = state.os.family;
@@ -2568,6 +2618,25 @@ mod tests {
 
     fn noble() -> XpanelOsProfile {
         os(SupportedOsId::Ubuntu, "24.04")
+    }
+
+    #[test]
+    fn the_settings_of_a_page_are_read_from_what_php_says_of_itself() {
+        let info = "memory_limit => 128M => 128M\nmax_execution_time => 0 => 30\n\
+            display_errors => Off => Off\ndate.timezone => no value => no value\n\
+            Default timezone => UTC\nauto_append_file => no value => no value\n\
+            PATH => /usr/bin => /usr/bin\nmax_input_vars => 1000\n";
+        let settings = settings_in_phpinfo(info);
+        let expected = [
+            ("date.timezone", "UTC"),
+            ("display_errors", "Off"),
+            ("max_execution_time", "30"),
+            ("memory_limit", "128M"),
+        ];
+        assert_eq!(
+            settings,
+            BTreeMap::from(expected.map(|(k, v)| (k.to_owned(), v.to_owned())))
+        );
     }
 
     #[test]

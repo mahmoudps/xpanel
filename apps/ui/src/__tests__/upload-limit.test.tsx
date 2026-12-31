@@ -48,7 +48,7 @@ const replies: Record<string, unknown> = {
   },
   '/api/server/sec/waf': { state: 'saved', revision: 'r', clientMaxBodyMb: 77, policy },
   '/api/account/sec/waf': { server: null, clientMaxBodyMb: 77, live: null, revision: 'r', domains: [] },
-  '/api/server/php/ini': { version: '8.3', ini: {}, clientMaxBodyMb: 77, previewText: '', revision: 'i1', updatedAt: null },
+  '/api/server/php/ini': { version: '8.3', ini: { max_input_vars: '5000' }, defaults: { memory_limit: '128M', max_input_vars: '1000', display_errors: 'Off' }, clientMaxBodyMb: 77, previewText: '', revision: 'i1', updatedAt: null },
   '/api/server/php/manage': {
     state: 'read', revision: 'r1', defaultVersion: '8.3', versions: [], installable: [], domains: [], exceptions: [], exceptionsRevision: 'e1',
   },
@@ -89,6 +89,12 @@ describe('the largest upload to a site', () => {
     expect(html).toContain('href="/whm/services/web"')
     expect(html).not.toMatch(/<input[^>]*value="77/)
     expect(html).not.toMatch(/<label[^>]*><span>(?:upload_max_filesize|post_max_size)</)
+  })
+
+  it("stands beside the values PHP runs with, shown where the server's php.ini saved none", async () => {
+    const html = await show(PhpPage as ComponentType<WorkspacePageProps>, 'xwhm', '/whm/software/php')
+    for (const value of ['128M', '5000', 'Off']) expect(html).toMatch(new RegExp(`<input[^>]* value="${value}"`))
+    expect(html).not.toContain('value="1000"')
   })
 
   it('is shown to an account whose server saved no firewall policy', async () => {

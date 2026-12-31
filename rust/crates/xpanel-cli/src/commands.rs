@@ -87,6 +87,23 @@ const PLAN: Take = Take::Entry {
     by: &["/name"],
     also: &[],
 };
+/// The plan a command works on, not the plan it gives to an account.
+const PLAN_ID: Take = Take::Entry {
+    given: "plan",
+    sent: "id",
+    from: "/api/plans",
+    list: "/plans",
+    by: &["/name"],
+    also: &[],
+};
+const FEATURE_LIST: Take = Take::Entry {
+    given: "featureList",
+    sent: "featureListId",
+    from: "/api/feature-lists",
+    list: "/featureLists",
+    by: &["/name"],
+    also: &[],
+};
 const RESELLER: Take = Take::Entry {
     given: "reseller",
     sent: "id",
@@ -574,14 +591,16 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         Some("name"),
         &[("dedicatedIp", "false"), ("shell", r#""none""#), ("defaultMailboxQuotaMb", UNLIMITED), ("resources", r#"{"diskMb":"unlimited","bandwidthMbMonth":"unlimited","ioReadBps":"unlimited","ioWriteBps":"unlimited","ioReadIops":"unlimited","ioWriteIops":"unlimited","memoryMb":"unlimited","maxProcesses":"unlimited","cpuPercent":"unlimited"}"#), ("caps", r#"{"addonDomains":"unlimited","aliasDomains":"unlimited","subdomains":"unlimited","mailboxes":"unlimited","forwarders":"unlimited","mailingLists":"unlimited","ftpAccounts":"unlimited","databases":"unlimited","phpWorkers":"unlimited"}"#)],
         "Create a plan; give featureList=, and resources:=<json> and caps:=<json> to limit it",
-    ).takes(&[Take::Entry {
-        given: "featureList",
-        sent: "featureListId",
-        from: "/api/feature-lists",
-        list: "/featureLists",
-        by: &["/name"],
-        also: &[],
-    }]),
+    ).takes(&[FEATURE_LIST]),
+    c(
+        "plan",
+        "update",
+        Patch,
+        "/api/plans/{id}",
+        Some("plan"),
+        &[],
+        "Change a plan; give name=, featureList=, resources:=<json> or caps:=<json> with only what changes",
+    ).takes(&[PLAN_ID, FEATURE_LIST]),
     c(
         "plan",
         "delete",
@@ -590,14 +609,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         Some("plan"),
         &[],
         "Delete a plan no account uses",
-    ).takes(&[Take::Entry {
-        given: "plan",
-        sent: "id",
-        from: "/api/plans",
-        list: "/plans",
-        by: &["/name"],
-        also: &[],
-    }]),
+    ).takes(&[PLAN_ID]),
     c(
         "feature-list",
         "list",
@@ -684,8 +696,8 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/domains",
         None,
         &[],
-        "List the domains",
-    ),
+        "List the domains; give account= for one account",
+    ).takes(&[ACCOUNT]),
     c(
         "domain",
         "create",
@@ -711,8 +723,8 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/dns/zones",
         None,
         &[],
-        "List the DNS zones and their records",
-    ),
+        "List the DNS zones and their records; give account= for one account",
+    ).takes(&[ACCOUNT]),
     c(
         "dns-zone",
         "show",
@@ -804,8 +816,8 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/databases/users",
         None,
         &[],
-        "List the database users",
-    ),
+        "List the database users; give account= for one account",
+    ).takes(&[ACCOUNT]),
     c(
         "database-user",
         "create",
@@ -847,8 +859,8 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/service-users",
         None,
         &[],
-        "List the mailboxes and the FTP logins",
-    ),
+        "List the mailboxes and the FTP logins; give account= for one account",
+    ).takes(&[ACCOUNT]),
     c(
         "mailbox",
         "create",

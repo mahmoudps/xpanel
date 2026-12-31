@@ -1518,6 +1518,38 @@ fn a_rollback_writes_the_flood_limits_out_for_a_release_without_levels() {
     assert_eq!(limits(), older);
 }
 
+/// Up to 0.1.283 a release reads no branding without the switch that hid the credit line.
+#[test]
+fn a_rollback_puts_the_credit_switch_back_for_a_release_that_must_find_it() {
+    let tmp = TempDir::new("xpanel-release-rollback-branding");
+    let paths = server_with_releases(tmp.path(), &["0.1.10", "0.1.9"]);
+    let file = paths.state_dir.join("server/panel/branding.json");
+    let there_and_back = || {
+        rollback(&paths, "0.1.9", true).unwrap();
+        upgrade(&paths, None, Some("0.1.10"), None, true).unwrap();
+    };
+    there_and_back();
+    assert!(!file.exists(), "a server without branding gets none");
+
+    let saved = json!({ "version": 1, "companyName": "Olive Hosting", "defaultTheme": "dark" });
+    write_file(&file, saved.to_string().as_bytes(), 0o600);
+    let branding = || -> Value { serde_json::from_slice(&fs::read(&file).unwrap()).unwrap() };
+    there_and_back();
+    assert_eq!(branding(), saved, "both releases read it as it is");
+
+    let known = format!("{}hidePoweredBy\n", xpanel_state::state_keys::STATE_KEYS);
+    know_only(&paths, "0.1.9", &known);
+    there_and_back();
+    let mut older = saved;
+    older["hidePoweredBy"] = json!(false);
+    assert_eq!(branding(), older);
+
+    older["hidePoweredBy"] = json!(true);
+    write_file(&file, older.to_string().as_bytes(), 0o600);
+    there_and_back();
+    assert_eq!(branding(), older, "what that release saved stays");
+}
+
 #[test]
 fn a_rollback_that_fails_leaves_the_release_that_ran() {
     let tmp = TempDir::new("xpanel-release-rollback-fails");

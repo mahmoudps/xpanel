@@ -1447,6 +1447,7 @@ export function LeechProtectionSection() {
     {
       id: 'path',
       header: translate(locale, 'xpanelOps.security.folder'),
+      className: 'sm:min-w-40',
       cell: r => (
         <div className="flex min-w-0 flex-col gap-0.5">
           <TechnicalCode>{r.path}</TechnicalCode>

@@ -225,6 +225,24 @@ export function DataTable<T>({
     if (scroller.current) scroller.current.scrollTop = 0
   }, [currentPage, serverPage?.page, pageSize, sortCol, sortDir, query, selectionScope, selectable])
 
+  // A table wider than its card keeps the actions of its rows in sight: each place stands before the ones after it.
+  useEffect(() => {
+    const wrap = scroller.current
+    if (!wrap || typeof ResizeObserver === 'undefined') return
+    const place = () => {
+      let after = 0
+      for (const [at, cell] of [...(wrap.querySelector('tbody .ds-row-actions')?.children ?? [])].reverse().entries()) {
+        wrap.style.setProperty(`--ds-after-${at}`, `${after}px`)
+        after += cell.getBoundingClientRect().width
+      }
+      wrap.style.setProperty('--ds-actions', `${after}px`)
+      wrap.toggleAttribute('data-wide', wrap.scrollWidth > wrap.clientWidth + 1)
+    }
+    const observer = new ResizeObserver(place)
+    for (const box of [wrap, ...wrap.children]) observer.observe(box)
+    return () => observer.disconnect()
+  }, [pagedRows, rowActions.length])
+
   useEffect(() => {
     setOwnIds((prev) => {
       if (prev.size === 0) return prev
@@ -462,7 +480,7 @@ export function DataTable<T>({
                   </th>
                 )
               })}
-              {rowActions.length > 0 && <th scope="col" colSpan={rowActions.length}>{t('common.actions')}</th>}
+              {rowActions.length > 0 && <th scope="col" data-cell="actions" colSpan={rowActions.length}>{t('common.actions')}</th>}
             </tr>
           </thead>
           <tbody>

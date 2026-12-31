@@ -5,7 +5,7 @@ import { code, cover, named, needs } from './pages.mjs'
 const model = readInstallerModel()
 const { oneLine, steps } = buildCommand(model, defaultChoices(model))
 /** What each text field may hold, for its hint and its error. */
-const EXAMPLES = { hostname: 'panel.example.com', dnsAddress: '192.0.2.10', addresses: '192.0.2.10', version: '0.1.283', archiveKey: '/root/xpanel-trust/archive.key' }
+const EXAMPLES = { hostname: 'panel.example.com', dnsAddress: '192.0.2.10', addresses: '192.0.2.10', version: '0.1.284', archiveKey: '/root/xpanel-trust/archive.key' }
 
 /** The script of the page: the builder itself, what it knows about the installer, and the form's behaviour. */
 export const installScript = (behaviour) => {

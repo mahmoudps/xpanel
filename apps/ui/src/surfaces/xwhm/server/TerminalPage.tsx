@@ -392,7 +392,8 @@ export default function TerminalPage(props: WorkspacePageProps) {
                 ref={containerRef}
                 role="region"
                 dir="ltr"
-                className="w-full min-h-[356px]"
+                // xterm measures its letters far to the left of its box: right to left, that would widen the page.
+                className="w-full min-h-[356px] overflow-hidden"
                 aria-label={translate(locale, 'xwhmServer.terminal.rootTerminalViewport')}
               />
             </div>

@@ -244,6 +244,7 @@ export function MailQualityPage({ surface, section, page }: WorkspacePageProps) 
     {
       id: 'domain',
       header: translate(locale, 'xwhmMail.common.domain'),
+      className: 'sm:min-w-40',
       sortValue: (r) => r.domain,
       cell: (r) => (
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">

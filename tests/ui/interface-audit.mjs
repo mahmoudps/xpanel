@@ -163,7 +163,8 @@ function inspectViewport({ catalogHeads, renderFailed }) {
   const area = document.querySelector('main') ?? document.body
   const isVisible = el => {
     const r = el.getBoundingClientRect()
-    return r.width > 0 && r.height > 0 && !el.closest('[inert],[hidden]') && getComputedStyle(el).visibility !== 'hidden'
+    // What stands in a closed <details> has a box too: the browser itself says that it is not drawn.
+    return r.width > 0 && r.height > 0 && el.checkVisibility() && !el.closest('[inert],[hidden]') && getComputedStyle(el).visibility !== 'hidden'
   }
   const visible = selector => [...area.querySelectorAll(selector)].filter(isVisible)
   // Measure adjacent rendered boxes. Hidden panels, portaled controls, and a
@@ -211,6 +212,24 @@ function inspectViewport({ catalogHeads, renderFailed }) {
         return rect.left < -1 || rect.right > doc.clientWidth + 1
       }).map(el => el.tagName + '.' + el.classList[0]).slice(-6)
     : []
+  // A column its neighbours left no room for: the words of its cells break letter by letter.
+  const squeezed = new Set()
+  const lines = el => {
+    const text = document.createRange()
+    text.selectNodeContents(el)
+    return new Set([...text.getClientRects()].map(rect => Math.round(rect.top))).size
+  }
+  for (const cell of doc.clientWidth > 640 ? visible('.ds-table tbody td') : []) {
+    if (cell.clientWidth < 128 && lines(cell) > 5) squeezed.add(cell.closest('table').rows[0].cells[cell.cellIndex]?.innerText ?? '')
+  }
+  // A button of a row that its table scrolled out of sight, and a name in the top bar that takes a second line.
+  const hidden = doc.clientWidth > 640 ? [
+    ...visible('.ds-row-actions .ds-btn').filter(el => {
+      const box = el.closest('.ds-table-wrap').getBoundingClientRect(), rect = el.getBoundingClientRect()
+      return rect.left < box.left - 1 || rect.right > box.right + 1
+    }),
+    ...[...document.querySelectorAll('header button bdi')].filter(name => lines(name) > 1),
+  ].map(el => el.innerText || el.getAttribute('aria-label')).slice(0, 3) : []
   const headings = visible('h1')
   const row = visible('thead th')[0]
   const first = visible('tbody tr')[0]
@@ -225,7 +244,7 @@ function inspectViewport({ catalogHeads, renderFailed }) {
     height: doc.scrollHeight, overflow: Math.max(0, doc.scrollWidth - doc.clientWidth),
     outside, headings: headings.length, content: Boolean(area.innerText.trim()),
     busy: visible('[aria-busy="true"]').length, notices: visible('[role="alert"]').length,
-    controls: controls.length, compact: compact.length,
+    controls: controls.length, compact: compact.length, squeezed: [...squeezed], hidden,
     spaces, primaryTop, tableTop: row ? Math.round(row.getBoundingClientRect().top + scrollY) : null,
     rowTop: first ? Math.round(first.getBoundingClientRect().top + scrollY) : null,
     lang: doc.lang, dir: doc.dir, theme: doc.dataset.theme, ui: doc.dataset.uiTheme ?? 'standard',
@@ -432,7 +451,8 @@ function measureSpace() {
         return out
       }
       const painted = el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)'
-      const controls = el => [...el.querySelectorAll('*')].filter(part => shown(part)
+      // A place of the row's actions is painted to cover what scrolls under it; it is a cell, not a control.
+      const controls = el => [...el.querySelectorAll('*')].filter(part => shown(part) && !part.matches('.ds-row-actions > *')
         && (part.matches('.ds-btn, .ds-badge, button, input, select, svg, img, meter, progress, [role="switch"]') || painted(part)))
       const title = extent(head, texts)
       const cells = rows.map(row => extent(row.children[i], el => [...texts(el), ...controls(el)])).filter(Boolean)
@@ -495,7 +515,7 @@ const KEPT = [
   { route: '/software/packages', signal: 'first-screen', size: 652, reason: 'the number tiles and the package search stand above the table' },
   { route: '/whm/security/firewall', signal: 'outer-gap', size: 302, reason: 'a long list of blocked addresses scrolls beside the test of one address' },
   { route: '/whm/software/composer', signal: 'first-screen', size: 614, reason: 'the site is chosen above the packages it holds' },
-  { route: '/whm/software/php', signal: 'outer-gap', size: 216, reason: 'the preview of php.ini holds only the upload sizes and the values that were changed' },
+  { route: '/whm/software/php', signal: 'outer-gap', size: 247, reason: 'the preview of php.ini holds only the upload sizes and the values that were changed' },
   { route: '/mail/inbox', signal: 'outer-gap', size: 167, reason: 'folders and messages share one frame, and a mailbox with two messages is shorter than its folders' },
   { route: '/mail/calendar', signal: 'inner-gap', size: 74, reason: 'the last week of a month can be empty' },
   { route: '/mail/settings/calendars', signal: 'outer-gap', size: 479, reason: 'the list of groups is the page, and the facts of the address book stand beside it' },
@@ -569,6 +589,11 @@ async function checkMeasurement(browser) {
     const forms = await page.evaluate(measureSpace)
     const approved = JSON.stringify([...gaps(forms), forms.edges.map(edge => edge.column)])
     if (approved !== '[[],[[30,false]],[],["Wrong"]]') throw new Error(`An approved form is reported: ${approved}`)
+    // Two buttons of a row stand outside their table: the one in a closed <details> is not on the page.
+    await page.setContent(`<main><div class="ds-table-wrap" style="inline-size:200px;overflow:hidden"><div class="ds-row-actions" style="inline-size:600px;padding-inline-start:300px">
+      <button class="ds-btn">Out of sight</button><details><summary>More</summary><button class="ds-btn">Folded</button></details></div></div></main>`)
+    const { hidden } = await page.evaluate(inspectViewport, shownText)
+    if (hidden.join() !== 'Out of sight') throw new Error(`A button out of sight is not told from a folded one: ${hidden}`)
     const [{ route, signal, size }] = KEPT
     const kept = space => Boolean(keptGap({ route, space: { outer: [{ space, last: true }] } }, signal))
     if (!kept(size) || kept(size + 1)) throw new Error('A kept gap is not held to its size')
@@ -664,6 +689,8 @@ async function exercise(browser, base, storage, surface, settings, paths) {
           if (metrics.headings !== 1) failures.push('heading')
           if (new URL(page.url()).pathname !== new URL(url).pathname) failures.push('redirect')
           if (metrics.overflow > 1) failures.push('overflow')
+          if (metrics.squeezed.length) failures.push('squeezed')
+          if (metrics.hidden.length) failures.push('hidden-action')
           if (metrics.broken) failures.push('render')
           if (metrics.lang !== settings.lang || metrics.dir !== (settings.lang === 'ar' ? 'rtl' : 'ltr')) failures.push('locale')
           if (metrics.theme !== settings.theme || metrics.ui !== settings.ui) failures.push('theme')

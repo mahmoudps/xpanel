@@ -69,6 +69,7 @@ Everyday commands read `xwhmapi <noun> <verb> [<target>] [key=value ...]` (`xuap
 xwhmapi php install 8.1
 xwhmapi feature-list create Everything
 xwhmapi plan create Small featureList=Everything
+xwhmapi plan update Small resources:='{"diskMb":20480}'
 xwhmapi account create alice domain=alice.example plan=Small password=@- < password.txt
 xwhmapi domain create shop.example account=alice kind=addon
 xwhmapi database create alice_shop account=alice

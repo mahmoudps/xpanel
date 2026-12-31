@@ -3,6 +3,7 @@ GET /health
 GET /host/monitoring/bandwidth
 GET /host/nodes/certificate
 GET /host/php-installed
+GET /host/php-settings
 GET /host/quota
 GET /mail/unsubscribe
 POST /accounts/*/git

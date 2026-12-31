@@ -123,6 +123,7 @@ export default function JobsPage(props: WorkspacePageProps) {
     {
       id: 'summary',
       header: translate(locale, 'xwhmMonitoring.common.summary'),
+      className: 'sm:min-w-52',
       cell: (row) => <span className="text-text-2"><IsolatedText text={row.summary} tokens={row.summaryValues} /></span>,
       mobileRole: 'secondary',
     },

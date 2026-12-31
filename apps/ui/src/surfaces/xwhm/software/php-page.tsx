@@ -22,6 +22,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { FREEABLE_PHP_FUNCTIONS, phpFunctionMeaning } from '../../../lib/php-functions.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
+import { changedPhpIni, shownPhpIni } from '../../../lib/form-rules.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
@@ -116,8 +117,10 @@ interface PhpManagePayload {
 }
 
 interface PhpIniPayload {
-  readonly version: string | null
+  readonly version: string
   readonly ini: Record<string, string>
+  /** What PHP itself runs with where the server sets no value. */
+  readonly defaults?: Readonly<Record<string, string>>
   /** The web server's largest upload, which every pool takes for both upload sizes. */
   readonly clientMaxBodyMb: number
   readonly previewText: string
@@ -153,12 +156,13 @@ export function PhpPage(props: WorkspacePageProps) {
   const [actionError, setError] = useState<ParsedApiFailure | null>(null)
   const [jobReceipt, setJobReceipt] = useState<{ id: string; referenceCode?: string | null } | null>(null)
 
+  const [chosenVersion, setChosenVersion] = useState('')
   const { data, loading, error: loadError, reload } = useLiveResource(
     async (signal) => {
       const [invRes, mngRes, iniRes] = await Promise.allSettled([
         apiGet<PhpInventoryPayload>('/api/server/php/inventory', { signal }),
         apiGet<PhpManagePayload>('/api/server/php/manage', { signal }),
-        apiGet<PhpIniPayload>('/api/server/php/ini', { signal }),
+        apiGet<PhpIniPayload>(chosenVersion ? `/api/server/php/ini?version=${chosenVersion}` : '/api/server/php/ini', { signal }),
       ])
       const failed = [mngRes, invRes, iniRes].filter(r => r.status === 'rejected')
       const partFailure: unknown = failed[0]?.reason
@@ -170,7 +174,7 @@ export function PhpPage(props: WorkspacePageProps) {
         partFailure,
       }
     },
-    { topics: ['state', 'job', 'host:services'] },
+    { topics: ['state', 'job', 'host:services'], deps: [chosenVersion] },
   )
   const inventory = data?.inventory ?? null
   const manage = data?.manage ?? null
@@ -182,24 +186,33 @@ export function PhpPage(props: WorkspacePageProps) {
     await reload()
   }, [reload])
 
-  const [chosenVersion, setSelectedVersion] = useState('')
   const [chosenCandidate, setInstallCandidate] = useState('')
   const selectedVersion =
     !manage || manage.versions.some(v => v.version === chosenVersion)
       ? chosenVersion
       : (manage.defaultVersion || manage.versions[0]?.version || '')
+  // A chosen version that was removed is no choice any more: every tab shows the default one again.
+  if (chosenVersion && selectedVersion !== chosenVersion) setChosenVersion('')
   const installCandidate =
     !manage || manage.installable.includes(chosenCandidate) ? chosenCandidate : (manage.installable[0] ?? '')
   const isFromSource = (version: string) => manage?.buildable?.some(b => b.version === version && b.fromSource) === true
 
   // INI form
-  const savedIni = useMemo(() => (iniData ? { ini: iniData.ini ?? {}, revision: iniData.revision } : null), [iniData])
+  const savedIni = useMemo(() => (iniData ? { ini: shownPhpIni(iniData.ini, iniData.defaults), revision: iniData.revision } : null), [iniData])
   const iniForm = useLiveForm<{ ini: Record<string, string>; revision: string }>(savedIni, { ini: {}, revision: '' })
   const iniValues = iniForm.values.ini
+  const iniToSave = changedPhpIni(iniValues, iniData?.ini ?? {}, iniData?.defaults)
+  // The values of the version chosen before stand in the form until the next ones are read.
+  const iniReady = iniData !== null && (!chosenVersion || iniData.version === chosenVersion)
   const setIniValues = (update: (prev: Record<string, string>) => Record<string, string>) =>
     iniForm.setValues(current => ({ ...current, ini: update(current.ini) }))
   const [iniPreviewOverride, setIniPreviewText] = useState<string | null>(null)
   const iniPreviewText = iniPreviewOverride ?? iniData?.previewText ?? ''
+  const setSelectedVersion = (version: string) => {
+    iniForm.discard()
+    setIniPreviewText(null)
+    setChosenVersion(version)
+  }
 
   // FPM pool form
   const savedPool = useMemo(() => {
@@ -589,6 +602,16 @@ export function PhpPage(props: WorkspacePageProps) {
     },
   ]
 
+  const versionSelect = manage !== null && manage.versions.length > 0 && (
+    <Select
+      ariaLabel={translate(locale, 'xwhmSoftware.common.phpVersion')}
+      value={selectedVersion}
+      onValueChange={setSelectedVersion}
+      className="w-36"
+      options={manage.versions.map(v => ({ value: v.version, label: `PHP ${v.version}` }))}
+    />
+  )
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -684,15 +707,7 @@ export function PhpPage(props: WorkspacePageProps) {
                     getRowId={r => r.module}
                     getRowLabel={r => r.module}
                     searchMatcher={(r, q) => r.module.toLowerCase().includes(q)}
-                    toolbarExtra={
-                      <Select
-                        ariaLabel={translate(locale, 'xwhmSoftware.common.phpVersion')}
-                        value={selectedVersion}
-                        onValueChange={setSelectedVersion}
-                        className="w-36"
-                        options={(manage?.versions ?? []).map(v => ({ value: v.version, label: `PHP ${v.version}` }))}
-                      />
-                    }
+                    toolbarExtra={versionSelect}
                   />
                 ),
               },
@@ -702,7 +717,10 @@ export function PhpPage(props: WorkspacePageProps) {
                 content: (
                   <Columns split="7:5">
                     <Card>
-                      <CardHeader title={translate(locale, 'xwhmSoftware.php.managedPhpDirectives')} />
+                      <CardHeader
+                        title={translate(locale, 'xwhmSoftware.php.managedPhpDirectives')}
+                        actions={versionSelect}
+                      />
                       <CardBody className="space-y-4">
                         <LiveFormNotice form={iniForm} />
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -714,7 +732,7 @@ export function PhpPage(props: WorkspacePageProps) {
                                   technicalLtr
                                   value={iniValues[key] ?? ''}
                                   onChange={e => setIniValues(prev => ({ ...prev, [key]: e.target.value }))}
-                                  disabled={busy || !iniData}
+                                  disabled={busy || !iniReady}
                                 />
                               )}
                             </Field>
@@ -729,14 +747,14 @@ export function PhpPage(props: WorkspacePageProps) {
                           <Button
                             size="sm"
                             variant="secondary"
-                            disabled={busy || !iniData}
+                            disabled={busy || !iniReady}
                             onClick={async () => {
                               setBusy(true)
                               setError(null)
                               try {
                                 const res = await apiPost<{ previewText: string }>('/api/server/php/ini/preview', {
-                                  version: selectedVersion || iniData?.version || '8.3',
-                                  ini: iniValues,
+                                  version: iniData?.version,
+                                  ini: iniToSave,
                                 })
                                 setIniPreviewText(res.previewText)
                               } catch (err) {
@@ -751,13 +769,13 @@ export function PhpPage(props: WorkspacePageProps) {
                           <Button
                             size="sm"
                             variant="primary"
-                            disabled={busy || !iniData}
+                            disabled={busy || !iniReady}
                             onClick={() =>
                               void runChange(async () => {
                                 if (!iniData) return
                                 await apiPost<PhpIniPayload>('/api/server/php/ini/apply', {
-                                  version: selectedVersion || iniData.version || '8.3',
-                                  ini: iniValues,
+                                  version: iniData.version,
+                                  ini: iniToSave,
                                   expectedRevision: iniForm.values.revision,
                                 })
                                 iniForm.markSaved()

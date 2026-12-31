@@ -868,6 +868,37 @@ fn account_ini_view(store: &StateStore, domain: &Domain, shared: &[String]) -> R
     }))
 }
 
+/// What the site runs with where its own values say nothing: the server's values for the version
+/// and its largest upload. PHP's own come from the host, by [`with_php_settings`].
+fn account_defaults(store: &StateStore, version: &str) -> Result<BTreeMap<String, String>> {
+    let stored = store.get_server_settings()?;
+    let mut defaults = ini_of(stored.as_ref().map(|s| &s.settings), version);
+    let most = format!("{}M", largest_upload_mb(store)?);
+    for size in ["upload_max_filesize", "post_max_size"] {
+        defaults.insert(size.to_owned(), most.clone());
+    }
+    Ok(defaults)
+}
+
+/// Completes `defaults` of a view of php.ini values with what the installed PHP itself runs with.
+/// A host that does not answer leaves those out.
+pub(crate) async fn with_php_settings(state: &crate::AppState, mut view: Value) -> Value {
+    let version = view["version"].as_str().unwrap_or_default();
+    let path = format!("/host/php-settings?version={version}");
+    let read = state
+        .forward_agent_json(None, axum::http::Method::GET, &path, None)
+        .await;
+    let mut defaults = match read.ok().map(|mut read| read["settings"].take()) {
+        Some(Value::Object(settings)) => settings,
+        _ => Map::new(),
+    };
+    if let Value::Object(above) = view["defaults"].take() {
+        defaults.extend(above);
+    }
+    view["defaults"] = Value::Object(defaults);
+    view
+}
+
 /// Refuses a site's own upload size above the server's largest upload.
 pub(crate) fn check_upload_sizes(store: &StateStore, ini: &BTreeMap<String, String>) -> Result<()> {
     assert_upload_sizes(ini, largest_upload_mb(store)?)
@@ -893,7 +924,9 @@ pub fn account_ini_get(
         .filter(|d| d.id != domain.id)
         .map(|d| d.name)
         .collect();
-    account_ini_view(store, &domain, &shared)
+    let mut view = account_ini_view(store, &domain, &shared)?;
+    view["defaults"] = json!(account_defaults(store, &domain.php.version)?);
+    Ok(view)
 }
 
 /// The values checked against the directive rules and the account's memory limit.

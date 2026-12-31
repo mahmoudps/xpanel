@@ -137,6 +137,17 @@
     "heading": "New in the last two releases",
     "all": "All releases",
     "later": {
+      "version": "0.1.284",
+      "date": "2026-12-31",
+      "items": {
+        "a": "Forms for php.ini show what PHP runs with",
+        "b": "Every installed PHP version read and saved",
+        "c": "License and rights in a window of the panel",
+        "d": "Plans changed from the command line",
+        "e": "Tables that stay readable on a tablet"
+      }
+    },
+    "earlier": {
       "version": "0.1.283",
       "date": "2026-12-30",
       "items": {
@@ -145,17 +156,6 @@
         "c": "Limits for what an account takes from MariaDB",
         "d": "Slow queries, with the missing index",
         "e": "Block lists and the end of domain registrations, looked up every night"
-      }
-    },
-    "earlier": {
-      "version": "0.1.282",
-      "date": "2026-12-30",
-      "items": {
-        "a": "Website firewall that learns each website",
-        "b": "Attack mode with a check of the browser",
-        "c": "Flood limits, countries and lists",
-        "d": "Test an address: which gate stops it, and why",
-        "e": "Connection with Cloudflare"
       }
     }
   },
@@ -263,7 +263,7 @@
           },
           "i06": {
             "name": "App catalog",
-            "text": "WordPress and other programs, installed from a signed list."
+            "text": "WordPress, Gitea, n8n and other programs, each in containers of its own."
           },
           "i07": {
             "name": "Redirects and rules",
@@ -347,7 +347,7 @@
       },
       "files": {
         "name": "Files and backups",
-        "lead": "An archive is read back after it is written, so a broken one is found the same night.",
+        "lead": "An archive appears in the list only when it was written whole. A full archive that something changed later is found before the next one builds on it.",
         "alt": "The backup page of xWHM: a daily schedule, a second disk, and how many copies are kept",
         "items": {
           "i01": {

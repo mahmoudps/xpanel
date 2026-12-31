@@ -12197,7 +12197,11 @@ async fn server_php_get(
                 json!({ "caller": caller, "method": "GET", "path": rest, "query": q.unwrap_or_default() }),
             )
             .await?;
-        return Ok(json_response(res));
+        return Ok(json_response(if rest == "ini" {
+            crate::server_php::with_php_settings(&state, res).await
+        } else {
+            res
+        }));
     }
     if rest == "manage" {
         // The host observation, merged with the saved PHP settings.

@@ -333,6 +333,7 @@ export function MailMarketingPage({ surface, section, page }: WorkspacePageProps
     {
       id: 'name',
       header: translate(locale, 'xwhmMail.mailMarketing.campaign'),
+      className: 'sm:min-w-40',
       sortValue: (r) => r.name,
       cell: (r) => (
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">

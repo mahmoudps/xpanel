@@ -10827,7 +10827,9 @@ async fn account_php_ini_get(
             json!({ "accountId": account.id, "query": q.unwrap_or_default() }),
         )
         .await?;
-    Ok(json_response(res))
+    Ok(json_response(
+        crate::server_php::with_php_settings(&state, res).await,
+    ))
 }
 
 async fn account_php_ini_preview(

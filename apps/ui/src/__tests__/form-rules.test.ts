@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isCertificatePem, isContainerName, isDomain, isEmail, isEnvText, isNetwork, isPhpSizeAbove, isPlanName, isPortRange, isUsername, isWholeNumber, parseLimit, privateKeyProblem } from '../lib/form-rules.ts'
+import { changedPhpIni, isCertificatePem, isContainerName, isDomain, isEmail, isEnvText, isNetwork, isPhpSizeAbove, isPlanName, isPortRange, isUsername, isWholeNumber, parseLimit, privateKeyProblem, shownPhpIni } from '../lib/form-rules.ts'
 
 const pem = (label: string, body = 'AAAA') => `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----\n`
 
@@ -27,6 +27,17 @@ describe('form rules', () => {
   it('compares a php.ini size with a limit in MiB', () => {
     expect(['129M', '1G', '1g', '131073K', '134217729'].every(value => isPhpSizeAbove(value, 128))).toBe(true)
     expect(['', '128M', '64m', '134217728', '1T', 'x'].some(value => isPhpSizeAbove(value, 128))).toBe(false)
+  })
+
+  it('shows what PHP runs with, and saves only what the reader changed', () => {
+    const saved = { memory_limit: '256M', session_name: 'shop' }
+    const defaults = { memory_limit: '128M', max_execution_time: '30', display_errors: 'Off' }
+    const shown = shownPhpIni(saved, defaults)
+    expect(shown).toEqual({ memory_limit: '256M', session_name: 'shop', max_execution_time: '30', display_errors: 'Off' })
+    expect(changedPhpIni(shown, saved, defaults)).toEqual(saved)
+    expect(changedPhpIni({ ...shown, memory_limit: '', max_execution_time: '60' }, saved, defaults))
+      .toEqual({ memory_limit: '', session_name: 'shop', max_execution_time: '60' })
+    expect(shownPhpIni({}, undefined)).toEqual({})
   })
 
   it('takes a single address or a network from its first address', () => {

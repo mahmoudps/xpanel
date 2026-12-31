@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { apiGet, apiPost, apiPut, apiPatch } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
-import { isPhpSizeAbove } from '../../../lib/form-rules.ts'
+import { changedPhpIni, isPhpSizeAbove, shownPhpIni } from '../../../lib/form-rules.ts'
 import { formatBytes, formatMib, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
 import { containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -142,6 +142,8 @@ interface AccountPhpIniView {
   readonly domainName: string
   readonly version: string
   readonly ini: Readonly<Record<string, string>>
+  /** What the site runs with where it has no value of its own. */
+  readonly defaults?: Readonly<Record<string, string>>
   /** The server's largest upload to a site, in MiB. */
   readonly clientMaxBodyMb: number
   readonly previewText: string
@@ -190,11 +192,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
     async (signal) => {
       if (!domainId) return null
       const res = await apiGet<AccountPhpIniView>(`/api/account/php/ini?domainId=${encodeURIComponent(domainId)}`, { signal })
-      const ini: Record<string, string> = {}
-      for (const k of PHP_INI_KEYS) {
-        ini[k] = res.ini[k] ?? ''
-      }
-      return { ini, uploadMb: res.clientMaxBodyMb, previewText: res.previewText }
+      return { own: res.ini, defaults: res.defaults, ini: shownPhpIni(res.ini, res.defaults), uploadMb: res.clientMaxBodyMb, previewText: res.previewText }
     },
     { deps: [domainId] },
   )
@@ -202,6 +200,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
   const iniForm = useLiveForm(iniData?.ini ?? null, {} as Record<string, string>)
   const iniValues = iniForm.values
   const setIniValues = iniForm.setValues
+  const iniToSave = changedPhpIni(iniValues, iniData?.own ?? {}, iniData?.defaults)
   const iniCheck = useForm()
   const uploadMb = iniData?.uploadMb
   const uploadLimit = uploadMb === undefined ? '' : formatMib(uploadMb, locale)
@@ -320,7 +319,6 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                       <Input
                         id={id}
                         value={iniValues[key] ?? ''}
-                        placeholder={uploadMb !== undefined && UPLOAD_INI_KEYS.includes(key) ? `${uploadMb}M` : undefined}
                         onChange={(e) => setIniValues(prev => ({ ...prev, [key]: e.target.value }))}
                         technicalLtr
                       />
@@ -336,7 +334,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                     if (!domainId || !iniCheck.check()) return
                     setSavingIni(true)
                     try {
-                      const res = await apiPost<AccountPhpIniView>('/api/account/php/ini/preview', { domainId, ini: iniValues })
+                      const res = await apiPost<AccountPhpIniView>('/api/account/php/ini/preview', { domainId, ini: iniToSave })
                       setPreviewText(res.previewText)
                       pushToast({ title: translate(locale, 'xpanelOps.software.previewUpdated'), tone: 'info' })
                     } catch (err) {
@@ -356,7 +354,7 @@ export function PhpPage({ surface, section, page }: WorkspacePageProps) {
                     if (!domainId || !iniCheck.check()) return
                     setSavingIni(true)
                     try {
-                      const res = await apiPost<AccountPhpIniView>('/api/account/php/ini/apply', { domainId, ini: iniValues })
+                      const res = await apiPost<AccountPhpIniView>('/api/account/php/ini/apply', { domainId, ini: iniToSave })
                       iniForm.markSaved()
                       setPreviewText(res.previewText)
                       pushToast({ title: translate(locale, 'xpanelOps.software.phpIniApplied'), tone: 'ok' })
@@ -1145,7 +1143,7 @@ export function ContainersPage({ surface, section, page }: WorkspacePageProps) {
     {
       id: 'mounts',
       header: translate(locale, 'xpanelOps.software.mounts'),
-      className: 'sm:min-w-28',
+      className: 'sm:min-w-40',
       cell: r => r.mounts.length === 0 ? '—' : (
         <ul className="space-y-1">
           {r.mounts.map(m => (

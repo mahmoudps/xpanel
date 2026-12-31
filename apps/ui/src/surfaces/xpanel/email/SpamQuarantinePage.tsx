@@ -1,5 +1,6 @@
 import { CheckCircle2, Eye, Inbox, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
+import { DateCell } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { CodeBlock } from '../../../components/CodeBlock.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
@@ -228,8 +229,8 @@ export function SpamQuarantinePage(props: WorkspacePageProps) {
       sortValue: row => row.heldAt ?? row.receivedAt ?? '',
       mobileRole: 'secondary',
       cell: row => (
-        <span className="text-[13px] text-muted tabular-nums" data-ds-ts="true">
-          <LtrCode>{formatDateTime(row.heldAt ?? row.receivedAt, locale)}</LtrCode>
+        <span className="text-[13px] text-muted">
+          <DateCell>{formatDateTime(row.heldAt ?? row.receivedAt, locale)}</DateCell>
         </span>
       ),
     },

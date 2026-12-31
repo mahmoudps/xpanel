@@ -161,6 +161,16 @@ pub fn reads_flood_level(known: Option<&str>) -> bool {
     !unknown_to(known).contains(FLOOD_LEVEL)
 }
 
+/// The branding of the panel, and the switch that a release before 0.1.284 must find in it: without
+/// it the page Branding and the support contact answer 503 there.
+pub const BRANDING_FILE: &str = "server/panel/branding.json";
+pub const BRANDING_SWITCH: &str = "hidePoweredBy";
+
+/// Whether a release reads the branding without that switch, `known` as in [`unknown_to`].
+pub fn reads_branding_without_switch(known: Option<&str>) -> bool {
+    known.is_some_and(|list| !names(list).contains(BRANDING_SWITCH))
+}
+
 /// Every saved record under `root`, by its path there.
 fn each_record(root: &Path, mut each: impl FnMut(String, Value)) -> Result<()> {
     if !root.is_dir() {

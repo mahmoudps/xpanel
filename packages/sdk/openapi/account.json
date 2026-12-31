@@ -18396,6 +18396,9 @@
                     "clientMaxBodyMb": {
                       "type": "number"
                     },
+                    "defaults": {
+                      "type": "object"
+                    },
                     "domainId": {
                       "type": "string"
                     },
@@ -18493,6 +18496,9 @@
                     "clientMaxBodyMb": {
                       "type": "number"
                     },
+                    "defaults": {
+                      "type": "object"
+                    },
                     "domainId": {
                       "type": "string"
                     },
@@ -18589,6 +18595,9 @@
                   "properties": {
                     "clientMaxBodyMb": {
                       "type": "number"
+                    },
+                    "defaults": {
+                      "type": "object"
                     },
                     "domainId": {
                       "type": "string"
@@ -31350,7 +31359,7 @@
             ]
           }
         ],
-        "summary": "List the database users",
+        "summary": "List the database users; give account= for one account",
         "tags": [
           "databases"
         ],
@@ -33188,7 +33197,7 @@
             ]
           }
         ],
-        "summary": "List the DNS zones and their records",
+        "summary": "List the DNS zones and their records; give account= for one account",
         "tags": [
           "dns"
         ],
@@ -34639,7 +34648,7 @@
             ]
           }
         ],
-        "summary": "List the domains",
+        "summary": "List the domains; give account= for one account",
         "tags": [
           "domains"
         ],
@@ -44799,7 +44808,7 @@
             ]
           }
         ],
-        "summary": "List the mailboxes and the FTP logins",
+        "summary": "List the mailboxes and the FTP logins; give account= for one account",
         "tags": [
           "service-users"
         ],

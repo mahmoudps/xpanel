@@ -31,6 +31,7 @@ import {
   StatusBadge,
   useToast,
 } from '../../../components/index.ts'
+import { ProgressBar } from '../../../components/ProgressMeter.tsx'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { formatMailBytes, formatMailCount } from './i18n-mail.ts'
@@ -450,6 +451,7 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
   ])
 
   const payloadPct = Math.min(100, Math.round((estimatedPayloadBytes / effectiveRequestLimit) * 100))
+  const payloadText = `${formatMailBytes(estimatedPayloadBytes, locale)} / ${formatMailBytes(effectiveRequestLimit, locale)}`
 
   const handleFilesSelected = async (files: FileList | null) => {
     if (busy || !files || files.length === 0) return
@@ -918,16 +920,9 @@ function MessageEditor({ surface, section, page }: WorkspacePageProps) {
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums">
                     <span>{translate(locale, 'xmailMail.sizeLimitLabel')}</span>
-                    <Bdi>
-                      {`${formatMailBytes(estimatedPayloadBytes, locale)} / ${formatMailBytes(effectiveRequestLimit, locale)}`}
-                    </Bdi>
+                    <Bdi>{payloadText}</Bdi>
                   </div>
-                  <progress
-                    value={payloadPct}
-                    max={100}
-                    aria-label={translate(locale, 'xmailMail.sizeLimitLabel')}
-                    className="w-full h-1.5 rounded-pill overflow-hidden accent-accent"
-                  />
+                  <ProgressBar percent={payloadPct} label={translate(locale, 'xmailMail.sizeLimitLabel')} valueText={payloadText} />
                 </div>
 
                 {/* Form Actions */}

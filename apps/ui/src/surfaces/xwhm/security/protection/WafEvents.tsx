@@ -35,7 +35,7 @@ export function WafEvents({ rows, filters, onFilters, onLook }: {
       ),
     },
     {
-      id: 'page', header: t('xwhmSecurity.protection.page'), sortValue: row => `${row.site}${row.path}`, mobileRole: 'detail', phone: 'under',
+      id: 'page', header: t('xwhmSecurity.protection.page'), sortValue: row => `${row.site}${row.path}`, mobileRole: 'detail', phone: 'under', className: 'sm:min-w-52',
       cell: row => (
         <div className="min-w-0 wrap-anywhere">
           <Bdi className="text-text">{row.site}</Bdi>

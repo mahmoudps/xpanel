@@ -234,6 +234,7 @@ export default function PlansPage({ surface, section, page }: WorkspacePageProps
     {
       id: 'name',
       header: translate(locale, 'xwhmAccounts.common.plan'),
+      className: 'sm:min-w-40',
       sortValue: r => r.name,
       mobileRole: 'primary',
       cell: r => (

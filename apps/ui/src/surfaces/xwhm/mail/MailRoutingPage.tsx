@@ -202,6 +202,7 @@ export function MailRoutingPage({ surface, section, page }: WorkspacePageProps) 
     {
       id: 'mx',
       header: translate(locale, 'xwhmMail.mailRouting.mxRecords'),
+      className: 'sm:min-w-40',
       cell: (r) =>
         r.mx.length === 0 ? (
           <StatusBadge tone="warn" label={stateLabel(locale, r.state)} />

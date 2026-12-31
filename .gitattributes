@@ -7,3 +7,5 @@
 # Text of other projects, kept as they wrote it.
 scripts/php-source/*.patch -whitespace
 scripts/php-source/LICENSE -whitespace
+docs/site/fonts/LICENSE* -whitespace
+scripts/site/fonts/LICENSE -whitespace

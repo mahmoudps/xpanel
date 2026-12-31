@@ -1957,6 +1957,19 @@ pub(crate) mod tests {
             assert!(io.stderr.contains(why), "{}", io.stderr);
         }
 
+        // A plan changes by its name, in what is given alone.
+        let argv = [
+            "plan",
+            "update",
+            "Small",
+            "name=Medium",
+            r#"resources:={"diskMb":20480}"#,
+        ];
+        let (exit, _, sent) = run(&argv, None, vec![plans(), ok()]).await;
+        assert_eq!(exit, EXIT_OK);
+        let body = json!({ "name": "Medium", "resources": { "diskMb": 20480 } });
+        assert_eq!(sent[1], ("PATCH /api/plans/p1".to_string(), Some(body)));
+
         let argv = ["root", "set-password", "password=@-"];
         let (exit, _, sent) = run(&argv, Some("own-pass-1\n"), vec![ok()]).await;
         assert_eq!(exit, EXIT_OK);
@@ -1989,6 +2002,17 @@ pub(crate) mod tests {
         let (_, _, sent) = run(&argv, None, vec![databases, ok()]).await;
         assert_eq!(sent[0].0, "GET /api/databases?accountId=alice");
         assert_eq!(sent[1].0, "DELETE /api/databases/d1");
+
+        for (noun, path) in [
+            ("domain", "/api/domains"),
+            ("dns-zone", "/api/dns/zones"),
+            ("database", "/api/databases"),
+            ("database-user", "/api/databases/users"),
+            ("mailbox", "/api/service-users"),
+        ] {
+            let (_, _, sent) = run(&[noun, "list", "account=alice"], None, vec![ok()]).await;
+            assert_eq!(sent[0].0, format!("GET {path}?accountId=alice"));
+        }
 
         let logins = || {
             let rows = json!([{ "id": "s1", "login": "info@alice.test" }, { "id": "s2", "login": "up@alice.test", "ftpLogin": "alice_up" }]);

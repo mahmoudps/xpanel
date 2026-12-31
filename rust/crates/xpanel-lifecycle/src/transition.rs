@@ -716,6 +716,31 @@ fn restore_management_email(paths: &LifecyclePaths, target_root: &Path) -> Resul
     Ok(())
 }
 
+/// Puts the switch of the credit line back into the branding for a release that must find it. The
+/// releases without it pass over it, so it can stay when a later step fails.
+fn restore_branding_switch(paths: &LifecyclePaths, target_root: &Path) -> Result<()> {
+    use xpanel_state::state_keys::{BRANDING_FILE, BRANDING_SWITCH};
+    let known = fs::read_to_string(target_root.join(xpanel_state::state_keys::RELEASE_FILE)).ok();
+    if xpanel_state::state_keys::reads_branding_without_switch(known.as_deref()) {
+        return Ok(());
+    }
+    let path = paths.state_dir.join(BRANDING_FILE);
+    let saved = match fs::read(&path) {
+        Ok(saved) => saved,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(LifecycleError::io("read the branding", e)),
+    };
+    let mut branding: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&saved)
+            .map_err(|e| LifecycleError::json("parse the branding", e))?;
+    if branding.contains_key(BRANDING_SWITCH) {
+        return Ok(());
+    }
+    branding.insert(BRANDING_SWITCH.to_owned(), false.into());
+    atomic_write_json(&path, &branding, 0o600, None)
+        .map_err(|e| LifecycleError::attention("LIFECYCLE_BRANDING_NOT_WRITTEN", e.message))
+}
+
 /// Writes the flood limits without their level for a release that knows none: it would refuse the
 /// whole record. The record as it was goes to the journal first, for the case that a step fails.
 fn leave_out_flood_level(
@@ -2810,6 +2835,7 @@ fn switch_release(paths: &LifecyclePaths, switch: ReleaseSwitch) -> Result<Lifec
         }
 
         leave_out_flood_level(paths, &target_root, &journal_path, journal)?;
+        restore_branding_switch(paths, &target_root)?;
 
         // Install binaries, units, NGINX, and flip current link
         let mut owned_files = install_release_binaries(paths, &target_root)?;

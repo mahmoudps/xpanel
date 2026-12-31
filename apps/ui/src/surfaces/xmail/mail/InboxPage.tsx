@@ -39,6 +39,7 @@ import {
   StatusBadge,
   useToast,
 } from '../../../components/index.ts'
+import { ProgressBar } from '../../../components/ProgressMeter.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -1093,12 +1094,7 @@ export function InboxPage({ surface, page }: WorkspacePageProps) {
                   <IsolatedText text={quotaInfo.text} tokens={quotaInfo.sizes} />
                 </p>
                 {quotaInfo.pct !== null && (
-                  <progress
-                    value={quotaInfo.pct}
-                    max={100}
-                    aria-label={translate(locale, 'xmailMail.quota')}
-                    className="w-full h-1.5 rounded-pill overflow-hidden accent-accent"
-                  />
+                  <ProgressBar percent={quotaInfo.pct} label={translate(locale, 'xmailMail.quota')} valueText={quotaInfo.text} />
                 )}
                 <Button
                   variant="ghost"

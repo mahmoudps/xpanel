@@ -326,6 +326,7 @@ export function MailingListsPage(props: WorkspacePageProps) {
     {
       id: 'address',
       header: t('xpanelEmail.mailingLists.listAddress'),
+      className: 'sm:min-w-40',
       sortValue: row => row.address,
       mobileRole: 'primary',
       cell: row => (

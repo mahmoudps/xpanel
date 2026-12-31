@@ -260,6 +260,11 @@
   white-space: nowrap;
 }
 
+/* A browser breaks at a wbr even where the text may not wrap. */
+.tg-user-button__name wbr {
+  display: none;
+}
+
 .tg-icon-button:hover,
 .tg-text-button:hover,
 .tg-user-button:hover {

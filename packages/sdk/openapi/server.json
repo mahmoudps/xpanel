@@ -15677,7 +15677,7 @@
             ]
           }
         ],
-        "summary": "List the DNS zones and their records",
+        "summary": "List the DNS zones and their records; give account= for one account",
         "tags": [
           "dns"
         ],
@@ -16840,7 +16840,7 @@
             ]
           }
         ],
-        "summary": "List the domains",
+        "summary": "List the domains; give account= for one account",
         "tags": [
           "domains"
         ],
@@ -29086,7 +29086,7 @@
             ]
           }
         ],
-        "summary": "Plans: update",
+        "summary": "Change a plan; give name=, featureList=, resources:=<json> or caps:=<json> with only what changes",
         "tags": [
           "plans"
         ],
@@ -70070,6 +70070,9 @@
                     "clientMaxBodyMb": {
                       "type": "number"
                     },
+                    "defaults": {
+                      "type": "object"
+                    },
                     "ini": {
                       "type": "object"
                     },
@@ -70086,10 +70089,7 @@
                       ]
                     },
                     "version": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -70152,8 +70152,7 @@
                 },
                 "type": "object",
                 "x-xpanel-always-sent": [
-                  "ini",
-                  "version"
+                  "ini"
                 ]
               }
             }
@@ -98973,7 +98972,7 @@
             ]
           }
         ],
-        "summary": "List the mailboxes and the FTP logins",
+        "summary": "List the mailboxes and the FTP logins; give account= for one account",
         "tags": [
           "service-users"
         ],

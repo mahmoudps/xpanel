@@ -501,7 +501,7 @@ fn recorded(state: &AgentAppState) -> Option<Selection> {
         .and_then(|s| parse_selection(&s, "custom").ok())
 }
 
-fn saved_engine(state: &AgentAppState) -> Result<String> {
+pub(crate) fn saved_engine(state: &AgentAppState) -> Result<String> {
     Ok(match state.store.get_server_settings()?.map(|s| s.engine) {
         Some(Engine::Openlitespeed) => "openlitespeed",
         _ => "apache",

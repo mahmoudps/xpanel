@@ -41,6 +41,18 @@ export function isPhpSizeAbove(value: string, mb: number): boolean {
   return size !== null && Number(size[1]) * 1024 ** ['', 'K', 'M', 'G'].indexOf(size[2]!.toUpperCase()) > mb * 1024 ** 2
 }
 
+type PhpIni = Readonly<Record<string, string>>
+
+/** What a php.ini form shows: the saved values, and what PHP runs with where none is saved. */
+export function shownPhpIni(ini: PhpIni, defaults: PhpIni | undefined): Record<string, string> {
+  return { ...defaults, ...ini }
+}
+
+/** What such a form sends: a value nobody changed from PHP's own is not saved as one of the reader's. */
+export function changedPhpIni(values: PhpIni, ini: PhpIni, defaults: PhpIni | undefined): Record<string, string> {
+  return Object.fromEntries(Object.entries(values).filter(([key, value]) => key in ini || value.trim() !== defaults?.[key]))
+}
+
 /** A capacity as the API takes it: a whole number or `unlimited`; null for anything else. */
 export function parseLimit(raw: string): number | 'unlimited' | null {
   const value = raw.trim().toLowerCase()

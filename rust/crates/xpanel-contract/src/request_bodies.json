@@ -311,7 +311,7 @@
 "POST /api/server/php/assign": {"properties":{"domains":{"type":"array","items":{"type":"string"}},"expectedRevision":{"type":"string"},"version":{"type":"string"}},"always":["domains","expectedRevision","version"]},
 "POST /api/server/php/exceptions": {"properties":{"account":{"type":"string"},"expectedRevision":{"type":"string"},"functions":{"type":"array","items":{"type":"string"}},"reason":{"type":"string"}},"always":["account","expectedRevision","functions","reason"]},
 "POST /api/server/php/ini/apply": {"properties":{"expectedRevision":{"type":"string"},"ini":{"type":"object"},"version":{"type":"string"}},"always":["expectedRevision","ini","version"]},
-"POST /api/server/php/ini/preview": {"properties":{"ini":{"type":"object"},"version":{"type":"string"}},"always":["ini","version"]},
+"POST /api/server/php/ini/preview": {"properties":{"ini":{"type":"object"},"version":{"type":"string"}},"always":["ini"]},
 "POST /api/server/php/manage/apply": {"properties":{"expectedRevision":{"type":"string"}},"always":["expectedRevision"]},
 "POST /api/server/php/manage/preview": {"properties":{"expectedRevision":{"type":"string"}},"always":["expectedRevision"]},
 "POST /api/server/plugin-generator": {"properties":{"items":{"type":"array","items":{"type":"object","properties":{"feature":{"type":["string","null"]},"group":{"type":"string"},"icon":{"type":"object","properties":{"data":{"type":"string"},"type":{"type":"string"}}},"id":{"type":"string"},"name":{"type":"string"},"priority":{"type":"number"},"uri":{"type":"string"}}}},"name":{"type":"string"},"overwrite":{"type":"boolean"}},"always":["items","name","overwrite"]},

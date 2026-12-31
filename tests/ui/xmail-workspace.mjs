@@ -21,6 +21,8 @@ async function measure(page, label, widths) {
   for (const width of widths) {
     await page.setViewportSize({ width, height: width < 960 ? 844 : 900 })
     const metrics = await page.evaluate(async () => {
+      // The top bar stays in place: over a page that is scrolled, it covers a part of some buttons.
+      scrollTo(0, 0)
       await document.fonts.ready
       const { violations } = await window.axe.run('main', {
         runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },

@@ -335,6 +335,7 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
                 .delete(host_databases_handler),
         )
         .route("/host/php-installed", get(host_php_installed_handler))
+        .route("/host/php-settings", get(host_php_settings_handler))
         .route(
             "/host/php/{*rest}",
             get(host_php_handler)
@@ -5891,6 +5892,26 @@ async fn host_php_installed_handler(
     Ok(json_response(
         StatusCode::OK,
         &serde_json::json!({ "versions": versions }),
+    ))
+}
+
+async fn host_php_settings_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    // The API reads these for every account, as it does the installed versions.
+    let _ = verify_service(&state, peer.as_deref(), &headers, &uri).await?;
+    let version = query.get("version").map_or("", String::as_str);
+    let settings = crate::host_packages::php_settings(&state, version)
+        .await
+        .map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "settings": settings }),
     ))
 }
 
