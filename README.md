@@ -19,7 +19,7 @@ The account panel, the server and reseller panel, and webmail — built in Rust,
 [![Website: xpanel.atyaf.co](https://img.shields.io/badge/website-xpanel.atyaf.co-1A51C2?style=flat)](https://xpanel.atyaf.co)
 [![Technology by Atyaf](https://img.shields.io/badge/technology%20by-Atyaf-0A6A5F?style=flat)](https://atyaf.co)
 
-[Features](#features) · [Migration](#migration-and-transfer) · [vs cPanel](#xpanel-and-cpanel--whm-a-factual-comparison) · [Architecture](#architecture) · [Quick Start](#installation) · [Commercial License](COMMERCIAL-LICENSE.md) · [العربية](README.ar.md)
+**[Live demo](https://demo.xpanel.atyaf.co/?lang=en)** · [Features](#features) · [Migration](#migration-and-transfer) · [vs cPanel](#xpanel-and-cpanel--whm-a-factual-comparison) · [Architecture](#architecture) · [Quick Start](#installation) · [Commercial License](COMMERCIAL-LICENSE.md) · [العربية](README.ar.md)
 
 </div>
 
@@ -252,6 +252,7 @@ xPanel is open source: study it, and write a migration plan that fits your own s
 xPanel is developed by **[Mahmoud Matar](https://www.linkedin.com/in/mahmoudps)**, founder of **[Atyaf for Technology](https://atyaf.co)** (أطياف للتكنولوجيا).
 
 - Project website: [xpanel.atyaf.co](https://xpanel.atyaf.co)
+- Public demo, without signing in: [demo.xpanel.atyaf.co](https://demo.xpanel.atyaf.co/?lang=en)
 - Atyaf for Technology: [atyaf.co](https://atyaf.co)
 - LinkedIn: [Mahmoud Matar](https://www.linkedin.com/in/mahmoudps) · [Atyaf](https://www.linkedin.com/company/atyaf)
 

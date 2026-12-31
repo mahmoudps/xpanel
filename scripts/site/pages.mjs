@@ -106,14 +106,14 @@ ${needs(kit)}
 }
 
 export function homePage(kit) {
-  const { t, ltr, link, page, file, node, image, repository } = kit
+  const { t, ltr, link, page, file, node, image, repository, demo } = kit
   const item = named(kit, 'li')
   return `<section class="cover">
 <div class="wrap opening">
 <h1>${t('home.heading').replace('open-source', '<span class="whole">open-source</span>')}</h1>
 <div class="opening-side">
 <p class="lead">${t('home.lead')}</p>
-<p class="actions">${link('#install', t('home.install'), 'button')} ${link(page('features'), t('home.allFeatures'), 'quiet')}</p>
+<p class="actions">${link('#install', t('home.install'), 'button')} ${link(demo, t('home.demo'), 'quiet')} ${link(page('features'), t('home.allFeatures'), 'quiet')}</p>
 </div>
 </div>
 <div class="wrap window">

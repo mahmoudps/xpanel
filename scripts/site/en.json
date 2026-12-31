@@ -23,6 +23,7 @@
     "heading": "Your whole hosting server in one open-source panel",
     "lead": "Websites, mail, databases, domains, backups and protection, on a Linux server you own. xPanel is free and sets no limit on accounts.",
     "install": "Install xPanel",
+    "demo": "Try the demo",
     "allFeatures": "See all features"
   },
   "portals": {
@@ -712,6 +713,7 @@
     "founder": "Mahmoud Matar",
     "company": "Atyaf for Technology",
     "links": "Project links",
+    "demo": "Demo",
     "guide": "Operations guide",
     "releases": "Releases",
     "security": "Report a security problem",

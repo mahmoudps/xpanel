@@ -18,6 +18,7 @@ const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const SOURCE = join(ROOT, 'scripts/site')
 export const ADDRESS = 'https://xpanel.atyaf.co'
 const REPOSITORY = 'https://github.com/mahmoudps/xpanel'
+const DEMO = 'https://demo.xpanel.atyaf.co/'
 /** Proves to IndexNow that a message about this website comes from it; the file of this name is public by design. */
 const INDEXNOW_KEY = 'e0bbc34444c1d41f73c76e849a0c63be'
 const PANEL_FONTS = join(ROOT, 'apps/ui/public/fonts/plex')
@@ -98,6 +99,8 @@ function tools(locale, base) {
   return {
     locale, base, node, t, ltr, link, page, file, image, escape,
     repository: REPOSITORY,
+    /** The public demo, in the language of the page. */
+    demo: `${DEMO}?lang=${locale}`,
     /** The keys below `key` whose value is a group of messages, in the order of the catalogue. */
     groups: (key) => Object.keys(node(key)).filter((name) => typeof node(key)[name] === 'object').map((name) => `${key}.${name}`),
     operations: () => ltr(operations().toLocaleString('en-US')),
@@ -167,6 +170,7 @@ ${pages('ar')}
 ## Guides
 
 ${Object.entries(guides).map(([path, name]) => `- [${name}](${kit.file(path)})`).join('\n')}
+- [Public demo](${DEMO})
 - [Source code](${REPOSITORY})
 
 ${questionGroups(kit).map(({ name, questions }) => `## ${plain(name)}\n\n${questions.map(({ ask, answer }) => `### ${plain(ask)}\n\n${plain(answer)}`).join('\n\n')}`).join('\n\n')}
@@ -229,6 +233,7 @@ ${body}
 <footer class="wrap">
 <p>${t('footer.about', { founder: link('https://www.linkedin.com/in/mahmoudps', t('footer.founder')), company: link('https://atyaf.co', t('footer.company')) })}</p>
 <nav aria-label="${t('footer.links')}">
+${link(kit.demo, t('footer.demo'))}
 ${link(REPOSITORY, 'GitHub')}
 ${link(`${REPOSITORY}/releases`, t('footer.releases'))}
 ${link(file('docs/OPERATIONS.md'), t('footer.guide'))}

@@ -38,6 +38,7 @@
 - [What was tried, on which system](https://github.com/mahmoudps/xpanel/blob/main/docs/STATUS.md)
 - [API, SDKs and commands](https://github.com/mahmoudps/xpanel/blob/main/docs/API-PLATFORM.md)
 - [Security policy](https://github.com/mahmoudps/xpanel/blob/main/SECURITY.md)
+- [Public demo](https://demo.xpanel.atyaf.co/)
 - [Source code](https://github.com/mahmoudps/xpanel)
 
 ## What it is

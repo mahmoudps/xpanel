@@ -21,7 +21,7 @@
 [![الموقع: xpanel.atyaf.co](https://img.shields.io/badge/website-xpanel.atyaf.co-1A51C2?style=flat)](https://xpanel.atyaf.co)
 [![تقنية من أطياف](https://img.shields.io/badge/technology%20by-Atyaf-0A6A5F?style=flat)](https://atyaf.co)
 
-[المميزات](#المميزات) · [الترحيل](#النقل-والترحيل) · [مقابل cPanel](#مقارنة-واقعية-بين-xpanel-وcpanel--whm) · [البنية](#البنية) · [البدء السريع](#التثبيت) · [الترخيص التجاري](COMMERCIAL-LICENSE.md) · [English](README.md)
+**[جرّب الديمو](https://demo.xpanel.atyaf.co/?lang=ar)** · [المميزات](#المميزات) · [الترحيل](#النقل-والترحيل) · [مقابل cPanel](#مقارنة-واقعية-بين-xpanel-وcpanel--whm) · [البنية](#البنية) · [البدء السريع](#التثبيت) · [الترخيص التجاري](COMMERCIAL-LICENSE.md) · [English](README.md)
 
 </div>
 
@@ -256,6 +256,7 @@ xPanel **منشور** ويعمل على الإنتاج، وكل ما يلي اخ
 لوحة xPanel من تطوير **[محمود مطر](https://www.linkedin.com/in/mahmoudps)**، مؤسس **[أطياف للتكنولوجيا](https://atyaf.co)** ‏(Atyaf for Technology).
 
 - موقع المشروع: <span dir="ltr">[xpanel.atyaf.co](https://xpanel.atyaf.co)</span>
+- الديمو العام، بلا تسجيل دخول: <span dir="ltr">[demo.xpanel.atyaf.co](https://demo.xpanel.atyaf.co/?lang=ar)</span>
 - أطياف للتكنولوجيا: <span dir="ltr">[atyaf.co](https://atyaf.co)</span>
 - LinkedIn: [محمود مطر](https://www.linkedin.com/in/mahmoudps) · [أطياف](https://www.linkedin.com/company/atyaf)
 
