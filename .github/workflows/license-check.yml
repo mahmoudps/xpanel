@@ -31,7 +31,8 @@ jobs:
         with:
           command: check
           manifest-path: rust/file-rules/Cargo.toml
-          command-arguments: --config deny.toml licenses
+          arguments: --all-features --config deny.toml
+          command-arguments: licenses
 
   npm-licenses:
     name: npm dependency licenses
