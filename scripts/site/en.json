@@ -141,7 +141,7 @@
       "version": "0.1.286",
       "date": "2027-01-01",
       "items": {
-        "a": "Encrypted backups that send only what changed",
+        "a": "Encrypted backups with deduplication in restic repositories",
         "b": "A lost server comes back with one command",
         "c": "A standby server that takes over the accounts",
         "d": "Every WordPress of an account on one page",
@@ -380,12 +380,12 @@
             "text": "FTP logins for single folders, and the account as a network drive."
           },
           "i03": {
-            "name": "Encrypted, and only what changed",
-            "text": "A remote destination keeps one encrypted store, and each run sends what is new. A recovery sheet you print opens it."
+            "name": "Encrypted backups",
+            "text": "A restic repository receives only new data blocks. FTP over TLS receives a complete encrypted archive each time. Keep your recovery key to restore either one."
           },
           "i04": {
             "name": "Where they go",
-            "text": "A local disk, S3 storage, SFTP, rsync, a restic REST server, or FTP over TLS."
+            "text": "A local disk, S3, Azure Blob Storage, Google Cloud Storage, SFTP, rsync, a restic REST server or FTP over TLS."
           },
           "i05": {
             "name": "Restore a part",
@@ -580,7 +580,7 @@
     },
     "isolation": {
       "name": "The account",
-      "text": "A break-in stays inside its account. Each account runs as a system user of its own, with its own PHP processes and with the limits of its plan for memory, processor, disk and processes.",
+      "text": "Each account runs as a system user of its own, with its own PHP processes and with the limits of its plan for memory, processor, disk and processes.",
       "points": {
         "a": "One account cannot read the files of another. Its websites do not see the processes of others, except on Enterprise Linux 8, and a switch hides them in SSH too.",
         "b": "SELinux stays on where the system has it."
@@ -1028,7 +1028,7 @@
         "a": "An account panel, a server and reseller panel, and webmail with calendars and contacts",
         "b": "A website firewall with the OWASP rules that can learn each website",
         "c": "A site cleaner that puts the original file of WordPress back, and a repair center that can undo some of its repairs",
-        "d": "Moves from six panels, with a plan you can review and a comparison of the front pages",
+        "d": "Moves from {sources} panels, with a plan you can review and a comparison of the front pages",
         "e": "Arabic and English in the portals and the setup page, with pages laid out from right to left",
         "f": "More than {commands} commands, an HTTP API and two SDKs"
       }

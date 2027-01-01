@@ -62,7 +62,7 @@ export const cover = ({ t }, key, extra = '') => `<section class="cover">
 const shot = (kit, name, alt) => {
   const { address, ...sizes } = PICTURES[name]
   return `<figure class="shot shot-${name}">
-<p class="address" dir="ltr">https://panel.example.com:${address}</p>
+<p class="address" dir="ltr">https://panel.example.com:${address.replaceAll('/', '<wbr>/')}</p>
 ${kit.image(name, kit.locale, alt, sizes)}
 </figure>`
 }

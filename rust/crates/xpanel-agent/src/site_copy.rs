@@ -92,16 +92,30 @@ struct Site {
     spared: Vec<String>,
 }
 
-/// The names a site answers to: its own and its aliases', each with and without `www.`.
-pub(crate) fn names(domains: &[DomainRecord], site: &DomainRecord) -> Vec<String> {
-    let aliases = domains
-        .iter()
-        .filter(|d| d.kind == DomainKind::Alias && d.parent_id.as_deref() == Some(&site.id))
-        .map(|d| &d.name);
-    std::iter::once(&site.name)
-        .chain(aliases)
-        .flat_map(|name| [name.clone(), format!("www.{name}")])
-        .collect()
+/// Use nginx's ownership of aliases and www names, including separately configured sites.
+pub(crate) fn names(
+    acc: &AccountRecord,
+    domains: &[DomainRecord],
+    id: &str,
+) -> Result<Vec<String>> {
+    let domains: Vec<_> = domains.iter().map(crate::compiler::to_os_domain).collect();
+    let groups = xpanel_os::web::group_sites(&acc.account, &domains)?;
+    groups
+        .into_iter()
+        .find(|group| {
+            group.main.id == id
+                && group.main.kind != DomainKind::Alias
+                && group.main.redirect.is_none()
+                && !xpanel_os::web::is_site_suspended(&acc.account, &group.main, None)
+        })
+        .map(|group| group.names)
+        .ok_or_else(|| {
+            unchanged(
+                ErrorCode::NotFound,
+                "the domain is not an active site of this account",
+                "site_not_found",
+            )
+        })
 }
 
 fn site(acc: &AccountRecord, domains: &[DomainRecord], id: &str) -> Result<Site> {
@@ -115,7 +129,6 @@ fn site(acc: &AccountRecord, domains: &[DomainRecord], id: &str) -> Result<Site>
     let domain = domains
         .iter()
         .find(|d| d.id == id && d.account_id == acc.account.id)
-        .filter(|d| d.kind != DomainKind::Alias && d.redirect.is_none() && !d.suspended)
         .ok_or_else(missing)?;
     let folder = domain
         .doc_root
@@ -123,7 +136,7 @@ fn site(acc: &AccountRecord, domains: &[DomainRecord], id: &str) -> Result<Site>
         .map(|f| f.trim_end_matches('/').to_owned())
         .filter(|f| !f.is_empty() && !f.split('/').any(|part| matches!(part, "" | "." | "..")))
         .ok_or_else(missing)?;
-    let hosts = names(domains, domain);
+    let hosts = names(acc, domains, id)?;
     let folders = [folder];
     let spared = inner_sites(acc, id, &folders, domains);
     let [folder] = folders;
@@ -396,6 +409,7 @@ struct Plan {
     source: Site,
     target: Site,
     owned: Vec<DatabaseRecord>,
+    hosts: Vec<Pair>,
     /// Pairs of absolute folders: the document roots, then data outside them.
     folders: Vec<Pair>,
     /// The target's folders that this copy writes over, relative to the home.
@@ -405,18 +419,73 @@ struct Plan {
     request: Request,
 }
 
+/// A staging copy must have a one-to-one mapping in both directions. An independent
+/// clone has no return path and can fold every alias into its new primary name.
+fn host_pairs(source: &Site, target: &Site, staging: bool, replace: bool) -> Result<Vec<Pair>> {
+    let push = replace && !staging;
+    let (live, copy) = if push {
+        (target, source)
+    } else {
+        (source, target)
+    };
+    let prefix = copy.name.strip_suffix(&format!(".{}", live.name));
+    let mut remaining: std::collections::BTreeSet<_> =
+        copy.hosts.iter().map(String::as_str).collect();
+    let mismatch = || {
+        unchanged(
+            ErrorCode::PreconditionFailed,
+            "give each live alias a matching staging alias with the same prefix as the staging site",
+            "copy_alias_mismatch",
+        )
+    };
+    let mut pairs = Vec::new();
+    for host in &live.hosts {
+        let (www, name) = match host.strip_prefix("www.") {
+            Some(name) if host != &live.name => ("www.", name),
+            _ => ("", host.as_str()),
+        };
+        let mapped = if !staging && !replace {
+            let www = format!("www.{}", copy.name);
+            if host.starts_with("www.") && remaining.contains(www.as_str()) {
+                www
+            } else {
+                copy.name.clone()
+            }
+        } else {
+            let paired = if name == live.name {
+                format!("{www}{}", copy.name)
+            } else {
+                format!("{www}{}.{name}", prefix.ok_or_else(mismatch)?)
+            };
+            if !remaining.remove(paired.as_str()) {
+                return Err(mismatch());
+            }
+            paired
+        };
+        pairs.push(if push {
+            Pair {
+                from: mapped,
+                to: host.clone(),
+            }
+        } else {
+            Pair {
+                from: host.clone(),
+                to: mapped,
+            }
+        });
+    }
+    if (staging || replace) && !remaining.is_empty() {
+        return Err(mismatch());
+    }
+    Ok(pairs)
+}
+
 impl Plan {
     /// What `xpanel-account-files` calls a move.
     fn change(&self) -> Value {
         let folders = self.folders.iter();
-        let target = &self.target.name;
-        // Both sites answer with and without `www.`, so an address keeps the form it has.
-        let hosts = self.source.hosts.iter().map(|from| {
-            let www = from.starts_with("www.") && !target.starts_with("www.");
-            json!({ "from": from, "to": format!("{}{target}", if www { "www." } else { "" }) })
-        });
         json!({
-            "hosts": hosts.collect::<Vec<_>>(),
+            "hosts": self.hosts.iter().map(|pair| json!({"from": pair.from, "to": pair.to})).collect::<Vec<_>>(),
             // A new site has no certificate yet, and gets one as its live site did.
             "toHttps": self.source.https || self.target.https,
             "folders": folders
@@ -459,6 +528,7 @@ async fn check(
     if source.folder == target.folder {
         return refuse("both sites are served from one folder", "copy_one_folder");
     }
+    let hosts = host_pairs(&source, &target, request.staging, request.replace)?;
     let owned = state.store.list_databases(&acc.account.id)?;
     let own = own_databases(&owned, &acc);
     let mariadb = |name: &String| own.iter().any(|(n, e)| n == name && e == "mariadb");
@@ -584,6 +654,7 @@ async fn check(
         source,
         target,
         owned,
+        hosts,
         folders,
         replaced,
         made,
@@ -962,6 +1033,54 @@ mod tests {
         shop.doc_root = "/home/alice/public_html".to_owned();
         shop.suspended = true;
         assert!(site(&acc, &[shop], "d1").is_err());
+    }
+
+    #[test]
+    fn staging_aliases_round_trip_by_name_and_never_by_position() {
+        let acc = account();
+        let live = domain("live", "shop.example", "primary", "/home/alice/public_html");
+        let copy = domain(
+            "copy",
+            "stage.shop.example",
+            "subdomain",
+            "/home/alice/stage",
+        );
+        let alias = |name: &str, parent: &DomainRecord| {
+            let mut d = domain(name, name, "alias", &parent.doc_root);
+            d.parent_id = Some(parent.id.clone());
+            d
+        };
+        let mut all = vec![
+            live.clone(),
+            copy.clone(),
+            alias("one.test", &live),
+            alias("two.test", &live),
+            alias("stage.two.test", &copy),
+            alias("stage.one.test", &copy),
+        ];
+        let live = site(&acc, &all, "live").unwrap();
+        let copy = site(&acc, &all, "copy").unwrap();
+        let new = host_pairs(&live, &copy, true, false).unwrap();
+        assert_eq!(new.len(), 6);
+        assert_eq!(new, host_pairs(&live, &copy, true, true).unwrap());
+        let push = host_pairs(&copy, &live, false, true).unwrap();
+        for pair in &new {
+            assert!(push.iter().any(|p| p.from == pair.to && p.to == pair.from));
+        }
+        assert!(
+            push.iter()
+                .any(|p| p.from == "www.stage.two.test" && p.to == "www.two.test")
+        );
+        all[4].suspended = true;
+        all[5].expires_at = Some("2020-01-01T00:00:00.000Z".into());
+        let limited = site(&acc, &all, "copy").unwrap();
+        assert_eq!(
+            limited.hosts,
+            ["stage.shop.example", "www.stage.shop.example"]
+        );
+        assert!(host_pairs(&live, &limited, true, false).is_err());
+        assert!(host_pairs(&limited, &live, false, true).is_err());
+        assert_eq!(host_pairs(&live, &limited, false, false).unwrap().len(), 6);
     }
 
     /// The two tars, run for real: other sites and caches stay behind, everything else arrives.

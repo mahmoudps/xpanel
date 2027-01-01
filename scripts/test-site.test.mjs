@@ -24,6 +24,23 @@ test('every file and page the website leads to is in the repository', () => {
   }
 })
 
+test('both comparison pages count the panels in the migration table', () => {
+  const sources = `<bdi dir="ltr">${Object.keys(CONVERSIONS).length}</bdi>`
+  assert.ok(renderPage('en', 'compare').includes(`Moves from ${sources} panels`))
+  assert.ok(renderPage('ar', 'compare').includes(`نقل من ${sources} لوحات`))
+})
+
+test('a panel address can wrap at each path segment without changing its text', () => {
+  const paths = Object.values(PICTURES).map(({ address }) => address).filter(Boolean)
+  for (const locale of ['en', 'ar']) {
+    const html = pages.filter((page) => page.locale === locale).map((page) => page.html).join('\n')
+    for (const path of paths) {
+      const shown = path.split('/').join('<wbr>/')
+      assert.ok(html.includes(`<p class="address" dir="ltr">https://panel.example.com:${shown}</p>`), path)
+    }
+  }
+})
+
 test('every picture is shown, and the size it is given is its own', () => {
   const shown = pages.map(({ html }) => html).join('\n')
   for (const [name, { wide, phone }] of Object.entries(PICTURES)) {

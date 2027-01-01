@@ -1257,23 +1257,8 @@ fn account_edge_cache(
     let Some(saved) = account_setting(state_root, account, AccountSetting::EdgeCache)? else {
         return Ok((None, None));
     };
-    let enabled = saved.get("enabled").and_then(serde_json::Value::as_bool);
-    let epoch = saved.get("epoch").and_then(serde_json::Value::as_str);
-    match (enabled, epoch) {
-        (Some(on), epoch)
-            if epoch.is_none_or(|e| {
-                (1..=16).contains(&e.len())
-                    && e.bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            }) =>
-        {
-            Ok((Some(on), epoch.map(str::to_owned)))
-        }
-        _ => Err(XpanelError::new(
-            ErrorCode::Validation,
-            format!("saved cache settings of account {account_id} are invalid"),
-        )),
-    }
+    let (on, epoch) = xpanel_state::validate::edge_cache_setting(account_id, &saved)?;
+    Ok((Some(on), epoch.map(str::to_owned)))
 }
 
 /// A live transfer's mark on its source: `Some(None)` while the account is frozen (its mail

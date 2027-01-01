@@ -420,7 +420,9 @@ fn reached(headers: &HeaderMap) -> Option<IpAddr> {
             || host.rsplit_once(':').map_or(host, |(name, _)| name),
             |(v6, _)| v6,
         );
-    bare.parse().ok().filter(crate::survey::is_public)
+    bare.parse()
+        .ok()
+        .filter(xpanel_os::validate::is_public_address)
 }
 
 async fn overview(State(app): State<Shared>, headers: HeaderMap) -> Result<Response, Refusal> {

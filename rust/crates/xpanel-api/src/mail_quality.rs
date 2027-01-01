@@ -2,9 +2,9 @@
 //! check targets the agent resolves with DNS (`/host/mail-quality/check`).
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
 
 use serde_json::{Value, json};
+use xpanel_core::validation::is_public;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_state::{
     DnsRecord, DnsRecordType, DnsZoneState, MailOutboundMode, MutationOptions, StateSnapshot,
@@ -13,31 +13,6 @@ use xpanel_state::{
 
 pub const MAX_CHECK: usize = 50;
 const MAX_DOMAINS: usize = 2000;
-
-/// Private, loopback, link-local, CGNAT and multicast ranges; such a sender has no public PTR.
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(a) => {
-            let o = a.octets();
-            !(a.is_private()
-                || a.is_loopback()
-                || a.is_link_local()
-                || a.is_multicast()
-                || a.is_unspecified()
-                || o[0] == 0
-                || o[0] == 100 && (o[1] & 0xc0) == 64
-                || o[0] >= 224)
-        }
-        IpAddr::V6(a) => {
-            let s = a.segments()[0];
-            !(a.is_loopback()
-                || a.is_unspecified()
-                || a.is_multicast()
-                || (s & 0xfe00) == 0xfc00
-                || (s & 0xffc0) == 0xfe80)
-        }
-    }
-}
 
 fn hostname(snapshot: &StateSnapshot) -> String {
     snapshot
@@ -365,6 +340,9 @@ mod tests {
         for ip in [
             "10.0.0.1",
             "100.64.1.1",
+            "198.18.1.1",
+            "64:ff9b::1",
+            "::ffff:127.0.0.1",
             "127.0.0.1",
             "192.168.1.1",
             "fe80::1",

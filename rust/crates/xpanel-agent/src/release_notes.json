@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.1.287",
+    "notes": [
+      "Moving an account preserves each domain's suspension and expiry. An expired alias no longer joins an active website.",
+      "Staging copies keep matching aliases separate on the way out and back. A missing match stops the copy before it replaces files. A past copy that combined aliases cannot recover them automatically.",
+      "A bulk cache change checks all revisions and saves the settings together. Simultaneous dismissals of announcements keep both choices.",
+      "The metrics endpoint reports an unavailable sample when the agent returns no metrics or an incomplete response.",
+      "Outbound connections and setup reject additional reserved addresses. The HTML sanitizer used for email and signatures has been updated."
+    ]
+  },
+  {
     "version": "0.1.286",
     "notes": [
       "Remote backup destinations keep encrypted backups and receive only what changed. Save the recovery sheet under Backups, Recovery and test each destination again; until then they go on unencrypted as before. A lost server comes back from its backups on an empty one.",

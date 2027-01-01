@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use xpanel_lifecycle::inplace::model::{Detection, Panel, PortUse};
 use xpanel_lifecycle::inplace::panels;
 use xpanel_lifecycle::inplace::system::SystemHost;
+use xpanel_os::validate::is_public_address;
 use xpanel_os::{assert_modsecurity_packaged, profile_for_release, read_os_release};
 
 use crate::choices::{Choices, Offer, is_panel_name};
@@ -377,34 +378,9 @@ fn missing_controllers(offered: &str) -> Vec<&'static str> {
         .collect()
 }
 
-pub fn is_public(address: &IpAddr) -> bool {
-    match address {
-        IpAddr::V4(a) => {
-            let [first, second, ..] = a.octets();
-            !(a.is_private()
-                || a.is_loopback()
-                || a.is_link_local()
-                || a.is_unspecified()
-                || a.is_broadcast()
-                || a.is_multicast()
-                || first == 0
-                || first >= 240
-                || (first == 100 && (64..128).contains(&second)))
-        }
-        IpAddr::V6(a) => {
-            !(a.is_loopback()
-                || a.is_unspecified()
-                || a.is_multicast()
-                || a.is_unique_local()
-                || a.is_unicast_link_local()
-                || a.to_ipv4_mapped().is_some())
-        }
-    }
-}
-
 /// The public addresses of this server's interfaces.
 fn assigned_addresses() -> Vec<IpAddr> {
-    interface_addresses(is_public)
+    interface_addresses(is_public_address)
 }
 
 /// Where the terminal says to open the page: the public addresses, IPv4 first, or on a server that
@@ -674,15 +650,18 @@ pub mod tests {
             "127.0.0.1",
             "169.254.169.254",
             "100.64.0.1",
+            "198.19.1.1",
+            "2002::1",
+            "5f00::1",
             "0.0.0.0",
             "fe80::1",
             "fd00::1",
             "::1",
         ] {
-            assert!(!is_public(&inside.parse().unwrap()), "{inside}");
+            assert!(!is_public_address(&inside.parse().unwrap()), "{inside}");
         }
         for public in ["203.0.113.10", "2001:db8::10"] {
-            assert!(is_public(&public.parse().unwrap()), "{public}");
+            assert!(is_public_address(&public.parse().unwrap()), "{public}");
         }
     }
 }

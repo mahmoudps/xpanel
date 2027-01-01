@@ -681,7 +681,8 @@ pub async fn person(
         .and_then(|to| url::Url::parse(to).ok())
         .and_then(|to| to.host_str().map(str::to_owned));
     let all = state.store.list_domains(Some(&place.acc.account.id))?;
-    if !host.is_some_and(|host| crate::site_copy::names(&all, &place.domain).contains(&host)) {
+    let names = crate::site_copy::names(&place.acc, &all, &place.domain.id)?;
+    if !host.is_some_and(|host| names.contains(&host)) {
         return Err(unchanged(
             ErrorCode::PreconditionFailed,
             "the address in the settings of WordPress is not a name of this site",

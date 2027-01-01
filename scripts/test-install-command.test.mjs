@@ -224,6 +224,8 @@ test('the management name and addresses follow the rules xpanel-ctl tls plan enf
   const converted = { ...defaultChoices(model), mode: 'convert', hostname: '203.0.113.7' }
   assert.deepEqual(buildCommand(model, converted).errors, ['hostname'])
   for (const addresses of ['10.0.0.5', '192.168.1.2', '172.16.0.1', '100.64.0.1', '169.254.1.1', '127.0.0.1', '0.0.0.0',
+    '192.0.0.8', '192.88.99.1', '198.19.1.1', '::7f00:1', '64:ff9b::1', '64:ff9b:1::1',
+    '100::1', '2001:1::1', '2002::1', '5f00::1', 'fec0::1', '2001:db8::1]/extra',
     '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'ff02::1', '::ffff:203.0.113.7', '203.0.113.7 203.0.113.7',
     '203.0.113.1 203.0.113.2 203.0.113.3 203.0.113.4 203.0.113.5', '']) {
     assert.deepEqual(tls('panel.example.org', addresses), ['addresses'], addresses)

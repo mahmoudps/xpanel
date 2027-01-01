@@ -1,5 +1,5 @@
 // The comparison page: license, limits and systems of each panel, as its maker states them, with the page each line rests on.
-import { cover, more, points } from './pages.mjs'
+import { CONVERSIONS, cover, more, points } from './pages.mjs'
 
 /** Each panel and the maker's page its line was read from; `CHECKED` is the day all of them were read. */
 const PANELS = {
@@ -35,7 +35,7 @@ ${Object.entries(PANELS).map(([id, { name, source }]) => `<tr${source ? '' : ' c
 <p>${t('compare.included.lead')}</p>
 ${more(kit, 'features', 'daily.more')}
 </div>
-${points(kit, 'compare.included.items', { commands: kit.commands() })}
+${points(kit, 'compare.included.items', { sources: ltr(String(Object.keys(CONVERSIONS).length)), commands: kit.commands() })}
 </div>
 </section>
 <section class="wrap split">

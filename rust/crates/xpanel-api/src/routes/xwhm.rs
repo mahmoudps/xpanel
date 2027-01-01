@@ -1947,7 +1947,7 @@ async fn metrics_export_read(
     let res = state
         .forward_agent_json(Some(&caller), Method::GET, "/host/monitoring/metrics", None)
         .await?;
-    let text = res["text"].as_str().unwrap_or_default().to_owned();
+    let text = metrics_text(&res)?.to_owned();
     let kind = "application/openmetrics-text; version=1.0.0; charset=utf-8";
     Ok((
         [
@@ -1957,6 +1957,36 @@ async fn metrics_export_read(
         text,
     )
         .into_response())
+}
+
+fn metrics_text(response: &Value) -> Result<&str, ApiError> {
+    response["text"]
+        .as_str()
+        .filter(|text| {
+            text.starts_with("# TYPE ")
+                && text.ends_with("\n# EOF\n")
+                && text.lines().any(|line| line.starts_with("xpanel_"))
+        })
+        .ok_or_else(|| ApiError::unchanged(ErrorCode::ServiceUnavailable, "invalid agent response"))
+}
+
+#[test]
+fn incomplete_metrics_are_unavailable() {
+    for reply in [
+        json!({}),
+        json!({"text": false}),
+        json!({"text": ""}),
+        json!({"text": "# TYPE xpanel_cpus gauge\n"}),
+        json!({"text": "# EOF\n"}),
+        json!({"text": "# TYPE xpanel_cpus gauge\n# EOF\n"}),
+    ] {
+        assert_eq!(
+            metrics_text(&reply).unwrap_err().status,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    let text = "# TYPE xpanel_cpus gauge\nxpanel_cpus 2\n# EOF\n";
+    assert_eq!(metrics_text(&json!({"text": text})).unwrap(), text);
 }
 
 async fn setup_wizard_get(

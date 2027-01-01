@@ -122,6 +122,10 @@ A call that starts a job (a backup, a restore, a scheduled run started by hand) 
 
 A transfer between two xPanel servers, on the server that receives the accounts. First, on both servers: set root's own password, at the first sign-in to xWHM or with `xwhmapi root set-password`, and give the panel a trusted certificate for its management name; without them the servers refuse to link. Then `node invite` on one and `node link` on the other. A linked server answers to its label, its own name (`new.example`) or the name of its panel (`whm.new.example`). A moved account keeps its panel password: the source sends the stored hash over the pinned connection. Two-factor sign-in stays behind, and the log of the transfer names each account whose owner turns it on again. From a source before 0.1.281 no password comes; set one with `xwhmapi account set-password`.
 
+A move preserves the suspension and expiry of the primary domain and of each additional domain and alias.
+An expired or suspended alias cannot serve the active site's content. The receiving server rejects invalid
+restriction fields before it can bring the account online.
+
 ```bash
 xwhmapi node allow new.example hours:=24          # on the source
 xwhmapi transfer create old.example               # live:=true also cuts the accounts over
@@ -758,9 +762,12 @@ The copy counts in the plan of the account, and a copy that does not fit is refu
 with the orders and comments that came since the copy was made. The recovery copy made before it puts the live site back when
 the push fails and is dropped when it succeeds, so take a website backup first if you may want to return later.
 
-An address keeps the form it has: `shop.example` becomes `staging.shop.example`, and `www.shop.example` becomes
-`www.staging.shop.example`, which nginx serves too and which needs a DNS record when the zone is kept elsewhere. An alias
-domain of the live site becomes the name of the copy, and stays that name in the content when the copy is pushed.
+For a staging site such as `stage.shop.example`, give each active alias a matching alias on the copy.
+For example, pair `store.example` with `stage.store.example`. The copy rewrites these names in both directions,
+including the `www.` names nginx serves. Add DNS records for them if the zone is kept elsewhere. If the names
+cannot be paired, the operation stops before replacing the site's files. Repair the alias configuration and retry.
+A refresh from live can replace a previous copy that lost the distinction between names. Save any edits first.
+An independent clone can still combine the original names under its new address.
 
 Data that an application keeps outside the site's folder is copied beside it (`moodledata` to `moodledata-<copy>`), or below
 `application-data/<copy>/` for an application the panel installed; a push brings it back to the live site's folder. A copy
@@ -1636,7 +1643,8 @@ not change the file of a website. Search engines are not touched. Refused reques
 network, services, accounts, websites, and whether a restart is needed. *Panel → Integrations → Metrics export* turns it
 on, limits it to addresses, makes an API token with the one scope `metrics:read`, and shows the settings for Prometheus
 and a template for Zabbix 7.0. `xwhmapi metrics export enabled:=true 'allow:=["203.0.113.7"]'` turns it on from a shell,
-and `xwhmapi metrics show` prints the same text.
+and `xwhmapi metrics show` prints the same text. If the agent omits the metrics or the final OpenMetrics
+end marker, the endpoint responds with HTTP 503. Treat the sample as unavailable.
 
 A token works once root has a password of its own, and lives at most 365 days: make a new one before that. A read of
 the metrics is written to the audit log when its token comes from another address than the time before; the last use

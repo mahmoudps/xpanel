@@ -24,7 +24,7 @@
 <link rel="icon" type="image/svg+xml" href="../../site/mark.svg">
 <link rel="preload" href="../../site/fonts/Tajawal-Medium.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../../site/fonts/Tajawal-Bold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="../../site/site.css?8be63607">
+<link rel="stylesheet" href="../../site/site.css?edf074d1">
 <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/ar/security/","url":"https://xpanel.atyaf.co/ar/security/","name":"كيف تحمي xPanel خادم الاستضافة","description":"جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، من الشبكة إلى اللوحة نفسها.","inLanguage":"ar","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/ar/"},{"@type":"ListItem","position":2,"name":"كيف تحمي xPanel خادم الاستضافة"}]}}]}</script>
 </head>
 <body>
@@ -59,7 +59,7 @@
 <ul class="points"><li>التغيير الذي يمنعك من الدخول يُلغى وحده.</li><li>ارفض دولاً عند تسجيل الدخول، أو على المواقع (HTTPS) أيضاً. ويُعرف بلد الزائر من خادمك نفسه.</li><li>افحص عنواناً: تسمّي الصفحة البوابة التي توقفه.</li><li>شاهد إلى أين تتصل برامج كل حساب، وارفض ما لا مكان له.</li></ul>
 </div>
 <figure class="shot shot-network">
-<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/firewall</p>
+<p class="address" dir="ltr">https://panel.example.com:2087<wbr>/whm<wbr>/security<wbr>/firewall</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../../site/network-ar-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../../site/network-ar-light-phone.webp" width="390" height="560">
@@ -75,7 +75,7 @@
 <ul class="points"><li>خمسة مستويات لكل موقع: إيقاف، مراقبة، متكيّف، عادي، مشدّد.</li><li>مفتاح يخفي ملفات تعريف الارتباط الخاصة بالدخول عن السكربتات، ويمنع إرسالها عبر HTTP غير المشفّر في المواقع التي تستخدم HTTPS دائماً. ولا يتوفر هذا المفتاح ولا مسألة المتصفح في وضع الهجوم على Ubuntu 22.04.</li><li>يحتاج إلى وحدة ModSecurity التي تختارها عند التثبيت. ولا تتوفر لخادم nginx على Ubuntu 22.04 وEnterprise Linux 8 و10، وتبقى حدود الإغراق والقوائم تعمل هناك.</li></ul>
 </div>
 <figure class="shot shot-events">
-<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/waf</p>
+<p class="address" dir="ltr">https://panel.example.com:2087<wbr>/whm<wbr>/security<wbr>/waf</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../../site/events-ar-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../../site/events-ar-light-phone.webp" width="390" height="560">
@@ -87,7 +87,7 @@
 <li>
 <div class="story-text">
 <h3>الحساب</h3>
-<p>يبقى الاختراق داخل حسابه. يعمل كل حساب بمستخدم نظام خاص به وعمليات PHP خاصة به، وبحدود خطته للذاكرة والمعالج والقرص والعمليات.</p>
+<p>يعمل كل حساب بمستخدم نظام خاص به وعمليات PHP خاصة به، وبحدود خطته للذاكرة والمعالج والقرص والعمليات.</p>
 <ul class="points"><li>لا يقرأ حساب ملفات حساب آخر. ولا ترى مواقعه عمليات غيره، عدا Enterprise Linux 8، ومفتاح يخفيها في SSH أيضاً.</li><li>يبقى SELinux مفعّلاً حيث يوجد.</li></ul>
 </div>
 
@@ -99,7 +99,7 @@
 <ul class="points"><li>يقرأ سجل الزوار ويعرض الطلبات التي سبقت أول ملف ضار مباشرة.</li><li>يقرأ PHP و⁦.htaccess⁩ والصور وقاعدة بيانات WordPress، ولا يقرأ ملفات JavaScript وHTML. هو عين إضافية وليس وعداً.</li></ul>
 </div>
 <figure class="shot shot-cleaning">
-<p class="address" dir="ltr">https://panel.example.com:2087/whm/security/cleaner</p>
+<p class="address" dir="ltr">https://panel.example.com:2087<wbr>/whm<wbr>/security<wbr>/cleaner</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../../site/cleaning-ar-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../../site/cleaning-ar-light-phone.webp" width="390" height="560">

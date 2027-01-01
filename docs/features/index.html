@@ -24,7 +24,7 @@
 <link rel="icon" type="image/svg+xml" href="../site/mark.svg">
 <link rel="preload" href="../site/fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../site/fonts/IBMPlexSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="../site/site.css?8be63607">
+<link rel="stylesheet" href="../site/site.css?edf074d1">
 <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/features/","url":"https://xpanel.atyaf.co/features/","name":"Features of xPanel, the open-source hosting panel","description":"What xPanel does for websites, domains, mail, files, databases, accounts and the server itself, part by part.","inLanguage":"en","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/"},{"@type":"ListItem","position":2,"name":"Features of xPanel, the open-source hosting panel"}]}}]}</script>
 </head>
 <body>
@@ -65,7 +65,7 @@
 <h2>Websites</h2>
 <p class="intro">nginx answers the visitors, and Apache runs the websites behind it and reads their .htaccess files. OpenLiteSpeed can take the place of Apache once you add its package source.</p>
 <figure class="shot shot-websites">
-<p class="address" dir="ltr">https://panel.example.com:2083/domains</p>
+<p class="address" dir="ltr">https://panel.example.com:2083<wbr>/domains</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/websites-en-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../site/websites-en-light-phone.webp" width="390" height="560">
@@ -89,7 +89,7 @@
 <h2>Domains, DNS and certificates</h2>
 <p class="intro">PowerDNS holds the zones as plain files. Certificates come from Let’s Encrypt and renew by themselves.</p>
 <figure class="shot shot-domains">
-<p class="address" dir="ltr">https://panel.example.com:2083/domains/zone-editor</p>
+<p class="address" dir="ltr">https://panel.example.com:2083<wbr>/domains<wbr>/zone-editor</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/domains-en-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../site/domains-en-light-phone.webp" width="390" height="560">
@@ -111,7 +111,7 @@
 <h2>Mail</h2>
 <p class="intro">Postfix and Dovecot carry the mail, and xMail opens it in the browser.</p>
 <figure class="shot shot-calendar">
-<p class="address" dir="ltr">https://panel.example.com:2096/mail/calendar</p>
+<p class="address" dir="ltr">https://panel.example.com:2096<wbr>/mail<wbr>/calendar</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/calendar-en-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../site/calendar-en-light-phone.webp" width="390" height="560">
@@ -137,7 +137,7 @@
 <h2>Files and backups</h2>
 <p class="intro">An archive appears in the list only when it was written whole. A full archive that something changed later is found before the next one builds on it.</p>
 <figure class="shot shot-backups">
-<p class="address" dir="ltr">https://panel.example.com:2087/whm/backups</p>
+<p class="address" dir="ltr">https://panel.example.com:2087<wbr>/whm<wbr>/backups</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/backups-en-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../site/backups-en-light-phone.webp" width="390" height="560">
@@ -148,8 +148,8 @@
 <ul class="items items-two">
 <li><strong>File manager</strong><span>Upload, edit, compress and share, inside the folder of the account.</span></li>
 <li><strong>FTP and Web Disk</strong><span>FTP logins for single folders, and the account as a network drive.</span></li>
-<li><strong>Encrypted, and only what changed</strong><span>A remote destination keeps one encrypted store, and each run sends what is new. A recovery sheet you print opens it.</span></li>
-<li><strong>Where they go</strong><span>A local disk, S3 storage, SFTP, rsync, a restic REST server, or FTP over TLS.</span></li>
+<li><strong>Encrypted backups</strong><span>A restic repository receives only new data blocks. FTP over TLS receives a complete encrypted archive each time. Keep your recovery key to restore either one.</span></li>
+<li><strong>Where they go</strong><span>A local disk, S3, Azure Blob Storage, Google Cloud Storage, SFTP, rsync, a restic REST server or FTP over TLS.</span></li>
 <li><strong>Restore a part</strong><span>Single files and small folders, or one database, without the rest.</span></li>
 <li><strong>A lost server</strong><span>One command brings accounts, settings and sign-ins back on a new server, with a check before it and a report after it.</span></li>
 <li><strong>A standby server</strong><span>It follows a linked server and can take over its accounts and their DNS.</span></li>
@@ -159,7 +159,7 @@
 <h2>Databases</h2>
 <p class="intro">MariaDB and PostgreSQL, with one-click sign-in to phpMyAdmin once the administrator adds it.</p>
 <figure class="shot shot-queries">
-<p class="address" dir="ltr">https://panel.example.com:2083/databases/insights</p>
+<p class="address" dir="ltr">https://panel.example.com:2083<wbr>/databases<wbr>/insights</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/queries-en-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../site/queries-en-light-phone.webp" width="390" height="560">
@@ -180,7 +180,7 @@
 <h2>Accounts, plans and resellers</h2>
 <p class="intro">Each account has a system user, PHP processes and limits of its own.</p>
 <figure class="shot shot-accounts">
-<p class="address" dir="ltr">https://panel.example.com:2087/whm/accounts/new</p>
+<p class="address" dir="ltr">https://panel.example.com:2087<wbr>/whm<wbr>/accounts<wbr>/new</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/accounts-en-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../site/accounts-en-light-phone.webp" width="390" height="560">
@@ -204,7 +204,7 @@
 <h2>The server</h2>
 <p class="intro">What runs, what is slow and what is about to fail, in one place.</p>
 <figure class="shot shot-health">
-<p class="address" dir="ltr">https://panel.example.com:2087/whm/monitoring/performance</p>
+<p class="address" dir="ltr">https://panel.example.com:2087<wbr>/whm<wbr>/monitoring<wbr>/performance</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/health-en-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../site/health-en-light-phone.webp" width="390" height="560">
@@ -227,7 +227,7 @@
 <h2>Automation</h2>
 <p class="intro">Most jobs in the panel are also a command and a call of the API.</p>
 <figure class="shot shot-terminal">
-<p class="address" dir="ltr">https://panel.example.com:2087/whm/server/terminal</p>
+<p class="address" dir="ltr">https://panel.example.com:2087<wbr>/whm<wbr>/server<wbr>/terminal</p>
 <picture>
 <source media="(max-width: 640px) and (prefers-color-scheme: dark)" srcset="../site/terminal-en-dark-phone.webp" width="390" height="560">
 <source media="(max-width: 640px)" srcset="../site/terminal-en-light-phone.webp" width="390" height="560">
