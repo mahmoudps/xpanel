@@ -185,7 +185,7 @@ test('the package job before a conversion installs PHP and only downloads the re
 OS_FAMILY=debian PACKAGE_JOB=1 INSTALL_AHEAD="$INSTALL" PHP_VERSION=8.3 PACKAGES=(nginx php8.3-fpm php8.3-cli php-pear) SITES_PHP=(php5.6-fpm php5.6-none "$@")
 ${offeredSitesPhp}leave_out_held_packages() { echo held; }
 SCRIPT_DIR=/release/scripts UNREAD_SOURCES=""
-test_downloads() { echo "test $*"; }
+download_debs() { echo "download $*"; }
 fetch_server_settings() { echo settings; }
 see_after_removal() { AFTER_REMOVAL=(--without-the-old); }
 mktemp() { echo /after; }
@@ -207,8 +207,7 @@ apt_get() { if [[ " $* " == *" -s "* ]]; then [[ "$*" != *gmagick*imagick* ]]; e
   }
   const job = (...ahead) => run('1', ...ahead)
   const before = ['finish', 'sources', 'kernel', 'held']
-  const rest = (...php) => ['--without-the-old install -y --no-install-recommends --download-only', 'test']
-    .map((step) => [step, 'nginx php8.3-fpm php8.3-cli php-pear', ...php].join(' '))
+  const rest = (...php) => [['download install -y --no-install-recommends nginx php8.3-fpm php8.3-cli php-pear', ...php].join(' ')]
   const php = ['php5.6-fpm', 'php8.3-cli', 'php8.3-fpm']
   assert.deepEqual(job(), [...before, `install -y --no-install-recommends ${php.join(' ')}`, ...rest(...php), 'settings'])
   // PHP 5.4 is in no source: it is built between the packages it needs and the ones only downloaded.
@@ -260,19 +259,111 @@ test('packages are fetched for the server without the old panel: its records and
   assert.ok(see, 'see_after_removal is missing from install.sh')
   const dir = mkdtempSync(join(tmpdir(), 'after-removal-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const records = ['web', 'web-common', 'kept'].map((name) => `Package: ${name}\nStatus: install ok installed\nDescription: a\n web\n`).join('\n')
+  const records = ['web', 'web-common', 'kept'].map((name) => `Package: ${name}\nArchitecture: all\nStatus: install ok installed\nDescription: a\n web\n`).join('\n')
+    + '\nPackage: web\nArchitecture: i386\nStatus: install ok installed\n'
   const run = spawnSync('bash', ['-c', `set -euo pipefail
 mkdir ${dir}/apt ${dir}/after; touch ${dir}/apt/old.list ${dir}/apt/own.sources; printf '%s' "$RECORDS" > ${dir}/status
-OS_FAMILY=debian PACKAGES_GONE=(web) SOURCES_GONE=(/etc/apt/sources.list.d/old.list)
+OS_FAMILY=debian PACKAGES_REMOVE=(web) PACKAGES_GONE=(web) SOURCES_GONE=(/etc/apt/sources.list.d/old.list)
+apt_get() { if [[ " $* " == *' -s '* ]]; then echo 'Remv web [1]'; fi; }
+download_debs() { CHECKED_DEBS=(); }
+dpkg() { echo amd64; }
+${source.match(/^project_apt_removal\(\) \{\n[\s\S]*?\n\}\n/m)[0]}
 ${see.replaceAll('/etc/apt/sources.list.d/.', `${dir}/apt/.`).replaceAll('/var/lib/dpkg/status', `${dir}/status`)}
 see_after_removal ${dir}/after
 grep ^Package ${dir}/after/status; ls ${dir}/after/sources; ls ${dir}/apt; printf '%s\n' "\${AFTER_REMOVAL[@]}" | grep =`],
   { encoding: 'utf8', env: { ...process.env, RECORDS: records } })
   assert.equal(run.status, 0, run.stderr)
   assert.deepEqual(run.stdout.trim().split('\n'), [
-    'Package: web-common', 'Package: kept', 'own.sources', 'old.list', 'own.sources',
+    'Package: web-common', 'Package: kept', 'Package: web', 'own.sources', 'old.list', 'own.sources',
     `Dir::State::status=${dir}/after/status`, `Dir::Etc::sourceparts=${dir}/after/sources`, 'Dir::Cache::pkgcache=', 'Dir::Cache::srcpkgcache=',
   ])
+})
+
+// A local copy: repository exercises apt's real resolver and archive cache without system package lists.
+function removal(t, scenario) {
+  const root = mkdtempSync(join(tmpdir(), 'xpanel-apt-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const functions = ['see_after_removal', 'project_apt_removal', 'download_debs'].map(name =>
+    source.match(new RegExp('^' + name + '\\(\\) \\{\\n[\\s\\S]*?\\n\\}\\n', 'm'))[0],
+  ).join('\n').replaceAll('/etc/apt/sources.list.d/.', '"$PWD/etc/apt/sources.list.d/."')
+    .replaceAll('/var/lib/dpkg/status', '"$PWD/var/lib/dpkg/status"')
+  const fixture = String.raw`set -euo pipefail
+export LC_ALL=C APT_CONFIG="$PWD/apt.conf"
+mkdir -p etc/apt/{apt.conf.d,preferences.d,sources.list.d,trusted.gpg.d} var/lib/{apt/lists/partial,dpkg/updates} cache/partial after repo pkg/DEBIAN
+chmod 755 pkg/DEBIAN
+printf 'Dir "%s";\nDir::State::status "%s/var/lib/dpkg/status";\nAPT::Sandbox::User "";\n' "$PWD" "$PWD" > apt.conf
+printf 'deb [trusted=yes] copy:%s/repo ./\n' "$PWD" > etc/apt/sources.list
+arch=$(dpkg --print-architecture)
+control() { printf 'Package: %s\nVersion: 1.0\nArchitecture: %s\nMaintainer: Test <test@example.test>\nDescription: sample\n%s\n' "$1" "$arch" "$2"; }
+installed() { control "$1" "$2"; printf 'Status: install ok installed\n\n'; }
+OS_FAMILY=debian PACKAGES_REMOVE=(old-mta) PACKAGES_GONE=(old-mta) SOURCES_GONE=()
+PACKAGE_DOWNLOADS=$PWD/cache after=$PWD/after
+apt_get() { apt-get -o Dir::Cache::archives="$PACKAGE_DOWNLOADS" "$@"; }
+die() { echo "$*" >&2; exit 1; }
+{
+  installed old-mta 'Provides: mail-transport-agent'
+  installed kept 'Section: mail'
+  if [[ $1 == unrelated ]]; then installed damaged 'Depends: absent'; fi
+  for i in {1..7}; do
+    # Older apt resolvers need the preferred provider named before the virtual package.
+    if ((i == 1)); then dependency="replacement | mail-transport-agent"; else dependency=client-$((i-1)); fi
+    installed "client-$i" "Depends: $dependency"
+    if [[ $1 == chain ]]; then PACKAGES_GONE+=("client-$i"); fi
+  done
+} >var/lib/dpkg/status
+cp var/lib/dpkg/status before
+: >repo/Packages
+if [[ $1 == provider || $1 == missing ]]; then
+  control replacement 'Provides: mail-transport-agent' >pkg/DEBIAN/control
+  dpkg-deb --build pkg repo/replacement.deb >/dev/null
+  {
+    cat pkg/DEBIAN/control
+    printf 'Filename: replacement.deb\nSize: %s\nSHA256: %s\n\n' "$(stat -c%s repo/replacement.deb)" "$(sha256sum <repo/replacement.deb | cut -d' ' -f1)"
+  } >repo/Packages
+fi
+apt_get -qq update
+if [[ $1 == missing ]]; then rm repo/replacement.deb; fi
+`
+  const verify = String.raw`
+see_after_removal "$PWD/after"
+if [[ $1 == provider ]]; then
+  cmp repo/replacement.deb "cache/replacement_1.0_$arch.deb"
+  mv repo hidden
+  apt_get -y -q --no-download --allow-change-held-packages --download-only remove old-mta >/dev/null
+fi
+grep '^Package: ' after/status
+`
+  const result = spawnSync('bash', ['-c', fixture + functions + verify, 'projection', scenario], { cwd: root, encoding: 'utf8' })
+  assert.deepEqual(readFileSync(join(root, 'var/lib/dpkg/status')), readFileSync(join(root, 'before')))
+  return result
+}
+
+const apt = { skip: process.platform !== 'linux' || spawnSync('apt-get', ['--version']).status !== 0 }
+
+test('a provider is cached for offline removal and seven dependent packages stay installed', apt, (t) => {
+  const result = removal(t, 'provider')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.stdout.match(/^Package: .*/gm), [
+    'Package: kept', ...Array.from({ length: 7 }, (_, i) => 'Package: client-' + (i + 1)), 'Package: replacement',
+  ])
+})
+
+test('apt removes the entire dependency chain only when the snapshot covers every removal', apt, (t) => {
+  const taken = removal(t, 'chain')
+  assert.equal(taken.status, 0, taken.stderr)
+  assert.deepEqual(taken.stdout.match(/^Package: .*/gm), ['Package: kept'])
+  const drift = removal(t, 'drift')
+  assert.notEqual(drift.status, 0)
+  assert.match(drift.stderr, /differ from the snapshot/)
+})
+
+test('an unrelated unmet dependency and an unavailable replacement each stop the conversion', apt, (t) => {
+  const broken = removal(t, 'unrelated')
+  assert.notEqual(broken.status, 0)
+  assert.match(broken.stderr, /absent|unmet dependencies/i)
+  const missing = removal(t, 'missing')
+  assert.notEqual(missing.status, 0)
+  assert.match(missing.stderr, /replacement\.deb/)
 })
 
 test('Webalizer built ahead lies in the folder of the in-place engine, and a failed build ends nothing', linux, (t) => {

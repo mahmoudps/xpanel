@@ -246,12 +246,11 @@ const UNITS: &[&str] = &[
     "unit",
 ];
 
-/// The database server's own builds, the link that names the one in use, and the panel's settings
-/// for it.
-const DATABASE_FILES: &[&str] = &[
-    "/usr/local/mysql",
-    "/usr/local/mariadb-[0-9]*",
-    "/etc/my.cnf.d/directadmin-*.cnf",
+/// CustomBuild writes client socket overrides beside the distribution's own settings.
+const DATABASE_SETTINGS: &[&str] = &[
+    "/etc/my.cnf.d",
+    "/etc/mysql/conf.d",
+    "/etc/mysql/mariadb.conf.d",
 ];
 
 /// How many names a notice lists.
@@ -268,7 +267,10 @@ pub(super) fn built(
     notices: &mut Vec<Notice>,
 ) -> Result<()> {
     if let Some(built) = database {
-        retired.paths.extend(existing(host, DATABASE_FILES.iter()));
+        retired.paths.extend(existing(
+            host,
+            ["/usr/local/mysql", "/usr/local/mariadb-[0-9]*"].iter(),
+        ));
         if !goes(retired, &built.base) {
             retired.paths.push(built.base.clone());
         }
@@ -280,8 +282,30 @@ pub(super) fn built(
         .chain([units, "/usr/local"])
         .map(PathBuf::from)
         .chain(trees.iter().cloned())
+        .chain(DATABASE_SETTINGS.iter().map(PathBuf::from))
         .collect();
     let owned = packager.owned_below(host, &folders)?;
+    if database.is_some() {
+        for folder in DATABASE_SETTINGS {
+            let dir = Path::new(folder);
+            if dir.ancestors().any(|parent| host.path(parent).is_symlink()) {
+                continue;
+            }
+            for (name, _) in list_dir(host, folder)? {
+                if glob_match("directadmin-*.cnf", &name) {
+                    let path = dir.join(name);
+                    if !owned.contains(&path)
+                        && host
+                            .path(&path)
+                            .symlink_metadata()
+                            .is_ok_and(|f| f.is_file())
+                    {
+                        retired.paths.push(path);
+                    }
+                }
+            }
+        }
+    }
     for tree in &trees {
         loose(host, tree, &owned, &mut retired.paths)?;
     }

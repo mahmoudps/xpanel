@@ -53,6 +53,7 @@ PACKAGE_JOB=0
 INSTALL_AHEAD=0
 SITES_PHP=()
 PACKAGES_GONE=()
+PACKAGES_REMOVE=()
 SOURCES_GONE=()
 PATHS_GONE=()
 PACKAGES_FETCHED=0
@@ -177,6 +178,9 @@ for arg in "$@"; do
       ;;
     --packages-gone=*)
       IFS=, read -r -a PACKAGES_GONE <<< "${arg#*=}"
+      ;;
+    --packages-remove=*)
+      IFS=, read -r -a PACKAGES_REMOVE <<< "${arg#*=}"
       ;;
     --sources-gone=*)
       IFS=, read -r -a SOURCES_GONE <<< "${arg#*=}"
@@ -1568,32 +1572,88 @@ see_after_removal() {
   else
     mkdir -p -- "$folder/sources"
     cp -a -- /etc/apt/sources.list.d/. "$folder/sources/"
-    awk -v gone="${PACKAGES_GONE[*]}" 'BEGIN { RS = ""; ORS = "\n\n"; split(gone, names, " "); for (n in names) left[names[n]] }
-      !($2 in left)' /var/lib/dpkg/status > "$folder/status"
+    cp -- /var/lib/dpkg/status "$folder/status"
     AFTER_REMOVAL=(-o Dir::State::status="$folder/status" -o Dir::Etc::sourceparts="$folder/sources"
       -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=)
   fi
   for name in "${SOURCES_GONE[@]}"; do rm -f -- "$folder/sources/${name##*/}"; done
+  if [[ "$OS_FAMILY" == debian ]]; then project_apt_removal "$folder"; fi
 }
 
-# Tests each package of an install that was only downloaded, and downloads a spoiled one again. apt-get takes a file of the
-# right size as it lies: one that a power cut or a failing disk spoiled would end the install after the old panel stopped.
-test_downloads() {
+# apt can keep a mail client by installing another MTA when Exim leaves. Resolve the real removal
+# against the remaining sources and include those replacements in the installer's private package view.
+project_apt_removal() {
+  local folder=$1 plan expected taken arch file planned providers name
+  local -a remove=(-y -q --allow-change-held-packages remove "${PACKAGES_REMOVE[@]}")
+  apt_get "${AFTER_REMOVAL[@]}" check
+  if (( ! ${#PACKAGES_REMOVE[@]} )); then
+    (( ! ${#PACKAGES_GONE[@]} )) || die "No direct removal targets were supplied for the saved package plan."
+    return 0
+  fi
+  for name in "${PACKAGES_REMOVE[@]}" "${PACKAGES_GONE[@]}"; do
+    [[ "$name" =~ ^[a-z0-9][a-z0-9+.-]+$ ]] || die "Invalid package name in the removal plan."
+  done
+  plan="$(apt_get "${AFTER_REMOVAL[@]}" -s "${remove[@]}")"
+  expected="$(printf '%s\n' "${PACKAGES_GONE[@]}" | sort -u)"
+  taken="$(awk '$1 == "Remv" { print $2 }' <<< "$plan" | sort -u)"
+  [[ "$taken" == "$expected" ]] || die "The packages apt would remove differ from the snapshot. Plan the conversion again."
+  # A removal may install a new provider but must not upgrade packages outside the snapshot.
+  planned="$(awk '$1 == "Inst" { if ($3 !~ /^\(/ || $2 ~ /:/) exit 1; print $2, substr($3, 2) }' <<< "$plan" | sort)" \
+    || die "The removal would change an existing or foreign package outside the snapshot."
+  download_debs "${remove[@]}"
+  arch="$(dpkg --print-architecture)"
+  : > "$folder/providers"
+  for file in "${CHECKED_DEBS[@]}"; do
+    dpkg-deb --field "$file" >> "$folder/providers"
+    printf 'Status: install ok installed\n\n' >> "$folder/providers"
+  done
+  providers="$(awk -v arch="$arch" '
+    /^Package: / { name = $2 }
+    /^Version: / { version = $2 }
+    /^Architecture: / && $2 != arch && $2 != "all" { exit 1 }
+    /^Status: / { print name, version }' "$folder/providers" | sort)" \
+    || die "The removal selected a replacement package for a foreign architecture."
+  [[ "$providers" == "$planned" ]] || die "The downloaded replacement packages differ from the apt removal plan."
+  # A snapshot names native packages. Keep foreign instances of the same name intact.
+  awk -v gone="${PACKAGES_GONE[*]}" -v arch="$arch" '
+    BEGIN { RS = ""; FS = "\n"; ORS = "\n\n"; split(gone, names, " "); for (n in names) left[names[n]] }
+    {
+      name = cpu = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^Package: /) name = substr($i, 10)
+        if ($i ~ /^Architecture: /) cpu = substr($i, 15)
+      }
+      if (!(name in left) || (cpu != arch && cpu != "all")) print
+    }' "$folder/status" > "$folder/projected"
+  cat "$folder/providers" >> "$folder/projected"
+  mv -- "$folder/projected" "$folder/status"
+  apt_get "${AFTER_REMOVAL[@]}" check
+}
+
+# Verify the same transaction that populated the cache. apt reuses a file of the right size even
+# when its contents have been corrupted. Keep only the checked archives of this request.
+CHECKED_DEBS=()
+download_debs() {
   local empty listed file sum spoiled
-  empty="$(mktemp -d)"
+  empty="$(mktemp -d "$after/archives.XXXXXXXX")"
   mkdir -- "$empty/partial"
   for _ in 1 2; do
     spoiled=0
+    CHECKED_DEBS=()
+    apt_get "${AFTER_REMOVAL[@]}" --download-only "$@"
     # Without the option apt-get names an older kind of sum, and none where a source has no such kind.
-    listed="$(apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --print-uris -o Acquire::ForceHash=SHA256 -o Dir::Cache::archives="$empty" "$@")"
+    listed="$(apt_get "${AFTER_REMOVAL[@]}" --print-uris -o Acquire::ForceHash=SHA256 -o Dir::Cache::archives="$empty" "$@")"
     while read -r _ file _ sum; do
-      [[ "$(sha256sum < "$PACKAGE_DOWNLOADS/$file")" != "${sum#SHA256:}  -" ]] || continue
+      [[ "$file" != */* && "$file" == *.deb && "$sum" =~ ^SHA256:[[:xdigit:]]{64}$ ]] || die "Invalid package archive or checksum from apt."
+      if [[ "$(sha256sum < "$PACKAGE_DOWNLOADS/$file")" == "${sum#SHA256:}  -" ]]; then
+        CHECKED_DEBS+=("$PACKAGE_DOWNLOADS/$file")
+        continue
+      fi
       echo "The package file $file is spoiled, downloading it again." >&2
       rm -f -- "$PACKAGE_DOWNLOADS/$file"
       spoiled=1
     done < <(grep "^'" <<< "$listed")
     ((spoiled)) || break
-    apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --download-only "$@"
   done
   rm -rf -- "$empty"
   ((!spoiled)) || die "A package arrived spoiled twice. Look at the disk below /var/cache/apt before the old panel stops."
@@ -1613,8 +1673,7 @@ fetch_server_settings() {
     mapfile -t installed < <(comm -23 <(installed_packages "${row[@]:1}" | sort -u) <(printf '%s\n' "${PACKAGES_GONE[@]}" | sort -u))
     ((${#installed[@]})) || continue
     if [[ "$OS_FAMILY" == debian ]]; then
-      apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --reinstall --download-only "${installed[@]}"
-      test_downloads --reinstall "${installed[@]}"
+      download_debs install -y --no-install-recommends --reinstall "${installed[@]}"
       from="$(apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --reinstall -s "${installed[@]}")"
     fi
     for name in "${installed[@]}"; do
@@ -2044,8 +2103,7 @@ if [[ "$PACKAGE_JOB" -eq 1 ]]; then
   fi
   see_after_removal "$after"
   mapfile -t offered < <(offered_sites_php "${AFTER_REMOVAL[@]}")
-  apt_get "${AFTER_REMOVAL[@]}" install -y --no-install-recommends --download-only "${PACKAGES[@]}" "${offered[@]}"
-  test_downloads "${PACKAGES[@]}" "${offered[@]}"
+  download_debs install -y --no-install-recommends "${PACKAGES[@]}" "${offered[@]}"
   fetch_server_settings
   exit 0
 fi
