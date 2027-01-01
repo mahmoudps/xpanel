@@ -88,6 +88,10 @@ run: give it to the unit of [section 3](#3-convert) with
   the installer verifies and caches that package and checks the resulting dependencies in a private copy of the
   package database. Removal uses that cache with downloads disabled. A broken dependency, a change to the list of
   packages covered by the snapshot or an unavailable replacement stops the run before services stop.
+- When replacing a database server built by DirectAdmin, the conversion sets aside its unowned, regular
+  `directadmin-*.cnf` files in `/etc/my.cnf.d`, `/etc/mysql/conf.d` and `/etc/mysql/mariadb.conf.d`. This keeps old
+  client socket settings out of the new server. Package files, directories and symbolic links stay in place.
+  A symbolic link in the path to one of these folders stops the plan before any changes.
 - nginx modules of the system (`nginx-mod-*` on Enterprise Linux) leave as well, because each fits only the build of
   nginx it came with. xPanel's nginx comes with those it needs.
 - An nginx in front of cPanel's Apache, cPanel's own or Engintron's, leaves with cPanel, and so do its settings in

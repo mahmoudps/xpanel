@@ -11,7 +11,7 @@ use super::{
     UNIT_DIRS, existing, exists, glob_match, key_values, list_dir, notice, read_text, run_quiet,
     stack, valid_package, valid_user,
 };
-use crate::error::Result;
+use crate::error::{LifecycleError, Result};
 use crate::inplace::addresses::in_network_settings;
 use crate::inplace::model::{
     BuiltDatabase, Detection, Host, HostingPackage, Notice, Output, Panel, PanelFacts, Retired,
@@ -246,12 +246,11 @@ const UNITS: &[&str] = &[
     "unit",
 ];
 
-/// The database server's own builds, the link that names the one in use, and the panel's settings
-/// for it.
-const DATABASE_FILES: &[&str] = &[
-    "/usr/local/mysql",
-    "/usr/local/mariadb-[0-9]*",
-    "/etc/my.cnf.d/directadmin-*.cnf",
+/// CustomBuild writes client socket overrides beside the distribution's own settings.
+const DATABASE_SETTINGS: [&str; 3] = [
+    "/etc/my.cnf.d",
+    "/etc/mysql/conf.d",
+    "/etc/mysql/mariadb.conf.d",
 ];
 
 /// How many names a notice lists.
@@ -268,20 +267,48 @@ pub(super) fn built(
     notices: &mut Vec<Notice>,
 ) -> Result<()> {
     if let Some(built) = database {
-        retired.paths.extend(existing(host, DATABASE_FILES.iter()));
+        retired.paths.extend(existing(
+            host,
+            ["/usr/local/mysql", "/usr/local/mariadb-[0-9]*"].iter(),
+        ));
         if !goes(retired, &built.base) {
             retired.paths.push(built.base.clone());
         }
     }
     let trees = existing(host, TREES.iter());
     let units = UNIT_DIRS[0];
+    let settings = if database.is_some() {
+        &DATABASE_SETTINGS[..]
+    } else {
+        &[]
+    };
     let folders: Vec<PathBuf> = PROGRAM_FOLDERS
         .into_iter()
         .chain([units, "/usr/local"])
         .map(PathBuf::from)
         .chain(trees.iter().cloned())
+        .chain(settings.iter().map(PathBuf::from))
         .collect();
     let owned = packager.owned_below(host, &folders)?;
+    for folder in settings {
+        let dir = Path::new(folder);
+        if linked_folder(host, dir) {
+            continue;
+        }
+        for (name, _) in list_dir(host, folder)? {
+            let path = dir.join(&name);
+            if !glob_match("directadmin-*.cnf", &name) || owned.contains(&path) {
+                continue;
+            }
+            let metadata = host
+                .path(&path)
+                .symlink_metadata()
+                .map_err(|e| LifecycleError::io(format!("read {}", path.display()), e))?;
+            if metadata.is_file() {
+                retired.paths.push(path);
+            }
+        }
+    }
     for tree in &trees {
         loose(host, tree, &owned, &mut retired.paths)?;
     }
@@ -429,6 +456,11 @@ pub(super) fn unsupported(host: &dyn Host, d: &Detection, installer: &[String]) 
                 .to_owned(),
         ),
         (None, Some(built)) => {
+            if let Some(dir) = DATABASE_SETTINGS.iter().find(|dir| linked_folder(host, Path::new(dir))) {
+                say(format!(
+                    "the path to {dir} contains a symbolic link: the conversion cannot safely replace the database settings there"
+                ));
+            }
             let folder = host.path(Path::new(MYSQL_DATA));
             if built.data != Path::new(MYSQL_DATA) || folder.is_symlink() {
                 say(format!(
@@ -445,6 +477,10 @@ pub(super) fn unsupported(host: &dyn Host, d: &Detection, installer: &[String]) 
         }
     }
     out
+}
+
+fn linked_folder(host: &dyn Host, dir: &Path) -> bool {
+    dir.ancestors().any(|parent| host.path(parent).is_symlink())
 }
 
 /// Whether `path` goes with the old panel.
