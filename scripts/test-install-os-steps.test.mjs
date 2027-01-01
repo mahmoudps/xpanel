@@ -257,8 +257,8 @@ ask_again add one || echo "never, $calls times"`], { encoding: 'utf8' })
 })
 
 test('a package file that was spoiled in the cache is found while the old panel still serves, and downloaded again', { skip: process.platform !== 'linux' }, (t) => {
-  const testing = source.match(/^test_downloads\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
-  assert.ok(testing, 'test_downloads is missing from install.sh')
+  const testing = source.match(/^download_debs\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+  assert.ok(testing, 'download_debs is missing from install.sh')
   const cache = mkdtempSync(join(tmpdir(), 'xpanel-archives-'))
   t.after(() => rmSync(cache, { recursive: true, force: true }))
   const run = (arrives) => spawnSync('bash', ['-c', `set -euo pipefail
@@ -268,13 +268,13 @@ named="SHA256:$(printf whole | sha256sum | cut -d' ' -f1)"
 apt_get() {
   case "$*" in
     *--print-uris*) echo "Reading"; [[ "$*" == *Acquire::ForceHash=SHA256* && ${arrives} != refused ]]; echo "'http://a.example/one.deb' one.deb 5 $named"; echo "'http://a.example/two.deb' two.deb 5 $named" ;;
-    *--download-only*) echo download; printf ${arrives} > ${cache}/two.deb ;;
+    *--download-only*) if [[ ! -f ${cache}/two.deb ]]; then echo download; printf ${arrives} > ${cache}/two.deb; fi ;;
   esac
 }
 printf whole > ${cache}/one.deb; printf spoil > ${cache}/two.deb
-PACKAGE_DOWNLOADS=${cache}
+PACKAGE_DOWNLOADS=${cache} after=${cache}
 ${testing}
-test_downloads one two`], { encoding: 'utf8' })
+download_debs install -y --no-install-recommends one two`], { encoding: 'utf8' })
   const mended = run('whole')
   assert.deepEqual([mended.status, mended.stdout, mended.stderr], [0, 'download\n', 'The package file two.deb is spoiled, downloading it again.\n'])
   const broken = run('spoil')
@@ -457,14 +457,14 @@ OS_FAMILY=${family} AFTER_REMOVAL=(--without-the-old) PACKAGES_GONE=(dovecot-old
 mkdir -p ${root}/etc/postfix ${root}/etc/dovecot ${root}/etc/pdns ${root}/etc/powerdns ${root}/etc/mysql/conf.d
 touch ${root}/etc/postfix/main.cf ${root}/etc/dovecot/dovecot.conf ${root}/etc/pdns/pdns.conf ${root}/etc/powerdns/pdns.conf ${root}/etc/mysql/mariadb.cnf
 die() { echo "die $*"; exit 1; }
-test_downloads() { echo "test $*"; }
+download_debs() { echo "download $*"; }
 ${script}
 ${below(root, serverSettings('fetch_server_settings'))}
 fetch_server_settings`], { encoding: 'utf8' }).stdout.trim().split('\n')
     // Dovecot's folder goes with the old panel; Pure-FTPd has no settings file now, and is not installed.
     const debian = (found) => `dpkg-query() { case "$*" in *dovecot*) printf 'ii  dovecot-core\\nii  dovecot-old\\n' ;; *pure*) ;; *) echo 'ii  other' ;; esac; }
 apt_get() { [[ "$*" != *' -s '* ]] || { echo '${found}'; return; }; echo "$*"; }`
-    const asked = ['--without-the-old install -y --no-install-recommends --reinstall --download-only dovecot-core', 'test --reinstall dovecot-core']
+    const asked = ['download install -y --no-install-recommends --reinstall dovecot-core']
     assert.deepEqual(fetch('debian', debian('Inst dovecot-core [1] (1 a)')), asked)
     assert.match(fetch('debian', debian('')).at(-1), /^die No package source has dovecot-core .*Update the package, then start again\.$/)
     const rhel = (newer, same) => `rpm() { [[ "$*" == *pure-ftpd* ]] || echo "\${@: -1}"; }

@@ -30,6 +30,7 @@ export const LEFT_OUT = {
   '--packages-download': 'is given by the in-place engine before it stops the old panel',
   '--sites-php=': 'is given by the in-place engine before it stops the old panel and when it installs xPanel',
   '--packages-gone=': 'is given by the in-place engine before it stops the old panel',
+  '--packages-remove=': 'identifies the direct removal targets within the in-place package snapshot',
   '--sources-gone=': 'is given by the in-place engine before it stops the old panel',
   '--paths-gone=': 'is given by the in-place engine before it stops the old panel',
   '--packages-fetched': 'is given by the in-place engine when it installs xPanel',

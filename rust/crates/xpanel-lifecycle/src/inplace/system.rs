@@ -1528,8 +1528,22 @@ impl Packager {
 
     /// Removes packages, one held at its version too: CyberPanel holds its web server.
     pub fn remove(self, host: &dyn Host, names: &[String]) -> Result<()> {
-        let held = "--allow-change-held-packages";
-        self.take_away(host, names, &["apt-get", "-y", "-q", held, "remove"])
+        // The preflight fetched and checked every replacement provider while the
+        // old services were still up. A cutover must never depend on the network.
+        self.take_away(
+            host,
+            names,
+            &[
+                "apt-get",
+                "-y",
+                "-q",
+                "--allow-change-held-packages",
+                "--no-download",
+                "-o",
+                "Dir::Cache::archives=/var/cache/apt/xpanel-install",
+                "remove",
+            ],
+        )
     }
 
     /// Takes away what a run installed, an install that stopped half-way too: `verb` is `--purge`,
