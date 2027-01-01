@@ -138,6 +138,17 @@
     "heading": "New in the last two releases",
     "all": "All releases",
     "later": {
+      "version": "0.1.286",
+      "date": "2027-01-01",
+      "items": {
+        "a": "Encrypted backups that send only what changed",
+        "b": "A lost server comes back with one command",
+        "c": "A standby server that takes over the accounts",
+        "d": "Every WordPress of an account on one page",
+        "e": "Sign in with your fingerprint, face or a security key"
+      }
+    },
+    "earlier": {
       "version": "0.1.285",
       "date": "2026-12-31",
       "items": {
@@ -146,17 +157,6 @@
         "c": "HTTPS for a panel without a domain name",
         "d": "Rspamd, a spam filter you add with a click",
         "e": "A push to Git puts the new version on the website"
-      }
-    },
-    "earlier": {
-      "version": "0.1.284",
-      "date": "2026-12-31",
-      "items": {
-        "a": "Forms for php.ini show what PHP runs with",
-        "b": "Every installed PHP version read and saved",
-        "c": "License and rights in a window of the panel",
-        "d": "Plans changed from the command line",
-        "e": "Tables that stay readable on a tablet"
       }
     }
   },
