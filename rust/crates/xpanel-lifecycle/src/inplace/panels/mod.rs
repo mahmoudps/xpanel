@@ -1568,6 +1568,14 @@ fn built_database_plan(
     let Ok(packager) = Packager::of(&os.id) else {
         return Ok(());
     };
+    let settings = built::settings_file(packager);
+    if exists(host, settings) {
+        refusals.push(notice(
+            "panel-shape-unsupported",
+            format!("{settings} already exists: the replacement database server needs this name for its settings"),
+            Some(settings),
+        ));
+    }
     // `dnf` reads the lists itself.
     if packager == Packager::Apt && packager.offered(host, "mariadb-server")?.is_none() {
         refusals.push(notice(

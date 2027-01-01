@@ -92,6 +92,8 @@ run: give it to the unit of [section 3](#3-convert) with
   `directadmin-*.cnf` files in `/etc/my.cnf.d`, `/etc/mysql/conf.d` and `/etc/mysql/mariadb.conf.d`. This keeps old
   client socket settings out of the new server. Package files, directories and symbolic links stay in place.
   A symbolic link in the path to one of these folders stops the plan before any changes.
+- When a package takes over a database built by a panel, the plan reserves the name `80-previous-server.cnf`
+  in the new server's settings folder. If that name is already in use, the plan stops before services stop.
 - nginx modules of the system (`nginx-mod-*` on Enterprise Linux) leave as well, because each fits only the build of
   nginx it came with. xPanel's nginx comes with those it needs.
 - An nginx in front of cPanel's Apache, cPanel's own or Engintron's, leaves with cPanel, and so do its settings in

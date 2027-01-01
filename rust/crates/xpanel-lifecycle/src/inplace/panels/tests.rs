@@ -1686,6 +1686,21 @@ fn directadmin_database_overrides_leave_distribution_and_local_settings_in_place
 }
 
 #[test]
+fn directadmin_refuses_to_replace_an_existing_database_settings_file() {
+    let fx = directadmin_server();
+    let settings = built::settings_file(Packager::Dnf);
+    fx.file(settings, "[mysqld]\n");
+    let d = detect(&fx).unwrap();
+    let plan = plan(&fx, &d, &with_mariadb(), &[]).unwrap();
+    assert!(
+        plan.refusals
+            .iter()
+            .any(|r| r.subject.as_deref() == Some(settings) && r.code == "panel-shape-unsupported")
+    );
+    assert_reads(&fx.calls());
+}
+
+#[test]
 fn directadmin_never_collects_database_settings_through_a_linked_folder() {
     let fx = directadmin_server();
     fx.file("/srv/mysql/conf.d/directadmin-socket.cnf", "[client]\n");
