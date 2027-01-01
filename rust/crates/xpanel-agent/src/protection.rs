@@ -29,11 +29,19 @@ static HISTORY: LazyLock<History> = LazyLock::new(|| History::new(Path::new(HIST
 
 pub async fn tick(state: Arc<AgentAppState>) -> Result<String> {
     let ended = end_attack(&state).await?;
-    let mut hour = crate::firewall_hits::collect(&state.executor).await;
+    if let Err(e) = crate::domain_proof::note_holders(&state) {
+        tracing::warn!(error = %e, "who has which domain was not written down");
+    }
+    let collected = crate::firewall_hits::collect(&state.executor).await;
+    crate::bad_addresses::count(collected.known);
+    let mut hour = collected.hour;
+    crate::outgoing::collect(&state.executor, &collected.outgoing).await;
     let store = state.store.clone();
     let (counted, matched) = tokio::task::spawn_blocking(move || -> Result<(usize, Vec<_>)> {
         let now = OffsetDateTime::now_utc();
-        let sites = crate::waf_events::sites(&store.read_snapshot()?.domains);
+        let snapshot = store.read_snapshot()?;
+        crate::outgoing::write_down(store.root_dir(), &snapshot, !collected.outgoing.is_empty())?;
+        let sites = crate::waf_events::sites(&snapshot.domains);
         let matched = crate::waf_events::read_new(
             Path::new(xpanel_os::web::MODSEC_AUDIT_LOG),
             &Path::new(HISTORY_DIR).join(MARK),
@@ -71,7 +79,10 @@ pub async fn tick(state: Arc<AgentAppState>) -> Result<String> {
 
 /// Writes down what the firewall refused since the last minute, before its table is loaded anew.
 pub(crate) async fn write_down(executor: &crate::executor::LinuxHostExecutor) {
-    let mut hour = crate::firewall_hits::collect(executor).await;
+    let collected = crate::firewall_hits::collect(executor).await;
+    crate::outgoing::collect(executor, &collected.outgoing).await;
+    crate::bad_addresses::count(collected.known);
+    let mut hour = collected.hour;
     let kept = tokio::task::spawn_blocking(move || {
         if !hour.refusals.is_empty() {
             name_countries(&mut hour);
@@ -263,7 +274,12 @@ pub(crate) async fn test(state: &AgentAppState, request: TestRequest) -> Result<
     let now = if request.firewall.is_some() {
         LiveSets::default()
     } else {
-        live_sets(state, &saved.settings, &saved.panels).await
+        let known = crate::bad_addresses::refuses(state, request.address.trim()).await;
+        LiveSets {
+            known: known.is_some(),
+            known_sign_in: known.is_some_and(|(_, sign_in)| sign_in),
+            ..live_sets(state, &saved.settings, &saved.panels).await
+        }
     };
     let root = state.store.root_dir().to_owned();
     tokio::task::spawn_blocking(move || {
@@ -302,6 +318,7 @@ async fn live_sets(
         banned_ports: banned_ports(settings, panels),
         held: of("flood"),
         by_hand: of("hand"),
+        ..Default::default()
     }
 }
 

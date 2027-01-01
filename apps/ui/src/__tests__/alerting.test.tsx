@@ -126,6 +126,31 @@ describe('alerting', () => {
     expect(html).not.toContain('hooks.slack.com')
   })
 
+  it('shows an ntfy topic and the browsers of a channel, and says in words why one no longer receives', () => {
+    const ntfy: AlertChannel = {
+      ...telegram, id: 'ch_4', name: 'Phone', type: 'ntfy', settings: { server: 'https://ntfy.sh', topic: 'ops-7f3k' }, configured: true,
+      secret: { field: 'accessToken', set: false, updatedAt: null, fingerprint: null },
+    }
+    const browser: AlertChannel = {
+      ...telegram, id: 'ch_5', name: 'Office', type: 'browser', configured: true, secret: null,
+      settings: { browsers: [{ id: 'br_1', label: 'Firefox · Linux', addedBy: 'root', addedAt: '2026-12-21T10:00:00.000Z' }] },
+    }
+    const html = wrap(<ChannelsTab base="/api/alerting" scope="server" view={{ channels: [ntfy, browser], limit: 10 }} onChanged={() => {}} />)
+    expect(html.replaceAll('<wbr/>', '')).toContain('https://ntfy.sh/ops-7f3k')
+    expect(html).toContain('Access token')
+    expect(html).toContain('Browser notification')
+    expect(html).toContain('Firefox · Linux')
+    const log = wrap(<DeliveriesTab view={{
+      pending: 0, held: 0,
+      entries: [{
+        at: '2026-12-21T09:31:00.000Z', noticeId: 'n1', kind: 'fired', alertIds: ['al_1'], rule: 'ssh-ban', severity: 'warning',
+        channel: 'ch_5', channelType: 'browser', channelName: 'Office', to: 'Firefox · Linux', result: 'gave_up', attempt: 1,
+        error: 'browser_gone', status: 410, providerMessage: null,
+      }],
+    }} />)
+    expect(log).toContain('the browser ended its subscription, so it was removed from the channel')
+  })
+
   it('names rules, errors and recipient lists from the catalog', () => {
     expect(ruleTitle(t, 'malware-found')).toBe('Malware found')
     expect(ruleTitle(t, 'unknown-rule')).toBe('unknown-rule')

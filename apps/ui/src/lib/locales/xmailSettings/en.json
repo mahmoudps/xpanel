@@ -434,6 +434,7 @@
     "manualSetupKey": "Manual setup key",
     "saveOnetimeRecoveryCodes": "Save these one-time recovery codes",
     "verifyEnable": "Verify and enable",
-    "disableTwofactorAuthentication": "Disable two-factor authentication"
+    "disableTwofactorAuthentication": "Disable two-factor authentication",
+    "passkeys": "Passkeys"
   }
 }

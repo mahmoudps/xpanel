@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.1.286",
+    "notes": [
+      "Remote backup destinations keep encrypted backups and receive only what changed. Save the recovery sheet under Backups, Recovery and test each destination again; until then they go on unencrypted as before. A lost server comes back from its backups on an empty one.",
+      "A standby server follows a linked server and takes over its accounts and their DNS. It shows first what could be lost, and the accounts can return.",
+      "One page manages every WordPress of an account. A site can be copied with its databases, refreshed and pushed live. Applications are installed, updated and removed from a signed list.",
+      "Mailboxes have a password for each device, can be shared, and can bring their mail from another server. Domains can have a footer, MTA-STS, and reports from other servers.",
+      "Sign in with a passkey. The server can install the security updates of its system daily and compares its files each night. Each account's outgoing connections can be watched and limited.",
+      "The user name of an account can change, and billing systems connect through downloadable modules for WHMCS, FOSSBilling, Blesta and WiseCP. Servers with Virtualmin and CloudPanel 2 can be moved here.",
+      "/api/metrics answers in the OpenMetrics format instead of JSON. A schedule of the type incremental writes whole archives from now on: check the number of local copies. Catalogs made of file bundles can no longer be imported."
+    ]
+  },
+  {
     "version": "0.1.285",
     "notes": [
       "The panel reads a signed list of releases once a night and tells you about a new one. Server, Upgrade fetches and installs it. Nothing installs by itself unless you choose it under Update policy. The page also names the last upgrade, its result and the reason of a failure.",

@@ -62,7 +62,7 @@ async function checkNavigation(browser, surface, language, theme) {
       const path = url.pathname
       if (request.method() !== 'GET' || url.origin !== origin) return route.abort()
       if (path === home || path === '/account/password') return route.fulfill({ path: resolve(dist, 'index.html') })
-      if (/^\/(assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(path)) {
+      if (/^\/((assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)|start\.js)$/.test(path)) {
         return route.fulfill({ path: resolve(dist, path.slice(1)) })
       }
       if (path === '/api/account/home') await accountDue

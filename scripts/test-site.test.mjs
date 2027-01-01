@@ -124,5 +124,5 @@ test('the website offers a conversion in place only where docs/CONVERT.md opens 
     }
     return [panel, systems]
   }))
-  assert.deepEqual(open, Object.fromEntries(Object.entries(CONVERSIONS).filter(([, systems]) => Object.keys(systems).length)))
+  assert.deepEqual(open, Object.fromEntries(Object.entries(CONVERSIONS).filter(([, systems]) => Object.keys(systems ?? {}).length)))
 })

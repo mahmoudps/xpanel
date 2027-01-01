@@ -137,10 +137,10 @@ function statusText(
   locale: LocaleCode, t: Translate, state: FolderState, path: string, expect: FolderExpectation, server: boolean, top: boolean,
 ): string {
   const file = expect === 'file'
-  if (state === 'checking') return file ? t('pathField.checkingFile') : translate(locale, 'xpanelFiles.folderPathField.checkingFolder')
+  if (state === 'checking') return file ? t('xpanelFiles.pathField.checkingFile') : translate(locale, 'xpanelFiles.folderPathField.checkingFolder')
   if (state === 'unknown') return translate(locale, 'xpanelFiles.folderPathField.folderCouldNotCheckedNow')
   if (state === 'invalid') {
-    return server ? t('pathField.serverInvalid') : translate(locale, 'xpanelFiles.folderPathField.enterPathInsideAccountWithout')
+    return server ? t('xpanelFiles.pathField.serverInvalid') : translate(locale, 'xpanelFiles.folderPathField.enterPathInsideAccountWithout')
   }
   if (state === 'no-parent') {
     return expect === 'any'
@@ -148,10 +148,10 @@ function statusText(
       : translate(locale, 'xpanelFiles.folderPathField.folderAboveOneDoesNot')
   }
   if (file) {
-    if (state === 'file') return t('pathField.fileExists')
-    if (state === 'missing') return t('pathField.fileMissing')
-    if (state === 'link') return t('pathField.linkToFile')
-    return t('pathField.folderNotFile')
+    if (state === 'file') return t('xpanelFiles.pathField.fileExists')
+    if (state === 'missing') return t('xpanelFiles.pathField.fileMissing')
+    if (state === 'link') return t('xpanelFiles.pathField.linkToFile')
+    return t('xpanelFiles.pathField.folderNotFile')
   }
   if (expect === 'new') {
     return state === 'missing'
@@ -168,7 +168,7 @@ function statusText(
   if (state === 'file') return translate(locale, 'xpanelFiles.folderPathField.fileNotFolder')
   if (state === 'link') return translate(locale, 'xpanelFiles.folderPathField.linkChooseFolderPoints')
   if (!top) return translate(locale, 'xpanelFiles.folderPathField.folderExists')
-  return server ? t('pathField.serverRoot') : path ? t('pathField.siteRoot') : translate(locale, 'xpanelFiles.folderPathField.accountHomeFolder')
+  return server ? t('xpanelFiles.pathField.serverRoot') : path ? t('xpanelFiles.pathField.siteRoot') : translate(locale, 'xpanelFiles.folderPathField.accountHomeFolder')
 }
 
 export interface FolderPathFieldProps {
@@ -376,8 +376,8 @@ export function FolderPathField({
               <Button
                 iconOnly
                 disabled={disabled}
-                aria-label={files ? t('pathField.browseFiles') : translate(locale, 'xpanelFiles.folderPathField.browseFolders')}
-                title={files ? t('pathField.browseFiles') : translate(locale, 'xpanelFiles.folderPathField.browseFolders')}
+                aria-label={files ? t('xpanelFiles.pathField.browseFiles') : translate(locale, 'xpanelFiles.folderPathField.browseFolders')}
+                title={files ? t('xpanelFiles.pathField.browseFiles') : translate(locale, 'xpanelFiles.folderPathField.browseFolders')}
                 aria-expanded={shown}
                 aria-controls={listId}
                 onClick={() => setOpen(!shown)}
@@ -407,7 +407,7 @@ export function FolderPathField({
               <ul
                 id={listId}
                 role="listbox"
-                aria-label={files ? t('pathField.filesAndFolders') : translate(locale, 'xpanelFiles.common.folders')}
+                aria-label={files ? t('xpanelFiles.pathField.filesAndFolders') : translate(locale, 'xpanelFiles.common.folders')}
                 className="max-h-56 list-none space-y-1 overflow-y-auto overscroll-contain p-2"
               >
                 {options.map((option, index) => (
@@ -446,9 +446,9 @@ export function FolderPathField({
                 <p className="px-3 pb-3 text-[13px] leading-(--ds-lh-13) text-muted">
                   {known.length > rows.length
                     ? files
-                      ? t('pathField.moreItems', { count: formatNumber(known.length - rows.length, locale) })
+                      ? t('xpanelFiles.pathField.moreItems', { count: formatNumber(known.length - rows.length, locale) })
                       : translate(locale, 'xpanelFiles.folderPathField.knowncountMoreFoldersTypeNarrow', { knownCount: formatNumber(known.length - rows.length, locale) })
-                    : files ? t('pathField.nothingHere') : translate(locale, 'xpanelFiles.folderPathField.noFoldersHere')}
+                    : files ? t('xpanelFiles.pathField.nothingHere') : translate(locale, 'xpanelFiles.folderPathField.noFoldersHere')}
                 </p>
               ) : null}
             </div>

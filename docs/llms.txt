@@ -5,7 +5,7 @@
 - License: AGPL-3.0, free of charge, without a limit on accounts
 - Newest release: 0.1.285 (2026-12-31)
 - Systems: Ubuntu 22.04, 24.04, 26.04; Debian 12, 13; AlmaLinux 8, 9, 10; Rocky Linux 8, 9, 10; CentOS Stream 9, 10; x86_64
-- Moves accounts from: cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, and Linux servers without a panel
+- Moves accounts from: cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin, CloudPanel, and Linux servers without a panel
 - Portals: xPanel for account owners (port 2083), xWHM for the administrator and resellers (2087), xMail for mailboxes (2096)
 - Languages: English and Arabic, with right-to-left pages
 - Made by Mahmoud Matar, founder of Atyaf for Technology
@@ -15,7 +15,7 @@
 - [xPanel: open-source web hosting control panel](https://xpanel.atyaf.co/): Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.
 - [Features of xPanel, the open-source hosting panel](https://xpanel.atyaf.co/features/): What xPanel does for websites, domains, mail, files, databases, accounts and the server itself, part by part.
 - [How xPanel protects a hosting server](https://xpanel.atyaf.co/security/): The network firewall, website firewall, account isolation, site cleaner, sign-in and signed updates of xPanel, from the network to the panel itself.
-- [Move your hosting accounts to xPanel](https://xpanel.atyaf.co/moving/): How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel or aaPanel, what moves, and how each website is compared with its source.
+- [Move your hosting accounts to xPanel](https://xpanel.atyaf.co/moving/): How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin or CloudPanel, what moves, and how each website is compared with its source.
 - [A free cPanel alternative: xPanel compared](https://xpanel.atyaf.co/compare/): License, account limits and supported systems of xPanel, cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel, read on each maker’s own page.
 - [Install xPanel on Ubuntu, Debian, AlmaLinux or Rocky](https://xpanel.atyaf.co/install/): One command installs xPanel on a new Linux server and opens a setup page in the browser. Choose the options here and copy the finished command.
 - [Questions about xPanel, a free hosting control panel](https://xpanel.atyaf.co/questions/): Short answers about xPanel: price and license, supported systems, memory, moving from cPanel and other panels, protection, updates and the Arabic interface.
@@ -25,7 +25,7 @@
 - [xPanel: لوحة تحكم استضافة مفتوحة المصدر](https://xpanel.atyaf.co/ar/): مواقع خادم Linux وبريده وقواعد بياناته ونطاقاته ونسخه الاحتياطية في لوحة واحدة مجانية مفتوحة المصدر. تنقل الحسابات من cPanel وPlesk وأربع لوحات أخرى.
 - [مميزات xPanel، لوحة الاستضافة المفتوحة المصدر](https://xpanel.atyaf.co/ar/features/): ما تفعله xPanel للمواقع والنطاقات والبريد والملفات وقواعد البيانات والحسابات والخادم نفسه، قسماً قسماً.
 - [كيف تحمي xPanel خادم الاستضافة](https://xpanel.atyaf.co/ar/security/): جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، من الشبكة إلى اللوحة نفسها.
-- [انقل حسابات الاستضافة إلى xPanel](https://xpanel.atyaf.co/ar/moving/): كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.
+- [انقل حسابات الاستضافة إلى xPanel](https://xpanel.atyaf.co/ar/moving/): كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel أو Virtualmin أو CloudPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.
 - [بديل مجاني عن cPanel: مقارنة xPanel بغيرها](https://xpanel.atyaf.co/ar/compare/): رخصة كل لوحة وحدود الحسابات والأنظمة المدعومة: xPanel وcPanel وPlesk وDirectAdmin وHestiaCP وCyberPanel وaaPanel، من صفحة كل شركة.
 - [تثبيت xPanel على Ubuntu أو Debian أو AlmaLinux أو Rocky](https://xpanel.atyaf.co/ar/install/): أمر واحد يثبّت لوحة xPanel على خادم Linux جديد ويفتح صفحة إعداد في المتصفح. اختر الخيارات هنا وانسخ الأمر جاهزًا.
 - [أسئلة عن xPanel، لوحة تحكم استضافة مجانية](https://xpanel.atyaf.co/ar/questions/): إجابات قصيرة عن xPanel: السعر والرخصة، والأنظمة المدعومة، والذاكرة، والنقل من cPanel وغيرها، والحماية، والتحديثات، والواجهة العربية.
@@ -129,7 +129,7 @@ The old version comes back by itself. A new version is installed beside the old 
 
 ### Where can backups go?
 
-To a local disk, S3 storage, SFTP, rsync or FTP over TLS, in full or incremental. Single files, a small folder or one database can be restored alone.
+To a local disk, S3 storage, SFTP, rsync, a restic REST server or FTP over TLS. Remote copies are encrypted. Single files, a folder, one database or the whole server can be restored.
 
 ## Language, commands and help
 

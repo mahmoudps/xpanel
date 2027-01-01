@@ -16,6 +16,8 @@ it('parts a message from the command it ends with, and leaves other messages who
   expect(splitCommand('شغّل هذا الأمر: \u2066xpanel-ctl status\u2069')).toEqual({ text: 'شغّل هذا الأمر:', command: 'xpanel-ctl status' })
   const root = 'read -rs -p "New root password: " p; printf %s "$p" | xwhmapi root set-password password=@-; unset p'
   expect(splitCommand(`set one here: ${root}`).command).toBe(root)
+  const record = '_xpanel-proof.example.com. TXT "xpanel-proof=1f"'
+  expect(splitCommand(`add this TXT record: \u2066${record}\u2069`).command).toBe(record)
   for (const message of ['xwhmapi is available only to root', 'systemctl restart nginx failed: exit 1', 'a: b']) {
     expect(splitCommand(message)).toEqual({ text: message })
   }

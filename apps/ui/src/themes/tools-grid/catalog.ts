@@ -93,7 +93,7 @@ export const PANEL_GROUPS: readonly ToolGroupDef[] = [
     id: 'software',
     labelKey: 'nav.sections.xpanel.software',
     icon: 'software',
-    tools: ['packages', 'app-installer', 'optimize-website', 'applications', 'php', 'containers', 'cache', 'htaccess'],
+    tools: ['packages', 'app-installer', 'wordpress', 'optimize-website', 'applications', 'php', 'containers', 'cache', 'htaccess'],
   },
   {
     id: 'advanced',
@@ -185,7 +185,7 @@ export const WHM_GROUPS: readonly ToolGroupDef[] = [
     id: 'backup',
     labelKey: 'toolsGrid.whm.backup',
     icon: 'backup',
-    tools: ['backups', 'backup-destinations', 'restore-accounts', 'restore-files'],
+    tools: ['backups', 'backup-destinations', 'restore-accounts', 'restore-files', 'recovery'],
   },
   { id: 'clusters', labelKey: 'toolsGrid.whm.clusters', icon: 'clusters', tools: ['dns-cluster'] },
   {
@@ -210,7 +210,7 @@ export const WHM_GROUPS: readonly ToolGroupDef[] = [
     id: 'transfers',
     labelKey: 'toolsGrid.whm.transfers',
     icon: 'transfers',
-    tools: ['convert-addon', 'transfer-tool', 'move-server', 'server-migration'],
+    tools: ['convert-addon', 'transfer-tool', 'move-server', 'server-migration', 'standby'],
   },
   { id: 'themes', labelKey: 'toolsGrid.whm.themes', icon: 'themes', tools: ['branding'] },
   { id: 'packages', labelKey: 'toolsGrid.whm.packages', icon: 'packages', tools: ['plans', 'feature-lists'] },

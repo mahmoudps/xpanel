@@ -267,7 +267,7 @@
       },
       "web": {
         "name": "Web",
-        "description": "Files, domains, DNS, staging, and software tools."
+        "description": "Files, domains, DNS, staging, and software tools, with the databases of the sites through site copies and applications."
       }
     }
   },

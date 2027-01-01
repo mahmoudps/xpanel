@@ -16,7 +16,9 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
+import { PasskeysPanel } from '../../Passkeys.tsx'
 import { ApiAccessPanel } from '../../ApiAccess.tsx'
+import { AppPasswords } from '../../AppPasswords.tsx'
 import {
   formatApiError,
   SettingsLoadError,
@@ -25,6 +27,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
+import '../../mailbox-tools.ts'
 import './messages.ts'
 
 interface MailboxSecurityView {
@@ -399,13 +402,15 @@ export function SecurityPage(props: WorkspacePageProps) {
               {twoFactorCard(view)}
             </>
           ) : (
-            // Tabs, not columns: the three parts differ too much in height to sit side by side.
+            // Tabs, not columns: the parts differ too much in height to sit side by side.
             <Tabs
               value={tab}
               onValueChange={setTab}
               items={[
                 { value: 'password', label: translate(locale, 'xmailSettings.security.password'), content: passwordCard(view) },
                 { value: 'two-factor', label: translate(locale, 'xmailSettings.security.twofactorAuthentication'), content: twoFactorCard(view) },
+                { value: 'passkeys', label: translate(locale, 'xmailSettings.security.passkeys'), content: <PasskeysPanel /> },
+                { value: 'devices', label: t('mailboxTools.appPasswords.title'), content: <AppPasswords fixed={isImpersonating} /> },
                 { value: 'api', label: t('apiAccess.title'), content: <ApiAccessPanel surface="mailbox" sectionTitle={t('apiAccess.title')} /> },
               ]}
             />

@@ -159,7 +159,11 @@ done < <(printf '%s\n' "$settings" | grep -aoiE '(^|[[:space:];{])(root|Document
 
 # The databases, who may use each, and the ones the settings of an application name.
 client=$(command -v mariadb || command -v mysql || :)
-sql() { "$client" --protocol=socket --batch --raw --skip-column-names -e "$1" 2>/dev/null; }
+sql() {
+    # The one a panel holds, where root needs it.
+    [ -z "${database_password:-}" ] || local -x MYSQL_PWD=$database_password
+    "$client" "${database_way[@]---protocol=socket}" --batch --raw --skip-column-names -e "$1" 2>/dev/null
+}
 runs() { ps -A -o pid=,comm= | while read -r pid name; do case $name in $1) ! here "$pid" || echo yes ;; esac; done | grep yes >/dev/null; }
 logins=
 if ! runs '@(mysqld|mariadbd)'; then
@@ -186,7 +190,7 @@ else
 fi
 if [ "$part" = whole ]; then
     while IFS=$'\t' read -r name host plugin stored; do
-        case $name$host in *[!A-Za-z0-9_.%:/-]*|'') continue ;; esac
+        case $name$host in *[!A-Za-z0-9_.%:/@-]*|'') continue ;; esac
         [ -n "$name" ] && [ -n "$host" ] || continue
         row auth "$name" "$host" "$plugin" "$stored"
         sql "SHOW GRANTS FOR '$name'@'$host'" | lines "show	$name"
@@ -254,7 +258,7 @@ for at in ${folders[@]+"${folders[@]}"}; do
         esac
         db=$(value "$file" "${keys[0]}") user=$(value "$file" "${keys[1]}") host=$(value "$file" "${keys[3]}")
         [ -n "$db" ] || continue
-        case $db$user$host in *[!A-Za-z0-9_.:/\$-]*) continue ;; esac
+        case $db$user$host in *[!A-Za-z0-9_.:/@\$-]*) continue ;; esac
         if [ "${file##*/}" = .env ] && [ "$(value "$file" DB_CONNECTION)" = pgsql ]; then
             row uses "${file#"$under"}" "$db" "$user" "$host" postgresql
         else

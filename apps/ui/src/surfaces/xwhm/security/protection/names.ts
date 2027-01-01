@@ -28,6 +28,7 @@ export function useNames() {
     const regions = new Intl.DisplayNames([locale], { type: 'region' })
     const kinds: Readonly<Record<string, string>> = {
       listed: t('xwhmSecurity.protection.kindListed'),
+      crawler: t('xwhmSecurity.protection.aiCrawler'),
       held: t('xwhmSecurity.protection.kindHeld'),
       direct: t('xwhmSecurity.protection.kindDirect'),
       speed: t('xwhmSecurity.protection.kindSpeed'),
@@ -46,6 +47,7 @@ export function useNames() {
     }
     const gates: Readonly<Record<string, string>> = {
       blocked: t('xwhmSecurity.protection.gateBlocked'),
+      known: t('xwhmSecurity.protection.gateKnown'),
       country: t('xwhmSecurity.protection.gateCountry'),
       flood: t('xwhmSecurity.protection.gateFlood'),
       closed: t('xwhmSecurity.protection.gateClosed'),

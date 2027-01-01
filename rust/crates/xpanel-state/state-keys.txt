@@ -24,6 +24,7 @@ actor
 adaptive
 addAptRepository
 addedAt
+addedBy +
 addonDomains
 address
 addresses
@@ -56,6 +57,9 @@ apacheUser
 apacheUserdirConf
 apacheVhostDir
 apacheWelcomeConf
+appPasswords +
+appPasswordsOnly +
+application +
 appliedRevision
 aptGet
 archive
@@ -65,10 +69,10 @@ argv
 arriving +
 at
 attempts
+auth +
 authPlugin
 authString
 autoRenew
-autoUpdate
 autoresponders
 available
 avoidBackups
@@ -85,9 +89,11 @@ baseRevision
 basicAuth
 bin
 blackoutHours
+blockAiCrawlers +
 blockMinutes +
 blockPing
 blocking
+blocksAiCrawlers +
 bootstrapPackages
 bounced
 branding
@@ -153,6 +159,7 @@ creates
 credentialRef
 credentialRevision
 cron
+cronJobId +
 cronJobs
 cursor
 customHeaders
@@ -224,6 +231,8 @@ effectsChecksum
 email
 enabled
 end
+endpoint +
+ends +
 enforceBandwidth
 engine
 engineConf
@@ -256,6 +265,7 @@ favicon
 featureListId
 featureLists
 fencingToken
+fetchedAt +
 field +
 fields
 file
@@ -269,6 +279,7 @@ firewall
 flowId
 flows
 folder +
+footer +
 footerText
 forceHttps
 forwardTo
@@ -284,7 +295,6 @@ ftpAccounts
 ftpDir
 ftpLogin +
 ftpServer
-fullWeekday
 functions
 generationId
 gid
@@ -301,6 +311,8 @@ hasDrift
 header
 headers
 height
+held +
+heldUsername
 heloHostname
 hiddenHomes
 hits
@@ -334,7 +346,6 @@ indexFiles
 ini
 initialGrant
 initializedAt
-installedAt
 interfaceName
 intervalHours
 ioReadBps
@@ -355,6 +366,7 @@ issuer
 issuerId
 items
 jail
+jobId +
 journalMaxUseMib
 keep
 keepPath
@@ -367,7 +379,6 @@ label
 language
 lastChangedAt
 lastError
-lastStagingSyncAt
 lastUpdate
 leaseId
 level
@@ -377,6 +388,7 @@ limits
 list
 listeners
 listingLimit
+localCount +
 localPart
 lockout
 logicalOwner
@@ -386,6 +398,7 @@ logins
 logo
 logs
 mail
+mailAccess +
 mailIpConfig
 mailRouting
 mailSignIns +
@@ -402,6 +415,7 @@ match
 matchKind
 max
 maxAccounts
+maxAge +
 maxChildren
 maxConnections
 maxConnectionsPerChild
@@ -426,6 +440,7 @@ movedTo
 multiAccept
 muted
 mutexIdentity
+mx +
 mxHost
 name
 names
@@ -471,6 +486,7 @@ owaspFiles +
 owner
 ownerId
 ownerKind
+p256dh +
 packageLimits
 packageManager
 packages
@@ -556,6 +572,7 @@ recordId
 recordType
 recordedAt
 records
+recoveryKey +
 redirect
 redirectTo
 reference
@@ -572,6 +589,7 @@ removePreviousMonthArchive
 renewedAt
 replacingRevision
 replica
+reports +
 requestFingerprint
 requests
 requestsPerSecond
@@ -598,6 +616,7 @@ reverseDns
 reverseProxyAllowedHosts
 revision
 revokedAt
+rights +
 rlimitCpuSec
 rlimitMemMb
 robots
@@ -623,9 +642,11 @@ secret +
 secretHash
 selectedAccountIds
 selectedBy
+sendAs +
 sent
 sequence
 serial
+servedFolder +
 server
 server/sec-flood.json:level +
 server/sec-waf-sites.json:adaptive +
@@ -651,6 +672,7 @@ siteType
 sites
 sizeBytes
 skipped
+slowLogSeconds +
 smtp
 snapshotSchedule +
 socketPath
@@ -670,7 +692,6 @@ sshdConfigDir
 ssl
 sslRejectHandshake
 stage
-stagingDomain
 stamped
 start
 startServers
@@ -725,6 +746,7 @@ tlsCiphers
 tlsProtocols
 to
 tokenHash
+topic +
 totalBandwidthMb
 totalDiskMb
 traffic
@@ -753,10 +775,12 @@ upstream
 url
 urls
 usedAt
+user +
 username
 users
 vacations
 value
+value:alert-channel-ntfy-or-browser +
 value:certificate-without-email +
 value:database-name-with-hyphen-or-dot +
 value:default-charset-empty +
@@ -788,6 +812,7 @@ wildcard
 wildcardDocRoot +
 window
 windowMin
+with +
 withDns
 withFtp
 withMail

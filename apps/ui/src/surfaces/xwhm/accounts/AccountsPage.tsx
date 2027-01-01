@@ -1,4 +1,4 @@
-import { ExternalLink, FolderInput, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { ExternalLink, FolderInput, KeyRound, PauseCircle, PlayCircle, Plus, RefreshCw, SlidersHorizontal, Trash2, UserPen } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import {
@@ -34,6 +34,7 @@ import { AccountTrashDrawer, trashPath } from './AccountTrashDrawer.tsx'
 import { changeSuspension } from './bulk-suspension.ts'
 import { BulkChangeDialog, type BulkChange, type BulkResult } from './BulkChangeDialog.tsx'
 import { HomeMoveDialog } from './HomeMoveDialog.tsx'
+import { RenameDialog } from './RenameDialog.tsx'
 import {
   buildBreadcrumbs,
   computeQuotaPercent,
@@ -144,6 +145,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
   const [suspending, setSuspending] = useState(false)
   const [terminateTarget, setTerminateTarget] = useState<AccountRecord | null>(null)
   const [homeMove, setHomeMove] = useState<AccountRecord | null>(null)
+  const [renamed, setRenamed] = useState<AccountRecord | null>(null)
 
   const plansById = useMemo(() => new Map(plans.map(p => [p.id, p])), [plans])
   const resellersById = useMemo(() => new Map(resellers.map(r => [r.id, r])), [resellers])
@@ -494,6 +496,14 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
                   label: translate(locale, 'xwhmAccounts.common.unsuspend'),
                   icon: <PlayCircle className="size-4" />,
                   onSelect: () => { void handleUnsuspend([row]) },
+                }]
+              : []),
+            ...(canEdit && row.status !== 'terminating'
+              ? [{
+                  id: 'rename',
+                  label: translate(locale, 'xwhmAccounts.renameDialog.title'),
+                  icon: <UserPen className="size-4" />,
+                  onSelect: () => setRenamed(row),
                 }]
               : []),
             ...(isRoot && row.status !== 'terminating'
@@ -890,6 +900,7 @@ export default function AccountsPage({ surface, section, page }: WorkspacePagePr
           await load()
         }}
       />
+      {renamed && <RenameDialog account={renamed} onClose={() => setRenamed(null)} onChanged={load} />}
       {homeMove && <HomeMoveDialog account={homeMove} onClose={() => setHomeMove(null)} onChanged={load} />}
       {bulkChange && (
         <BulkChangeDialog

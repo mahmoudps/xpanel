@@ -21,6 +21,7 @@ import type { LocaleCode } from '../../../lib/types.ts'
 import { extractErrorInfo, formatCount } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
+import { settingKinds } from './setting-kinds.ts'
 import './messages.ts'
 
 export interface TransferAccountProgress {
@@ -118,26 +119,6 @@ interface TransferConflict {
 interface TransferResolution {
   readonly action: string
   readonly to?: string
-}
-
-/** The kinds of settings a transfer does not carry, as the source names them. */
-const LEFT_KINDS: Readonly<Record<string, Parameters<typeof translate>[1]>> = {
-  'web-extras': 'xwhmServer.transferSessionWizard.kindWebExtras',
-  'installed-apps': 'xwhmServer.transferSessionWizard.kindInstalledApps',
-  'nginx-cache': 'xwhmServer.transferSessionWizard.kindNginxCache',
-  'leech-protection': 'xwhmServer.transferSessionWizard.kindLeechProtection',
-  'proxy-projects': 'xwhmServer.transferSessionWizard.kindProxyProjects',
-  'proxy-rules': 'xwhmServer.transferSessionWizard.kindProxyRules',
-  'git': 'xwhmServer.transferSessionWizard.kindGit',
-  'team': 'xwhmServer.transferSessionWizard.kindTeam',
-  'staging': 'xwhmServer.transferSessionWizard.kindStaging',
-  'mail-archive': 'xwhmServer.transferSessionWizard.kindMailArchive',
-  'applications': 'xwhmServer.transferSessionWizard.kindApplications',
-  'web-directives': 'xwhmServer.transferSessionWizard.kindWebDirectives',
-  'boxtrapper': 'xwhmServer.transferSessionWizard.kindBoxtrapper',
-  'remote-database-hosts': 'xwhmServer.transferSessionWizard.kindRemoteDatabaseHosts',
-  'shell': 'xwhmServer.transferSessionWizard.kindShell',
-  'server-php': 'xwhmServer.transferSessionWizard.kindServerPhp',
 }
 
 interface ReviewAccount {
@@ -412,7 +393,7 @@ export function TransferSessionWizard({ entry, locale, canDiscover, canRun, loca
           {row.leftBehind.length > 0 && (
             <p className="text-[12px] text-warn">
               {translate(locale, 'xwhmServer.transferSessionWizard.settingsLeftBehind')}{' '}
-              {new Intl.ListFormat(locale, { style: 'short', type: 'unit' }).format(row.leftBehind.map(kind => LEFT_KINDS[kind] ? translate(locale, LEFT_KINDS[kind]) : kind))}
+              {settingKinds(row.leftBehind, locale)}
             </p>
           )}
         </span>

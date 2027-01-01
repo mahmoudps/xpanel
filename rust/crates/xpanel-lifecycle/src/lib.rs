@@ -6,6 +6,7 @@ pub mod account_database;
 pub mod error;
 pub mod inplace;
 pub mod kernel_quota;
+pub mod keys;
 pub mod release;
 pub mod release_index;
 pub mod safe_path;

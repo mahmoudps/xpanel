@@ -47,7 +47,7 @@ const replies: Record<string, unknown> = {
     },
   },
   '/api/server/sec/waf': { state: 'saved', revision: 'r', clientMaxBodyMb: 77, policy },
-  '/api/account/sec/waf': { server: null, clientMaxBodyMb: 77, live: null, revision: 'r', domains: [] },
+  '/api/account/sec/waf': { server: null, clientMaxBodyMb: 77, live: null, revision: 'r', domains: [], aiCrawlers: { blocked: [], robotsOnly: [] } },
   '/api/server/php/ini': { version: '8.3', ini: { max_input_vars: '5000' }, defaults: { memory_limit: '128M', max_input_vars: '1000', display_errors: 'Off' }, clientMaxBodyMb: 77, previewText: '', revision: 'i1', updatedAt: null },
   '/api/server/php/manage': {
     state: 'read', revision: 'r1', defaultVersion: '8.3', versions: [], installable: [], domains: [], exceptions: [], exceptionsRevision: 'e1',

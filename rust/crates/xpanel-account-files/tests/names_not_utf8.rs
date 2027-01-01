@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -139,6 +139,9 @@ fn rename_copy_trash_restore_and_delete_reach_the_name_on_the_disk() {
         "op": "purge-trash", "trashId": gone["id"], "originalPath": icon, "deletedAt": gone["deletedAt"]
     }))
     .unwrap();
+    // A folder its owner may not write in, as some site programs leave theirs, goes too.
+    let closed = home.0.join("copy").join(OsStr::from_bytes(b"\xe3\xe1\xdd"));
+    fs::set_permissions(closed, fs::Permissions::from_mode(0o555)).unwrap();
     home.run(json!({ "op": "trash", "path": "copy" })).unwrap();
     assert_eq!(home.run(json!({ "op": "empty-trash" })), Ok(json!(1)));
     assert!(home.tree(".trash").is_empty());
@@ -171,18 +174,6 @@ fn an_archive_of_every_kind_brings_the_same_bytes_back() {
         home.run(json!({ "op": "compress", "paths": ["box"], "destination": "صورةا" }))
             .is_err()
     );
-}
-
-#[test]
-fn a_digest_names_the_same_files() {
-    let home = Home::new();
-    let digest = home
-        .run(json!({
-            "op": "digest-tree", "path": "box", "maxFiles": 50, "maxDirectories": 50, "maxBytes": 4096
-        }))
-        .unwrap();
-    assert_eq!(digest["files"].as_array().unwrap().len(), 4);
-    assert_eq!(digest["directories"], json!([text(b"\xe3\xe1\xdd")]));
 }
 
 #[test]

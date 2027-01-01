@@ -193,6 +193,16 @@ fn nearest(wanted: &str, there: &[String]) -> Option<String> {
         .cloned()
 }
 
+/// The line of Node.js among `lines` for a program that ran on `wanted`: the same one, or, where
+/// the server's own version `own` is older or missing, the nearest. None where `own` serves.
+fn node_line(wanted: &str, own: Option<&str>, lines: &[String]) -> Option<String> {
+    let want = *numbers(wanted, 1).first()?;
+    let own = own.and_then(|v| numbers(v, 1).first().copied());
+    let line = nearest(&want.to_string(), lines)?;
+    let serves = own.is_some_and(|own| own == want || (own > want && line != want.to_string()));
+    (!serves).then_some(line)
+}
+
 /// This server as an account's applications see it.
 struct Host<'a> {
     state: &'a AppState,
@@ -280,7 +290,13 @@ impl<'a> Host<'a> {
             ));
         }
         let mut here = runtime_of(&view, runtime);
-        if install && here["available"] != true {
+        let line = match (runtime, app["version"].as_str()) {
+            ("node", Some(wanted)) => self.node(wanted, &here, install).await,
+            _ => None,
+        };
+        if line.is_some() {
+            // It runs beside the server's own, and brings its own npm.
+        } else if install && here["available"] != true {
             let wanted: &[&str] = match runtime {
                 "node" => &["nodejs", "npm"],
                 "python" => &["python3-venv"],
@@ -292,13 +308,15 @@ impl<'a> Host<'a> {
         } else if install && runtime == "node" && app["packages"] == true && !as_it_was {
             self.install(&["npm"]).await.ok();
         }
-        if here["available"] != true {
+        if line.is_none() && here["available"] != true {
             let runtime = runtime_shown(runtime, None);
             return Err(format!(
                 "application-runtime-missing: this server has no {runtime}; its files are here, so install {runtime} under App runtimes in xWHM and add it under Applications with the folder {root} and the startup file {startup}"
             ));
         }
-        let mut version = text(&here, "version").to_owned();
+        let mut version = line
+            .clone()
+            .unwrap_or_else(|| text(&here, "version").to_owned());
         let mut environment = Value::Null;
         if runtime == "python"
             && !as_it_was
@@ -321,6 +339,9 @@ impl<'a> Host<'a> {
         });
         if !environment.is_null() {
             wanted["pythonEnv"] = environment.clone();
+        }
+        if let Some(line) = line {
+            wanted["version"] = json!(line);
         }
         self.change(json!({ "op": "app.save", "app": wanted }))
             .await
@@ -401,6 +422,47 @@ impl<'a> Host<'a> {
         .map_err(|e| e.message)
     }
 
+    /// The Node.js line that runs a program written for `wanted`, installed where it is not here;
+    /// None where the server's own version, `system`, is to run it.
+    async fn node(&self, wanted: &str, system: &Value, install: bool) -> Option<String> {
+        let own = (system["available"] == true).then(|| text(system, "version"));
+        let lines = self.lines("node").await;
+        let all: Vec<String> = lines.iter().map(|(line, _)| line.clone()).collect();
+        let line = node_line(wanted, own, &all)?;
+        let here = lines.contains(&(line.clone(), true));
+        (here || (install && self.install_line("node", &line).await)).then_some(line)
+    }
+
+    /// The lines of `language` this panel can install beside the server's own version, and whether
+    /// each is here.
+    async fn lines(&self, language: &str) -> Vec<(String, bool)> {
+        let read = self.ask(Method::GET, "/host/language-runtimes", None).await;
+        let read = read.unwrap_or_default();
+        let rows = read["versions"].as_array().into_iter().flatten();
+        rows.filter(|r| r["language"] == language)
+            .map(|r| (text(r, "line").to_owned(), !r["installed"].is_null()))
+            .collect()
+    }
+
+    /// Installs a line of `language` that is not here; whether it is here after that.
+    async fn install_line(&self, language: &str, line: &str) -> bool {
+        let _turn = crate::transfer_runs::INSTALLING.lock().await;
+        let there = self.lines(language).await;
+        let Some((_, here)) = there.iter().find(|(l, _)| l == line) else {
+            return false;
+        };
+        *here
+            || crate::transfer_runs::host_job(
+                self.state,
+                self.caller,
+                &format!("/host/language-runtimes/{language}/{line}"),
+                &json!({}),
+                Some(self.import),
+            )
+            .await
+            .is_ok()
+    }
+
     /// The Python version of this server that is nearest to `wanted`, once `wanted` itself was asked
     /// for; None where it is the system's own, `system`.
     async fn python(&self, wanted: &str, system: &str, install: bool) -> Option<String> {
@@ -425,7 +487,10 @@ impl<'a> Host<'a> {
         let mut there = installed().await;
         if install && !there.contains(&minor(wanted)) {
             let id = format!("python{}", minor(wanted).replace('.', ""));
-            if self.install(&[&id]).await.is_ok() {
+            self.install(&[&id]).await.ok();
+            there = installed().await;
+            if !there.contains(&minor(wanted)) && self.install_line("python", &minor(wanted)).await
+            {
                 there = installed().await;
             }
         }
@@ -540,6 +605,29 @@ mod tests {
             assert_eq!(nearest(wanted, &there).as_deref(), Some(takes), "{wanted}");
         }
         assert_eq!(nearest("3.9", &[]), None);
+    }
+
+    #[test]
+    fn a_program_of_node_runs_on_its_own_line_and_never_on_an_older_one() {
+        let lines = ["26", "24", "22", "20", "18"].map(str::to_owned);
+        for (wanted, own, takes) in [
+            ("v22.24.0", Some("v10.24.0"), Some("22")),
+            ("v22.24.0", Some("v22.1.0"), None),
+            ("v20.1.0", Some("v24.1.0"), Some("20")),
+            // No line is as old, and the server's own is newer than the program.
+            ("v14.21.0", Some("v22.1.0"), None),
+            ("v14.21.0", Some("v10.24.0"), Some("18")),
+            ("v27.0.0", Some("v24.1.0"), Some("26")),
+            ("v22.24.0", None, Some("22")),
+        ] {
+            assert_eq!(
+                node_line(wanted, own, &lines).as_deref(),
+                takes,
+                "{wanted} on {own:?}"
+            );
+        }
+        assert_eq!(node_line("", None, &lines), None);
+        assert_eq!(node_line("v22.1.0", None, &[]), None);
     }
 
     #[test]

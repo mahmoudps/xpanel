@@ -651,7 +651,7 @@ fn list(raw: Option<&String>, sep: char) -> Vec<String> {
     .unwrap_or_default()
 }
 
-fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
+fn finish(mut h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
     let s = &mut w.s;
     let source = s.source_user.clone();
     let old_home = s.old_homes.first().cloned().unwrap_or_default();
@@ -731,14 +731,9 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
             .and_then(|w| w.get("REDIRECT"))
             .filter(|r| !r.is_empty())
         {
-            redirect(
-                s,
-                &mut domains,
-                d,
-                to,
-                web.and_then(|w| w.get("REDIRECT_CODE")),
-                !h.one_address.contains(d),
-            );
+            let code = web.and_then(|w| w.get("REDIRECT_CODE"));
+            let keep_path = !h.one_address.contains(d);
+            redirect(s, &mut domains, h.sites.get_mut(d), d, to, code, keep_path);
         }
         // A site answers `www.` of its name by itself; every other name is a domain of its own.
         for alias in list(web.and_then(|w| w.get("ALIAS")), ',') {
@@ -1164,17 +1159,20 @@ fn finish(h: Hestia, mut w: Walk<'_>, now_iso: &str) -> Result<ReadResult> {
 }
 
 /// A site's `REDIRECT`: an address, or a host alone that HestiaCP redirects to in the scheme of
-/// the request. A redirect between the site's own name and its `www.` name is the site itself
-/// here, which answers both.
+/// the request. One between the site's own name and its `www.` name, which `site` answers both,
+/// becomes a rule of it.
 fn redirect(
     s: &mut ReadState,
     domains: &mut [PlanDomain],
+    site: Option<&mut Site>,
     d: &str,
     to: &str,
     code: Option<&String>,
     keep_path: bool,
 ) {
-    let to = to.trim();
+    let asked = to.trim();
+    let to = asked;
+    let code = code.map_or("", String::as_str);
     let to = match to.split_once("://") {
         Some(("http" | "https", _)) => to.to_owned(),
         Some((_, rest)) => format!("http://{rest}"),
@@ -1187,6 +1185,17 @@ fn redirect(
         })
         .to_ascii_lowercase();
     if host == d || host.strip_prefix("www.") == Some(d) {
+        let from = match host == d {
+            true => format!("www.{d}"),
+            false => d.to_owned(),
+        };
+        let to = match asked.contains("://") {
+            true => to,
+            false => format!("$scheme://{asked}"),
+        };
+        if site.is_some_and(|site| site.lead(&from, &to, code, keep_path)) {
+            return;
+        }
         s.warn(
             "redirect-not-imported",
             format!(
@@ -1199,7 +1208,6 @@ fn redirect(
     }
     // HestiaCP writes `return <code> <target>$request_uri`, and leaves the path asked for out
     // where the target has one of its own.
-    let code = code.map_or("", String::as_str);
     set_redirect(s, domains, d, &to, code, keep_path);
 }
 
@@ -1998,10 +2006,9 @@ mod tests {
         assert!(said("account-renamed", "hedgelonglogin01"), "{notes:?}");
         assert!(said("account-suspended", ""), "{notes:?}");
         assert!(!said("site-suspended", ""), "{notes:?}");
-        assert!(said(
-            "redirect-not-imported",
-            "edge.example redirected to www.edge.example"
-        ));
+        // Its `www` answers here too, so the redirect to it is a rule of the site.
+        assert!(!said("redirect-not-imported", "www.edge.example"));
+        assert!(said("web-config-kept", "the rules of edge.example"));
         // HestiaCP adds the path asked for, and so does the redirect here.
         assert!(!said("redirect-path-not-kept", ""));
         assert!(!said("mailbox-suspended", ""));

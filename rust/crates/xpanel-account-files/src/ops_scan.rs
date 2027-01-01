@@ -16,6 +16,7 @@ use nix::sys::stat::{FileStat, fstat};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use xpanel_core::ErrorCode;
+use xpanel_core::file_kinds::{is_picture, is_program, is_setting};
 use xpanel_core::protocol::MAX_BINARY_BYTES;
 
 use crate::error::{HelperError, HelperResult};
@@ -272,10 +273,10 @@ fn digests(file: File) -> Option<[String; 2]> {
 /// What was found and the digests of the file it was found in.
 fn judge(walk: &mut Walk<'_>, entry: &Entry) -> Option<(Judgement, [String; 2])> {
     let path = entry.path.as_str();
-    let program = harmful::is_program(path);
-    let most = if program || harmful::is_setting(path) {
+    let program = is_program(path);
+    let most = if program || is_setting(path) {
         MAX_BINARY_BYTES as u64
-    } else if harmful::is_picture(path) {
+    } else if is_picture(path) {
         PICTURE_HEAD
     } else {
         return None;
@@ -283,7 +284,7 @@ fn judge(walk: &mut Walk<'_>, entry: &Entry) -> Option<(Judgement, [String; 2])>
     let source = walk.read(path, most)?;
     let mut found = if program {
         harmful::judge_program(path, &source)
-    } else if harmful::is_setting(path) {
+    } else if is_setting(path) {
         harmful::judge_setting(&source)
     } else {
         harmful::judge_picture(&source)
@@ -392,6 +393,45 @@ pub fn op_scan_tree(home: BorrowedFd<'_>, uid: u32, req: &Value) -> HelperResult
     )
 }
 
+/// `path` is the website's folder and `files` what to read in it. A file that is gone, or no longer
+/// a regular one of the account, is passed over; so is a name no file may have, for whoever wrote
+/// it must not keep the files beside it from being read.
+pub fn op_scan_files(home: BorrowedFd<'_>, uid: u32, req: &Value) -> HelperResult<Value> {
+    let path = text(req, "path")?;
+    assert_safe_rel_path(path, false)?;
+    let files: Vec<String> = req
+        .get("files")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .ok_or_else(|| invalid("the scan requires files"))?;
+    let root = open_confined_dir(home, path, uid)?;
+    let mut reader = Walk::new(root.as_fd(), uid, "", 1);
+    let (mut read, mut said) = (0u64, 0);
+    let mut found = Vec::new();
+    for path in files {
+        if read > 0 && (Instant::now() >= reader.until || said >= ANSWER) {
+            break;
+        }
+        read += 1;
+        if assert_safe_rel_path(&path, false).is_err() {
+            continue;
+        }
+        // The file as it is opened: no folder on the way to it may be a link.
+        let Some(stat) = reader.file(&path).and_then(|f| fstat(f.as_fd()).ok()) else {
+            continue;
+        };
+        if !is_reg_mode(stat.st_mode) || stat.st_uid != uid {
+            continue;
+        }
+        let entry = Entry { path, stat };
+        if let Some((judgement, digests)) = judge(&mut reader, &entry) {
+            let file = shown(&entry, &judgement, &digests);
+            said += file.to_string().len();
+            found.push(file);
+        }
+    }
+    Ok(json!({ "read": read, "found": found }))
+}
+
 /// The digest of one file, for a change that has to meet the file as it was judged.
 pub fn op_digest(home: BorrowedFd<'_>, uid: u32, req: &Value) -> HelperResult<Value> {
     let path = text(req, "path")?;
@@ -443,7 +483,7 @@ pub fn op_check_originals(home: BorrowedFd<'_>, uid: u32, req: &Value) -> Helper
     while let Some(entry) = walk.next() {
         let known = sums.get(&entry.path);
         // Only what a server runs can harm it; a log or a note in these folders is no finding.
-        let relevant = harmful::is_program(&entry.path) || entry.path.ends_with(".js");
+        let relevant = is_program(&entry.path) || entry.path.ends_with(".js");
         if !relevant || !wanted.has(&entry) || (known.is_none() && !inside(&entry.path)) {
             continue;
         }
@@ -455,7 +495,7 @@ pub fn op_check_originals(home: BorrowedFd<'_>, uid: u32, req: &Value) -> Helper
         let [sha256, md5] = digests(file).unwrap_or_default();
         let list = match known {
             Some(sums) if !sums.is_empty() && !sums.contains(&md5) => &mut changed,
-            None if harmful::is_program(&entry.path) => &mut unknown,
+            None if is_program(&entry.path) => &mut unknown,
             _ => continue,
         };
         let file = json!({ "path": entry.path, "sha256": sha256,

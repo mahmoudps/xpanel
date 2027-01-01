@@ -6,7 +6,7 @@ use sha2::Sha256;
 use xpanel_contract::Role;
 use xpanel_core::{
     Account, AccountStatus, EntryPoint, ErrorCode, Principal, TeamPrincipal, TeamRole, authz,
-    authz::ResellerAcl,
+    authz::{ResellerAcl, RoutePolicy},
 };
 use xpanel_db::repos::{
     api_tokens::{ApiTokenRecord, TokenDomain, TokenSubject},
@@ -28,8 +28,47 @@ fn denied() -> ApiError {
     )
 }
 
+/// The password given at the installation or by an administrator still waits for its user's own.
+fn password_first(root: bool) -> ApiError {
+    let message = if root {
+        format!(
+            "an API token works only after root has a new password; set one in xWHM, or on the server with this command: {}",
+            xpanel_core::protocol::ROOT_PASSWORD_COMMAND
+        )
+    } else {
+        "an API token works only after its user has a new password".to_owned()
+    };
+    let mut e = ApiError::unchanged(ErrorCode::PreconditionFailed, message);
+    let reason = serde_json::json!("password_change_required");
+    e.detail.insert("reason".to_owned(), reason);
+    e
+}
+
 fn unavailable(_: tokio::task::JoinError) -> ApiError {
     ApiError::unchanged(ErrorCode::ServiceUnavailable, "token lookup failed")
+}
+
+fn assert_token_scope(scopes: &[String], policy: &RoutePolicy, method: &str) -> AppResult<()> {
+    let scope = authz::required_scope(policy, method);
+    if authz::has_api_scope(scopes, &scope) {
+        return Ok(());
+    }
+    Err(ApiError::unchanged(
+        ErrorCode::Forbidden,
+        format!("the API token lacks the {scope} scope"),
+    ))
+}
+
+/// What the key or the team roles of `caller` say about another request.
+fn also_allowed(caller: &CallerContext, path: &str, method: &str) -> AppResult<RoutePolicy> {
+    let policy = authz::policy_for_request(path, method).map_err(ApiError::from_xpanel)?;
+    if caller.api_token_id.is_some() {
+        assert_token_scope(&caller.scopes, &policy, method)?;
+    }
+    if let Some(team) = &caller.team {
+        authz::assert_team_request_allowed(team, path, method).map_err(ApiError::from_xpanel)?;
+    }
+    Ok(policy)
 }
 
 /// Whether an end date is still ahead; a date nobody can read has passed.
@@ -233,6 +272,17 @@ impl AppState {
             return Ok(subject);
         }
         if !caller.is_mailbox {
+            // A command of the server's shell needs no password, but the key it makes does.
+            let (db, id) = (self.require_db()?, caller.principal_id().to_owned());
+            let issuer = tokio::task::spawn_blocking(move || {
+                xpanel_db::repos::principals::get_principal(&db, &id)
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(ApiError::from_xpanel)?;
+            if issuer.is_some_and(|p| p.force_password_change) {
+                return Err(password_first(caller.is_root()));
+            }
             return Ok(TokenSubject::Principal {
                 reseller: caller.principal.is_account_reseller(),
             });
@@ -288,6 +338,18 @@ impl AppState {
         Ok(())
     }
 
+    /// For a request that also does the work of another one: the caller must be allowed that too.
+    pub(crate) async fn assert_may_also(
+        &self,
+        caller: &CallerContext,
+        path: &str,
+        method: &str,
+    ) -> AppResult<()> {
+        let policy = also_allowed(caller, path, method)?;
+        self.assert_reseller_privilege(&caller.principal, policy.acl)
+            .await
+    }
+
     pub(crate) async fn authorize_token_subject(
         &self,
         caller: &mut CallerContext,
@@ -295,7 +357,10 @@ impl AppState {
         path: &str,
         method: &str,
     ) -> AppResult<()> {
-        if caller.force_password_change || token.scopes.is_empty() {
+        if caller.force_password_change {
+            return Err(password_first(caller.is_root()));
+        }
+        if token.scopes.is_empty() {
             return Err(denied());
         }
         let own_route = authz::is_token_self_route(path, method);
@@ -303,16 +368,10 @@ impl AppState {
             None
         } else {
             let policy = authz::policy_for_request(path, method).map_err(ApiError::from_xpanel)?;
-            let scope = authz::required_scope(&policy, method);
             if policy.root_only && !caller.is_root() {
                 return Err(denied());
             }
-            if !authz::has_api_scope(&token.scopes, &scope) {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Forbidden,
-                    format!("the API token lacks the {scope} scope"),
-                ));
-            }
+            assert_token_scope(&token.scopes, &policy, method)?;
             if !token.accounts.is_empty() && token.domains.is_empty() {
                 self.assert_token_account_path(&token.accounts, path)
                     .await?;
@@ -444,4 +503,50 @@ fn domain_denied() -> ApiError {
         ErrorCode::Forbidden,
         "this API token requires an authorized domain",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_of_another_request_needs_its_scope_and_role() {
+        let caller = |token: Option<&str>, scopes: &[&str], role: Option<TeamRole>| CallerContext {
+            principal: Principal::User {
+                id: "u1".to_owned(),
+                username: "alice".to_owned(),
+                account_id: "a1".to_owned(),
+            },
+            team: role.map(|role| TeamPrincipal {
+                kind: "team".to_owned(),
+                id: "m1".to_owned(),
+                username: "alice".to_owned(),
+                login: "tom@alice.test".to_owned(),
+                account_id: "a1".to_owned(),
+                roles: vec![role],
+            }),
+            session_id: None,
+            api_token_id: token.map(str::to_owned),
+            scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+            token_accounts: Vec::new(),
+            token_domains: Vec::new(),
+            mailbox_user_id: None,
+            mfa_verified: true,
+            force_password_change: false,
+            totp_enabled: false,
+            is_mailbox: false,
+            mailbox: None,
+            impersonator: None,
+            cli_peer: false,
+            ip: None,
+        };
+        for path in ["/api/account/mailx/routing", "/api/account/mailx/domains"] {
+            let may = |c: CallerContext| also_allowed(&c, path, "PUT").is_ok();
+            assert!(!may(caller(Some("t"), &["dns:write", "mail:read"], None)));
+            assert!(may(caller(Some("t"), &["dns:write", "mail:write"], None)));
+            assert!(!may(caller(None, &["*"], Some(TeamRole::Web))), "{path}");
+            assert!(may(caller(None, &["*"], Some(TeamRole::Email))), "{path}");
+            assert!(may(caller(None, &["*"], None)), "{path}");
+        }
+    }
 }

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Button } from '../../components/Button.tsx'
-import { ApiError, apiPost } from '../../lib/api-client.ts'
+import { apiPost } from '../../lib/api-client.ts'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { LoginSuccessResponse } from '../../lib/types.ts'
 import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
@@ -25,7 +25,7 @@ export function MfaChallenge({
   const [useRecovery, setUseRecovery] = useState(false)
   const [code, setCode] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [error, setError] = useState<unknown>(null)
 
   const codeName = useRecovery ? 'recoveryCode' : 'totpCode'
   const fields = useAuthFields({
@@ -55,11 +55,7 @@ export function MfaChallenge({
       await onSuccess(res)
     } catch (err) {
       setCode('')
-      if (err instanceof ApiError) {
-        setError({ message: err.message, unknownOutcome: err.unknownOutcome })
-      } else {
-        setError({ message: t('states.errorDefaultBody'), unknownOutcome: false })
-      }
+      setError(err)
     } finally {
       setSubmitting(false)
     }

@@ -93,6 +93,7 @@ fn default_php() -> PhpSettings {
         },
         ini: BTreeMap::new(),
         disabled_functions: Vec::new(),
+        slow_log_seconds: None,
     }
 }
 
@@ -2552,4 +2553,339 @@ fn a_site_starts_with_its_mail_here_and_takes_its_route_along_when_renamed() {
     let plan = store.plan_primary_rename(&bob.id, "bob.test").unwrap();
     store.rename_primary_domain(&plan, &opts).unwrap();
     assert_eq!(routed(), ["bob.test", "other.test"]);
+}
+
+#[test]
+fn shares_and_application_passwords_follow_their_mailbox() {
+    use xpanel_state::mail_access::{AppPassword, MailShare, ShareRights};
+    let (_tmp, store, _) = bobs_site();
+    let opts = MutationOptions::default();
+    let bob = store.get_account("bob").unwrap().unwrap();
+    let hash = "{ARGON2ID}$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHQ$hashvalue";
+    let mailbox = |name: &str| {
+        let new = serde_json::json!({
+            "accountId": bob.id, "login": format!("{name}@{}", bob.primary_domain),
+            "passwordHash": hash, "mailboxQuotaMb": 64, "ftpDir": "",
+            "services": { "email": true, "ftp": false, "webdisk": false },
+        });
+        let new: NewServiceUser = serde_json::from_value(new).unwrap();
+        store.create_service_user(&new, &opts).unwrap()
+    };
+    let (sales, ann) = (mailbox("sales"), mailbox("ann"));
+    let share = |with: &str| MailShare {
+        id: "s1".to_owned(),
+        with: with.to_owned(),
+        folder: None,
+        rights: ShareRights::Write,
+        send_as: true,
+    };
+    let shared = |id: &str| store.get_service_user(id).unwrap().unwrap().mail_access;
+
+    let unknown = store.change_mail_access(&sales.id, &opts, |a| {
+        a.shares.push(share("eve@elsewhere.test"));
+        Ok(())
+    });
+    assert_eq!(unknown.unwrap_err().code, xpanel_core::ErrorCode::NotFound);
+    store
+        .change_mail_access(&sales.id, &opts, |a| {
+            a.shares.push(share(&ann.login));
+            a.app_passwords.push(AppPassword {
+                id: "p1".to_owned(),
+                label: "Phone".to_owned(),
+                digest: "0".repeat(64),
+                created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+            });
+            a.app_passwords_only = true;
+            Ok(())
+        })
+        .unwrap();
+
+    let plan = store.plan_primary_rename(&bob.id, "bob.test").unwrap();
+    store.rename_primary_domain(&plan, &opts).unwrap();
+    assert_eq!(shared(&sales.id).shares[0].with, "ann@bob.test");
+
+    let patch = |hash: &str| ServiceUserPatch {
+        password_hash: Some(hash.to_owned()),
+        ..Default::default()
+    };
+    let same = store
+        .update_service_user(&sales.id, &patch(hash), &opts)
+        .unwrap();
+    assert_eq!(same.mail_access.app_passwords.len(), 1);
+    let patch = patch(&hash.replace("hashvalue", "othervalue"));
+    let after = store.update_service_user(&sales.id, &patch, &opts).unwrap();
+    assert!(after.mail_access.app_passwords.is_empty() && !after.mail_access.app_passwords_only);
+    assert_eq!(
+        after.mail_access.shares.len(),
+        1,
+        "a new password ends no share"
+    );
+
+    // Another person at the same address starts with nothing of the first one's.
+    store.delete_service_user(&ann.id, &opts).unwrap();
+    let new = serde_json::json!({
+        "accountId": bob.id, "login": "ann@bob.test", "passwordHash": hash,
+        "mailboxQuotaMb": 64, "ftpDir": "",
+        "services": { "email": true, "ftp": false, "webdisk": false },
+    });
+    let new: NewServiceUser = serde_json::from_value(new).unwrap();
+    store.create_service_user(&new, &opts).unwrap();
+    assert!(shared(&sales.id).is_empty());
+}
+
+/// Every file below `dir` with what it holds.
+fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(at) = dirs.pop() {
+        for entry in fs::read_dir(&at).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let rel = path.strip_prefix(dir).unwrap().to_str().unwrap();
+            out.insert(rel.to_owned(), fs::read(&path).unwrap());
+        }
+    }
+    out
+}
+
+/// bob with a database and a database user of each engine, a scheduled task and settings of the
+/// server that name him.
+fn with_bobs_names() -> (TempStateDir, StateStore, String) {
+    let (tmp, store, _) = with_alice_in_the_trash();
+    let opts = MutationOptions::default();
+    let bob = store.get_account("bob").unwrap().unwrap().id;
+    let shop = store.create_database(&bob, "bob_shop", &opts).unwrap();
+    store
+        .create_database_user(
+            &NewDatabaseUser {
+                account_id: bob.clone(),
+                name: "bob_app".to_owned(),
+                auth_string: "*AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+                auth_plugin: None,
+                initial_grant: Some(xpanel_state::DatabaseGrant {
+                    database_id: shop.id,
+                    privileges: vec!["SELECT".to_owned()],
+                }),
+            },
+            &opts,
+        )
+        .unwrap();
+    // A name of an import that does not carry the account's.
+    store.keep_database(&bob, "oldshop", &opts).unwrap();
+    let write = |rel: &str, value: serde_json::Value| {
+        let path = tmp.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    };
+    let verifier = format!(
+        "SCRAM-SHA-256$4096:{}==${}=:{}=",
+        "A".repeat(22),
+        "A".repeat(43),
+        "A".repeat(43)
+    );
+    store
+        .create_postgresql_user(&bob, "bob_pg", &verifier, &opts)
+        .unwrap();
+    store
+        .create_postgresql_database(&bob, "bob_docs", Some("bob_pg"), &opts)
+        .unwrap();
+    // Earlier releases allowed one name in both servers, so a saved state can hold it.
+    let pg = |name: &str| {
+        tmp.path()
+            .join(format!("accounts/bob/databases/postgresql/{name}.json"))
+    };
+    let saved = fs::read_to_string(pg("bob_docs")).unwrap();
+    fs::write(pg("bob_shop"), saved.replace("bob_docs", "bob_shop")).unwrap();
+    fs::remove_file(pg("bob_docs")).unwrap();
+    write(
+        &paths::account_file("bob").replace("account.json", "notes.json"),
+        serde_json::json!({ "command": "dump bob_shop > /home/bob/x; /home/bobby/y", "bob": "bob" }),
+    );
+    write(
+        &paths::server_file("security-tools/process-killer.json"),
+        serde_json::json!({ "trustedUsers": ["alice", "bob"] }),
+    );
+    write(
+        &paths::server_file("panel/db-quotas.json"),
+        serde_json::json!({ "limits": { "bob_shop": 100, "alice_app": 5 } }),
+    );
+    write(
+        &paths::server_file("panel/db-use.json"),
+        serde_json::json!({ "accounts": { "bob": { "connections": 5 } } }),
+    );
+    write(
+        &paths::server_file("mail/outbound-usage.json"),
+        serde_json::json!({ "holds": [{ "key": "bob", "scope": "account" }] }),
+    );
+    write(
+        &paths::server_file("security-tools/outbound-spam.json"),
+        serde_json::json!({ "rules": [
+            { "scope": "account", "target": "bob" },
+            { "scope": "plan", "target": "bob" },
+        ] }),
+    );
+    (tmp, store, bob)
+}
+
+#[test]
+fn a_new_user_name_moves_everything_that_carries_it_and_the_way_back_restores_every_byte() {
+    let (tmp, store, bob) = with_bobs_names();
+    let before = files_of(tmp.path());
+    let change = store.plan_account_rename(&bob, "robert", false).unwrap();
+    assert_eq!(change.to.home, "/home/robert");
+    let names: Vec<&str> = change.databases.iter().map(|d| d.to.as_str()).collect();
+    assert_eq!(
+        names,
+        ["robert_shop", "robert_app", "robert_shop", "robert_pg"]
+    );
+
+    store.begin_account_rename(&change).unwrap();
+    // Neither name can go to a new account while it changes.
+    for name in ["bob", "robert"] {
+        assert!(
+            store.assert_username_free(name, None, false).is_err(),
+            "{name}"
+        );
+    }
+    let renamed = store.rename_account(&change).unwrap();
+    assert_eq!(
+        (renamed.username.as_str(), renamed.status),
+        ("robert", AccountStatus::Suspended)
+    );
+    assert!(store.get_account("bob").unwrap().is_none());
+    assert!(!tmp.path().join(paths::account_dir("bob")).exists());
+    assert!(store.assert_username_free("bob", None, false).is_err());
+    // Asked again after it was cut off, it changes nothing.
+    assert_eq!(store.rename_account(&change).unwrap(), renamed);
+
+    let open = store.end_home_move(&bob, false).unwrap();
+    assert_eq!(
+        (open.home.as_str(), open.status),
+        ("/home/robert", AccountStatus::Active)
+    );
+    // The way back needs the name until the change is known to stand.
+    assert!(store.assert_username_free("bob", None, false).is_err());
+    store.release_username(&bob).unwrap();
+    assert!(store.assert_username_free("bob", None, false).is_ok());
+    let site = store.get_domain("bob.example.com").unwrap().unwrap();
+    assert_eq!(site.doc_root, "/home/robert/public_html");
+    let users = store.list_stored_database_users(Some(&bob)).unwrap();
+    assert_eq!(
+        (users[0].name.as_str(), users[0].grants.len()),
+        ("robert_app", 1)
+    );
+    let owned = store.list_postgresql_databases(Some(&bob)).unwrap();
+    assert_eq!(owned[0].owner.as_deref(), Some("robert_pg"));
+    let read = |rel: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(tmp.path().join(rel)).unwrap()).unwrap()
+    };
+    let notes = read(&paths::account_file("robert").replace("account.json", "notes.json"));
+    assert_eq!(
+        notes,
+        serde_json::json!({ "command": "dump robert_shop > /home/robert/x; /home/bobby/y", "bob": "bob" })
+    );
+    let trusted = read(&paths::server_file("security-tools/process-killer.json"));
+    assert_eq!(
+        trusted["trustedUsers"],
+        serde_json::json!(["alice", "robert"])
+    );
+    let quotas = read(&paths::server_file("panel/db-quotas.json"));
+    assert_eq!(
+        quotas["limits"],
+        serde_json::json!({ "robert_shop": 100, "alice_app": 5 })
+    );
+    let limits = read(&paths::server_file("panel/db-use.json"));
+    assert_eq!(limits["accounts"]["robert"]["connections"], 5);
+    let sent = read(&paths::server_file("mail/outbound-usage.json"));
+    assert_eq!(sent["holds"][0]["key"], "robert");
+    // A plan that happens to be called as the account keeps its limit.
+    let mail = read(&paths::server_file("security-tools/outbound-spam.json"));
+    assert_eq!(mail["rules"][0]["target"], "robert");
+    assert_eq!(mail["rules"][1]["target"], "bob");
+    let uids = store.get_uid_allocator().unwrap();
+    assert!(
+        uids.allocated
+            .iter()
+            .any(|a| a.uid == open.uid && a.username == "robert")
+    );
+
+    let back = change.back();
+    store.begin_account_rename(&back).unwrap();
+    store.rename_account(&back).unwrap();
+    store.end_home_move(&bob, false).unwrap();
+    store.release_username(&bob).unwrap();
+    let mut after = files_of(tmp.path());
+    let mut before = before;
+    for files in [&mut after, &mut before] {
+        files.retain(|rel, _| rel.starts_with("accounts/") || rel.starts_with("server/"));
+    }
+    for (rel, bytes) in &before {
+        let (was, is): (serde_json::Value, serde_json::Value) = (
+            serde_json::from_slice(bytes).unwrap(),
+            serde_json::from_slice(&after[rel]).unwrap(),
+        );
+        assert_eq!(was, is, "{rel}");
+    }
+    assert_eq!(before.len(), after.len());
+}
+
+#[test]
+fn a_user_name_that_cannot_be_given_is_refused_before_anything_changes() {
+    let (tmp, store, bob) = with_bobs_names();
+    let opts = MutationOptions::default();
+    let before = files_of(tmp.path());
+    let refused = |name: &str| store.plan_account_rename(&bob, name, false).unwrap_err();
+    for name in ["bob", "alice", "Bob", "bob_x", "root"] {
+        refused(name);
+    }
+    assert_eq!(files_of(tmp.path()), before);
+
+    // Only MariaDB names can stay.
+    let kept = store.plan_account_rename(&bob, "robert", true).unwrap();
+    assert!(
+        kept.databases
+            .iter()
+            .all(|d| d.engine == xpanel_state::DatabaseEngine::Postgresql)
+    );
+    // The PostgreSQL database of that name moves and the MariaDB one stays: a text that says
+    // `bob_shop` can mean either.
+    let left = store.kept_database_names(&kept).unwrap();
+    assert!(!kept.names(None, &left).contains_key("bob_shop"));
+
+    let long = format!("bob_{}", "x".repeat(26));
+    store
+        .create_postgresql_user(
+            &bob,
+            &long,
+            &format!(
+                "SCRAM-SHA-256$4096:{}==${}=:{}=",
+                "A".repeat(22),
+                "A".repeat(43),
+                "A".repeat(43)
+            ),
+            &opts,
+        )
+        .unwrap();
+    assert!(store.plan_account_rename(&bob, "rob", false).is_ok());
+    let refused = refused("robertthefirst");
+    assert_eq!(refused.detail["reason"], "database_name");
+    assert!(refused.message.starts_with(&long), "{}", refused.message);
+}
+
+#[test]
+fn names_in_a_text_are_replaced_only_as_whole_words() {
+    use xpanel_state::account_rename::replace_names;
+    let names = [("bob_shop".to_owned(), "robert_shop".to_owned())].into();
+    let new = |text: &str| replace_names(text, &names);
+    assert_eq!(new("'bob_shop'").as_deref(), Some("'robert_shop'"));
+    assert_eq!(
+        new("mysql://u:p@db/bob_shop?x bob_shop.orders").as_deref(),
+        Some("mysql://u:p@db/robert_shop?x robert_shop.orders")
+    );
+    for other in ["bob_shop2", "x_bob_shop", "bob_shop-old", "/b/bob_shop.sql"] {
+        assert_eq!(new(other), None, "{other}");
+    }
 }

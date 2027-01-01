@@ -551,6 +551,7 @@ pub(crate) mod tests {
                         },
                         ini: BTreeMap::new(),
                         disabled_functions: Vec::new(),
+                        slow_log_seconds: None,
                     },
                 },
                 &opts,

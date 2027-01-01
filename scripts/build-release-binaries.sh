@@ -7,7 +7,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 GLIBC_FLOOR=2.28
 TARGET=x86_64-unknown-linux-gnu
-BINARIES=(xpanel-account-files xpanel-agent xpanel-api xpanel-bind-guard xpanel-boxtrapper xpanel-cli xpanel-mcp xpanel-setup xpanel-ctl
+BINARIES=(xpanel-account-files xpanel-agent xpanel-api xpanel-bind-guard xpanel-boxtrapper xpanel-cli xpanel-file-rules xpanel-mcp xpanel-setup xpanel-ctl
   xpanel-host-task xpanel-lifecycle xpanel-list-gate xpanel-sendmail xpanel-terminal-pty mod_xpanel_https.so)
 
 zig_version="$(tr -d '[:space:]' < .zig-version)"
@@ -22,6 +22,7 @@ export CARGO_ENCODED_RUSTFLAGS="${flags:+$flags$separator}--remap-path-prefix=$H
 target_dir=${CARGO_TARGET_DIR:-target}
 cargo zigbuild --release --locked --workspace --bins --target "$TARGET.$GLIBC_FLOOR" --target-dir "$target_dir"
 cargo zigbuild --release --locked --package xpanel-apache-https --target "$TARGET.$GLIBC_FLOOR" --target-dir "$target_dir"
+cargo zigbuild --release --locked --manifest-path rust/file-rules/Cargo.toml --target "$TARGET.$GLIBC_FLOOR" --target-dir "$target_dir"
 mkdir -p rust/bin
 for binary in "${BINARIES[@]}"; do
   built="$target_dir/$TARGET/release/$binary"

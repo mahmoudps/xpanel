@@ -26,7 +26,8 @@ import { phpFunctionMeaning } from '../../../lib/php-functions.ts'
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
-import { TracerouteCard } from './AccessPolicies.tsx'
+import { CloudMetadataCard, TracerouteCard } from './AccessPolicies.tsx'
+import { DomainProof } from './DomainProof.tsx'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { HostNoticeCard, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -192,7 +193,7 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
   const { locale, t, formatNum } = useSecurityText()
   const { pushToast } = useToast()
 
-  const [tab, setTab] = useState<'inspect' | 'boundaries' | 'php' | 'traceroute'>('inspect')
+  const [tab, setTab] = useState<'inspect' | 'boundaries' | 'php' | 'metadata' | 'traceroute'>('inspect')
   const [saving, setSaving] = useState(false)
   const [chosenAccount, setSelectedAccount] = useState<string>('')
   // What the account's own login shell answered, until another account is chosen.
@@ -778,9 +779,19 @@ export function AccountIsolationPage(props: WorkspacePageProps) {
             ),
           },
           {
+            value: 'metadata',
+            label: t('xwhmSecurity.accountIsolation.cloudMetadata'),
+            content: <CloudMetadataCard />,
+          },
+          {
             value: 'traceroute',
             label: 'Traceroute',
             content: <TracerouteCard />,
+          },
+          {
+            value: 'domains',
+            label: t('xwhmSecurity.domainProof.title'),
+            content: <DomainProof />,
           },
         ]}
       />

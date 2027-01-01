@@ -436,6 +436,34 @@ fn all_migrations_apply_cleanly_and_idempotently_on_fresh_db() {
     assert!(cfg.wal);
 }
 
+/// The release that runs carries out an update, and the public ones refuse a release whose list of
+/// migrations is another than their own thirteen.
+#[test]
+fn the_public_releases_take_an_update_to_this_one() {
+    let all = xpanel_db::embedded_migrations().expect("embedded migrations");
+    assert_eq!(
+        all.last().map(|m| (all.len(), m.name.as_str())),
+        Some((13, "0013_moved_password_schemes_contract.sql"))
+    );
+    // Its database, opened by this release, gets the table that came after them, and only once.
+    let dir = std::env::temp_dir().join(format!("xpanel-db-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("make a folder");
+    let path = dir.join("control.db");
+    let mut before = Connection::open(&path).expect("open the database of the release before");
+    xpanel_db::migrate_conn(&mut before, &all).expect("migrate it");
+    drop(before);
+    for _ in 0..2 {
+        let db = xpanel_db::Db::open_path(&path).expect("open it");
+        assert_eq!(db.current_schema_version().expect("read its version"), 13);
+        assert!(
+            xpanel_db::repos::passkeys::list_passkeys(&db, None)
+                .expect("read the passkeys")
+                .is_empty()
+        );
+    }
+    std::fs::remove_dir_all(&dir).expect("remove the folder");
+}
+
 #[test]
 fn a_moved_password_survives_the_rebuild_that_lets_it_be_bcrypt_or_yescrypt() {
     let all = xpanel_db::embedded_migrations().expect("embedded migrations");
@@ -471,7 +499,7 @@ fn a_moved_password_survives_the_rebuild_that_lets_it_be_bcrypt_or_yescrypt() {
     keep(&conn, &alice, &sha).expect("a SHA-512-crypt hash before 0013");
     assert!(keep(&conn, &bob, &bcrypt).is_err(), "0009 takes no bcrypt");
 
-    let done = xpanel_db::migrate_conn(&mut conn, &all).expect("migrate through 0013");
+    let done = xpanel_db::migrate_conn(&mut conn, &all[..=at]).expect("migrate through 0013");
     assert_eq!(done.applied, ["0013_moved_password_schemes_contract.sql"]);
     let kept: String = conn
         .query_row(

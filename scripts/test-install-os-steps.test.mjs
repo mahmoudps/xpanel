@@ -652,3 +652,20 @@ test('a conversion on Enterprise Linux 8 changes the streams the old panel enabl
   assert.equal(enabled(1, ''), 'module enable -y --setopt=module_stream_switch=True nginx:1.24 mariadb:10.11 postgresql:16')
   assert.equal(enabled(1, 'mariadb-server'), 'module enable -y --setopt=module_stream_switch=True nginx:1.24 postgresql:16')
 })
+
+test('a new server gets daily security updates; a converted one and a saved choice are left alone', { skip: process.platform !== 'linux' }, () => {
+  const choose = source.match(/^choose_daily_security_updates\(\) \{\n[\s\S]*?^\}/m)?.[0]
+  assert.ok(choose, 'choose_daily_security_updates is missing from install.sh')
+  const chosen = (converted, before) => {
+    const script = `D=$(mktemp -d); F=$D/server/repair-center.json; runuser() { shift 3; "$@"; }; IN_PLACE_RUN=${converted ? 1 : 0}
+${before ? `mkdir -p "$D/server"; printf '%s' '${before}' > "$F"` : ''}
+${choose.replace('/var/lib/xpanel/state', '$D')}
+choose_daily_security_updates; rc=$?; cat "$F" 2>/dev/null || true; rm -r "$D"; exit $rc`
+    const out = spawnSync('bash', ['-ec', script], { encoding: 'utf8' })
+    assert.equal(out.status, 0, out.stderr)
+    return out.stdout
+  }
+  assert.deepEqual(JSON.parse(chosen(false)), { check: true, updates: true, folders: false, space: false })
+  assert.equal(chosen(true), '')
+  assert.equal(chosen(false, '{"updates":false}'), '{"updates":false}')
+})

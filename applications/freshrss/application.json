@@ -1,0 +1,25 @@
+{
+  "id": "freshrss",
+  "name": "FreshRSS",
+  "category": "office",
+  "website": "https://freshrss.org",
+  "license": "AGPL-3.0-only",
+  "summary": {
+    "en": "Reader for RSS and Atom feeds, with several users, and an API for phone apps.",
+    "ar": "قارئ لخلاصات RSS وAtom يدعم عدة مستخدمين، مع واجهة برمجية لتطبيقات الهاتف."
+  },
+  "kind": "container",
+  "port": 80,
+  "memoryMb": 384,
+  "secrets": ["ADMIN_PASSWORD", "API_PASSWORD"],
+  "compose": "@compose.yaml",
+  "check": { "path": "/i/?c=auth&a=login", "contains": "passwordPlain" },
+  "firstSteps": {
+    "en": "Open the address and sign in as admin with the ADMIN_PASSWORD value of this application. Phone apps use the API_PASSWORD value. Both can be changed under Profile. Visitors cannot register.",
+    "ar": "افتح العنوان وسجّل الدخول باسم admin وبقيمة ADMIN_PASSWORD الخاصة بهذا التطبيق. تستخدم تطبيقات الهاتف قيمة API_PASSWORD. يمكن تغيير القيمتين من الملف الشخصي. لا يستطيع الزوار إنشاء حسابات."
+  },
+  "releases": [
+    { "version": "1.31.1", "images": { "IMAGE": "ghcr.io/freshrss/freshrss@sha256:53369190b19f3df7a1eff4fbc950b32fb4adf38562869161ce4d6311c9d00c43" } },
+    { "version": "1.31.0", "images": { "IMAGE": "ghcr.io/freshrss/freshrss@sha256:31b0acfcb8e11600aa6ce697ff8d9d7ea620c85d766e5e764f487b433d20d066" } }
+  ]
+}

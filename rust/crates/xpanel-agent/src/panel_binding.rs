@@ -187,6 +187,23 @@ pub fn panel_domain() -> Option<String> {
     })
 }
 
+/// `https://<name>:<port>` of xWHM and of xPanel, for the links in messages; `None` while the
+/// server has no name.
+pub(crate) fn panel_links() -> (Option<String>, Option<String>) {
+    let Ok(access) = saved() else {
+        return (None, None);
+    };
+    let config = std::fs::read_to_string(PATH_CONFIG).ok();
+    let account = account_address(&access, config.as_deref());
+    let link = |host: &str, port: u16| format!("https://{host}:{port}");
+    (
+        panel_domain().map(|host| link(&host, access.ports.xwhm)),
+        account["panelHost"]
+            .as_str()
+            .map(|host| link(host, access.ports.xpanel)),
+    )
+}
+
 fn account_address(access: &AccessFile, config: Option<&str>) -> Value {
     let host = config.and_then(hostname_in).map(|managed| {
         let own = access.hosts.xpanel.clone();

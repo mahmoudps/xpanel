@@ -8,10 +8,12 @@ pub mod ops_archive;
 pub mod ops_basic;
 pub mod ops_scan;
 pub mod ops_trash;
-pub mod ops_tree;
 pub mod path;
 pub mod php_tokens;
+pub mod readdress;
+pub mod site_copy;
 pub mod syscall;
+pub mod wordpress;
 
 use std::io::{self, Read};
 use std::os::fd::AsFd;
@@ -21,8 +23,9 @@ use serde_json::Value;
 use xpanel_core::ErrorCode;
 use xpanel_core::protocol::{
     ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, HelperResponseEnvelope, MAX_ARCHIVE_BYTES,
-    MAX_CONFINED_ACCOUNT_ID, MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE,
-    MAX_HELPER_STDIN_BYTES, MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID,
+    MAX_ARCHIVE_ENTRIES, MAX_CONFINED_ACCOUNT_ID, MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING,
+    MAX_FILE_MODE, MAX_HELPER_STDIN_BYTES, MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID,
+    file_worker_memory,
 };
 
 use crate::error::{HelperError, HelperResult};
@@ -33,9 +36,8 @@ use crate::ops_basic::{
     op_browse, op_chmod, op_copy, op_get_bytes, op_list, op_mkdir, op_move, op_put_bytes, op_read,
     op_write, op_write_checked,
 };
-use crate::ops_scan::{op_check_originals, op_digest, op_scan_tree};
+use crate::ops_scan::{op_check_originals, op_digest, op_scan_files, op_scan_tree};
 use crate::ops_trash::{op_empty_trash, op_list_trash, op_purge_trash, op_restore, op_trash};
-use crate::ops_tree::op_digest_tree;
 use crate::syscall::{
     close_extra_fds, current_worker_telemetry, drop_privileges_irreversibly,
     open_and_verify_home_root, verify_account_cgroup,
@@ -125,7 +127,7 @@ pub fn run_operation(
             uid,
             req,
             max_file_mode,
-            max_list_entries,
+            MAX_ARCHIVE_ENTRIES,
             archive_quota_bytes,
             &mut ArchiveProgress::new(&mut io::stderr(), &STOP_REQUESTED),
         ),
@@ -133,13 +135,13 @@ pub fn run_operation(
             home_dirfd,
             uid,
             req,
-            max_list_entries,
+            MAX_ARCHIVE_ENTRIES,
             archive_quota_bytes,
             &mut ArchiveProgress::new(&mut io::stderr(), &STOP_REQUESTED),
         ),
-        "digest-tree" => op_digest_tree(home_dirfd, uid, req, max_file_mode),
         "digest" => op_digest(home_dirfd, uid, req),
         "scan-tree" => op_scan_tree(home_dirfd, uid, req),
+        "scan-files" => op_scan_files(home_dirfd, uid, req),
         "check-originals" => op_check_originals(home_dirfd, uid, req),
         "trash" => op_trash(home_dirfd, uid, req),
         "list-trash" => op_list_trash(home_dirfd, uid, max_list_entries),
@@ -293,7 +295,10 @@ fn execute_context_and_request(
     }
 
     // 1. Verify systemd placement and worker budgets before any tenant home access.
-    let actual_cgroup = verify_account_cgroup(cgroup_path, worker_unit, account_uid)?;
+    let actual_cgroup = {
+        let memory = file_worker_memory(matches!(op, "compress" | "extract"));
+        verify_account_cgroup(cgroup_path, worker_unit, account_uid, memory)?
+    };
     *verified_cgroup = Some(actual_cgroup);
 
     // 2. Open and verify the trusted homeRoot descriptor while still root.

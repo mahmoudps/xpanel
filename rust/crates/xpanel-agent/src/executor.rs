@@ -252,6 +252,20 @@ pub struct LinuxHostExecutor {
     pub timeout: Duration,
     pub max_output_bytes: usize,
     pub(crate) names: bool,
+    env: SecretEnv,
+}
+
+/// What a command is told by its environment, as restic takes the keys of a storage: a process
+/// list does not show it, and neither does a log of the executor.
+#[derive(Clone, Default)]
+struct SecretEnv(Vec<(&'static str, String)>);
+
+impl std::fmt::Debug for SecretEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
 }
 
 /// Keep both descriptors until the configuration tests finish. The name alone
@@ -402,6 +416,7 @@ impl Default for LinuxHostExecutor {
             timeout: Duration::from_millis(DEFAULT_COMMAND_TIMEOUT_MS),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             names: false,
+            env: SecretEnv::default(),
         }
     }
 }
@@ -449,6 +464,15 @@ impl LinuxHostExecutor {
             timeout: Duration::from_millis(timeout_ms),
             max_output_bytes,
             names: false,
+            env: SecretEnv::default(),
+        }
+    }
+
+    /// This executor for commands that read `env` besides the few variables every command gets.
+    pub(crate) fn with_env(&self, env: Vec<(&'static str, String)>) -> Self {
+        Self {
+            env: SecretEnv(env),
+            ..self.clone()
         }
     }
 
@@ -952,6 +976,7 @@ impl LinuxHostExecutor {
             .env("LANG", "C")
             .env("SYSTEMD_PAGER", "")
             .env("SYSTEMD_COLORS", "0")
+            .envs(self.env.0.iter().map(|(name, value)| (name, value)))
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
@@ -1586,12 +1611,16 @@ impl LinuxHostExecutor {
             } => self.copy_file(src, path, *mode, owner, group).await,
             HostAction::RemovePath { path } => self.remove_path(path).await,
             HostAction::Exec { argv, run_as_user } => {
-                if crate::firewall_hits::loads_table(argv) {
+                let loads_table = crate::firewall_hits::loads_table(argv);
+                if loads_table {
                     crate::protection::write_down(self).await;
                 }
                 let res = self.run_command_as(argv, run_as_user.as_deref()).await?;
                 if !res.ok {
                     return Err(command_failed(&res));
+                }
+                if loads_table {
+                    crate::bad_addresses::reload(self).await;
                 }
                 Ok(())
             }

@@ -9,6 +9,11 @@ use xpanel_core::protocol::{
 };
 
 fn main() -> ExitCode {
+    // The parts for sites, which the agent starts as the account itself.
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if !words.is_empty() {
+        return xpanel_account_files::site_copy::main(&words);
+    }
     let (envelope, hold_open_ms) = xpanel_account_files::run_stdio_session();
 
     let mut line = match serde_json::to_string(&envelope) {

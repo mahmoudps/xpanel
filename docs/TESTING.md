@@ -131,6 +131,7 @@ node tests/ui/tools-grid-skip-link.mjs
 node tests/ui/navigation-scroll.mjs
 node tests/ui/web-status.mjs
 node tests/ui/sign-in-interface.mjs
+node tests/ui/passkeys.mjs
 node tests/ui/transfer-source-selection.mjs
 node tests/ui/folder-path.mjs
 node tests/ui/partial-restore.mjs
@@ -146,6 +147,8 @@ node apps/ui/scripts/test-table-navigation.mjs
   narrow layouts, password shortcuts and restricted sessions. Link coverage does not exercise each destination.
 - [Sign-in](operations/sign-in-interface.md) exercises the login, second factor and password forms against
   synthetic responses. The real Rust acceptance suite remains necessary for session and API behavior.
+- Passkeys: on each surface a passkey is added, refused by its device, used to sign in and removed, with the browser's
+  virtual device; in xWHM it also opens the terminal. English at 1280 px and Arabic at 390 px.
 - Form feedback: an invalid form is not sent and says why on its fields, the server's field error shows on its
   field, a result replaces the older error without covering a button, a saved row shows before the list is read
   again, and a tab that cannot be drawn leaves the page and its other tabs working. English and Arabic at 1280,
@@ -179,4 +182,4 @@ See the [acceptance matrix](planning/ACCEPTANCE-MATRIX.md) and [scenario mapping
 
 ## Mail privacy and deliverability
 
-After building the SPA, run `node tests/ui/mail-receipts.mjs` for the [display report](operations/read-receipts.md) journey and `node apps/ui/scripts/test-email-deliverability.mjs` for [domain checks](operations/email-deliverability.md). Both use synthetic, offline inputs. They exercise English and Arabic at 320, 390 and 1280 pixels in light and dark modes. No real mail is sent and no public DNS or inbox placement is measured.
+After building the SPA, run `node tests/ui/mail-receipts.mjs` for the [display report](operations/read-receipts.md) journey and `node apps/ui/scripts/test-email-deliverability.mjs` for [domain checks](operations/email-deliverability.md). `node apps/ui/scripts/test-mail-tools.mjs` covers the [mail tools](operations/mail-tools.md) without a build. All use synthetic, offline inputs. They exercise English and Arabic at 320, 390 and 1280 pixels in light and dark modes. No real mail is sent and no public DNS or inbox placement is measured.

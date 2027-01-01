@@ -11,16 +11,19 @@ mod account_limits;
 mod account_parts;
 pub mod account_pgp;
 mod account_pools;
+mod account_rename;
 pub mod account_repair;
 pub mod account_runtime;
 pub mod account_software;
 mod account_traffic;
 mod account_units;
 pub mod account_views;
+pub mod account_workers;
 mod acme_dns;
 pub mod addon_files;
 pub mod alerts;
 pub mod antivirus;
+pub mod app_index;
 mod assistant;
 mod assistant_review;
 pub mod autossl;
@@ -28,6 +31,7 @@ pub mod backup_restore;
 pub mod backup_transport;
 mod backup_verification;
 pub mod backups;
+mod bad_addresses;
 pub mod bandwidth;
 pub mod cloudflare;
 mod cloudflare_waf;
@@ -37,6 +41,7 @@ mod container_data;
 pub mod cpanel_fetch;
 pub mod cpanel_import;
 pub mod crypto_util;
+pub mod ctr_apps;
 pub mod ctr_compose;
 pub mod ctr_policy;
 pub mod ctr_workspace;
@@ -61,6 +66,7 @@ pub mod dns_cluster;
 pub mod dns_host;
 mod dns_providers;
 pub mod dns_transfer;
+mod domain_proof;
 pub mod dynamic_dns;
 mod edge_compression;
 pub mod error;
@@ -100,6 +106,7 @@ mod inplace_migration;
 pub mod integrations;
 pub mod job_progress;
 mod journal;
+mod language_runtimes;
 pub mod leech_protection;
 pub mod lifecycle_client;
 mod lifecycle_hooks;
@@ -112,6 +119,7 @@ pub mod mail_calendar;
 mod mail_certificate;
 pub mod mail_collections;
 pub mod mail_contacts;
+mod mail_domains;
 pub mod mail_holds;
 pub mod mail_log;
 pub mod mail_maintenance;
@@ -119,16 +127,20 @@ pub mod mail_marketing;
 pub mod mail_messages;
 pub mod mail_ops;
 pub mod mail_policy;
+mod mail_pull;
 pub mod mail_quality;
 pub mod mail_quarantine;
 pub mod mail_queue;
 mod mail_receipts;
+mod mail_reports;
 pub mod mail_server;
 pub mod mail_trace;
 pub mod mariadb_grants;
 pub mod mariadb_ops;
 pub mod mariadb_upgrade;
+mod metrics_text;
 pub mod mongo_wire;
+pub mod mta_sts;
 pub mod network_tools;
 mod nightly;
 pub mod opendkim;
@@ -136,23 +148,29 @@ mod ops_health;
 mod ops_https;
 mod ops_maintenance;
 pub mod outbound_usage;
+mod outgoing;
 mod owasp_rules;
+pub mod page_cache;
 pub mod panel_binding;
 pub mod panel_snapshots;
 mod pear;
 pub mod peer_auth;
 pub mod php_functions;
 pub mod php_refresh;
+pub mod php_slow_log;
 pub mod phpmyadmin;
 pub mod phppgadmin;
+pub mod portable_archive;
 pub mod ports;
 pub mod postgres;
 mod process_killer;
 mod process_log;
 mod protection;
 pub mod protection_history;
+mod public_fetch;
 pub mod reconciler;
 pub mod recovery;
+pub mod recovery_key;
 pub mod release_apply;
 pub mod release_channel;
 pub mod release_packages;
@@ -160,27 +178,31 @@ mod removed_backups;
 mod repair_areas;
 pub mod repair_center;
 mod reputation;
+pub mod restic;
 pub mod root_identity;
 pub mod root_ssh_keys;
 pub mod routes;
 pub mod schedulers;
 mod secondary_dns;
+mod security_updates;
 pub mod selinux;
 pub mod server_events;
 pub mod server_health;
 mod server_logs;
 pub mod server_network;
+pub mod server_restore;
 pub mod service_detail;
 mod share_links;
 pub mod shell_jail;
+pub mod signed_files;
 pub mod site_applications;
 mod site_cleaner;
 mod site_cookies;
+pub mod site_copy;
 pub mod site_expiry;
 mod site_health;
 pub mod site_publisher;
 mod site_quota;
-pub mod site_software;
 mod slow_queries;
 mod source_builds;
 pub mod ssh_autoban;
@@ -190,6 +212,7 @@ pub mod ssl_store;
 pub mod staging;
 pub mod state_store;
 mod support_summary;
+mod system_files;
 pub mod system_updates;
 mod systemd_run;
 mod table_files;
@@ -215,6 +238,7 @@ pub mod web_stats;
 mod web_status;
 pub mod website_backups;
 mod weekly_report;
+pub mod wordpress;
 mod work_place;
 
 use std::collections::BTreeSet;
@@ -408,6 +432,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let kept = crate::recovery::left_behind(&backup_root);
     crate::database_snapshots::discard_unfinished(&backup_root);
     backups.tracked().settle_interrupted(&kept).await;
+    mail_pull::forget_cut_runs();
     if let Err(e) = backups.settle_cut_run() {
         tracing::warn!(error = %e.message, "the backup run a restart cut could not be recorded");
     }
@@ -415,11 +440,8 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     if let Ok(held) = store.read_snapshot()
         && !held.accounts.is_empty()
     {
-        let names: std::collections::BTreeSet<String> = held
-            .accounts
-            .into_iter()
-            .map(|a| a.account.username)
-            .collect();
+        let mut names = account_rename::changing_names();
+        names.extend(held.accounts.into_iter().map(|a| a.account.username));
         let unowned =
             crate::removed_backups::set_aside_unowned(&backup_root, |name| names.contains(name));
         if !unowned.is_empty() {
@@ -530,6 +552,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         long_work_semaphore: Arc::new(Semaphore::new(MAX_AGENT_INFLIGHT_REQUESTS)),
         route_timeout_ms,
     });
+
+    // A change of an account's user name that a stop cut ends before anything else is applied.
+    if account_rename::is_interrupted() && !lifecycle.is_fenced() {
+        let (holding, held) = tokio::sync::oneshot::channel();
+        tokio::spawn(account_rename::settle_interrupted(state.clone(), holding));
+        let _ = held.await;
+    }
 
     // A panel binding trial left running by a previous run still reverts unless confirmed.
     panel_binding::arm_after_restart(state.clone()).await;
@@ -675,6 +704,17 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             protection::tick,
         ),
         spawn_scheduler(
+            "bad-addresses",
+            bad_addresses::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |st| async move {
+                bad_addresses::tick(&st)
+                    .await
+                    .map(|()| "addresses followed".to_owned())
+            },
+        ),
+        spawn_scheduler(
             "site-expiry",
             site_expiry::SITE_EXPIRY_INTERVAL_SECS,
             state.clone(),
@@ -691,6 +731,13 @@ pub async fn run(config: AgentConfig) -> Result<()> {
             state.clone(),
             shutdown_rx.clone(),
             |st| async move { mail_certificate::tick(&st).await },
+        ),
+        spawn_scheduler(
+            "mta-sts",
+            mta_sts::INTERVAL_SECS,
+            state.clone(),
+            shutdown_rx.clone(),
+            |_| mta_sts::tick(),
         ),
         spawn_scheduler(
             "db-quota",
@@ -807,6 +854,15 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                         shutdown.clone(),
                         |st| async move { php_refresh::tick(&st).await },
                     );
+                    let security = spawn_scheduler(
+                        "security-updates",
+                        security_updates::INTERVAL_SECS,
+                        state.clone(),
+                        shutdown.clone(),
+                        |st| async move {
+                            security_updates::tick(&st, time::OffsetDateTime::now_utc()).await
+                        },
+                    );
                     let packages = spawn_scheduler(
                         "release-packages",
                         release_packages::INTERVAL_SECS,
@@ -814,7 +870,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
                         shutdown,
                         |st| async move { release_packages::tick(&st).await },
                     );
-                    let _ = tokio::join!(refresh, packages);
+                    let _ = tokio::join!(refresh, packages, security);
                 }
             }
         }),
@@ -860,6 +916,9 @@ pub async fn run(config: AgentConfig) -> Result<()> {
         units_in_place,
     ));
     let waiting_task = tokio::spawn(waiting::run(state.clone(), shutdown_rx.clone()));
+
+    // New files of the websites are read as they arrive.
+    let arrival_task = site_cleaner::watch_arrivals(state.clone(), shutdown_rx.clone());
 
     // Live host observation for the panel's open pages.
     let observe_task = host_observer::spawn(state.clone(), shutdown_rx.clone());
@@ -921,6 +980,7 @@ pub async fn run(config: AgentConfig) -> Result<()> {
     let _ = release_task.await;
     let _ = waiting_task.await;
     let _ = metrics_task.await;
+    let _ = arrival_task.await;
     let _ = observe_task.await;
     let _ = term_task.await;
     let _ = trim_task.await;

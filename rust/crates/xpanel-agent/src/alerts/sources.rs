@@ -525,6 +525,27 @@ pub(crate) fn listed_readings(listed: Option<Vec<String>>) -> Vec<Reading> {
     })]
 }
 
+/// Domains whose enforced mail policy did not hold at the last look.
+pub(crate) fn mail_policy_reading(mut broken: Vec<String>) -> Reading {
+    let rule = "mail-tls-policy";
+    if broken.is_empty() {
+        return Reading::Clear {
+            rule,
+            account: None,
+        };
+    }
+    let names = evidence(&format!(
+        "other mail servers may hold back mail for: {}",
+        broken.join(", ")
+    ));
+    broken.truncate(MAX_MATCHES);
+    Reading::Firing(Finding {
+        matches: broken,
+        evidence: names,
+        ..Finding::new(rule, Severity::Warning, "")
+    })
+}
+
 /// Domains whose registration ends within `threshold` days, per account. One that ended long ago
 /// is somebody's decision and no news.
 pub(crate) fn domain_readings(
@@ -832,6 +853,9 @@ mod tests {
             listed_readings(Some(vec![]))[..],
             [Reading::Clear { account: None, .. }]
         ));
+        assert!(matches!(mail_policy_reading(vec![]), Reading::Clear { .. }));
+        let broken = mail_policy_reading(vec!["a.test".into()]);
+        assert!(matches!(broken, Reading::Firing(f) if f.evidence.contains("a.test")));
         let out = listed_readings(Some(vec!["192.0.2.25".into()]));
         assert_eq!(firing(&out)[0].matches, ["192.0.2.25"]);
     }

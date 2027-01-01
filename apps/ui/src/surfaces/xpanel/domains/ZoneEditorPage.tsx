@@ -1,4 +1,4 @@
-import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Mail, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import {
@@ -24,6 +24,7 @@ import { apiDelete, apiGet, apiPut } from '../../../lib/api-client.ts'
 import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { MailProviderDrawer } from './MailProviderDrawer.tsx'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DnsRecordItem,
@@ -122,6 +123,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
   // Delete ConfirmDialogs
   const [deleteRecordTargets, setDeleteRecordTargets] = useState<readonly DnsRecordItem[] | null>(null)
   const [deleteZoneOpen, setDeleteZoneOpen] = useState(false)
+  const [providerOpen, setProviderOpen] = useState(false)
 
   const activeZone = useMemo(
     () => zones.find(z => z.name === selectedZoneName) ?? null,
@@ -246,6 +248,24 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
     }
   }
 
+  const putBack = async (zoneName: string, records: readonly DnsRecordItem[], revision: string | null) => {
+    try {
+      await saveZoneRecords(zoneName, records, revision)
+      pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
+    } catch (err) {
+      pushToast({ title: parseApiError(err, t('xpanelDomains.common.saveFailed')).message, tone: 'bad' })
+    }
+  }
+
+  const routeBack = async (domain: string, mode: string) => {
+    try {
+      const { revision } = await apiGet<{ revision: string }>('/api/account/mailx/routing')
+      await apiPut('/api/account/mailx/routing', { domain, mode, expectedRevision: revision })
+    } catch (err) {
+      pushToast({ title: parseApiError(err, t('xpanelDomains.common.saveFailed')).message, tone: 'bad' })
+    }
+  }
+
   const handleDeleteRecord = async () => {
     if (!deleteRecordTargets || !activeZone) return
     const ids = new Set(deleteRecordTargets.map(r => r.id))
@@ -256,14 +276,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
       title: t('xpanelDomains.common.deleted'),
       description: deleteRecordTargets.map(r => `${r.name} (${r.type})`).join(', '),
       tone: 'ok',
-      onUndo: async () => {
-        try {
-          await saveZoneRecords(updated.name, previousRecords, updated.revision)
-          pushToast({ title: t('xpanelDomains.common.saved'), tone: 'ok' })
-        } catch (err) {
-          pushToast({ title: parseApiError(err, t('xpanelDomains.common.saveFailed')).message, tone: 'bad' })
-        }
-      },
+      onUndo: () => putBack(updated.name, previousRecords, updated.revision),
     })
   }
 
@@ -380,6 +393,13 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
           onClick: openAddDrawer,
         }}
         secondaryActions={[
+          {
+            id: 'mail-provider',
+            label: t('xpanelDomains.mailProvider.title'),
+            icon: <Mail className="size-4" />,
+            disabled: !activeZone?.revision,
+            onSelect: () => setProviderOpen(true),
+          },
           {
             id: 'refresh',
             label: t('common.refresh'),
@@ -550,6 +570,27 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
           </Field>
         </div>
       </Drawer>
+
+      {providerOpen && activeZone?.revision && (
+        <MailProviderDrawer
+          zone={activeZone.name}
+          revision={activeZone.revision}
+          onClose={() => setProviderOpen(false)}
+          onSaved={(saved) => {
+            const { name, records } = activeZone
+            setProviderOpen(false)
+            void loadAll()
+            pushToast({
+              title: t('xpanelDomains.mailProvider.saved'),
+              tone: 'ok',
+              onUndo: async () => {
+                await putBack(name, records, saved.revision)
+                if (saved.routing && saved.routing.before !== saved.routing.after) await routeBack(saved.domain, saved.routing.before)
+              },
+            })
+          }}
+        />
+      )}
 
       <ConfirmDialog
         reversible

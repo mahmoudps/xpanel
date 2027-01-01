@@ -666,8 +666,10 @@ export async function createSpaSmokeServer({ distDir = DEFAULT_DIST_DIR, surface
         && candidate.startsWith(`${absDistDir}/`)
         && existsSync(candidate)
         && (pathname.startsWith('/assets/') || pathname.startsWith('/fonts/'))
+      // The scripts that stand beside index.html keep their names, so they are never cached for long.
+      const isRootScript = /^\/[\w-]+\.js$/.test(pathname) && existsSync(candidate)
 
-      const targetFile = isStaticAsset ? candidate : indexPath
+      const targetFile = isStaticAsset || isRootScript ? candidate : indexPath
       const ext = extname(targetFile)
       const contentType = CONTENT_TYPES[ext] ?? 'application/octet-stream'
       res.writeHead(200, {

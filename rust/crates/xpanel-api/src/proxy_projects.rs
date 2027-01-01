@@ -435,6 +435,24 @@ fn assert_domains_available(
     Ok(())
 }
 
+/// The names a change adds to the account: those the project `id` does not hold already. Names
+/// that cannot be saved are none; the change itself says what is wrong with them.
+pub fn new_names(
+    store: &StateStore,
+    aid: &str,
+    id: Option<&str>,
+    body: &Value,
+) -> Result<Vec<String>> {
+    let mut names = project_domains(&body["domains"]).unwrap_or_default();
+    let saved = record::parse_file(&read(store, aid)?);
+    for project in saved.into_iter().flat_map(|file| file.projects) {
+        if Some(project.id.as_str()) == id {
+            names.retain(|name| !project.domains.contains(name));
+        }
+    }
+    Ok(names)
+}
+
 /// One change of `create`, `put`, `delete`, `rules.add` or `rules.delete` against the read
 /// revision. The caller applies the saved record to the host.
 pub fn change(

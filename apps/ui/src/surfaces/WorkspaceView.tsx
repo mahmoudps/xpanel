@@ -42,6 +42,8 @@ const loadXpanelFiles = () => import('./xpanel/files/index.ts').then(m => m.file
 const loadXpanelDatabases = () => import('./xpanel/databases/index.ts').then(m => m.databasePages)
 const loadXpanelEmail = () => import('./xpanel/email/index.ts').then(m => m.emailPages)
 const loadXpanelOps = () => import('./xpanel/ops/index.ts').then(m => m.opsPages)
+const loadAppCatalog = () => import('./xpanel/ops/AppCatalogPage.tsx').then(m => ({ 'app-installer': m.AppCatalogPage }))
+const loadWordPress = () => import('./xpanel/ops/WordPressPage.tsx').then(m => ({ wordpress: m.WordPressPage }))
 
 const loadWhmMonitoring = () => import('./xwhm/monitoring/index.ts').then(m => m.whmMonitoringPages)
 const loadWhmAccounts = () => import('./xwhm/accounts/index.ts').then(m => m.whmAccountPages)
@@ -121,7 +123,6 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'ssh-access',
     'virus-scanner',
     'php',
-    'app-installer',
     'applications',
     'containers',
     'cache',
@@ -137,6 +138,8 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'mime-types',
     'api-shell',
   ], loadXpanelOps),
+  ...registerDomainBarrel('xpanel', ['app-installer'], loadAppCatalog),
+  ...registerDomainBarrel('xpanel', ['wordpress'], loadWordPress),
 
   // xWHM (116 pages)
   ...registerDomainBarrel('xwhm', [
@@ -243,10 +246,12 @@ const PAGE_COMPONENTS: Readonly<Record<string, LazyPageComponent>> = {
     'backup-destinations',
     'restore-accounts',
     'restore-files',
+    'recovery',
     'transfer-tool',
     'move-server',
     'convert-addon',
     'server-migration',
+    'standby',
     'terminal',
     'file-sharing',
     'setup',

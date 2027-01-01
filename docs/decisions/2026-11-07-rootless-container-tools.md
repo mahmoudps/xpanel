@@ -38,7 +38,7 @@ All services of a stack join the first service's network namespace, as a pod doe
 
 ## App catalog
 
-Apps ship with the panel. A feed overlays them when its envelope verifies against the release signing keys, under its own signing domain, with the same sequence floor as the application catalog. An expired or rolled-back feed is refused, and if a stored feed lapses the shipped apps remain and the page says so. The feed URL must be https on a public host name, redirects are refused, and the body is stored only after verification.
+Container apps come from the signed application index, with the applications installed in a site; none ships in the panel's code. An installed stack keeps running without the index. The format, the keys and the checks are in [Applications](2026-12-31-applications.md).
 
 ## Refusals
 

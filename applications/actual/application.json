@@ -1,0 +1,25 @@
+{
+  "id": "actual",
+  "name": "Actual Budget",
+  "category": "office",
+  "website": "https://actualbudget.org",
+  "license": "MIT",
+  "summary": {
+    "en": "Personal budget and accounts, kept on your devices and synchronized through this server. It needs HTTPS.",
+    "ar": "ميزانية وحسابات شخصية تُحفظ على أجهزتك وتتزامن عبر هذا الخادم. يتطلب عنوان HTTPS."
+  },
+  "kind": "container",
+  "port": 5006,
+  "memoryMb": 384,
+  "secrets": [],
+  "compose": "@compose.yaml",
+  "check": { "path": "/", "contains": "<title>Actual</title>" },
+  "firstSteps": {
+    "en": "Open the address and set the password of the server, then create a budget. Everyone who knows this password sees the budgets.",
+    "ar": "افتح العنوان وحدّد كلمة مرور الخادم، ثم أنشئ ميزانية. كل من يعرف كلمة المرور هذه يرى الميزانيات."
+  },
+  "releases": [
+    { "version": "26.12.0", "images": { "IMAGE": "ghcr.io/actualbudget/actual@sha256:8d54b6672b0f006b24280899baa16feb84f68b4e79b14040aaaed4227ebe3316" } },
+    { "version": "26.11.0", "images": { "IMAGE": "ghcr.io/actualbudget/actual@sha256:06cf186569cf58d93e12659ff1a517b65b5b0ebee7050a3991d4bd8a1d398da6" } }
+  ]
+}

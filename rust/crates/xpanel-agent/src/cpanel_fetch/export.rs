@@ -23,7 +23,7 @@ pub(crate) enum Method<'a> {
 }
 
 /// The panels whose accounts [`PANEL_STREAM`] can send. cPanel and plain servers have their own
-/// methods; `linux` is a server without a panel.
+/// methods; `linux` is a server without a panel, whose way Virtualmin and CloudPanel share.
 ///
 /// No panel's own backup is run. CyberPanel's has no place for a site's forwarders, FTP accounts,
 /// cron jobs and suspension, for the mail of its child domains or for what its database users
@@ -33,12 +33,14 @@ pub(crate) enum Method<'a> {
 /// panel, and every file the site's own user cannot read. DirectAdmin's leaves out folders of the
 /// home by their names, what its web servers really serve and the PHP versions behind its numbers.
 /// None can say what changed since it was made.
-const STREAM_PANELS: [&str; 6] = [
+const STREAM_PANELS: [&str; 8] = [
     "plesk",
     "hestia",
     "directadmin",
     "cyberpanel",
     "aapanel",
+    "virtualmin",
+    "cloudpanel",
     "linux",
 ];
 
@@ -207,13 +209,14 @@ fn with_dumps(script: &str) -> String {
     script
         .replace("\n@DUMP_DATABASE@\n", DUMP_DATABASE)
         .replace("@AAPANEL@", &aapanel())
+        .replace("@DATABASE_LOGIN@", include_str!("database_login.sh"))
         .replace("@CYBERPANEL@", include_str!("cyberpanel.py"))
         .replace("@NAMED_FILE@", NAMED_FILE)
         .replace("@USERS_SHUT@", USERS_SHUT)
         .replace("@DUMP_OPTIONS@", &xpanel_os::db::DUMP_OPTIONS.join(" "))
 }
 
-/// [`PANEL_STREAM`] for an account of a server without a panel, which `takes` what it lists.
+/// [`PANEL_STREAM`] for an account that [`generic::asks_services`] of, which `takes` what it lists.
 pub(super) fn generic_stream(takes: &str) -> String {
     PANEL_STREAM.replacen("@GENERIC@\n", takes, 1)
 }
@@ -772,10 +775,13 @@ PY
         members+=("$folder")
     done < "$dir/mail"
     ;;
-linux)
+linux|virtualmin|cloudpanel)
     dump=/usr/bin/mariadb-dump home=
     [ -f "$dump" ] || dump=/usr/bin/mysqldump
 @DUMP_DATABASE@
+@DATABASE_LOGIN@
+    database_login "$panel"
+    [ -z "$database_password" ] || export MYSQL_PWD="$database_password"
     # Copies file $1, which the configuration of a site names, to $2. A link on its way that root
     # did not make could name any file of the server, so it is not followed.
     configured() {
@@ -806,7 +812,7 @@ linux)
         file) configured "$path" "$s/files/$first" ;;
         database)
             named "$first"
-            [ -n "$records" ] || dump_database "$first" --protocol=socket | gzip > "$s/databases/$first.sql.gz"
+            [ -n "$records" ] || dump_database "$first" "${database_way[@]}" | gzip > "$s/databases/$first.sql.gz"
             ;;
         esac
     done <<'ACCOUNT'
@@ -1027,10 +1033,11 @@ pub(crate) mod tests {
     fn an_account_of_a_panel_is_named_as_the_panel_does_and_always_comes_as_a_stream() {
         let body = |method: &str, panel: &str, account: &str| json!({"method":method, "panel":panel, "sourceAccount":account});
         for panel in STREAM_PANELS {
-            assert!(PANEL_STREAM.contains(&format!("\n{panel})\n")));
+            let arm = regex::Regex::new(&format!(r"\n(\w+\|)*{panel}(\|\w+)*\)\n")).unwrap();
+            assert!(arm.is_match(&PANEL_STREAM), "{panel}");
             let account = match panel {
                 "hestia" => "bob.smith",
-                "directadmin" => "bob",
+                "directadmin" | "virtualmin" | "cloudpanel" => "bob",
                 _ => "shop.example.test",
             };
             // An account that first came as the panel's own backup is synced like the others.
@@ -2149,12 +2156,12 @@ module('websiteFunctions.models', Websites=table(shop, second))
 
     #[test]
     fn the_settings_part_alone_has_no_dump_and_no_content_and_names_the_databases() {
-        // Every panel names a database instead of dumping it.
+        // Every panel names a database instead of dumping it; three of them share one part.
         assert_eq!(
             PANEL_STREAM
                 .matches(r#"printf '%s\n' "$db" >> "$dir/databases""#)
                 .count(),
-            STREAM_PANELS.len() - 1
+            STREAM_PANELS.len() - 3
         );
         // The one tar then carries the settings folder and no member.
         assert!(PANEL_STREAM.contains("settings) members=() ;;"));

@@ -317,7 +317,9 @@ const SECRET_WORDS: [&str; 12] = [
 ];
 
 /// Words that make a following `key` a secret one.
-const SECRET_KEY_KINDS: [&str; 6] = ["private", "secret", "api", "access", "signing", "pass"];
+const SECRET_KEY_KINDS: [&str; 8] = [
+    "private", "secret", "api", "access", "signing", "pass", "account", "recovery",
+];
 
 /// Splits a parameter name into lowercase words at `_`, `-`, `.` and camel-case humps.
 fn key_words(key: &str) -> Vec<String> {
@@ -422,6 +424,18 @@ impl OrderedParams {
             *existing = value;
         } else {
             self.entries.push((key, value));
+        }
+    }
+
+    /// Sets `outer.inner` inside the object `outer`, any other key as it is.
+    fn put(&mut self, key: &str, value: Value) {
+        match key.split_once('.') {
+            Some((outer, inner)) => {
+                let mut object = self.take(outer).unwrap_or_else(|| json!({}));
+                object[inner] = value;
+                self.insert(outer.to_string(), object);
+            }
+            None => self.insert(key.to_string(), value),
         }
     }
 
@@ -889,7 +903,7 @@ where
         match *take {
             Take::As { given, sent } => {
                 if let Some(value) = params.take(given) {
-                    params.insert(sent.to_string(), value);
+                    params.put(sent, value);
                 } else if command.target == Some(given) && !params.has(sent) {
                     return Err(CliUsageError::new(format!("{given}=<value> is required")).into());
                 }
@@ -922,14 +936,7 @@ where
                     .collect();
                 let entry = find_entry(&made, given, &name, by)
                     .or_else(|_| find_entry(rows, given, &name, by))?;
-                match sent.split_once('.') {
-                    Some((outer, inner)) => {
-                        let mut object = params.take(outer).unwrap_or_else(|| json!({}));
-                        object[inner] = entry["id"].clone();
-                        params.insert(outer.to_string(), object);
-                    }
-                    None => params.insert(sent.to_string(), entry["id"].clone()),
-                }
+                params.put(sent, entry["id"].clone());
                 for (key, pointer) in also {
                     if let Some(value) = entry.pointer(pointer).filter(|_| !params.has(key)) {
                         params.insert((*key).to_string(), value.clone());
@@ -1843,7 +1850,12 @@ pub(crate) mod tests {
             for example in types.split("; ") {
                 let (kind, rest) = example.split_once(' ').unwrap();
                 let (settings, secret) = rest.split_once(" and ").unwrap();
-                let settings = settings.replace("<sid>", &format!("AC{}", "0".repeat(32)));
+                let settings = settings
+                    .replace("<sid>", &format!("AC{}", "0".repeat(32)))
+                    .replace("<topic>", "ops-7Kd");
+                // What follows is about the type, not a part of its call.
+                let secret = secret.split(" or none").next().unwrap();
+                let secret = secret.split(", then").next().unwrap();
                 let secret = secret
                     .replace("<token>", &format!("123456:{}", "A".repeat(35)))
                     .replace(
@@ -1881,10 +1893,17 @@ pub(crate) mod tests {
             assert_eq!(
                 seen,
                 [
-                    "email", "telegram", "sms", "sms", "webhook", "slack", "discord"
+                    "email", "telegram", "sms", "sms", "webhook", "slack", "discord", "ntfy",
+                    "browser"
                 ]
             );
         }
+        let off = ["alert-browser", "remove", "br_1"];
+        let off = parse_call(CliApiCommand::Xuapi, &off, None).unwrap();
+        assert_eq!(
+            (off.method, off.path.as_str()),
+            (CliApiMethod::Delete, "/api/account/alerting/browsers/br_1")
+        );
         let typed = parse_call(
             CliApiCommand::Xwhmapi,
             &["alert-channel", "create", r#"secret:={"botToken":"x"}"#],
@@ -1956,6 +1975,31 @@ pub(crate) mod tests {
             assert_eq!((exit, sent.len()), (EXIT_USAGE, 1));
             assert!(io.stderr.contains(why), "{}", io.stderr);
         }
+
+        // An application in containers comes with its newest version, its own port and its name.
+        let offered =
+            json!({ "applications": [{ "id": "gitea", "versions": ["29", "28"], "port": 3000 }] });
+        let argv = ["container-application", "install", "gitea", "account=alice"];
+        let given = ["name=git", "port:=21000", "bind=0.0.0.0"];
+        for (given, name, port, bind) in [
+            (&given[..0], "gitea", 3000, "127.0.0.1"),
+            (&given[..], "git", 21000, "0.0.0.0"),
+        ] {
+            let answers = vec![revision(), (200, offered.clone()), ok()];
+            let (exit, _, sent) = run(&[&argv[..], given].concat(), None, answers).await;
+            assert_eq!(exit, EXIT_OK);
+            let scope = "GET /api/server/software/containers/scope?account=alice";
+            assert_eq!(sent[0].0, scope);
+            let action = json!({ "op": "app.install", "app": "gitea", "name": name, "version": "29",
+                "bind": bind, "port": port, "url": null, "memoryMb": null, "cpuPercent": null });
+            let body = json!({ "account": "alice", "expectedRevision": "r7", "action": action });
+            let to = "POST /api/server/software/containers/op".to_string();
+            assert_eq!(sent[2], (to, Some(body)));
+        }
+        let argv = ["container-application", "remove", "git", "account=alice"];
+        let (_, _, sent) = run(&argv, None, vec![revision(), ok()]).await;
+        let action = json!({ "op": "stack.remove", "name": "git" });
+        assert_eq!(sent[1].1.as_ref().unwrap()["action"], action);
 
         // A plan changes by its name, in what is given alone.
         let argv = [
@@ -2307,8 +2351,8 @@ pub(crate) mod tests {
 
     #[test]
     fn catalog_has_complete_unique_entries() {
-        assert_eq!(XUAPI_FUNCTIONS.len(), 347);
-        assert_eq!(XWHMAPI_FUNCTIONS.len(), 978);
+        assert_eq!(XUAPI_FUNCTIONS.len(), 374);
+        assert_eq!(XWHMAPI_FUNCTIONS.len(), 1036);
         for cmd in [CliApiCommand::Xuapi, CliApiCommand::Xwhmapi] {
             let list = functions_for(cmd);
             let mut names = HashSet::new();

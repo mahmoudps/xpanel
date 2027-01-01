@@ -340,7 +340,7 @@ export function WebhookList() {
         description={translate(locale, 'xwhmServer.schedulerLists.serverKeepsOnlyDigestKey')}
         footer={<Button variant="primary" onClick={() => setIssued(null)}>{t('common.close')}</Button>}
       >
-        <CodeBlock title={translate(locale, 'xwhmServer.schedulerLists.call')} language="sh" code={`curl -X POST -H 'X-Hook-Key: ${issued?.key ?? ''}' ${issued?.address ?? ''}`} />
+        <CodeBlock title={translate(locale, 'xwhmServer.schedulerLists.call')} language="bash" code={`curl -X POST -H 'X-Hook-Key: ${issued?.key ?? ''}' ${issued?.address ?? ''}`} />
       </Dialog>
     </>
   )

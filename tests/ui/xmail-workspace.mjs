@@ -88,7 +88,7 @@ async function exercise(browser, language, theme) {
       const path = url.pathname
       if (url.origin === origin && request.method() === 'GET') {
         if (path === '/mail/inbox' || path === '/mail/compose') return route.fulfill({ path: resolve(dist, 'index.html') })
-        if (/^\/(assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(path)) {
+        if (/^\/((assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)|start\.js)$/.test(path)) {
           return route.fulfill({ path: resolve(dist, path.slice(1)) })
         }
         if (Object.hasOwn(fixtures, path)) return route.fulfill({ json: fixtures[path] })

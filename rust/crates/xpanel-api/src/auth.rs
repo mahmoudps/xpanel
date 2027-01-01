@@ -23,7 +23,9 @@ use xpanel_db::repos::{
         FailureLimits, LoginFailureInput, LoginSurface, check_lockout, clear_lockout,
         record_login_attempt, record_login_failure,
     },
-    mailbox_sessions::{delete_mailbox_session, save_mailbox_session},
+    mailbox_sessions::{
+        delete_mailbox_session, save_handoff_mailbox_session, save_mailbox_session,
+    },
     principals::{
         PasswordChangeForSessionInput, PrincipalRecord, change_password_for_session,
         complete_totp_enrollment, consume_recovery_hash, consume_totp_step,
@@ -50,7 +52,7 @@ use crate::session::{
     format_ms_iso, format_session_cookie, now_ms, seal_mailbox_password, seal_secret_blob,
     session_token_hash, sha256_hex, unseal_secret_blob,
 };
-use crate::{AppState, AuthContextResponse, external_sign_in};
+use crate::{AppState, AuthContextResponse, external_sign_in, passkeys};
 use xpanel_os::service_password;
 use xpanel_state::StateStore;
 use xpanel_state::paths::{self, Preference, Scope};
@@ -82,6 +84,7 @@ pub struct AuthRuntimeCache {
     /// Wrong answers to the prompts inside an open session, by session.
     prompt_failures: FailureCounts,
     pub(crate) external_flows: external_sign_in::Flows,
+    pub(crate) passkey_ceremonies: passkeys::Ceremonies,
 }
 
 impl AuthRuntimeCache {
@@ -1413,15 +1416,15 @@ pub async fn handle_auth_op(
 ) -> Result<Response, ApiError> {
     match op {
         "context" => handle_auth_context(state, headers, query).await,
-        // These two open the browser's session or a member's password before any cookie is there to
-        // bind the request to this panel.
-        "login" | "team-password" => {
+        // These open the browser's session, its passkey request or a member's password before any
+        // cookie is there to bind the request to this panel.
+        "login" | "team-password" | "passkeys-sign-in" => {
             let uri = axum::http::Uri::from_static("/api/auth/login");
             state.assert_own_origin(headers, &uri, state.is_verified_https(headers))?;
-            if op == "login" {
-                handle_auth_login(state, headers, &body).await
-            } else {
-                handle_team_password_set(state, headers, &body).await
+            match op {
+                "login" => handle_auth_login(state, headers, &body).await,
+                "team-password" => handle_team_password_set(state, headers, &body).await,
+                _ => passkeys::start_sign_in(state, headers).await,
             }
         }
         "logout" => handle_auth_logout(state, headers).await,
@@ -1447,6 +1450,13 @@ pub async fn handle_auth_op(
         }
         "external-identities-delete" => {
             external_sign_in::unlink_own(state, headers, req_str(require_obj(&body)?, "id")?).await
+        }
+        "passkeys-list" => passkeys::list_own(state, headers).await,
+        "passkeys-start" => passkeys::start_adding(state, headers, require_obj(&body)?).await,
+        "passkeys-finish" => passkeys::finish_adding(state, headers, require_obj(&body)?).await,
+        "passkeys-confirm" => passkeys::start_confirming(state, headers).await,
+        "passkeys-delete" => {
+            passkeys::remove_own(state, headers, req_str(require_obj(&body)?, "id")?).await
         }
         "handoff-xpanel" => issue_xpanel_handoff(state, headers, body.as_ref()).await,
         "handoff-xmail" => issue_xmail_handoff(state, headers, body.as_ref()).await,
@@ -1519,6 +1529,7 @@ async fn handle_auth_context(
         "defaultLocale": default_locale,
         "offeredLocales": offered_locales,
         "externalProviders": providers,
+        "passkeys": passkeys::offered(state),
         "branding": branding,
         "offlineMode": offline_mode,
         "offlineMessage": offline_message,
@@ -1541,6 +1552,9 @@ async fn handle_auth_login(
 
     if obj.contains_key("external") {
         return external_sign_in::redeem(state, headers, obj).await;
+    }
+    if obj.contains_key("passkey") {
+        return passkeys::redeem(state, headers, obj).await;
     }
 
     let username_raw = req_str(obj, "username")?.trim();
@@ -1638,117 +1652,19 @@ async fn handle_auth_login(
         )
         .await?;
 
-        let raw_token = random_token_b64url(32);
-        let token_hash = session_token_hash(&raw_token, ep);
-        let (expires_at, max_age_sec) = compute_session_expiry_iso(state);
-        let sess = tokio::task::spawn_blocking({
-            let db = db.clone();
-            let p = principal.clone();
-            let ip_c = ip.clone();
-            let ua_c = ua.clone();
-            move || {
-                create_authenticated_session(
-                    &db,
-                    &AuthenticatedSessionInput {
-                        session: NewSession {
-                            principal_id: p.id,
-                            token_hash,
-                            expires_at,
-                            ip: Some(ip_c),
-                            user_agent: Some(ua_c),
-                            mfa_verified,
-                            impersonator: None,
-                        },
-                        expected_password_hash: p.password_hash,
-                        expected_totp_enabled: p.totp_enabled,
-                        expected_sealed_secret: p.totp_secret_enc,
-                    },
-                )
-            }
-        })
-        .await
-        .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "session worker failed"))?
-        .map_err(ApiError::from_xpanel)?
-        .ok_or_else(|| {
-            ApiError::unchanged(ErrorCode::Unauthenticated, "session creation failed")
-        })?;
-
-        let sealed_pw = seal_mailbox_password(password, state.server_secret())?;
-        let sid_c = sess.id.clone();
-        let mbx_c = mailbox.clone();
-        let suid_c = su.id.clone();
-        let aid_c = acct.id.clone();
-        tokio::task::spawn_blocking({
-            let db = db.clone();
-            move || save_mailbox_session(&db, &sid_c, &mbx_c, &suid_c, &aid_c, &sealed_pw)
-        })
-        .await
-        .map_err(|_| {
-            ApiError::unchanged(
-                ErrorCode::ServiceUnavailable,
-                "mailbox session worker failed",
-            )
-        })?
-        .map_err(ApiError::from_xpanel)?;
-
-        record_successful_login_attempt(state, LoginSurface::Webmail, &mailbox, &ip).await;
-        let csrf_token = derive_csrf_token(&raw_token, state.server_secret(), ep)
-            .map_err(ApiError::from_xpanel)?;
-        let cookie = format_session_cookie(
-            &raw_token,
-            ep,
-            state.use_secure_cookies(headers, false, false),
-            max_age_sec,
-        );
-        let _ = state
-            .emit_audit(
-                NewAuditEntry {
-                    actor: mailbox.clone(),
-                    action: "auth.login".to_owned(),
-                    target: format!("mailbox:{mailbox}"),
-                    detail: BTreeMap::new(),
-                    outcome: xpanel_core::AuditOutcome::Ok,
-                    principal_id: Some(principal.id.clone()),
-                    ip: Some(ip),
-                },
-                None,
-            )
-            .await;
-        let principal_out = crate::session::principal_from_parts(
-            principal.kind.as_str(),
-            &principal.id,
-            &principal.username,
-            principal.account_id.as_deref(),
-        )?;
-        let mut payload = json!({
-            "principal": principal_out,
-            "mailbox": mailbox,
-            "session": {
-                "id": sess.id,
-                "expiresAt": sess.expires_at,
-                "mfaVerified": sess.mfa_verified,
+        return finish_mailbox_sign_in(
+            state,
+            headers,
+            &principal,
+            &MailboxSignIn {
+                mailbox: &mailbox,
+                service_user_id: &su.id,
+                account_id: &acct.id,
+                password: Some(password),
+                mfa_verified,
             },
-            "csrfToken": csrf_token,
-            "totpEnabled": principal.totp_enabled,
-            "mfaMode": state.mfa_mode(),
-            "passwordChangeRequired": false,
-            "mfaEnrollmentRequired": false,
-        });
-        if let (Some(ep_val), Some(obj_mut)) = (ep, payload.as_object_mut()) {
-            obj_mut.insert(
-                "entryPoint".to_owned(),
-                serde_json::to_value(ep_val).unwrap_or(Value::Null),
-            );
-            obj_mut.insert(
-                "home".to_owned(),
-                Value::String(crate::config::entry_point_home(ep_val).to_owned()),
-            );
-        }
-        return Ok(build_auth_response_with_cookie(
-            StatusCode::OK,
-            payload,
-            cookie,
-        ));
+        )
+        .await;
     }
 
     // 2. Team sign-in on xPanel when login contains `@` (`member@primaryDomain`).
@@ -1841,6 +1757,147 @@ async fn handle_auth_login(
     finish_panel_sign_in(state, headers, &principal, &login_lower).await
 }
 
+/// The mailbox a session is opened for. A sign-in without its password (a passkey) opens the same
+/// kind of session as a hand-over from xPanel: the mail server admits it without the password.
+pub(crate) struct MailboxSignIn<'a> {
+    pub mailbox: &'a str,
+    pub service_user_id: &'a str,
+    pub account_id: &'a str,
+    pub password: Option<&'a str>,
+    pub mfa_verified: bool,
+}
+
+/// Opens the session of a mailbox whose sign-in factors were all accepted.
+pub(crate) async fn finish_mailbox_sign_in(
+    state: &AppState,
+    headers: &HeaderMap,
+    principal: &PrincipalRecord,
+    to: &MailboxSignIn<'_>,
+) -> Result<Response, ApiError> {
+    crate::live_transfer::assert_served_here(state, principal.account_id.as_deref()).await?;
+    let db = state.require_db()?;
+    let ep = state.entry_point();
+    let ip = client_ip_or_loopback(state, headers);
+    let ua = user_agent_or_default(headers);
+    let mailbox = to.mailbox.to_owned();
+    let mfa_verified = to.mfa_verified;
+    let raw_token = random_token_b64url(32);
+    let token_hash = session_token_hash(&raw_token, ep);
+    let (expires_at, max_age_sec) = compute_session_expiry_iso(state);
+    let sess = tokio::task::spawn_blocking({
+        let db = db.clone();
+        let p = principal.clone();
+        let ip_c = ip.clone();
+        let ua_c = ua.clone();
+        move || {
+            create_authenticated_session(
+                &db,
+                &AuthenticatedSessionInput {
+                    session: NewSession {
+                        principal_id: p.id,
+                        token_hash,
+                        expires_at,
+                        ip: Some(ip_c),
+                        user_agent: Some(ua_c),
+                        mfa_verified,
+                        impersonator: None,
+                    },
+                    expected_password_hash: p.password_hash,
+                    expected_totp_enabled: p.totp_enabled,
+                    expected_sealed_secret: p.totp_secret_enc,
+                },
+            )
+        }
+    })
+    .await
+    .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "session worker failed"))?
+    .map_err(ApiError::from_xpanel)?
+    .ok_or_else(|| ApiError::unchanged(ErrorCode::Unauthenticated, "session creation failed"))?;
+
+    let sealed_pw = to
+        .password
+        .map(|p| seal_mailbox_password(p, state.server_secret()))
+        .transpose()?;
+    let sid_c = sess.id.clone();
+    let mbx_c = mailbox.clone();
+    let suid_c = to.service_user_id.to_owned();
+    let aid_c = to.account_id.to_owned();
+    tokio::task::spawn_blocking({
+        let db = db.clone();
+        move || match sealed_pw {
+            Some(pw) => save_mailbox_session(&db, &sid_c, &mbx_c, &suid_c, &aid_c, &pw),
+            None => save_handoff_mailbox_session(&db, &sid_c, &mbx_c, &suid_c, &aid_c),
+        }
+    })
+    .await
+    .map_err(|_| {
+        ApiError::unchanged(
+            ErrorCode::ServiceUnavailable,
+            "mailbox session worker failed",
+        )
+    })?
+    .map_err(ApiError::from_xpanel)?;
+
+    record_successful_login_attempt(state, LoginSurface::Webmail, &mailbox, &ip).await;
+    let csrf_token =
+        derive_csrf_token(&raw_token, state.server_secret(), ep).map_err(ApiError::from_xpanel)?;
+    let cookie = format_session_cookie(
+        &raw_token,
+        ep,
+        state.use_secure_cookies(headers, false, false),
+        max_age_sec,
+    );
+    let _ = state
+        .emit_audit(
+            NewAuditEntry {
+                actor: mailbox.clone(),
+                action: "auth.login".to_owned(),
+                target: format!("mailbox:{mailbox}"),
+                detail: BTreeMap::new(),
+                outcome: xpanel_core::AuditOutcome::Ok,
+                principal_id: Some(principal.id.clone()),
+                ip: Some(ip),
+            },
+            None,
+        )
+        .await;
+    let principal_out = crate::session::principal_from_parts(
+        principal.kind.as_str(),
+        &principal.id,
+        &principal.username,
+        principal.account_id.as_deref(),
+    )?;
+    let mut payload = json!({
+        "principal": principal_out,
+        "mailbox": mailbox,
+        "session": {
+            "id": sess.id,
+            "expiresAt": sess.expires_at,
+            "mfaVerified": sess.mfa_verified,
+        },
+        "csrfToken": csrf_token,
+        "totpEnabled": principal.totp_enabled,
+        "mfaMode": state.mfa_mode(),
+        "passwordChangeRequired": false,
+        "mfaEnrollmentRequired": false,
+    });
+    if let (Some(ep_val), Some(obj_mut)) = (ep, payload.as_object_mut()) {
+        obj_mut.insert(
+            "entryPoint".to_owned(),
+            serde_json::to_value(ep_val).unwrap_or(Value::Null),
+        );
+        obj_mut.insert(
+            "home".to_owned(),
+            Value::String(crate::config::entry_point_home(ep_val).to_owned()),
+        );
+    }
+    Ok(build_auth_response_with_cookie(
+        StatusCode::OK,
+        payload,
+        cookie,
+    ))
+}
+
 pub(crate) fn panel_second_factor_enrolled(state: &AppState, principal: &PrincipalRecord) -> bool {
     state.mfa_mode() != "disabled" && principal.totp_enabled && principal.totp_secret_enc.is_some()
 }
@@ -1922,6 +1979,7 @@ pub(crate) async fn finish_panel_sign_in(
     principal: &PrincipalRecord,
     login: &str,
 ) -> Result<Response, ApiError> {
+    crate::live_transfer::assert_served_here(state, principal.account_id.as_deref()).await?;
     let db = state.require_db()?;
     let ep = state.entry_point();
     let ip = client_ip_or_loopback(state, headers);

@@ -22,6 +22,7 @@ use super::{
     require_entry_point,
 };
 use crate::AppState;
+use crate::mailbox_security::AppPasswordChange;
 use crate::session::RequestMeta;
 use axum::Extension;
 use axum::Router;
@@ -29,7 +30,7 @@ use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use xpanel_core::{AuditOutcome, EntryPoint, ErrorCode};
@@ -91,6 +92,16 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/webmail/folders/subscription",
             post(webmail_folders_subscription),
+        )
+        .route(
+            "/api/webmail/import-mail",
+            get(crate::mail_pull::own_status)
+                .post(crate::mail_pull::own_start)
+                .delete(crate::mail_pull::own_stop),
+        )
+        .route(
+            "/api/webmail/import-mail/check",
+            post(crate::mail_pull::own_check),
         )
         .route("/api/webmail/disk-usage", get(webmail_disk_usage))
         .route(
@@ -159,6 +170,16 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/webmail/security/password",
             post(webmail_security_password),
+        )
+        .route(
+            "/api/webmail/security/app-passwords",
+            get(webmail_app_passwords_get)
+                .post(webmail_app_passwords_add)
+                .put(webmail_app_passwords_only),
+        )
+        .route(
+            "/api/webmail/security/app-passwords/{passwordId}",
+            delete(webmail_app_passwords_remove),
         )
         .route(
             "/api/webmail/security/2fa/setup",
@@ -1018,7 +1039,7 @@ async fn webmail_messages_collection(
             "webmail.messages.create",
             &ctx.mailbox,
             "ok",
-            None,
+            Some(json!({ "sender": result["sender"] })),
         )
         .await?;
         Ok(json_status(result, StatusCode::CREATED))
@@ -1261,7 +1282,7 @@ async fn webmail_send(
         "webmail.send",
         &ctx.mailbox,
         "ok",
-        None,
+        Some(json!({ "sender": result["sender"] })),
     )
     .await?;
     Ok(json_response(result))
@@ -1406,6 +1427,19 @@ async fn webmail_track_delivery(
 // ============================================================================
 // Folders & Disk Usage
 // ============================================================================
+
+/// The signed-in mailbox with its account, for the handlers of other modules.
+pub(crate) async fn own_mailbox(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+) -> Result<(CallerContext, String, String), ApiError> {
+    let method = Method::POST;
+    let path = "/api/webmail/import-mail";
+    let (caller, ctx) =
+        require_mailbox(state, headers, meta, &method, path, &["webmail-read"]).await?;
+    Ok((caller, ctx.account_id, ctx.mailbox))
+}
 
 async fn webmail_folders(
     State(state): State<AppState>,
@@ -2446,11 +2480,11 @@ async fn security_change(
     headers: &HeaderMap,
     meta: Option<&RequestMeta>,
     uri: &axum::http::Uri,
-    path: &str,
+    (method, path): (Method, &str),
     body: &Bytes,
     keys: &[&str],
 ) -> Result<(CallerContext, MailboxContext, Map<String, Value>), ApiError> {
-    let (caller, ctx) = require_mailbox(state, headers, meta, &Method::POST, path, &[]).await?;
+    let (caller, ctx) = require_mailbox(state, headers, meta, &method, path, &[]).await?;
     ensure_no_query(uri.query(), "mailbox security accepts no query parameters")?;
     if body.len() > 8 * 1024 {
         return Err(ApiError::unchanged(
@@ -2475,7 +2509,7 @@ async fn webmail_security_password(
         &headers,
         meta.as_deref(),
         &uri,
-        "/api/webmail/security/password",
+        (Method::POST, "/api/webmail/security/password"),
         &body,
         &["currentPassword", "newPassword"],
     )
@@ -2495,6 +2529,106 @@ async fn webmail_security_password(
     Ok(resp)
 }
 
+const APP_PASSWORDS: &str = "/api/webmail/security/app-passwords";
+
+async fn webmail_app_passwords_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Response, ApiError> {
+    let (_, ctx) = require_mailbox(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        APP_PASSWORDS,
+        &[],
+    )
+    .await?;
+    ensure_no_query(uri.query(), "mailbox security accepts no query parameters")?;
+    let view = crate::mailbox_access::passwords(&state, &ctx.service_user_id).await?;
+    Ok(json_response(view))
+}
+
+async fn webmail_app_passwords_add(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, ctx, map) = security_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &uri,
+        (Method::POST, APP_PASSWORDS),
+        &body,
+        &["label", "password"],
+    )
+    .await?;
+    let change = AppPasswordChange::Add(&map);
+    let view = crate::mailbox_security::app_passwords(&state, &caller, &ctx, change).await?;
+    let detail = json!({ "label": map.get("label") });
+    let action = "webmail.app_password_created";
+    let target = &ctx.mailbox;
+    emit_mailbox_audit(&state, &caller, &ctx, action, target, "ok", Some(detail)).await?;
+    Ok(json_status(view, StatusCode::CREATED))
+}
+
+async fn webmail_app_passwords_only(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, ctx, map) = security_change(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &uri,
+        (Method::PUT, APP_PASSWORDS),
+        &body,
+        &["appPasswordsOnly", "password"],
+    )
+    .await?;
+    let change = AppPasswordChange::Only(&map);
+    let view = crate::mailbox_security::app_passwords(&state, &caller, &ctx, change).await?;
+    let detail = json!({ "appPasswordsOnly": view["appPasswordsOnly"] });
+    let action = "webmail.app_passwords_only_changed";
+    let target = &ctx.mailbox;
+    emit_mailbox_audit(&state, &caller, &ctx, action, target, "ok", Some(detail)).await?;
+    Ok(json_response(view))
+}
+
+async fn webmail_app_passwords_remove(
+    State(state): State<AppState>,
+    Path(password_id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Response, ApiError> {
+    let path = format!("{APP_PASSWORDS}/{password_id}");
+    let (caller, ctx) = require_mailbox(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::DELETE,
+        &path,
+        &[],
+    )
+    .await?;
+    ensure_no_query(uri.query(), "mailbox security accepts no query parameters")?;
+    let change = AppPasswordChange::Remove(&password_id);
+    let view = crate::mailbox_security::app_passwords(&state, &caller, &ctx, change).await?;
+    let action = "webmail.app_password_removed";
+    let target = &ctx.mailbox;
+    emit_mailbox_audit(&state, &caller, &ctx, action, target, "ok", None).await?;
+    Ok(json_response(view))
+}
+
 async fn webmail_security_2fa_setup(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2507,7 +2641,7 @@ async fn webmail_security_2fa_setup(
         &headers,
         meta.as_deref(),
         &uri,
-        "/api/webmail/security/2fa/setup",
+        (Method::POST, "/api/webmail/security/2fa/setup"),
         &body,
         &["password"],
     )
@@ -2528,7 +2662,7 @@ async fn webmail_security_2fa_enable(
         &headers,
         meta.as_deref(),
         &uri,
-        "/api/webmail/security/2fa/enable",
+        (Method::POST, "/api/webmail/security/2fa/enable"),
         &body,
         &["code"],
     )
@@ -2559,7 +2693,7 @@ async fn webmail_security_2fa_disable(
         &headers,
         meta.as_deref(),
         &uri,
-        "/api/webmail/security/2fa/disable",
+        (Method::POST, "/api/webmail/security/2fa/disable"),
         &body,
         &["password", "code", "recoveryCode"],
     )

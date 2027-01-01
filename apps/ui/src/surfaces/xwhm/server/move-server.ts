@@ -8,7 +8,7 @@ export interface Endpoint {
   readonly hostKeyFingerprint: string
 }
 
-export type SourcePanel = 'cpanel' | 'linux' | 'xpanel' | 'directadmin' | 'plesk' | 'hestia' | 'cyberpanel' | 'aapanel'
+export type SourcePanel = 'cpanel' | 'linux' | 'xpanel' | 'directadmin' | 'plesk' | 'hestia' | 'cyberpanel' | 'aapanel' | 'virtualmin' | 'cloudpanel'
 
 /** What an account of the source is here already; a new one has none. */
 export interface Standing {

@@ -55,6 +55,8 @@ export interface AuthContextResponse {
   readonly defaultLocale?: string
   readonly offeredLocales?: readonly OfferedLocale[]
   readonly externalProviders: readonly ExternalAuthProvider[]
+  /** Whether the panel is open under a name that passkeys can belong to. */
+  readonly passkeys?: boolean
   readonly branding: BrandingConfig
   readonly offlineMode: boolean
   readonly offlineMessage: string | null

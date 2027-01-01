@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "1efd9dc5e5e4dbc8a4e096e55306deaa7b1fdddcf4704e45aa986fbecf426ca9",
+  "at": "2026-12-31T18:07:15.706Z",
+  "seconds": 149,
+  "versions": [
+    "3.5.1",
+    "3.5.0"
+  ],
+  "stages": [
+    {
+      "stage": "install 3.5.0",
+      "seconds": 59
+    },
+    {
+      "stage": "write",
+      "seconds": 2
+    },
+    {
+      "stage": "back up",
+      "seconds": 1
+    },
+    {
+      "stage": "update to 3.5.1",
+      "seconds": 59
+    },
+    {
+      "stage": "restore",
+      "seconds": 19
+    },
+    {
+      "stage": "remove",
+      "seconds": 4,
+      "memoryMb": {
+        "all": 316,
+        "largest": 236
+      }
+    }
+  ],
+  "failure": null
+}

@@ -1,0 +1,8 @@
+services:
+  app:
+    image: ${IMAGE}
+    restart: always
+    ports:
+      - "${BIND}:${HOST_PORT}:5006"
+    volumes:
+      - ./data:/data

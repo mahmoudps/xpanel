@@ -1,0 +1,12 @@
+services:
+  app:
+    image: ${IMAGE}
+    restart: always
+    environment:
+      DOMAIN: ${URL}
+      SIGNUPS_ALLOWED: "false"
+      ADMIN_TOKEN: ${ADMIN_TOKEN}
+    ports:
+      - "${BIND}:${HOST_PORT}:80"
+    volumes:
+      - ./data:/data

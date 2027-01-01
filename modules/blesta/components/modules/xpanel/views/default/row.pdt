@@ -1,0 +1,21 @@
+<?php $this->Form->create(null, ['class' => 'disable-on-submit', 'autocomplete' => 'off']); ?>
+<?php $this->Widget->create($this->_('Xpanel.' . $title, true)); ?>
+    <?php foreach (['server_name' => 'serverName', 'host_name' => 'hostname', 'port' => 'port'] as $name => $label) { ?>
+        <div class="mb-3">
+            <?php $this->Form->label($this->_('Xpanel.' . $label, true), $name, ['class' => 'form-label']); ?>
+            <?php $this->Form->fieldText($name, $vars->$name ?? null, ['id' => $name, 'class' => 'form-control', 'dir' => $name === 'server_name' ? 'auto' : 'ltr']); ?>
+            <?php if ($name === 'host_name') { ?><div class="form-text"><?php $this->_('Xpanel.hostnameHint');?></div><?php } ?>
+        </div>
+    <?php } ?>
+    <div class="mb-3">
+        <?php $this->Form->label($this->_('Xpanel.token', true), 'token', ['class' => 'form-label']); ?>
+        <?php $this->Form->fieldPassword('token', ['id' => 'token', 'class' => 'form-control', 'dir' => 'ltr', 'autocomplete' => 'new-password']); ?>
+        <div class="form-text"><?php $this->_($title === 'editServer' ? 'Xpanel.tokenKept' : 'Xpanel.tokenHint');?></div>
+    </div>
+    <?php $this->Widget->footer(); ?>
+    <div class="d-flex justify-content-end gap-2">
+        <a href="<?php echo $this->Html->safe($this->base_uri . 'settings/company/modules/');?>" class="btn btn-outline-secondary"><?php $this->_('Xpanel.cancel');?></a>
+        <?php $this->Form->fieldSubmit('save', $this->_('Xpanel.save', true), ['class' => 'btn btn-primary']); ?>
+    </div>
+<?php $this->Widget->end(); ?>
+<?php $this->Form->end(); ?>

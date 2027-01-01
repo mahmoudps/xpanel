@@ -308,8 +308,9 @@ fn query_durable_job_tx(conn: &Connection, id: &str) -> Result<Option<DurableJob
 
 /// The kinds whose work runs inside the agent's own process, outside the host job runner: a row
 /// of them left running by a stopped agent is settled at start.
-pub const AGENT_KIND_PREFIXES: [&str; 13] = [
+pub const AGENT_KIND_PREFIXES: [&str; 15] = [
     "account.delete",
+    "account.rename",
     "system.configuration",
     "application.",
     "backup.",
@@ -319,14 +320,15 @@ pub const AGENT_KIND_PREFIXES: [&str; 13] = [
     "mail.maintenance.resync",
     "mail.maintenance.index",
     "mail.maintenance.search-rebuild",
+    "mail.pull",
     "monitoring.benchmark",
     "ssl.autossl.run",
     "ssl.issue",
 ];
 
 /// The kinds a restart of the panel cuts besides [`AGENT_KIND_PREFIXES`]: work the panel itself
-/// drives and moves inside a home.
-const PANEL_KINDS: [&str; 2] = ["transfer.", "account.rearrange"];
+/// drives: moves between servers and inside a home, and the work of a standby server.
+const PANEL_KINDS: [&str; 3] = ["transfer.", "account.rearrange", "standby."];
 
 /// Whether a job of this kind is cut when a change of the release restarts the panel's services.
 pub fn is_cut_by_a_restart(kind: &str) -> bool {

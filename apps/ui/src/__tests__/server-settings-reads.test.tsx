@@ -144,9 +144,10 @@ describe('integrations reads', () => {
     expect(ok).toContain('198.51.100.7')
     expect(ok).toContain('staging-env')
     expect(ok).not.toContain('Some data is missing')
-    expect(ok).toContain('Server metrics as JSON')
+    expect(ok).toContain('Server metrics for monitoring programs')
     expect(ok).toContain('Allowed IP addresses (one per line, no ranges; empty allows every address)')
-    expect(ok).not.toMatch(/Prometheus|CIDR|10\.0\.0\.0\/8/)
+    expect(ok).toContain('metrics_path: /api/metrics')
+    expect(ok).not.toMatch(/CIDR|10\.0\.0\.0\/8/)
 
     serve(['/api/server/metrics-export', '/api/server/error-reporting'])
     const html = await renderLoaded(integrations)

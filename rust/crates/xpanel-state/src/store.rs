@@ -34,19 +34,18 @@ use crate::types::{
     AccountFilter, AccountLimits, AccountPatch, AppliedGenerationState, AttackMode, BrandingAsset,
     BrandingAssetKind, ConfigDriftReport, CronJobState, Database, DatabaseEngine, DatabaseGrant,
     DatabaseUser, DnsRecord, DnsRecordType, DnsZoneState, Domain, DomainCustomConfig, DomainMove,
-    DomainPatch, ExternalAuthFile, FeatureList, FeatureListPatch, GenerationManifest,
-    InstalledAppRecord, IpRole, Ipv6Range, MailIpConfig, MailRoutingState, NewAccount,
-    NewCertificate, NewDatabaseUser, NewDomain, NewDomainCustomConfig, NewFeatureList, NewPlan,
-    NewReseller, NewServiceUser, PanelBrandingFields, PanelBrandingRecord, PanelBrandingView,
-    PanelGatePolicy, PanelSettingsFields, PanelSettingsRecord, PanelSettingsView,
-    PanelTemporaryLogins, Plan, PlanPatch, PostgresqlUser, PrimaryRename, Reseller,
-    ResellerAclList, ResellerPatch, ResellerUsage, SecCompilerAccessPolicy, SecFloodPolicy,
-    SecPanelAccessPolicy, SecRecord, SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings,
-    ServerWebSettings, ServiceUser, ServiceUserPatch, SignInPolicy, SignInPolicyRecord,
-    SignInPolicyView, SnapshotSchedule, StateSnapshot, StoredAccount, StoredCertificate,
-    StoredDatabaseUser, StoredFirewallState, StoredPostgresqlUser, StoredReseller,
-    StoredResellerOversell, StoredServerSettings, StoredServiceUser, TeamFile, UidAllocation,
-    UidAllocatorState, WebExtrasConfig,
+    DomainPatch, ExternalAuthFile, FeatureList, FeatureListPatch, GenerationManifest, IpRole,
+    Ipv6Range, MailIpConfig, MailRoutingState, NewAccount, NewCertificate, NewDatabaseUser,
+    NewDomain, NewDomainCustomConfig, NewFeatureList, NewPlan, NewReseller, NewServiceUser,
+    PanelBrandingFields, PanelBrandingRecord, PanelBrandingView, PanelGatePolicy,
+    PanelSettingsFields, PanelSettingsRecord, PanelSettingsView, PanelTemporaryLogins, Plan,
+    PlanPatch, PostgresqlUser, PrimaryRename, Reseller, ResellerAclList, ResellerPatch,
+    ResellerUsage, SecCompilerAccessPolicy, SecFloodPolicy, SecPanelAccessPolicy, SecRecord,
+    SecWafPolicy, SecWafSites, ServerIpEntry, ServerSettings, ServerWebSettings, ServiceUser,
+    ServiceUserPatch, SignInPolicy, SignInPolicyRecord, SignInPolicyView, SnapshotSchedule,
+    StateSnapshot, StoredAccount, StoredCertificate, StoredDatabaseUser, StoredFirewallState,
+    StoredPostgresqlUser, StoredReseller, StoredResellerOversell, StoredServerSettings,
+    StoredServiceUser, TeamFile, UidAllocation, UidAllocatorState, WebExtrasConfig,
 };
 use crate::validate::{
     MARIADB_EVENT_SCHEDULER, MAX_ACCOUNT_UID, MIN_ACCOUNT_UID, assert_cap_available,
@@ -108,7 +107,7 @@ fn named<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
 
 /// Refuses the name of a system user or group the server has already: with an account of that name
 /// and another uid the host refuses every later change.
-fn assert_no_system_user(username: &str) -> Result<()> {
+pub(crate) fn assert_no_system_user(username: &str) -> Result<()> {
     if matches!(User::from_name(username), Ok(Some(_)))
         || matches!(Group::from_name(username), Ok(Some(_)))
     {
@@ -849,6 +848,16 @@ impl StateStore {
                 _ => e,
             })?
             .ok_or_else(|| not_found("generation snapshot not found"))?;
+        // The home, the system user and the databases of an account go by its name of today.
+        let now = self.list_stored_accounts(None)?;
+        if let Some((then, now)) = snapshot.accounts.iter().find_map(|a| {
+            let now = now.iter().find(|n| n.id == a.id)?;
+            (now.username != a.username).then_some((&a.username, &now.username))
+        }) {
+            return Err(conflict(format!(
+                "in this generation the account {now} has its earlier user name {then}; give it that name back first"
+            )));
+        }
         restore_snapshot_with_lock(&self.lock, &self.config.root, &snapshot, opts)
     }
 
@@ -2115,31 +2124,12 @@ impl StateStore {
             .ok_or_else(|| not_found("referenced plan not found"))?;
 
         let accounts = self.list_stored_accounts(None)?;
-        if let Some(taken) = accounts.iter().find(|a| a.username == username) {
-            return Err(already_exists(if taken.trash.is_some() {
-                format!(
-                    "account \"{username}\" is in the Trash; restore it or delete it permanently first"
-                )
-            } else {
-                format!("account \"{username}\" already exists")
-            }));
-        }
-        if given_uid.is_none() {
-            assert_no_system_user(&username)?;
-        }
+        self.assert_username_free(&username, None, given_uid.is_none())?;
         let domains = self.list_domains(None)?;
         if let Some(taken) = domains.iter().find(|d| d.name == primary_domain) {
             return Err(domain_taken(&taken.name, &taken.account_id, &accounts));
         }
         self.assert_names_free(&domains, None, &[&primary_domain], opts)?;
-        // `<username>` and `<username>_...` become this account's names, so no saved MariaDB
-        // name of another account may be one of them already.
-        if let Some((_, name)) = self.mariadb_name_under(&username)? {
-            return Err(already_exists(format!(
-                "{name}, a MariaDB name another account holds, starts with \"{username}\"; choose another username"
-            )));
-        }
-
         if let Some(owner_id) = &input.owner_id {
             self.reseller_room(owner_id, &plan)?;
         }
@@ -2201,6 +2191,7 @@ impl StateStore {
             trash: None,
             suspend_locked: None,
             home_move: None,
+            held_username: None,
         })?;
 
         let domain = validate_domain_file(
@@ -3065,8 +3056,16 @@ impl StateStore {
                 files.push(paths::zone(Scope::Account(&acc.username), &m.to));
             }
         }
-        for u in self.list_stored_service_users(Some(&acc.id))? {
-            if moving.contains(u.domain_id.as_str()) {
+        let users = self.list_stored_service_users(Some(&acc.id))?;
+        let moves_address = |address: &str| {
+            let moved = users.iter().find(|u| u.login == address);
+            moved.is_some_and(|u| moving.contains(u.domain_id.as_str()))
+        };
+        for u in &users {
+            let shares = &u.mail_access.shares;
+            if moving.contains(u.domain_id.as_str())
+                || shares.iter().any(|s| moves_address(&s.with))
+            {
                 files.push(crate::paths::account_user(&acc.username, &u.id));
             }
         }
@@ -3161,11 +3160,28 @@ impl StateStore {
                 0o600,
             ));
         }
-        for mut u in self.list_stored_service_users(Some(&acc.id))? {
-            let Some(to) = to_of(&u.domain_id) else {
+        let users = self.list_stored_service_users(Some(&acc.id))?;
+        let logins: BTreeMap<String, String> = users
+            .iter()
+            .filter_map(|u| {
+                Some((
+                    u.login.clone(),
+                    format!("{}@{}", u.local_part, to_of(&u.domain_id)?),
+                ))
+            })
+            .collect();
+        for mut u in users {
+            let before = u.clone();
+            for login in std::iter::once(&mut u.login)
+                .chain(u.mail_access.shares.iter_mut().map(|s| &mut s.with))
+            {
+                if let Some(next) = logins.get(login) {
+                    login.clone_from(next);
+                }
+            }
+            if u == before {
                 continue;
-            };
-            u.login = format!("{}@{to}", u.local_part);
+            }
             writes.push((
                 crate::paths::account_user(&acc.username, &u.id),
                 serde_json::to_value(&u).map_err(|e| conflict(e.to_string()))?,
@@ -3445,6 +3461,7 @@ impl StateStore {
                 ftp_dir: input.ftp_dir.clone(),
                 webdisk_read_only: input.webdisk_read_only,
                 ftp_login: input.ftp_login.clone(),
+                mail_access: crate::MailAccess::default(),
             },
             &acc,
             &BTreeMap::from([(domain.id.clone(), domain.clone())]),
@@ -3462,14 +3479,21 @@ impl StateStore {
             if let Some(name) = &valid.ftp_login {
                 self.assert_ftp_login_free(name, &acc.id)?;
             }
-            Self::write_entity_locked(
-                lease,
-                &self.config.root,
-                "create-service-user",
-                &rel,
-                &valid,
-                0o640,
-            )
+            // What was shared with an earlier mailbox of this address was for another person.
+            let mut owners = Vec::new();
+            for mut owner in self.list_stored_service_users(Some(&acc.id))? {
+                let held = owner.mail_access.shares.len();
+                owner.mail_access.shares.retain(|s| s.with != valid.login);
+                if owner.mail_access.shares.len() != held {
+                    owners.push((crate::paths::account_user(&acc.username, &owner.id), owner));
+                }
+            }
+            let changed: Vec<&str> = owners.iter().map(|(rel, _)| rel.as_str()).collect();
+            lease.record_intent("create-service-user", vec![rel.clone()], &changed)?;
+            for (rel, user) in owners.iter().map(|(r, u)| (r, u)).chain([(&rel, &valid)]) {
+                lease.write_state_json(&self.path_for(rel)?, user, 0o640)?;
+            }
+            Ok(())
         })?;
         Ok(valid)
     }
@@ -3535,7 +3559,13 @@ impl StateStore {
             current.ftp_login = None;
         }
         if let Some(pw) = &patch.password_hash {
-            current.password_hash = assert_service_hash(pw)?;
+            let next = assert_service_hash(pw)?;
+            // A new password is the answer to a lost device: nothing older opens the mailbox.
+            if next != current.password_hash {
+                current.mail_access.app_passwords.clear();
+                current.mail_access.app_passwords_only = false;
+            }
+            current.password_hash = next;
         }
 
         let valid = validate_service_user_file(&current, &acc, &domains_by_id)?;
@@ -3554,6 +3584,51 @@ impl StateStore {
             )
         })?;
         Ok(valid)
+    }
+
+    /// Changes what opens a mailbox besides its password and who else sees it. `change` gets the
+    /// saved record, read under the lock, so two changes at once both stay.
+    pub fn change_mail_access(
+        &self,
+        id: &str,
+        opts: &MutationOptions,
+        change: impl FnOnce(&mut crate::MailAccess) -> Result<()>,
+    ) -> Result<StoredServiceUser> {
+        let (user, _) = self.run_locked_mutation("change-mail-access", opts, |lease| {
+            let mut user = self
+                .get_service_user(id)?
+                .filter(|u| u.services.email)
+                .ok_or_else(|| not_found("mailbox not found"))?;
+            let before = user.mail_access.shares.clone();
+            change(&mut user.mail_access)?;
+            user.mail_access = user.mail_access.validated(&user.login)?;
+            let mailboxes = self.list_stored_service_users(Some(&user.account_id))?;
+            for share in &user.mail_access.shares {
+                let known = mailboxes
+                    .iter()
+                    .any(|m| m.services.email && m.login == share.with);
+                if !known && !before.contains(share) {
+                    return Err(not_found(format!(
+                        "{} is not a mailbox of this account",
+                        share.with
+                    ))
+                    .on_field("shares"));
+                }
+            }
+            let acc = self
+                .get_account_by_id(&user.account_id)?
+                .ok_or_else(|| not_found("account not found"))?;
+            Self::write_entity_locked(
+                lease,
+                &self.config.root,
+                "change-mail-access",
+                &crate::paths::account_user(&acc.username, &user.id),
+                &user,
+                0o640,
+            )?;
+            Ok(user)
+        })?;
+        Ok(user)
     }
 
     pub fn delete_service_user(&self, id: &str, opts: &MutationOptions) -> Result<()> {
@@ -3622,13 +3697,24 @@ impl StateStore {
     }
 
     /// The first saved MariaDB name that is `username` or `<username>_...`, whatever its capitals,
-    /// with its kind: a new account of that name would take it for its own.
-    pub fn mariadb_name_under(&self, username: &str) -> Result<Option<(&'static str, String)>> {
-        let databases = self.list_databases(None)?.into_iter().map(|d| d.name);
-        let users = self.list_stored_database_users(None)?;
+    /// with its kind: a new account of that name would take it for its own. Those of the account
+    /// `but` do not count.
+    pub fn mariadb_name_under(
+        &self,
+        username: &str,
+        but: Option<&str>,
+    ) -> Result<Option<(&'static str, String)>> {
+        let foreign = |account_id: &str| Some(account_id) != but;
+        let databases = self.list_databases(None)?.into_iter();
+        let users = self.list_stored_database_users(None)?.into_iter();
         Ok(databases
-            .map(|n| ("database", n))
-            .chain(users.into_iter().map(|u| ("database-user", u.name)))
+            .filter(|d| foreign(&d.account_id))
+            .map(|d| ("database", d.name))
+            .chain(
+                users
+                    .filter(|u| foreign(&u.account_id))
+                    .map(|u| ("database-user", u.name)),
+            )
             .find(|(_, n)| {
                 n.split('_')
                     .next()
@@ -5515,18 +5601,6 @@ impl StateStore {
             crate::paths::AccountSetting::WebExtras,
             cfg,
         )
-    }
-
-    pub fn get_installed_app(
-        &self,
-        account_id: &str,
-        id: &str,
-    ) -> Result<Option<InstalledAppRecord>> {
-        let id = crate::server_settings::safe_segment(id)?;
-        match self.get_account_by_id(account_id)? {
-            Some(acc) => self.read_json(&crate::paths::account_web_app(&acc.username, &id)),
-            None => Ok(None),
-        }
     }
 
     pub fn get_sec_waf(&self) -> Result<Option<SecRecord<SecWafPolicy>>> {

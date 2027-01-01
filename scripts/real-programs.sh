@@ -18,6 +18,7 @@ outside() {
   build="${CARGO_TARGET_DIR:-$root/target}/$TARGET/debug"
   (cd -- "$root" && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-agent --example real_programs \
     && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-apache-https \
+    && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-host-programs --bin xpanel-sendmail \
     && cargo zigbuild --locked --target "$TARGET.$GLIBC_FLOOR" -p xpanel-lifecycle --bin xpanel-ctl)
   results="$(mktemp -d)"
   for image in "${@:-${IMAGES[@]}}"; do
@@ -27,7 +28,7 @@ outside() {
     # Apache's mpm_itk keeps a set of rights that holds these two, or none at all; it then becomes the account.
     if docker run --rm --name "$name" --cap-add NET_ADMIN --cap-add DAC_READ_SEARCH --cap-add SYS_NICE --tmpfs /run --tmpfs /tmp:exec \
       -v "$root/scripts:/src:ro" -v "$build/examples/real_programs:/programs/real_programs:ro" \
-      -v "$build/xpanel-ctl:/programs/xpanel-ctl:ro" \
+      -v "$build/xpanel-ctl:/programs/xpanel-ctl:ro" -v "$build/xpanel-sendmail:/programs/xpanel-sendmail:ro" \
       -v "$build/libmod_xpanel_https.so:/opt/xpanel/current/rust/bin/mod_xpanel_https.so:ro" "$image" bash /src/real-programs.sh --inside > "$results/$name.log" 2>&1; then
       grep '^ok ' "$results/$name.log"
     else
@@ -62,7 +63,8 @@ install_programs() {
   if command -v apt-get > /dev/null; then
     apt-get -qq update && apt-get -qq install -y --no-install-recommends openssl iproute2 procps curl ca-certificates systemd openssh-server > /dev/null
   else
-    dnf -q -y install openssl iproute procps-ng util-linux systemd findutils tar gzip openssh-server openssh-clients > /dev/null
+    # The image's own curl knows neither IMAP nor SMTP.
+    dnf -q -y --allowerasing install curl libcurl openssl iproute procps-ng util-linux systemd findutils tar gzip openssh-server openssh-clients > /dev/null
   fi
   ssh-keygen -A > /dev/null
   install -d "$steps" /opt/xpanel/bin
@@ -183,6 +185,105 @@ check_dns() {
   /programs/real_programs --disposable-host --ask
 }
 
+# One command over IMAP: `imap USER PASSWORD PATH [COMMAND]`.
+imap() { curl -ksS -m 20 --url "imaps://127.0.0.1/$3" --user "$1@alice.example.com:$2" ${4:+-X "$4"}; }
+
+refused() { ! "${@:2}" > /dev/null 2>&1 || die "$1 was let in"; ok "$1 is refused"; }
+
+# A message a mail program sends: `submit PASSWORD FROM TO [FILE]`, signed in as info.
+submit() {
+  curl -ksS -m 30 --ssl-reqd --url smtp://127.0.0.1:587 --user "info@alice.example.com:$1" \
+    --mail-from "$2@alice.example.com" --mail-rcpt "$3@alice.example.com" -T "${4:-/root/message}"
+}
+
+# The newest message of an inbox, once `TEXT` is in it: `arrived USER PASSWORD FOLDER TEXT`.
+arrived() {
+  for _ in {1..40}; do
+    imap "$1" "$2" "$3;UID=*" > /root/arrived 2> /dev/null && grep -q "$4" /root/arrived && return
+    sleep 0.5
+  done
+  tail -n 20 /var/log/mail-check.log /var/log/maillog /var/log/mail.log 2> /dev/null >&2 || true
+  mailq >&2
+  die "a message for $1 did not arrive"
+}
+
+check_mail() {
+  local queue=/var/spool/postfix devices=/etc/dovecot/xpanel/app-passwords.passwd hash got
+  dovecot
+  install -d -o opendkim -g postfix -m 0750 "$queue/opendkim"
+  opendkim -x /etc/opendkim.conf
+  # As the socket unit starts it. The program ends by itself when nobody asks.
+  (exec setsid systemd-socket-activate -l "$queue/xpanel/footers.sock" /programs/xpanel-sendmail --footers) \
+    > /var/log/footers-check.log 2>&1 &
+  (exec setsid systemd-socket-activate -l "$queue/xpanel/mail-tls.sock" /programs/xpanel-sendmail --mail-tls) \
+    > /var/log/mail-tls-check.log 2>&1 &
+  postfix start
+  timeout 20 bash -c "until [[ -S $queue/xpanel/footers.sock && -S $queue/xpanel/mail-tls.sock && -S $queue/opendkim/opendkim.sock && -S $queue/private/dovecot-lmtp ]]; do sleep 0.2; done" \
+    || die "the mail programs do not listen"
+  # In place of the modes their socket units give them.
+  chmod 0666 "$queue/xpanel/footers.sock" "$queue/xpanel/mail-tls.sock"
+
+  imap info phone-of-info "" > /dev/null || die "the password of a device does not open its mailbox"
+  imap team main-of-alice "" > /dev/null || die "the password of a mailbox does not open it"
+  imap team phone-of-team "" > /dev/null || die "a mailbox with both passwords takes only one"
+  ok "a mailbox opens with its password and with the one of a device"
+  refused "a wrong password" imap info phone-of-other ""
+  refused "the device of another mailbox" imap info phone-of-team ""
+  refused "the main password of a mailbox for devices only" imap info main-of-alice ""
+  # Dovecot lets an address wait longer after each refusal, longer than Postfix waits for it, until one sign-in is right.
+  imap info phone-of-info "" > /dev/null || die "a right password after wrong ones is refused"
+
+  printf 'From: team@alice.example.com\r\nTo: team@alice.example.com\r\nSubject: One\r\n\r\nHello\r\n' > /root/message
+  submit phone-of-info team team || die "a mailbox does not send for the one that lets it"
+  refused "sending for a mailbox that did not allow it" submit phone-of-info boss team
+  refused "sending with the main password of a mailbox for devices only" submit main-of-alice info team
+  arrived team phone-of-team INBOX "^X-Footer:"
+  got="$(sed '1,/^\r$/d' /root/arrived | tr -d '\r' | base64 -d)"
+  [[ "$got" == "$(printf 'Hello\r\n\r\nAlice <Ltd> & Sons\r\nشركة أليس')"* ]] || die "the footer: $got, in $(cat /root/arrived)"
+  hash="$(sed '1,/^\r$/d' /root/arrived | openssl dgst -sha256 -binary | base64)"
+  [[ "$(tr -d ' \t\r\n' < /root/arrived)" == *"bh=$hash;"* ]] || die "the signature does not cover the footer"
+  ok "a footer under a message, and the signature over both"
+
+  imap info phone-of-info "" LIST\ \"\"\ \* > /root/folders
+  grep -q 'Shared.team' /root/folders || die "a shared mailbox is not listed: $(cat /root/folders)"
+  arrived info phone-of-info Shared.team "Subject: One"
+  curl -ksS -m 20 --url imaps://127.0.0.1/Shared.team --user info@alice.example.com:phone-of-info -T /root/message \
+    || die "a message is not put into a folder shared for changes"
+  imap boss main-of-alice "" "CREATE Contracts" > /dev/null
+  imap boss main-of-alice "" "CREATE Private" > /dev/null
+  imap info phone-of-info "" LIST\ \"\"\ \* > /root/folders
+  grep -q 'Shared.boss.Contracts' /root/folders || die "a shared folder is not listed: $(cat /root/folders)"
+  ! grep -q 'Private' /root/folders || die "a folder that is not shared is listed"
+  imap info phone-of-info "" "EXAMINE Shared.boss.Contracts" > /dev/null || die "a folder shared for reading does not open"
+  ok "a mailbox and a folder shared with another"
+  refused "a message into a folder shared for reading" \
+    curl -ksS -m 20 --url imaps://127.0.0.1/Shared.boss.Contracts --user info@alice.example.com:phone-of-info -T /root/message
+  refused "a folder that is not shared" imap info phone-of-info "" "EXAMINE Shared.boss.Private"
+
+  # A new file in the place of the old one, as the agent writes it, and no word to Dovecot.
+  { grep -v '^info@' "$devices" || true; } > "$devices.new"
+  chown --reference="$devices" "$devices.new"; chmod --reference="$devices" "$devices.new"; mv "$devices.new" "$devices"
+  sleep 1 # Dovecot looks at the file once a second.
+  refused "a password that was taken away" imap info phone-of-info ""
+
+  # Nothing outside is reached from here: no policy is found and Postfix sends as it would without one.
+  policy() { runuser -u postfix -- postmap -q "$1" "socketmap:unix:$queue/xpanel/mail-tls.sock:mta-sts" 2>&1; }
+  got="$(policy nobody.invalid)" && die "a policy from nowhere: $got"
+  [[ -z "$got" ]] || die "Postfix cannot ask for a policy: $got"
+  [[ "$(postconf -h smtp_tls_policy_maps)" == *mta-sts* ]] || die "Postfix is not told to ask for policies"
+  ok "Postfix asks for the policy of a domain"
+
+  # The agent is gone: its socket stays behind, and what it kept goes on counting.
+  kill "$AGENT"; wait "$AGENT" 2> /dev/null || true
+  printf '{"kept.example.net":{"id":"1","fetchedAt":%s,"policy":{"mode":"enforce","mx":["mx.example.net"],"maxAge":86400}}}' "$(date +%s)" \
+    > "$queue/xpanel/mail-tls.json"
+  got="$(policy kept.example.net)" || die "the kept policy is lost with the agent: $got"
+  [[ "$got" == "secure match=mx.example.net servername=hostname" ]] || die "another policy than the kept one: $got"
+  got="$(policy nobody.invalid)" && die "a policy from nowhere: $got"
+  [[ -z "$got" ]] || die "mail waits for an agent that is away: $got"
+  ok "mail leaves while the agent is away, by the policies it kept"
+}
+
 check_units() {
   local said newer='^$'
   # The systemd of Enterprise Linux 8 does not have these limits yet and leaves them out.
@@ -222,15 +323,24 @@ check_firewall() {
 
 inside() {
   install_programs
+  # Postfix is told to ask the agent only where the agent listens.
+  /programs/real_programs --disposable-host --answer-postfix > /var/log/answers-check.log 2>&1 &
+  AGENT=$!
+  timeout 20 bash -c 'until [[ -S /var/spool/postfix/xpanel/mail-tls-agent.sock ]]; do sleep 0.2; done' || die "$(cat /var/log/answers-check.log)"
   /programs/real_programs --disposable-host --configure "$PHP_VERSION"
   quiet "postfix check" postfix check
   quiet "postconf -n" postconf -n
+  # On Enterprise Linux a service makes Dovecot's first certificate, and no service runs here.
+  if [[ -f /etc/pki/dovecot/dovecot-openssl.cnf ]]; then
+    SSLDIR=/etc/pki/dovecot/ OPENSSLCONFIG=/etc/pki/dovecot/dovecot-openssl.cnf /usr/libexec/dovecot/mkcert.sh > /dev/null 2>&1
+  fi
   quiet "doveconf -n" doveconf -n
   quiet "visudo -c" visudo -c
   quiet "sudo rules of an account" sudo -l -U alice
   check_units
   check_web
   check_dns
+  check_mail
   check_firewall
   program_versions
 }

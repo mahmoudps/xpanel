@@ -15,6 +15,7 @@ use xpanel_core::completion::Typed;
 use xpanel_lifecycle::error::{EXIT_OK, LifecycleError, Result};
 use xpanel_lifecycle::inplace;
 use xpanel_lifecycle::kernel_quota;
+use xpanel_lifecycle::keys;
 use xpanel_lifecycle::release;
 use xpanel_lifecycle::tls;
 use xpanel_lifecycle::transition::{
@@ -43,6 +44,7 @@ Commands:
   kernel-package <args...>   Ubuntu kernel quota package helper (verify-deb|plan|apply-plan)
   quota-setup [path]         Verify and enable user disk quota on /home
   db migrate [--check]       Verify or apply SQLite operational migrations
+  keys change                Replace the keys the panel's own programs share
   inplace <command...>       Turn this server and its panel into xPanel in place (inplace help)
 
 Options:
@@ -564,6 +566,16 @@ pub fn dispatch(
                 if dry_run { "planned" } else { "committed" },
                 val,
             )
+        }
+        "keys" => {
+            if pos.get(1).map(String::as_str) != Some("change") {
+                return Err((
+                    LifecycleError::usage("KEYS_ACTION_REQUIRED", "keys requires 'change'"),
+                    json,
+                ));
+            }
+            let mode = resolve_change_mode(&flags, false).map_err(|e| (e, json))?;
+            keys::change(&paths, mode == LifecycleMode::Apply).map_err(|e| (e, json))?
         }
         "db" => {
             let sub = pos.get(1).map(String::as_str).unwrap_or("");

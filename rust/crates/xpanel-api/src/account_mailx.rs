@@ -31,7 +31,7 @@ fn exact(body: &Value, keys: &[&str], what: &str) -> Result<()> {
     }
 }
 
-fn username(store: &StateStore, aid: &str) -> Result<String> {
+pub(crate) fn username(store: &StateStore, aid: &str) -> Result<String> {
     store
         .get_account_by_id(aid)?
         .map(|a| a.username)
@@ -39,7 +39,7 @@ fn username(store: &StateStore, aid: &str) -> Result<String> {
 }
 
 /// The account's own domains, lowercase and sorted.
-fn own_domains(store: &StateStore, aid: &str) -> Result<Vec<String>> {
+pub(crate) fn own_domains(store: &StateStore, aid: &str) -> Result<Vec<String>> {
     let mut out: Vec<String> = store
         .list_domains(Some(aid))?
         .into_iter()
@@ -51,7 +51,7 @@ fn own_domains(store: &StateStore, aid: &str) -> Result<Vec<String>> {
 }
 
 /// The account's mailboxes, lowercase and sorted.
-fn own_mailboxes(store: &StateStore, aid: &str) -> Result<Vec<String>> {
+pub(crate) fn own_mailboxes(store: &StateStore, aid: &str) -> Result<Vec<String>> {
     let mut out: Vec<String> = store
         .list_service_users(Some(aid))?
         .into_iter()
@@ -477,6 +477,7 @@ pub fn routing_view(store: &StateStore, aid: &str) -> Result<Value> {
 /// and `mode`, `remote` or `backup`.
 pub(crate) fn route_elsewhere(
     store: &StateStore,
+    actor: &str,
     rows: &[Value],
     opts: &MutationOptions,
 ) -> Result<()> {
@@ -492,7 +493,7 @@ pub(crate) fn route_elsewhere(
             .map(|r| json!({ "domain": r["domain"], "mode": r["mode"], "auto": false })),
     );
     let next = policy::parse("routing", &json!({ "domains": domains })).map_err(|f| invalid(&f))?;
-    save_section(store, "import", "routing", next, opts).map(drop)
+    save_section(store, actor, "routing", next, opts).map(drop)
 }
 
 /// `PUT /api/account/mailx/routing`: local, backup or remote MX for one own domain, or `auto`,

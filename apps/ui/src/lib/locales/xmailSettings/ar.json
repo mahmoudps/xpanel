@@ -434,6 +434,7 @@
     "manualSetupKey": "مفتاح الإعداد اليدوي",
     "saveOnetimeRecoveryCodes": "احفظ رموز الاسترداد هذه للاستخدام لمرة واحدة",
     "verifyEnable": "تحقق وفعّل",
-    "disableTwofactorAuthentication": "تعطيل التحقق بخطوتين"
+    "disableTwofactorAuthentication": "تعطيل التحقق بخطوتين",
+    "passkeys": "مفاتيح المرور"
   }
 }

@@ -158,6 +158,64 @@ fn every_option_is_in_the_configuration_it_is_saved_for() {
     }
 }
 
+#[test]
+fn the_mail_tools_of_an_account_reach_the_mail_programs() {
+    let devices = file("/etc/dovecot/xpanel/app-passwords.passwd");
+    assert!(
+        devices.contains("\ninfo@alice.example.com/f62dc90f"),
+        "{devices}"
+    );
+    let boxes = file("/etc/dovecot/xpanel/domains/alice.example.com.passwd");
+    let line = |login: &str| boxes.lines().find(|l| l.starts_with(login)).unwrap();
+    assert!(line("info@").starts_with("info@alice.example.com:*LOCKED*:"));
+    assert!(line("info@").contains("userdb_namespace+=share1,share2 "));
+    assert!(line("team@").contains("{SHA512-CRYPT}") && !line("team@").contains("share1"));
+    let mut rules = FULL.files.iter();
+    let rules = rules.find(|f| f.path.starts_with("/etc/dovecot/xpanel/shares/"));
+    let rules = &rules.expect("the rules of info").content;
+    assert!(
+        rules.contains("\"Shared.team") && rules.contains(".Contracts\" anyone lr\n"),
+        "{rules}"
+    );
+    let senders = file("/etc/postfix/xpanel/sender_logins");
+    let of = |login: &str| senders.lines().find(|l| l.starts_with(login)).unwrap();
+    assert!(
+        of("team@").ends_with(",info@alice.example.com"),
+        "{senders}"
+    );
+    assert!(!of("boss@").contains("info@"), "{senders}");
+
+    // The footer comes before the signature, and only over mail that leaves.
+    let footers: serde_json::Value =
+        serde_json::from_str(file("/etc/postfix/xpanel/footers.json")).unwrap();
+    assert_eq!(
+        footers["alice.example.com"],
+        "Alice <Ltd> & Sons\nشركة أليس"
+    );
+    let (main, master) = (file("/etc/postfix/main.cf"), file("/etc/postfix/master.cf"));
+    let order = "local:xpanel/footers.sock,local:opendkim/opendkim.sock";
+    let packed = |text: &str| text.replace(", ", ",").replace(' ', "");
+    assert!(packed(master).contains(order), "{master}");
+    let arriving = main
+        .lines()
+        .find(|l| l.starts_with("smtpd_milters"))
+        .unwrap();
+    assert!(!arriving.contains("footers"), "{arriving}");
+    for service in ["footers", "tls"] {
+        let socket = file(&format!("/etc/systemd/system/xpanel-mail-{service}.socket"));
+        assert!(socket.contains("SocketMode=0660"), "{socket}");
+    }
+    // Postfix asks the socket systemd holds, and nothing of the agent has to run for that.
+    assert!(
+        main.contains("socketmap:unix:xpanel/mail-tls.sock:mta-sts"),
+        "{main}"
+    );
+
+    let sites = file(&account_config::nginx_site("alice"));
+    // No certificate here covers the policy's own name, so its site is not served.
+    assert!(!sites.contains("mta-sts.alice.example.com"), "{sites}");
+}
+
 /// A message saved before the limit takes the site files of its own account only.
 #[test]
 fn a_saved_message_nginx_cannot_read_is_one_accounts_failure() {

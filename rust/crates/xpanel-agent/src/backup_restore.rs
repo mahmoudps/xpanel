@@ -1233,6 +1233,27 @@ pub struct ComponentContext<'a> {
     /// Names of the account's saved zones.
     pub zones: &'a [String],
     pub disk_limit: Limit,
+    /// The present name of each database that had another one, by its engine and that name.
+    pub former: &'a BTreeMap<(String, String), String>,
+}
+
+/// The dumps of an archive under the names the databases have now: engine, name, name in the
+/// archive and bytes. A name the archive holds itself is never given to another dump.
+fn present_databases(
+    members: &[ArchiveMember],
+    former: &BTreeMap<(String, String), String>,
+) -> Vec<(String, String, String, u64)> {
+    let archived = archived_databases(members);
+    archived
+        .iter()
+        .map(|(engine, name, bytes)| {
+            let now = former
+                .get(&(engine.clone(), name.clone()))
+                .filter(|now| !archived.iter().any(|(e, n, _)| e == engine && n == *now))
+                .unwrap_or(name);
+            (engine.clone(), now.clone(), name.clone(), *bytes)
+        })
+        .collect()
 }
 
 async fn expect_archive(body: &Value, path: &Path) -> Result<()> {
@@ -1261,9 +1282,9 @@ pub async fn components(
         "inventory" => {
             let members = open_chain(executor, root, account, file).await?.members;
             let files = home_files(&members);
-            let dbs: Vec<Value> = archived_databases(&members)
+            let dbs: Vec<Value> = present_databases(&members, now.former)
                 .into_iter()
-                .map(|(engine, name, bytes)| {
+                .map(|(engine, name, _, bytes)| {
                     let present = databases.iter().any(|d| {
                         d.account_id == account.account.id
                             && d.trashed_at.is_none()
@@ -1311,11 +1332,12 @@ pub async fn components(
                 ));
             }
             let members = list_members(executor, &path, file).await?;
-            let archived = archived_databases(&members);
+            let archived = present_databases(&members, now.former);
             let owned = crate::website_backups::own_databases(databases, account);
-            let mut chosen = Vec::new();
+            let (mut chosen, mut members_of) = (Vec::new(), Vec::new());
             for name in &wanted {
-                let Some((engine, _, _)) = archived.iter().find(|(_, n, _)| n == name) else {
+                let Some((engine, _, dump, _)) = archived.iter().find(|(_, n, ..)| n == name)
+                else {
                     return Err(xpanel_err(
                         ErrorCode::NotFound,
                         format!("the archive holds no dump of {name}"),
@@ -1326,6 +1348,7 @@ pub async fn components(
                     return Err(xpanel_err(ErrorCode::NotFound, "database not found"));
                 }
                 chosen.push(database);
+                members_of.push(dump_member(engine, dump));
             }
             // Loading replaces a database table by table: each one is copied before any changes.
             let _slot = crate::website_backups::hold(&account.account.username)?;
@@ -1348,7 +1371,7 @@ pub async fn components(
                     tar_compression_flag(file).to_owned(),
                     format!("--file={}", path.display()),
                     "--".to_owned(),
-                    dump_member(engine, name),
+                    members_of[index].clone(),
                 ];
                 let before = crate::website_backups::cat_argv(&recovery::dump_file(&kept, name));
                 let new = recovery::load(executor, account, databases, name, engine, &reader);
@@ -2576,11 +2599,26 @@ pub struct HomeReview {
 }
 
 impl HomeReview {
+    pub(crate) fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// How many files of the home the archive holds.
+    pub(crate) fn archived(&self) -> u64 {
+        let held = self.rows.iter().filter(|row| row.archive_bytes.is_some());
+        held.count() as u64
+    }
+
     /// The files the restore writes.
-    fn written(&self) -> impl Iterator<Item = &HomeRow> {
+    pub(crate) fn written(&self) -> impl Iterator<Item = &HomeRow> {
         self.rows
             .iter()
             .filter(|row| matches!(row.state, "add" | "replace"))
+    }
+
+    /// How many files of the archive the home does not have.
+    pub(crate) fn absent(&self) -> u64 {
+        self.counts["add"]
     }
 
     /// The review as a page shows it: the first files, with counts that cover all of them.
@@ -2975,6 +3013,37 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
             vec![
                 ("mariadb".to_owned(), "alice_wp".to_owned(), 4096),
                 ("postgresql".to_owned(), "alice_pg".to_owned(), 2048),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dump_made_under_an_earlier_name_is_offered_as_the_present_database() {
+        let line = |name: &str| {
+            format!(
+                "-rw------- root/root 9 2026-12-16 02:00 .xpanel-backup-data/databases/mariadb/{name}.sql\n"
+            )
+        };
+        let key = |name: &str| ("mariadb".to_owned(), name.to_owned());
+        let former = [(key("bob_shop"), "robert_shop".to_owned())].into();
+        let named = |lines: &[&str]| -> Vec<(String, String)> {
+            let text: String = lines.iter().map(|n| line(n)).collect();
+            present_databases(&parse_verbose_listing(&text), &former)
+                .into_iter()
+                .map(|(_, now, then, _)| (now, then))
+                .collect()
+        };
+        let pair = |now: &str, then: &str| (now.to_owned(), then.to_owned());
+        assert_eq!(
+            named(&["bob_shop", "bob_old"]),
+            [pair("robert_shop", "bob_shop"), pair("bob_old", "bob_old")]
+        );
+        // Two dumps never stand under one name.
+        assert_eq!(
+            named(&["bob_shop", "robert_shop"]),
+            [
+                pair("bob_shop", "bob_shop"),
+                pair("robert_shop", "robert_shop")
             ]
         );
     }
@@ -3630,6 +3699,16 @@ lrwxrwxrwx 20003/20003       0 2026-12-16 02:00 ./link -> /etc/passwd
         );
         let other = review(2, &busy).unwrap().page();
         assert_ne!(view["revision"], other["revision"]);
+
+        // A file that came back counts as there, though another restore would write it again.
+        assert_eq!(review(1, &current).unwrap().absent(), 1);
+        let back = home(&[
+            ("d", 4096, "public_html"),
+            ("f", 120, "public_html/index.php"),
+            ("f", 4, "public_html/new.txt"),
+        ]);
+        let back = review(1, &back).unwrap();
+        assert_eq!((back.absent(), back.written().count()), (0, 2));
 
         // A symlink or a file where the archive has a folder is never written through.
         let planted = home(&[("l", 9, "public_html")]);

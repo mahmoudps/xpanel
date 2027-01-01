@@ -209,6 +209,28 @@ pub fn read_by_cat(path: &Path) -> Option<u64> {
     None
 }
 
+/// How much the running program whose command line has all of `words` has written so far; nothing
+/// while none runs.
+pub fn written_by(words: &[&str]) -> Option<u64> {
+    for process in std::fs::read_dir("/proc").ok()?.flatten() {
+        let process = process.path();
+        let Ok(line) = std::fs::read(process.join("cmdline")) else {
+            continue;
+        };
+        let given: Vec<&[u8]> = line.split(|b| *b == 0).collect();
+        // The programs that started it, `systemd-run` among them, have the same words and write
+        // nothing themselves.
+        if words.iter().all(|w| given.contains(&w.as_bytes()))
+            && let Ok(io) = std::fs::read_to_string(process.join("io"))
+            && let Some(written) = io.lines().find_map(|l| l.strip_prefix("wchar: "))
+            && let Ok(written @ 4096..) = written.trim().parse()
+        {
+            return Some(written);
+        }
+    }
+    None
+}
+
 /// Runs `work` while reporting what `written` measures as the bytes of the current phase.
 pub async fn watch_bytes<F: Future>(
     written: impl Fn() -> Option<u64>,

@@ -8,7 +8,6 @@ import type { WorkspacePageProps } from './shared.tsx'
 import {
   AppRuntimesPage,
   ModuleInstallersPage,
-  SiteSoftwarePage,
   SoftwareCatalogPage,
 } from './software-center-pages.tsx'
 
@@ -16,6 +15,7 @@ import {
 const ContainerEnginePage = lazy(async () => ({ default: (await import('./container-pages.tsx')).ContainerEnginePage }))
 const ContainersPage = lazy(async () => ({ default: (await import('./container-pages.tsx')).ContainersPage }))
 const DatabaseUsePage = lazy(() => import('./DatabaseUsePage.tsx'))
+const SiteSoftwarePage = lazy(async () => ({ default: (await import('./SiteSoftwarePage.tsx')).SiteSoftwarePage }))
 const PhpPage = lazy(async () => ({ default: (await import('./php-page.tsx')).PhpPage }))
 
 export type { WorkspacePageProps } from './shared.tsx'

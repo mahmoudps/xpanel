@@ -1226,6 +1226,32 @@ pub async fn forget_account(paths: &StatsPaths, account_id: &str, username: &str
     save_state(paths, &state)
 }
 
+/// Follows an account to its other name: how far its logs were read, and its AWStats configuration.
+/// The reports and the spools go by its id.
+pub(crate) async fn rename_account(paths: &StatsPaths, from: &str, to: &str) -> Result<()> {
+    let _g = STATE_LOCK.lock().await;
+    // The next run writes the configuration under the new name.
+    if let Err(e) = fs::remove_dir_all(paths.conf_dir().join(from))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(io_err("statistics of a renamed account", e));
+    }
+    let mut state = load_state(paths);
+    let folder = |user| format!("{}/", xpanel_os::account_logs::account_dir(user));
+    let (from, to) = (folder(from), folder(to));
+    if !state.marks.keys().any(|log| log.starts_with(&from)) {
+        return Ok(());
+    }
+    state.marks = std::mem::take(&mut state.marks)
+        .into_iter()
+        .map(|(log, mark)| match log.strip_prefix(&from) {
+            Some(rest) => (format!("{to}{rest}"), mark),
+            None => (log, mark),
+        })
+        .collect();
+    save_state(paths, &state)
+}
+
 /// Starts `work` in the background unless a run holds the slot.
 fn launch(work: impl Future<Output = Result<String>> + Send + 'static) -> bool {
     if RUNNING.swap(true, Ordering::SeqCst) {
@@ -1780,6 +1806,35 @@ mod tests {
         assert!(state.spools.keys().all(|k| k.starts_with(KEPT)));
         assert_eq!((state.spools.len(), state.marks.len()), (1, 1));
         assert!(forget_account(&paths, "../..", "alice").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_account_with_another_name_is_not_counted_again() {
+        let root = crate::test_dir::TestDir::new("xpanel-stats");
+        let paths = StatsPaths {
+            root: root.to_path_buf(),
+        };
+        let line = edge("http", "/x");
+        let log = |user| xpanel_os::account_logs::nginx_access_log(user, "a.test").unwrap();
+        let mut tee = Tee::load(&paths, true);
+        for (id, user) in [("a1", "alice"), ("b1", "alicebob")] {
+            let size = line.len() as u64;
+            tee.ingest(Path::new(&log(user)), id, "1:2", 0, size, line.as_bytes());
+        }
+        tee.save().await.unwrap();
+        fs::create_dir_all(paths.conf_dir().join("alice")).unwrap();
+        let before = load_state(&paths);
+        for _ in 0..2 {
+            rename_account(&paths, "alice", "zoe").await.unwrap();
+            let marks = load_state(&paths).marks;
+            assert_eq!(
+                marks.keys().collect::<Vec<_>>(),
+                [&log("alicebob"), &log("zoe")]
+            );
+        }
+        assert!(!paths.conf_dir().join("alice").exists());
+        rename_account(&paths, "zoe", "alice").await.unwrap();
+        assert_eq!(load_state(&paths), before);
     }
 
     #[tokio::test]

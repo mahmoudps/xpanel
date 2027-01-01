@@ -1,7 +1,7 @@
 export type AlertSeverity = 'info' | 'warning' | 'critical'
 export type AlertCategory = 'security' | 'monitoring'
 export type AlertState = 'firing' | 'acknowledged' | 'resolved'
-export type ChannelType = 'email' | 'telegram' | 'sms' | 'webhook' | 'slack' | 'discord'
+export type ChannelType = 'email' | 'telegram' | 'sms' | 'webhook' | 'slack' | 'discord' | 'ntfy' | 'browser'
 export type DeliveryResult = 'sent' | 'failed' | 'gave_up' | 'held' | 'not_configured'
 export type NoticeKind = 'fired' | 'worsened' | 'reopened' | 'escalated' | 'resolved' | 'digest' | 'test'
 
@@ -10,7 +10,7 @@ export type AlertingScope = 'server' | 'reseller' | 'account'
 
 export const SEVERITIES: readonly AlertSeverity[] = ['info', 'warning', 'critical']
 export const CATEGORIES: readonly AlertCategory[] = ['security', 'monitoring']
-export const CHANNEL_TYPES: readonly ChannelType[] = ['email', 'telegram', 'sms', 'slack', 'discord', 'webhook']
+export const CHANNEL_TYPES: readonly ChannelType[] = ['email', 'browser', 'ntfy', 'telegram', 'sms', 'slack', 'discord', 'webhook']
 
 export interface AlertItem {
   readonly id: string
@@ -94,11 +94,21 @@ export type SmsProvider =
   | { readonly name: 'twilio'; readonly accountSid: string; readonly from: string }
   | { readonly name: 'http'; readonly url: string }
 
+/** A browser that receives a channel's alerts; where the server reaches it is never shown. */
+export interface ChannelBrowser {
+  readonly id: string
+  readonly label: string
+  readonly addedBy: string
+  readonly addedAt: string
+}
+
 export type ChannelSettings =
   | { readonly type: 'email'; readonly settings: { readonly addresses: readonly string[] } }
   | { readonly type: 'telegram'; readonly settings: { readonly chatId: string } }
   | { readonly type: 'sms'; readonly settings: { readonly provider: SmsProvider; readonly to: readonly string[] } }
   | { readonly type: 'webhook'; readonly settings: { readonly url: string } }
+  | { readonly type: 'ntfy'; readonly settings: { readonly server: string; readonly topic: string } }
+  | { readonly type: 'browser'; readonly settings: { readonly browsers: readonly ChannelBrowser[] } }
   | { readonly type: 'slack' | 'discord'; readonly settings: Readonly<Record<string, never>> }
 
 export type AlertChannel = ChannelSettings & {

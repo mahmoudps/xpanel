@@ -178,10 +178,19 @@ pub fn render_dovecot_mailbox_conf(
     };
     let [user, domain, _] = login_variables(syntax);
     let passwd = format!("{dovecot_dir}/xpanel/domains/{domain}.passwd");
+    // The key of a device password is the address and the digest of what was typed: one
+    // lookup for any number of devices, and a removed line refuses the next login with no reload.
+    let app = format!("{dovecot_dir}/{APP_PASSWORDS}");
     let (databases, vsz_limit) = match syntax {
         DovecotSyntax::Unnamed => (
             format!(
                 "passdb {{
+  driver = passwd-file
+  args = username_format={user}/%{{sha256:password}} {app}
+  result_success = return-ok
+}}
+
+passdb {{
   driver = passwd-file
   args = username_format={user} {passwd}
   result_success = return-ok
@@ -196,7 +205,14 @@ userdb {{
         ),
         DovecotSyntax::Named => (
             format!(
-                "passdb passwd-file {{
+                "passdb app-passwords {{
+  driver = passwd-file
+  passwd_file_path = {app}
+  auth_username_format = {user}/%{{password | sha256}}
+  result_success = return-ok
+}}
+
+passdb passwd-file {{
   passwd_file_path = {passwd}
   result_success = return-ok
 }}
@@ -241,6 +257,89 @@ protocol lmtp {{
   postmaster_address = {postmaster}
 }}\n"
         ),
+    ))
+}
+
+/// The device passwords of every mailbox, below the Dovecot folder.
+pub const APP_PASSWORDS: &str = "xpanel/app-passwords.passwd";
+/// The access rules of each mailbox that others share with, below the Dovecot folder.
+pub const SHARE_RULES: &str = "xpanel/shares";
+
+/// The line of one device password; `digest` is its SHA-256 in lowercase hexadecimal, `proxy`
+/// the fields that pass the login on to the server the account moved to.
+pub fn dovecot_app_password_line(address: &str, digest: &str, proxy: Option<&str>) -> String {
+    let proxy = proxy.map_or_else(String::new, |fields| {
+        format!("::::::{}", fields.trim_start())
+    });
+    format!("{address}/{digest}:{{SHA256.HEX}}{digest}{proxy}")
+}
+
+/// One folder tree of another mailbox: its maildir and the name it is shown as.
+pub struct DovecotShare<'a> {
+    pub maildir: String,
+    pub name: &'a str,
+}
+
+/// The userdb fields that show `shares` to a mailbox, which reads them with the rights of `rules`.
+/// The names of the namespaces stand in one field: a second one would replace the first.
+pub fn dovecot_share_fields(
+    os: &XpanelOsProfile,
+    shares: &[DovecotShare<'_>],
+    rules: &str,
+) -> String {
+    let names: Vec<String> = (1..=shares.len()).map(|n| format!("share{n}")).collect();
+    let (list, acl) = match os.dovecot_syntax() {
+        DovecotSyntax::Unnamed => ("userdb_namespace=", format!("userdb_acl=vfile:{rules}")),
+        DovecotSyntax::Named => (
+            "userdb_namespace+=",
+            format!("userdb_acl_driver=vfile userdb_acl_global_path={rules}"),
+        ),
+    };
+    let mut out = format!("{list}{} {acl}", names.join(","));
+    for (id, share) in names.iter().zip(shares) {
+        let at = format!("userdb_namespace/{id}");
+        let place = match os.dovecot_syntax() {
+            DovecotSyntax::Unnamed => format!("{at}/location=maildir:{}", share.maildir),
+            DovecotSyntax::Named => format!(
+                "{at}/mail_driver=maildir {at}/mail_path={0} {at}/mail_inbox_path={0}",
+                share.maildir
+            ),
+        };
+        out += &format!(
+            " {at}/type=public {at}/separator=. {at}/prefix={SHARED_PREFIX}{}. {at}/subscriptions=no {place}",
+            share.name
+        );
+    }
+    out
+}
+
+/// Where a mailbox finds what others share with it.
+pub const SHARED_PREFIX: &str = "Shared.";
+
+/// The rules of one shared tree: `folder` and what is below it, or the whole mailbox. A folder
+/// without a rule is neither listed nor opened.
+pub fn dovecot_share_rules(name: &str, folder: Option<&str>, rights: &str) -> String {
+    let top = format!("{SHARED_PREFIX}{name}");
+    match folder {
+        // The inbox is the top of the tree and has the other folders below it.
+        Some("INBOX") => format!("\"{top}\" anyone {rights}\n"),
+        Some(folder) => {
+            format!("\"{top}.{folder}\" anyone {rights}\n\"{top}.{folder}.*\" anyone {rights}\n")
+        }
+        None => format!("\"{top}\" anyone {rights}\n\"{top}.*\" anyone {rights}\n"),
+    }
+}
+
+/// Loads the access rules, on a server where a mailbox is shared. It comes before the plugins of
+/// the protocols in 99.
+pub fn render_dovecot_shares_conf(os: &XpanelOsProfile) -> Result<RenderedFile> {
+    let plugin = match os.dovecot_syntax() {
+        DovecotSyntax::Unnamed => "mail_plugins = $mail_plugins acl\n",
+        DovecotSyntax::Named => "mail_plugins {\n  acl = yes\n}\n",
+    };
+    Ok(root_conf(
+        format!("{}/97-xpanel-shares.conf", dovecot_conf_d(os)?),
+        format!("# managed by xPanel: mailboxes shared inside an account\n{plugin}"),
     ))
 }
 
@@ -780,6 +879,8 @@ pub struct PostfixMailOptions {
     pub policy: Vec<(String, String)>,
     /// The server mail policy's own master.cf lines.
     pub policy_master: Vec<String>,
+    /// Whether a domain ends its messages with a footer.
+    pub footers: bool,
     /// The spam filter's milter, listed after OpenDKIM.
     pub spam_milter: Option<String>,
     /// The certificate every smtpd service presents in place of the hostname certificate.
@@ -810,6 +911,24 @@ pub fn render_postfix_tls_names(os: &XpanelOsProfile, names: &[MailName]) -> Res
 }
 
 const OPENDKIM_MILTER: &str = "local:opendkim/opendkim.sock";
+/// The socket of the footers' service, seen from the mail queue's folder.
+const FOOTER_MILTER: &str = "local:xpanel/footers.sock";
+/// The footer of each domain that has one: `{ "<domain>": "<text>" }`.
+pub const FOOTERS: &str = "/etc/postfix/xpanel/footers.json";
+
+/// The programs that see each message, in their order: a footer comes before the signature over it.
+fn milters(o: &PostfixMailOptions, leaving: bool) -> Result<Vec<&str>> {
+    let footers = (o.footers && leaving).then_some(FOOTER_MILTER);
+    let spam = o.spam_milter.as_deref();
+    let spam = spam
+        .map(|m| assert_line("spam milter", m, 128))
+        .transpose()?;
+    Ok(footers
+        .into_iter()
+        .chain([OPENDKIM_MILTER])
+        .chain(spam)
+        .collect())
+}
 
 fn postfix_maps_dir(os: &XpanelOsProfile) -> Result<String> {
     Ok(format!(
@@ -824,10 +943,6 @@ fn postfix_maps_dir(os: &XpanelOsProfile) -> Result<String> {
 pub fn local_delivery_main_block(os: &XpanelOsProfile, o: &PostfixMailOptions) -> Result<String> {
     let maps = postfix_maps_dir(os)?;
     let hostname = assert_line("myhostname", &o.hostname, 253)?;
-    let milters = match &o.spam_milter {
-        Some(m) => format!("{OPENDKIM_MILTER}, {}", assert_line("spam milter", m, 128)?),
-        None => OPENDKIM_MILTER.to_string(),
-    };
     let mut lines: Vec<(String, String)> = [
         (
             "virtual_mailbox_domains",
@@ -862,8 +977,8 @@ pub fn local_delivery_main_block(os: &XpanelOsProfile, o: &PostfixMailOptions) -
             "smtpd_recipient_restrictions",
             format!("check_recipient_access texthash:{maps}/recipient_access"),
         ),
-        ("smtpd_milters", milters.clone()),
-        ("non_smtpd_milters", milters),
+        ("smtpd_milters", milters(o, false)?.join(", ")),
+        ("non_smtpd_milters", milters(o, true)?.join(", ")),
         ("milter_protocol", "6".to_string()),
         ("milter_default_action", "accept".to_string()),
         ("myhostname", hostname.to_string()),
@@ -942,8 +1057,10 @@ pub fn local_submission_master_block(
     o: &PostfixMailOptions,
 ) -> Result<String> {
     let maps = postfix_maps_dir(os)?;
+    let leaving = o.footers.then(|| milters(o, true)).transpose()?;
+    let leaving = leaving.map(|m| format!("  -o smtpd_milters={}", m.join(",")));
     let service = |listen: &str, name: &str, level: &str| -> Vec<String> {
-        [
+        let lines = [
             format!("{listen} inet n - n - - smtpd"),
             format!("  -o syslog_name=postfix/{name}"),
             format!("  -o smtpd_tls_security_level={level}"),
@@ -955,8 +1072,8 @@ pub fn local_submission_master_block(
             "  -o smtpd_sender_restrictions=reject_sender_login_mismatch".to_string(),
             "  -o smtpd_relay_restrictions=permit_sasl_authenticated,reject".to_string(),
             "  -o smtpd_client_restrictions=permit_sasl_authenticated,reject".to_string(),
-        ]
-        .into()
+        ];
+        lines.into_iter().chain(leaving.clone()).collect()
     };
     let cert = |l: &mut Vec<String>| -> Result<()> {
         if let Some(tls) = &o.submission_tls {
@@ -1148,6 +1265,45 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_reads_a_shared_mailbox_through_its_own_record() {
+        let shares = [
+            DovecotShare {
+                maildir: "~/mail/a.test/sales.team".into(),
+                name: "sales-team",
+            },
+            DovecotShare {
+                maildir: "~/mail/a.test/omar".into(),
+                name: "omar",
+            },
+        ];
+        let old = dovecot_share_fields(&sample_os(), &shares, "/etc/dovecot/xpanel/shares/ann");
+        assert!(old.starts_with(
+            "userdb_namespace=share1,share2 userdb_acl=vfile:/etc/dovecot/xpanel/shares/ann userdb_namespace/share1/type=public "
+        ), "{old}");
+        assert!(old.contains(" userdb_namespace/share2/prefix=Shared.omar. userdb_namespace/share2/subscriptions=no userdb_namespace/share2/location=maildir:~/mail/a.test/omar"));
+        let new = dovecot_share_fields(&trixie_os(), &shares, "/r");
+        assert!(
+            new.starts_with(
+                "userdb_namespace+=share1,share2 userdb_acl_driver=vfile userdb_acl_global_path=/r "
+            ),
+            "{new}"
+        );
+        assert!(new.ends_with("userdb_namespace/share2/mail_path=~/mail/a.test/omar userdb_namespace/share2/mail_inbox_path=~/mail/a.test/omar"));
+        assert_eq!(
+            dovecot_share_rules("omar", Some("Old Orders"), "lr"),
+            "\"Shared.omar.Old Orders\" anyone lr\n\"Shared.omar.Old Orders.*\" anyone lr\n"
+        );
+        assert_eq!(
+            dovecot_share_rules("omar", Some("INBOX"), "lr"),
+            "\"Shared.omar\" anyone lr\n"
+        );
+        assert_eq!(
+            dovecot_app_password_line("a@a.test", "00ff", Some(" proxy=y host=192.0.2.1")),
+            "a@a.test/00ff:{SHA256.HEX}00ff::::::proxy=y host=192.0.2.1"
+        );
+    }
+
+    #[test]
     fn dovecot_conf_files_take_over_the_distribution_paths() {
         let os = sample_os();
         let auth =
@@ -1246,7 +1402,7 @@ mod tests {
                 .unwrap();
         assert_eq!(mailbox.path, "/etc/dovecot/conf.d/11-xpanel-mailboxes.conf");
         assert!(mailbox.content.contains(
-            "ssl = required\nssl_server_cert_file = /etc/xpanel/ssl/c/fullchain.pem\nssl_server_key_file = /etc/xpanel/ssl/c/privkey.pem\n\npassdb passwd-file {\n  passwd_file_path = /etc/dovecot/xpanel/domains/%{user | domain | lower}.passwd\n  result_success = return-ok\n}\n\nuserdb passwd-file {\n  passwd_file_path = /etc/dovecot/xpanel/domains/%{user | domain | lower}.passwd\n}\n"
+            "ssl = required\nssl_server_cert_file = /etc/xpanel/ssl/c/fullchain.pem\nssl_server_key_file = /etc/xpanel/ssl/c/privkey.pem\n\npassdb app-passwords {\n  driver = passwd-file\n  passwd_file_path = /etc/dovecot/xpanel/app-passwords.passwd\n  auth_username_format = %{user | lower}/%{password | sha256}\n  result_success = return-ok\n}\n\npassdb passwd-file {\n  passwd_file_path = /etc/dovecot/xpanel/domains/%{user | domain | lower}.passwd\n  result_success = return-ok\n}\n\nuserdb passwd-file {\n  passwd_file_path = /etc/dovecot/xpanel/domains/%{user | domain | lower}.passwd\n}\n"
         ));
         assert!(mailbox.content.contains("  vsz_limit = unlimited\n"));
         let sieve = render_dovecot_sieve_conf(&os, false).unwrap();
@@ -1292,7 +1448,8 @@ mod tests {
                 "%L",
                 "$mail_plugins",
                 "args =",
-                "driver = passwd-file",
+                "passdb {",
+                "userdb {",
             ] {
                 assert!(!f.content.contains(unnamed), "{}: {unnamed}", f.path);
             }
@@ -1612,6 +1769,7 @@ mod tests {
             limit_exceptions: vec![],
             policy: vec![],
             policy_master: vec![],
+            footers: false,
             spam_milter: None,
             smtp_tls: None,
             submission_tls: None,
@@ -1687,6 +1845,7 @@ mod tests {
             limit_exceptions: Vec::new(),
             policy: vec![],
             policy_master: vec![],
+            footers: false,
             spam_milter: None,
             smtp_tls: None,
             submission_tls: None,
@@ -1714,6 +1873,7 @@ mod tests {
                 ("relayhost".to_string(), String::new()),
             ],
             policy_master: vec!["held unix n - n - 0 cleanup".to_string()],
+            footers: true,
             spam_milter: Some("inet:localhost:11332".to_string()),
             smtp_tls: None,
             submission_tls: Some(MailTls {
@@ -1727,8 +1887,13 @@ mod tests {
         assert!(main.contains("myhostname = mx.example.test\n"));
         assert!(!main.contains("srv.example.test"));
         assert!(
-            main.contains("smtpd_milters = local:opendkim/opendkim.sock, inet:localhost:11332\n")
+            main.contains("\nsmtpd_milters = local:opendkim/opendkim.sock, inet:localhost:11332\n")
         );
+        // A footer comes under what leaves, never under what comes in on port 25, and before the
+        // signature.
+        assert!(main.contains(
+            "\nnon_smtpd_milters = local:xpanel/footers.sock, local:opendkim/opendkim.sock, inet:localhost:11332\n"
+        ));
         assert!(main.ends_with(
             "sender_dependent_default_transport_maps = texthash:/etc/postfix/xpanel_sender_transports\nrelayhost ="
         ));
@@ -1742,6 +1907,8 @@ mod tests {
         assert!(master.contains(
             "  -o smtpd_tls_wrappermode=yes\n  -o smtpd_tls_cert_file=/etc/xpanel/ssl/c2/fullchain.pem\n  -o smtpd_tls_key_file=/etc/xpanel/ssl/c2/privkey.pem\nxpanel-smtp-192-0-2-20 unix"
         ));
+        let leaving = "  -o smtpd_milters=local:xpanel/footers.sock,local:opendkim/opendkim.sock,inet:localhost:11332\n";
+        assert_eq!(master.matches(leaving).count(), 2);
         assert!(!master.contains("127.0.0.1:587"));
         assert!(master.ends_with("\nheld unix n - n - 0 cleanup"));
 

@@ -728,7 +728,7 @@ fn autoban_policy(state: &AgentAppState) -> Result<(bool, crate::ssh_autoban::Po
     }
 }
 
-fn autoban_ledger(state: &AgentAppState) -> Result<crate::ssh_autoban::Ledger> {
+pub(crate) fn autoban_ledger(state: &AgentAppState) -> Result<crate::ssh_autoban::Ledger> {
     Ok(read_tool_state(state, "ssh-autoban-bans")?
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default())

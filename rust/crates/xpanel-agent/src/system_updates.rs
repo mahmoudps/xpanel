@@ -41,7 +41,8 @@ const WRITERS: &[&str] = &[
 /// unattended-upgrades shutdown helper (same truncated name), which waits idle for weeks.
 fn is_writer(comm: &str, cmdline: &str) -> bool {
     let query = cmdline.split('\0').skip(1).any(|arg| match comm {
-        "rpm" => arg.starts_with("-q"),
+        "rpm" => arg.starts_with("-q") || arg == "-Va",
+        "dpkg" => arg == "--verify",
         // The list of updates another reader waits for: a simulation, which changes nothing.
         "apt-get" => arg == "-s",
         "dnf" => matches!(
@@ -287,7 +288,11 @@ pub(crate) fn package_state(paths: &[&str]) -> String {
 /// (`apt-get -s upgrade`, three `dnf` queries) and the page reads it on every visit and refresh.
 static LISTED: Mutex<Option<(String, Updates)>> = Mutex::new(None);
 
-/// What `apt_command` (`upgrade`, `dist-upgrade`) or dnf would update now. An answer without the
+/// The apt command of the update list. Without the option apt keeps back what needs a package the
+/// server does not have yet, and every kernel update does.
+pub const APT_UPGRADE: &str = "upgrade --with-new-pkgs";
+
+/// What `apt_command` (`APT_UPGRADE`, `dist-upgrade`) or dnf would update now. An answer without the
 /// holds is not kept, so the next read asks for them again.
 pub async fn list_updates(
     executor: &LinuxHostExecutor,
@@ -328,7 +333,8 @@ async fn read_apt(
         let r = executor.run_command(&argv).await.ok().filter(|r| r.ok)?;
         Some(parse_simulation(&r.stdout))
     };
-    let mut packages = simulate(vec![command.to_owned()]).await?;
+    let words = command.split(' ').map(str::to_owned).collect();
+    let mut packages = simulate(words).await?;
     if !held.is_empty() {
         let options = [
             "--allow-change-held-packages",
@@ -384,7 +390,7 @@ pub async fn observe_safety(executor: &LinuxHostExecutor, family: OsFamily) -> V
     })
 }
 
-fn safe(safety: &Value) -> bool {
+pub fn safe(safety: &Value) -> bool {
     safety["state"] == "read"
         && safety["database"] == "clean"
         && safety["writers"].as_array().is_some_and(Vec::is_empty)
@@ -425,7 +431,7 @@ pub async fn read_plan(
         Some(required) => json!(required),
         None => json!("not-read"),
     };
-    let Some(updates) = list_updates(executor, family, "upgrade").await else {
+    let Some(updates) = list_updates(executor, family, APT_UPGRADE).await else {
         return json!({
             "state": "unavailable", "source": null, "observedAt": observed_at, "revision": null,
             "packages": [], "holds": null, "excludeKernel": exclude_kernel,
@@ -473,13 +479,14 @@ pub fn refresh_argv(family: OsFamily) -> Vec<String> {
 }
 
 /// The planned packages an apply may change. The package manager fails a whole run that names a
-/// held package, so a hold is lifted on the host first.
+/// held package, so a hold is lifted on the host first; a package that is not installed comes with
+/// the one that needs it.
 fn upgradable(plan: &Value) -> impl Iterator<Item = &Value> {
     plan["packages"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| row["held"] != true)
+        .filter(|row| row["held"] != true && row["newInstall"] != true)
 }
 
 /// The names an apply upgrades: every planned package that is not held, the security ones of
@@ -705,12 +712,14 @@ mod tests {
 Inst tzdata [2024a-1] (2024b-1 Debian:12.7/stable-security [all])\n\
 Inst linux-image-amd64 [6.1.0-1] (6.1.0-2 Debian:12.7/stable [amd64])\n\
 Inst curl [7.88.1-10] (7.88.1-10+deb12u8 Debian:12.7/stable [amd64])\n\
+Inst linux-image-6.1.0-2-amd64 (6.1.0-2 Debian:12.7/stable [amd64])\n\
 Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
 
     #[test]
     fn the_simulation_lists_versions_security_and_kernel_packages() {
         let rows = parse_simulation(SIM);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3]["newInstall"], true);
         assert_eq!(rows[0]["current"], "2024a-1");
         assert_eq!(rows[0]["candidate"], "2024b-1");
         assert_eq!(rows[0]["security"], true);
@@ -825,14 +834,11 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
             Updates::new(parse_simulation(SIM), holds).packages
         };
         let held = |rows: &[Value]| rows.iter().map(|r| r["held"].clone()).collect::<Vec<_>>();
-        assert_eq!(
-            held(&marks(Some(&[]))),
-            [json!(false), json!(false), json!(false)]
-        );
-        assert_eq!(held(&marks(None)), [Value::Null, Value::Null, Value::Null]);
+        assert_eq!(held(&marks(Some(&[]))), [false, false, false, false]);
+        assert_eq!(held(&marks(None)), vec![Value::Null; 4]);
 
         let rows = marks(Some(&["tzdata"]));
-        assert_eq!(held(&rows), [json!(true), json!(false), json!(false)]);
+        assert_eq!(held(&rows), [true, false, false, false]);
         let plan = json!({ "packages": rows });
         let names = |mode, picked: Option<Value>| {
             apply_names(OsFamily::Debian, &plan, mode, picked.as_ref())
@@ -915,6 +921,8 @@ Conf tzdata (2024b-1 Debian:12.7/stable-security [all])\n";
             "/usr/bin/python3\0/usr/bin/dnf\0upgrade\0"
         ));
         assert!(!is_writer("rpm", "rpm\0-qa\0"));
+        assert!(!is_writer("rpm", "/usr/bin/rpm\0-Va\0--nodeps\0"));
+        assert!(!is_writer("dpkg", "/usr/bin/dpkg\0--verify\0"));
         assert!(!is_writer("apt-get", "/usr/bin/apt-get\0-s\0upgrade\0"));
         assert!(is_writer("apt-get", "/usr/bin/apt-get\0-y\0upgrade\0"));
         let restart = format!("/usr/bin/python3\0{}\0", NEEDS_RESTARTING.join("\0"));

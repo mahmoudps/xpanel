@@ -1,0 +1,36 @@
+{
+  "id": "moodle",
+  "name": "Moodle",
+  "category": "learning",
+  "website": "https://moodle.org",
+  "license": "GPL-3.0-or-later",
+  "summary": {
+    "en": "Online courses for schools, universities and training: lessons, assignments, quizzes, grades and discussions.",
+    "ar": "دورات تعليمية عبر الإنترنت للمدارس والجامعات والتدريب: دروس وواجبات واختبارات ودرجات ونقاشات."
+  },
+  "kind": "site",
+  "php": { "minimum": "8.3", "maximum": "8.4", "extensions": ["ctype", "curl", "dom", "exif", "fileinfo", "gd", "iconv", "intl", "mbstring", "mysqli", "openssl", "simplexml", "soap", "sodium", "tokenizer", "xml", "xmlreader", "zip", "zlib"] },
+  "database": true,
+  "dataFolder": true,
+  "servedFolder": "public",
+  "version": { "file": "public/version.php", "pattern": "^\\$release\\s*= '([0-9.]+)" },
+  "adminPath": "admin/search.php",
+  "check": { "path": "/login/index.php", "contains": "name=\"logintoken\"" },
+  "cron": { "schedule": "* * * * *", "script": "admin/cli/cron.php", "arguments": ["--keep-alive=0"] },
+  "releases": [
+    { "version": "5.3.2", "updatesFrom": "5.1", "archives": [{ "url": "https://packaging.moodle.org/stable503/moodle-5.3.2.tgz", "sha256": "69ba3599264548129277efa3cc1a728c866d05e6ed67d810b4c04f2986b6d9ce", "bytes": 98239265, "folder": "moodle" }] },
+    { "version": "5.2.6", "updatesFrom": "5.1", "archives": [{ "url": "https://packaging.moodle.org/stable502/moodle-5.2.6.tgz", "sha256": "11f60ec09ffc1566e591c2062b17bb48a5c9271efb0e0435a43651ae621d7e7a", "bytes": 89898728, "folder": "moodle" }] }
+  ],
+  "install": [
+    { "code": "@prepare.php" },
+    { "script": "admin/cli/install.php", "arguments": ["--non-interactive", "--agree-license", "--lang=en", "--chmod=0700", "--wwwroot={url}", "--dataroot={data}", "--dbtype=mariadb", "--dbhost={database.host}", "--dbname={database.name}", "--dbuser={database.user}", "--dbpass={database.password}", "--fullname={title}", "--shortname={title}", "--adminuser={adminName}", "--adminpass={adminPassword}", "--adminemail={adminEmail}"] },
+    { "code": "@finish.php" }
+  ],
+  "update": [
+    { "script": "admin/cli/maintenance.php", "arguments": ["--enable"] },
+    { "code": "@carry.php" },
+    { "replace": { "keep": ["config.php", "public/.htaccess", "public/.user.ini", "public/robots.txt"] } },
+    { "script": "admin/cli/upgrade.php", "arguments": ["--non-interactive"] },
+    { "script": "admin/cli/maintenance.php", "arguments": ["--disable"] }
+  ]
+}

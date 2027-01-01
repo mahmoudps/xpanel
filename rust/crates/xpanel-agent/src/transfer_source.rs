@@ -195,6 +195,7 @@ pub fn is_source_path(method: &str, path: &str) -> bool {
             ("POST", None, None) => true,
             ("GET" | "DELETE", Some(i), None) => id_ok(i),
             ("GET", Some(i), Some(a)) => id_ok(i) && crate::transfer_tasks::is_artifact_name(a),
+            ("DELETE", Some(i), Some(a)) => id_ok(i) && a == crate::transfer_tasks::ARCHIVE,
             _ => false,
         }
 }
@@ -350,7 +351,8 @@ pub async fn call(body: &Value) -> Result<Value> {
     let req = parse_request(body)?;
     let method = body["method"].as_str().unwrap_or_default();
     let path = body["path"].as_str().unwrap_or_default();
-    if !is_source_path(method, path) || path.split('/').count() == 9 {
+    // An artifact is downloaded to a file, never answered.
+    if !is_source_path(method, path) || (method == "GET" && path.split('/').count() == 9) {
         return Err(invalid("not a transfer source route"));
     }
     // Only a package request carries options (a live package and the one it follows).
@@ -631,11 +633,11 @@ const NODE_TIMEOUT_SECS: u64 = 60;
 /// waits up to 30 seconds for the account's queued mail.
 const LIVE_STEP_TIMEOUT_SECS: u64 = 280;
 
-/// The peer routes of the link protocol, the configuration cluster and a live transfer's source
+/// The peer routes of the link protocol, the shared bans, the configuration cluster and a live transfer's source
 /// steps, and nothing else.
 pub fn is_node_peer_path(method: &str, path: &str) -> bool {
     match path.strip_prefix(NODE_PEER_PREFIX) {
-        Some("identity" | "config/export") => method == "GET",
+        Some("identity" | "config/export" | "bans") => method == "GET",
         Some(
             "join"
             | "pin"
@@ -961,6 +963,7 @@ mod tests {
             "POST",
             "/api/server/nodes/peer/identity"
         ));
+        assert!(is_node_peer_path("GET", "/api/server/nodes/peer/bans"));
         assert!(!is_node_peer_path("GET", "/api/server/nodes"));
         assert!(!is_node_peer_path("POST", "/api/server/nodes/peer/../link"));
         assert!(is_node_peer_path(

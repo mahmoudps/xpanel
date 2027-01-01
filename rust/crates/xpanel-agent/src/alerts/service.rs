@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_state::monitoring_alerts::{
-    Channel, ChannelKind, MAX_CHANNELS, Secret, actor_of, catalog_json, parse_channel,
-    parse_policy, parse_rules,
+    Browser, Channel, ChannelKind, MAX_BROWSERS, MAX_CHANNELS, Secret, actor_of, catalog_json,
+    parse_channel, parse_policy, parse_rules, parse_subscription,
 };
 use xpanel_state::paths::{AlertingFile, server_alerting_file};
 
@@ -18,9 +18,11 @@ use super::delivery::send_test;
 use super::engine::act;
 use super::model::{
     Alert, AlertState, Owner, OwnerSettings, read_alerts, read_cursors, read_deliveries,
-    read_owner, write_alerts, write_channels, write_deliveries, write_policy, write_secrets,
+    read_owner, remove_gone_browsers, write_alerts, write_channels, write_deliveries, write_policy,
+    write_secrets,
 };
 use super::pipeline::{ALERTING_LOCK, emit_changed, saved_rules};
+use super::web_push::{self, PushKey};
 use crate::crypto_util::sha256_hex;
 use crate::error::xpanel_err;
 use crate::peer_auth::{AgentCallerIdentity, CallerRole};
@@ -246,12 +248,13 @@ pub fn key_fingerprint(key: &str) -> String {
 }
 
 /// A channel as the API shows it: its settings, whether it can send, and of its secret only
-/// whether it is set (a webhook key also by fingerprint).
+/// whether it is set (a webhook key also by fingerprint). Where a browser receives is a secret and
+/// is left out.
 fn channel_view(c: &Channel, s: &OwnerSettings) -> Value {
     let secret = s.secrets.get(&c.id);
     let needs = c.kind.secret_field();
     let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
-    v["configured"] = json!(needs.is_none() || secret.is_some());
+    v["configured"] = json!(c.kind.configured(secret.is_some()));
     v["secret"] = match (needs, secret) {
         (None, _) => Value::Null,
         (Some(field), s) => json!({
@@ -290,8 +293,11 @@ fn new_signing_key() -> Result<String> {
     ))
 }
 
-fn new_id() -> String {
-    format!("ch_{}", &uuid::Uuid::new_v4().simple().to_string()[..16])
+fn new_id(prefix: &str) -> String {
+    format!(
+        "{prefix}_{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..16]
+    )
 }
 
 /// Applies a secret change. `rebound` is true for a new channel and for one moved to another
@@ -346,7 +352,8 @@ pub async fn create_channel(
     let owner = owner_of(st, caller)?;
     let now = iso_millis(OffsetDateTime::now_utc());
     let by = actor_of(&caller.actor);
-    let (channel, input) = parse_channel(body, None, owner.is_account(), &new_id(), &by, &now)?;
+    let id = new_id("ch");
+    let (channel, input) = parse_channel(body, None, owner.is_account(), &id, &by, &now)?;
     let _guard = ALERTING_LOCK.lock().await;
     let mut s = read_owner(st.store.root_dir(), &owner)?;
     if s.channels.len() >= MAX_CHANNELS {
@@ -404,6 +411,11 @@ pub async fn delete_channel(
     let at = find(&s, id)?;
     let removed = s.channels.remove(at);
     s.secrets.remove(id);
+    if let ChannelKind::Browser { browsers } = &removed.kind {
+        for browser in browsers {
+            s.secrets.remove(&browser.id);
+        }
+    }
     save(st, &owner, &s)?;
     drop(_guard);
     scope_event(st, &owner, caller);
@@ -436,6 +448,99 @@ pub async fn rotate_signing_key(
     Ok(json!({ "signingKey": key, "fingerprint": key_fingerprint(&key), "createdAt": now }))
 }
 
+/// The key a browser subscribes with, made on the first request.
+pub async fn push_key_view(st: &AgentAppState, caller: &AgentCallerIdentity) -> Result<Value> {
+    owner_of(st, caller)?;
+    let _guard = ALERTING_LOCK.lock().await;
+    let key = PushKey::read_or_make(st.store.root_dir(), OffsetDateTime::now_utc())?;
+    Ok(json!({ "publicKey": key.public() }))
+}
+
+/// Puts a browser on a browser channel; one that is there already takes its own place again.
+fn add_browser_to(
+    s: &mut OwnerSettings,
+    channel: &str,
+    body: &Value,
+    by: &str,
+    now: &str,
+) -> Result<String> {
+    let refused = || {
+        unchanged(
+            ErrorCode::Validation,
+            "only a browser channel takes browsers",
+        )
+    };
+    find(s, channel)?;
+    s.browsers_mut(channel).ok_or_else(refused)?;
+    let (subscription, label) = parse_subscription(body)?;
+    if web_push::encrypt(&subscription, b"").is_none() {
+        return Err(unchanged(
+            ErrorCode::Validation,
+            "the browser's push keys are not valid",
+        ));
+    }
+    if let Some(old) = s.browser_at(channel, &subscription.endpoint) {
+        s.remove_browser(&old);
+    }
+    let id = new_id("br");
+    let browsers = s.browsers_mut(channel).ok_or_else(refused)?;
+    if browsers.len() >= MAX_BROWSERS {
+        return Err(unchanged(
+            ErrorCode::LimitExceeded,
+            "a channel notifies at most 10 browsers",
+        ));
+    }
+    browsers.push(Browser {
+        id: id.clone(),
+        label,
+        added_by: by.to_owned(),
+        added_at: now.to_owned(),
+    });
+    s.secrets.insert(
+        id.clone(),
+        Secret {
+            value: serde_json::to_string(&subscription).unwrap_or_default(),
+            updated_at: now.to_owned(),
+        },
+    );
+    Ok(id)
+}
+
+pub async fn add_browser(
+    st: &AgentAppState,
+    caller: &AgentCallerIdentity,
+    id: &str,
+    body: &Value,
+) -> Result<Value> {
+    let owner = owner_of(st, caller)?;
+    let now = iso_millis(OffsetDateTime::now_utc());
+    let _guard = ALERTING_LOCK.lock().await;
+    let mut s = read_owner(st.store.root_dir(), &owner)?;
+    let browser = add_browser_to(&mut s, id, body, &actor_of(&caller.actor), &now)?;
+    save(st, &owner, &s)?;
+    drop(_guard);
+    scope_event(st, &owner, caller);
+    let channel = channel_view(&s.channels[find(&s, id)?], &s);
+    Ok(json!({ "channel": channel, "browser": browser }))
+}
+
+pub async fn remove_browser(
+    st: &AgentAppState,
+    caller: &AgentCallerIdentity,
+    browser: &str,
+) -> Result<Value> {
+    let owner = owner_of(st, caller)?;
+    let _guard = ALERTING_LOCK.lock().await;
+    let mut s = read_owner(st.store.root_dir(), &owner)?;
+    let at = s
+        .remove_browser(browser)
+        .ok_or_else(|| unchanged(ErrorCode::NotFound, "this browser is not on the channel"))?;
+    save(st, &owner, &s)?;
+    drop(_guard);
+    scope_event(st, &owner, caller);
+    Ok(json!({ "channel": channel_view(&s.channels[at], &s), "removed": browser }))
+}
+
 /// One test message on a channel now; each recipient's real result. The sends run without the
 /// alerting lock; only recording them in the log takes it.
 pub async fn test_channel(
@@ -446,21 +551,25 @@ pub async fn test_channel(
     let owner = owner_of(st, caller)?;
     let root = st.store.root_dir();
     let (transport, server) = crate::alerts::host_transport(st);
-    let locale = crate::alerts::panel_locale(&root.join(xpanel_state::paths::SERVER_DIR));
+    let panel = crate::alerts::Panel::of_host(root, server);
     let s = read_owner(root, &owner)?;
     let channel = s.channels[find(&s, id)?].clone();
-    let results = send_test(
+    let (results, gone) = send_test(
         &owner,
         &s,
         &channel,
         &transport,
-        &server,
-        locale,
+        &panel,
         OffsetDateTime::now_utc(),
     )
     .await;
     {
         let _guard = ALERTING_LOCK.lock().await;
+        let gone: Vec<_> = gone
+            .into_iter()
+            .map(|browser| (owner.clone(), browser))
+            .collect();
+        remove_gone_browsers(root, &gone)?;
         let mut d = read_deliveries(root)?;
         d.record(results.clone());
         write_deliveries(root, &d)?;
@@ -588,5 +697,47 @@ mod tests {
         assert_eq!(v["configured"], true);
         assert_eq!(v["secret"]["fingerprint"], key_fingerprint(&key));
         assert!(!v.to_string().contains(&key));
+    }
+
+    #[test]
+    fn a_browser_is_added_once_and_what_reaches_it_is_never_shown() {
+        let base = json!({ "type": "browser", "name": "Me", "enabled": true,
+            "minSeverity": "info", "categories": ["security"], "settings": {} });
+        let (channel, _) = parse_channel(&base, None, true, "ch_1", "alice", "t").unwrap();
+        let mut s = OwnerSettings::default();
+        s.channels.push(channel);
+        assert_eq!(channel_view(&s.channels[0], &s)["configured"], false);
+        let sent = |n: usize| {
+            let at = format!("https://push.example.net/w/{n}");
+            let mut body = json!(web_push::tests::subscription(&at));
+            body["label"] = json!("Firefox on Linux");
+            body
+        };
+        let first = add_browser_to(&mut s, "ch_1", &sent(0), "alice", "t").unwrap();
+        let again = add_browser_to(&mut s, "ch_1", &sent(0), "alice", "t").unwrap();
+        assert_ne!(first, again);
+        assert_eq!(s.secrets.keys().collect::<Vec<_>>(), [&again]);
+        let v = channel_view(&s.channels[0], &s);
+        assert_eq!(
+            (&v["configured"], &v["secret"]),
+            (&json!(true), &Value::Null)
+        );
+        assert_eq!(v["settings"]["browsers"][0]["label"], "Firefox on Linux");
+        let text = v.to_string();
+        for hidden in ["push.example.net", "p256dh", "auth"] {
+            assert!(!text.contains(hidden), "{hidden}");
+        }
+        for n in 1..MAX_BROWSERS {
+            add_browser_to(&mut s, "ch_1", &sent(n), "alice", "t").unwrap();
+        }
+        assert!(add_browser_to(&mut s, "ch_1", &sent(99), "alice", "t").is_err());
+        assert!(add_browser_to(&mut s, "ch_1", &sent(1), "alice", "t").is_ok());
+        assert!(add_browser_to(&mut s, "ch_2", &sent(1), "alice", "t").is_err());
+        let mut forged = sent(100);
+        forged["p256dh"] = json!(format!("B{}", "a".repeat(86)));
+        assert_eq!(s.remove_browser("br_none"), None);
+        assert_eq!(s.remove_browser(&again), Some(0));
+        assert!(add_browser_to(&mut s, "ch_1", &forged, "alice", "t").is_err());
+        assert_eq!(s.secrets.len(), MAX_BROWSERS - 1);
     }
 }

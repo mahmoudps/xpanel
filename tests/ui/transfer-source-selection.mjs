@@ -41,7 +41,7 @@ async function offlinePage(browser, language, path, replies, answer) {
     const url = new URL(request.url())
     if (url.origin === origin && request.method() === 'GET') {
       if (pages.includes(url.pathname)) return route.fulfill({ path: resolve(dist, 'index.html') })
-      if (/^\/(assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(url.pathname)) {
+      if (/^\/((assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)|start\.js)$/.test(url.pathname)) {
         return route.fulfill({ path: resolve(dist, url.pathname.slice(1)) })
       }
       if (Object.hasOwn(responses, url.pathname)) return route.fulfill({ json: responses[url.pathname] })

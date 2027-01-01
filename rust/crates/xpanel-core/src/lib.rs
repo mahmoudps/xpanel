@@ -11,6 +11,7 @@ pub mod cron;
 pub mod display;
 pub mod domain_names;
 pub mod exact_integer;
+pub mod file_kinds;
 pub mod file_names;
 pub mod i18n;
 pub mod progress;
@@ -502,7 +503,14 @@ pub mod protocol {
     pub const MAX_DIR_MODE: u32 = 0o750;
     pub const MAX_LIST_ENTRIES_CEILING: usize = 10_000;
     pub const MAX_COPY_BYTES: u64 = 128 * 1024 * 1024;
-    pub const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
+    /// The applications of the list bring up to 80,000 files, or 760 MiB.
+    pub const MAX_ARCHIVE_ENTRIES: usize = 120_000;
+    pub const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    /// The memory one run of the file worker gets, which the worker checks before it starts. The
+    /// directory of a large zip is held whole.
+    pub fn file_worker_memory(archive: bool) -> u64 {
+        if archive { 192 << 20 } else { 64 << 20 }
+    }
     pub const MIN_CONFINED_ACCOUNT_ID: u32 = 1000;
     pub const MAX_CONFINED_ACCOUNT_ID: u32 = 65_533;
 
@@ -656,17 +664,6 @@ pub mod protocol {
             path: String,
             destination: String,
         },
-        /// Bounded walk of a folder: every regular file with its size, mode and SHA-256, the
-        /// sub-folders, and a count of the symbolic links (never followed).
-        DigestTree {
-            path: String,
-            #[serde(rename = "maxFiles")]
-            max_files: u64,
-            #[serde(rename = "maxDirectories")]
-            max_directories: u64,
-            #[serde(rename = "maxBytes")]
-            max_bytes: u64,
-        },
         /// The SHA-256 of one regular file.
         Digest {
             path: String,
@@ -679,6 +676,12 @@ pub mod protocol {
             after: String,
             since: i64,
             also: Vec<String>,
+        },
+        /// The same search in named files of the folder `path`; `read` tells how many of them, from
+        /// the first on, this call came to.
+        ScanFiles {
+            path: String,
+            files: Vec<String>,
         },
         /// One slice of a comparison with the MD5 sums of the files' publisher; `folders` hold
         /// nothing but those files.

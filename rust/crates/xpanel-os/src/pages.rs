@@ -182,6 +182,33 @@ pub fn visitor_page(first: Locale) -> String {
     )
 }
 
+/// The page that signs a person in to WordPress from a link of the panel, and says why when it
+/// cannot. Its script reads the language and the secret from the link.
+pub fn site_sign_in_page(locales: [Locale; 2]) -> String {
+    let words = locales.map(|locale| Words {
+        locale,
+        title: translator(locale).t(msgid("Opening WordPress")),
+        body: paragraph(locale, msgid("You are being signed in. This takes a few seconds."), &[]),
+        action: format!(
+            "<div class=\"failed\" role=\"alert\" data-title=\"{}\" hidden>{}</div>\n<noscript>{}</noscript>\n",
+            page_text_escape(&translator(locale).t(msgid("WordPress was not opened"))),
+            paragraph(
+                locale,
+                msgid("Close this page and open WordPress from the panel again."),
+                &[],
+            ),
+            paragraph(locale, msgid("Turn on JavaScript in your browser to be signed in."), &[]),
+        ),
+    });
+    page(Symbol::Wait, None, None, &words).replace(
+        "</body>",
+        &format!(
+            "<script>\n{}</script>\n</body>",
+            include_str!("site_sign_in.js")
+        ),
+    )
+}
+
 /// The one thing to do next.
 #[derive(Clone, Copy)]
 enum Next {

@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "8b97ba8f9c0d9b19c4332a439471e1cbb15e618457ef18b1262250c145a0095c",
+  "at": "2026-12-31T17:59:43.249Z",
+  "seconds": 237,
+  "versions": [
+    "2.5.14",
+    "2.5.13"
+  ],
+  "stages": [
+    {
+      "stage": "install 2.5.13",
+      "seconds": 110
+    },
+    {
+      "stage": "write",
+      "seconds": 1
+    },
+    {
+      "stage": "back up",
+      "seconds": 6
+    },
+    {
+      "stage": "update to 2.5.14",
+      "seconds": 97
+    },
+    {
+      "stage": "restore",
+      "seconds": 10
+    },
+    {
+      "stage": "remove",
+      "seconds": 6,
+      "memoryMb": {
+        "all": 169,
+        "largest": 169
+      }
+    }
+  ],
+  "failure": null
+}

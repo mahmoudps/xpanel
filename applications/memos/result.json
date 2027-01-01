@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "b983342a1d1780f5363151c29684c477770f9daf108a440a835ef9429a31908d",
+  "at": "2026-12-31T17:48:34.957Z",
+  "seconds": 61,
+  "versions": [
+    "26.11.3",
+    "26.10.0"
+  ],
+  "stages": [
+    {
+      "stage": "install 26.10.0",
+      "seconds": 16
+    },
+    {
+      "stage": "write",
+      "seconds": 1
+    },
+    {
+      "stage": "back up",
+      "seconds": 5
+    },
+    {
+      "stage": "update to 26.11.3",
+      "seconds": 21
+    },
+    {
+      "stage": "restore",
+      "seconds": 7
+    },
+    {
+      "stage": "remove",
+      "seconds": 8,
+      "memoryMb": {
+        "all": 56,
+        "largest": 56
+      }
+    }
+  ],
+  "failure": null
+}

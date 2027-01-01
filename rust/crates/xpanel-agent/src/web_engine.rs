@@ -766,6 +766,7 @@ mod tests {
                     },
                     ini: BTreeMap::new(),
                     disabled_functions: Vec::new(),
+                    slow_log_seconds: None,
                 }),
                 wildcard: false,
                 wildcard_doc_root: None,

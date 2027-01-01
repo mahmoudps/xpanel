@@ -103,7 +103,7 @@ async function checkMail(browser, language, theme) {
       if (url.origin === origin && request.method() === 'GET') {
         if (path.startsWith('/api/')) reads++
         if (path === '/mail/compose' || path === '/mail/inbox') return route.fulfill({ path: resolve(dist, 'index.html') })
-        if (/^\/(assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(path)) {
+        if (/^\/((assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)|start\.js)$/.test(path)) {
           return route.fulfill({ path: resolve(dist, path.slice(1)) })
         }
         if (Object.hasOwn(responses, path)) return route.fulfill({ json: responses[path] })

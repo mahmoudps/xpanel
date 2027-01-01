@@ -79,7 +79,7 @@ const PASSED_ON = {
   'mail_trace.rs': [CODE],
   'host_packages.rs': [`Some\\(${CODE}\\.to_owned\\(\\)\\)`, `then\\(\\|\\| ${CODE}\\.to_owned\\(\\)\\)`],
   'release_channel.rs': [`Refusal = ${CODE}`, `"reason", json!\\(${CODE}\\)`],
-  'site_software.rs': [`bad\\(${CODE}\\)`, `Some\\(\\s*${CODE},?\\s*\\)`, `=> ${CODE}\\.to_owned\\(\\)`, `"reason", json!\\(${CODE}\\)`],
+  'app_index.rs': [`Refusal = ${CODE}`],
   'dns_host.rs': [`drift\\.push\\(${CODE}\\)`, `"result": ${CODE}`],
   'dns_cluster.rs': [`Conflict\\(${CODE}\\)`, `failed\\(m, state, ${CODE}\\)`, `=> Some\\(${CODE}\\)`, `Some\\(${CODE}\\)$`, `^ +state: ${CODE}\\.into\\(\\)`, `state\\.state = if [^{]*\\{\\s*${CODE}`, `^ +${CODE} \\|`],
   'db_tuning.rs': [`^ {12}${CODE},$`, `else \\{ ${CODE} \\}`],

@@ -1,0 +1,10 @@
+services:
+  app:
+    image: ${IMAGE}
+    restart: always
+    environment:
+      MEMOS_INSTANCE_URL: ${URL}
+    ports:
+      - "${BIND}:${HOST_PORT}:5230"
+    volumes:
+      - ./data:/var/opt/memos

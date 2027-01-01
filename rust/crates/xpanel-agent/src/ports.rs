@@ -121,6 +121,9 @@ pub struct DomainPhpConfig {
     /// PHP functions this site may not call beside those the server disables for every site.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_functions: Vec<String>,
+    /// A page that runs longer than this many seconds is named in the slow log; none is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow_log_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +215,8 @@ pub struct ServiceUserRecord {
     pub ftp_login: Option<String>,
     #[serde(default)]
     pub password_hash: Option<String>,
+    #[serde(default)]
+    pub mail_access: xpanel_state::MailAccess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -806,6 +811,15 @@ pub trait AgentDbPort: Send + Sync {
         samples: Vec<(Id, serde_json::Value)>,
     ) -> BoxFuture<'_, Result<()>>;
     fn get_durable_job(&self, id: &str) -> BoxFuture<'_, Result<Option<DurableJobRecord>>>;
+    /// Takes over the sign-ins of another server's control database, a copy of which lies at `lost`.
+    fn take_sign_ins(&self, _lost: std::path::PathBuf) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async {
+            Err(xpanel_core::XpanelError::new(
+                xpanel_core::ErrorCode::ServiceUnavailable,
+                "the control database is not available",
+            ))
+        })
+    }
     /// Writes a whole copy of the control database, as of one moment, to the new private file `to`.
     fn copy_database(&self, _to: std::path::PathBuf) -> BoxFuture<'_, Result<()>> {
         Box::pin(async {
@@ -841,6 +855,14 @@ pub trait AgentDbPort: Send + Sync {
         job: DurableJobRecord,
     ) -> BoxFuture<'_, Result<(DurableJobRecord, bool)>>;
     fn update_durable_job(&self, job: DurableJobRecord) -> BoxFuture<'_, Result<DurableJobRecord>>;
+    /// Whether a sign-in has this user name. Only the control database holds sign-ins.
+    fn login_exists(&self, _username: &str) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
+    /// Gives the account's own sign-in, when it has one, its other user name.
+    fn rename_account_login(&self, _account_id: &str, _to: &str) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
     fn host_operation_in_flight(&self) -> BoxFuture<'_, Result<bool>>;
     fn current_schema_version(&self) -> BoxFuture<'_, Result<usize>>;
     fn reindex_from_state(&self, snapshot: &StateSnapshot) -> BoxFuture<'_, Result<()>>;

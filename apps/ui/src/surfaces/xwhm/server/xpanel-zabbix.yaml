@@ -1,0 +1,672 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: a571c0d144b14fd4a87a9d9b2aa9fcd6
+      name: 'Templates/Applications'
+  templates:
+    - uuid: c353f50c03044702b3d2d406911028ad
+      template: 'xPanel by HTTP'
+      name: 'xPanel by HTTP'
+      description: 'Reads the OpenMetrics address of an xPanel server. Set {$XPANEL.URL} and {$XPANEL.KEY} on the host.'
+      groups:
+        - name: 'Templates/Applications'
+      items:
+        - uuid: 5017af94006545458f125aff0a221374
+          name: 'xPanel: metrics'
+          type: HTTP_AGENT
+          key: 'xpanel.metrics'
+          delay: '1m'
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          url: '{$XPANEL.URL}/api/metrics'
+          headers:
+            - name: 'Authorization'
+              value: 'Bearer {$XPANEL.KEY}'
+          timeout: '15s'
+          tags:
+            - tag: 'component'
+              value: 'raw'
+        - uuid: 74dca2b44391488aada81988e3e68c72
+          name: 'Load average (1 minute)'
+          type: DEPENDENT
+          key: 'xpanel.load[1m]'
+          delay: '0'
+          history: '31d'
+          value_type: FLOAT
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_load_average{over="1m"}'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+          triggers:
+            - uuid: 0d0affab528f4e96aafb38f68a5f7479
+              expression: 'nodata(/xPanel by HTTP/xpanel.load[1m],10m)=1'
+              name: 'xPanel: no metrics for 10 minutes'
+              priority: HIGH
+              description: 'The server, its panel or the network does not answer, or the key was revoked or has expired.'
+              tags:
+                - tag: 'scope'
+                  value: 'availability'
+        - uuid: 01ab17adbeff496a8936f5bba7e455fc
+          name: 'Load average (5 minutes)'
+          type: DEPENDENT
+          key: 'xpanel.load[5m]'
+          delay: '0'
+          history: '31d'
+          value_type: FLOAT
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_load_average{over="5m"}'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+        - uuid: 1ab5e79c76e542c7ac81b56b97952897
+          name: 'Load average (15 minutes)'
+          type: DEPENDENT
+          key: 'xpanel.load[15m]'
+          delay: '0'
+          history: '31d'
+          value_type: FLOAT
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_load_average{over="15m"}'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+        - uuid: bb31c5011f734aecb412225e9e7b72a5
+          name: 'Processors'
+          type: DEPENDENT
+          key: 'xpanel.cpus'
+          delay: '0'
+          history: '31d'
+          value_type: FLOAT
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_cpus'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+        - uuid: 881074d225d64adb8e526359e1b15342
+          name: 'Processor time not used'
+          type: DEPENDENT
+          key: 'xpanel.cpu.idle'
+          delay: '0'
+          history: '31d'
+          value_type: FLOAT
+          description: 'Seconds of idle time per second, over all processors.'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_cpu_seconds_total{mode="idle"}'
+                - 'value'
+                - ''
+            - type: CHANGE_PER_SECOND
+              parameters:
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+        - uuid: 4596a05131ef49c2ab14f23075873b87
+          name: 'Processor use'
+          type: CALCULATED
+          key: 'xpanel.cpu.use'
+          history: '31d'
+          value_type: FLOAT
+          units: '%'
+          params: '100*(1-last(//xpanel.cpu.idle)/last(//xpanel.cpus))'
+          tags:
+            - tag: 'component'
+              value: 'system'
+          triggers:
+            - uuid: 79ff5035d84348e7b7aa6b1c77436119
+              expression: 'min(/xPanel by HTTP/xpanel.cpu.use,15m)>{$XPANEL.CPU.MAX}'
+              name: 'xPanel: the processor is busy'
+              priority: WARNING
+              description: 'For 15 minutes.'
+              tags:
+                - tag: 'scope'
+                  value: 'availability'
+        - uuid: 50bfee2b61e8483cbc756b59c23b91fa
+          name: 'Memory'
+          type: DEPENDENT
+          key: 'xpanel.memory.size'
+          delay: '0'
+          history: '31d'
+          value_type: FLOAT
+          units: 'B'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_memory_size_bytes'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+        - uuid: 5d6975d20add42c68f1b47fd88a6a16d
+          name: 'Memory available'
+          type: DEPENDENT
+          key: 'xpanel.memory.available'
+          delay: '0'
+          history: '31d'
+          value_type: FLOAT
+          units: 'B'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_memory_available_bytes'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+        - uuid: d7d436f429354a56912a0d5fd5997aec
+          name: 'Memory use'
+          type: CALCULATED
+          key: 'xpanel.memory.use'
+          history: '31d'
+          value_type: FLOAT
+          units: '%'
+          params: '100*(1-last(//xpanel.memory.available)/last(//xpanel.memory.size))'
+          tags:
+            - tag: 'component'
+              value: 'system'
+          triggers:
+            - uuid: 3ff54e8f11824803a86e848375226bda
+              expression: 'min(/xPanel by HTTP/xpanel.memory.use,15m)>{$XPANEL.MEMORY.MAX}'
+              name: 'xPanel: little memory is left'
+              priority: AVERAGE
+              description: 'For 15 minutes.'
+              tags:
+                - tag: 'scope'
+                  value: 'availability'
+        - uuid: a126aac88619461eb09654d1a73dc57d
+          name: 'Swap space'
+          type: DEPENDENT
+          key: 'xpanel.swap.size'
+          delay: '0'
+          history: '31d'
+          value_type: FLOAT
+          units: 'B'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_swap_size_bytes'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+        - uuid: a445f4f734b9487fbcaec1e27b0c3ba3
+          name: 'Swap space free'
+          type: DEPENDENT
+          key: 'xpanel.swap.free'
+          delay: '0'
+          history: '31d'
+          value_type: FLOAT
+          units: 'B'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_swap_free_bytes'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+        - uuid: 144a30f2357b4a898376080ad5e64b55
+          name: 'Started'
+          type: DEPENDENT
+          key: 'xpanel.boot.time'
+          delay: '0'
+          history: '31d'
+          value_type: UNSIGNED
+          units: 'unixtime'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_boot_time_seconds'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+          triggers:
+            - uuid: f2e1cb093eda49a7bb147ac92e9fe762
+              expression: 'change(/xPanel by HTTP/xpanel.boot.time)>60'
+              name: 'xPanel: the server was restarted'
+              priority: INFO
+              description: 'The time of its start changed.'
+              tags:
+                - tag: 'scope'
+                  value: 'notice'
+        - uuid: e64e12e83af047908b8e0905fc7e0bd6
+          name: 'Restart needed'
+          type: DEPENDENT
+          key: 'xpanel.restart.required'
+          delay: '0'
+          history: '31d'
+          value_type: UNSIGNED
+          valuemap:
+            name: 'Yes or no'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_restart_required'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'system'
+          triggers:
+            - uuid: 875a5be8804b4f40a586f264ad88b69e
+              expression: 'last(/xPanel by HTTP/xpanel.restart.required)=1'
+              name: 'xPanel: an update waits for a restart'
+              priority: INFO
+              description: 'Some updates start to work only after a restart of the server.'
+              tags:
+                - tag: 'scope'
+                  value: 'notice'
+        - uuid: 42c1a2a0d1dd4b819b939e9b665b028f
+          name: 'Active accounts'
+          type: DEPENDENT
+          key: 'xpanel.accounts[active]'
+          delay: '0'
+          history: '31d'
+          value_type: UNSIGNED
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_accounts{status="active"}'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'hosting'
+        - uuid: 3fa46ed0371944779d774b5e97253e9c
+          name: 'Suspended accounts'
+          type: DEPENDENT
+          key: 'xpanel.accounts[suspended]'
+          delay: '0'
+          history: '31d'
+          value_type: UNSIGNED
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_accounts{status="suspended"}'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'hosting'
+        - uuid: 179cfc4251514cbeab8d0435ccc486a4
+          name: 'Websites'
+          type: DEPENDENT
+          key: 'xpanel.websites'
+          delay: '0'
+          history: '31d'
+          value_type: UNSIGNED
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'xpanel_websites'
+                - 'value'
+                - ''
+          master_item:
+            key: 'xpanel.metrics'
+          tags:
+            - tag: 'component'
+              value: 'hosting'
+      discovery_rules:
+        - uuid: b5f7622bf25245c38e678bf3d9fd8c9c
+          name: 'Services'
+          type: DEPENDENT
+          key: 'xpanel.service.discovery'
+          delay: '0'
+          item_prototypes:
+            - uuid: 23d0256b71dd4afeb4a9fccb651ac139
+              name: 'Service {#SERVICE}'
+              type: DEPENDENT
+              key: 'xpanel.service.up[{#SERVICE}]'
+              delay: '0'
+              history: '31d'
+              value_type: UNSIGNED
+              valuemap:
+                name: 'Service'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'xpanel_service_up{service="{#SERVICE}"}'
+                    - 'value'
+                    - ''
+              master_item:
+                key: 'xpanel.metrics'
+              tags:
+                - tag: 'component'
+                  value: 'service'
+              trigger_prototypes:
+                - uuid: 79c99092c72745c09439cda2443466bc
+                  expression: 'max(/xPanel by HTTP/xpanel.service.up[{#SERVICE}],3m)=0'
+                  name: 'xPanel: service {#SERVICE} does not run'
+                  priority: HIGH
+                  description: 'For 3 minutes.'
+                  tags:
+                    - tag: 'scope'
+                      value: 'availability'
+          master_item:
+            key: 'xpanel.metrics'
+          lld_macro_paths:
+            - lld_macro: '{#SERVICE}'
+              path: '$.labels.service'
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - 'xpanel_service_up{service=~".+"}'
+        - uuid: 8db4bc4467644c94a93b9558cc541e47
+          name: 'File systems'
+          type: DEPENDENT
+          key: 'xpanel.filesystem.discovery'
+          delay: '0'
+          item_prototypes:
+            - uuid: e0ade91351d84a50bdebbbc69de81eef
+              name: '{#MOUNTPOINT}: size'
+              type: DEPENDENT
+              key: 'xpanel.filesystem.size[{#MOUNTPOINT}]'
+              delay: '0'
+              history: '31d'
+              value_type: FLOAT
+              units: 'B'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'xpanel_filesystem_size_bytes{mountpoint="{#MOUNTPOINT}"}'
+                    - 'value'
+                    - ''
+              master_item:
+                key: 'xpanel.metrics'
+              tags:
+                - tag: 'component'
+                  value: 'storage'
+            - uuid: 5a05319877364af9887133ff1d1ed312
+              name: '{#MOUNTPOINT}: available'
+              type: DEPENDENT
+              key: 'xpanel.filesystem.available[{#MOUNTPOINT}]'
+              delay: '0'
+              history: '31d'
+              value_type: FLOAT
+              units: 'B'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'xpanel_filesystem_available_bytes{mountpoint="{#MOUNTPOINT}"}'
+                    - 'value'
+                    - ''
+              master_item:
+                key: 'xpanel.metrics'
+              tags:
+                - tag: 'component'
+                  value: 'storage'
+            - uuid: db3db9a72ddf4d48ac4451e945e10220
+              name: '{#MOUNTPOINT}: space left'
+              type: CALCULATED
+              key: 'xpanel.filesystem.left[{#MOUNTPOINT}]'
+              history: '31d'
+              value_type: FLOAT
+              units: '%'
+              params: '100*last(//xpanel.filesystem.available[{#MOUNTPOINT}])/last(//xpanel.filesystem.size[{#MOUNTPOINT}])'
+              tags:
+                - tag: 'component'
+                  value: 'storage'
+              trigger_prototypes:
+                - uuid: f6f8769488dc405c929bb2405a854aa1
+                  expression: 'max(/xPanel by HTTP/xpanel.filesystem.left[{#MOUNTPOINT}],5m)<{$XPANEL.DISK.MIN}'
+                  name: 'xPanel: little space is left on {#MOUNTPOINT}'
+                  priority: HIGH
+                  description: 'Websites, databases and mail stop working when it is full.'
+                  tags:
+                    - tag: 'scope'
+                      value: 'availability'
+            - uuid: e7351d66f2ea42308aa29beb1590b75e
+              name: '{#MOUNTPOINT}: files that still fit'
+              type: DEPENDENT
+              key: 'xpanel.filesystem.files.free[{#MOUNTPOINT}]'
+              delay: '0'
+              history: '31d'
+              value_type: FLOAT
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'xpanel_filesystem_files_free{mountpoint="{#MOUNTPOINT}"}'
+                    - 'value'
+                    - ''
+              master_item:
+                key: 'xpanel.metrics'
+              tags:
+                - tag: 'component'
+                  value: 'storage'
+          master_item:
+            key: 'xpanel.metrics'
+          lld_macro_paths:
+            - lld_macro: '{#MOUNTPOINT}'
+              path: '$.labels.mountpoint'
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - 'xpanel_filesystem_size_bytes{mountpoint=~".+"}'
+        - uuid: cc690f0d28cc4428aafd3ed193a22da0
+          name: 'Disks'
+          type: DEPENDENT
+          key: 'xpanel.disk.discovery'
+          delay: '0'
+          item_prototypes:
+            - uuid: 7fb269c220ef4e198e3bf38aa5be6e4b
+              name: '{#DEVICE}: read'
+              type: DEPENDENT
+              key: 'xpanel.disk.read[{#DEVICE}]'
+              delay: '0'
+              history: '31d'
+              value_type: FLOAT
+              units: 'Bps'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'xpanel_disk_read_bytes_total{device="{#DEVICE}"}'
+                    - 'value'
+                    - ''
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+              master_item:
+                key: 'xpanel.metrics'
+              tags:
+                - tag: 'component'
+                  value: 'storage'
+            - uuid: 2b31e8c296ad4bfebc90e54ff077d100
+              name: '{#DEVICE}: written'
+              type: DEPENDENT
+              key: 'xpanel.disk.written[{#DEVICE}]'
+              delay: '0'
+              history: '31d'
+              value_type: FLOAT
+              units: 'Bps'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'xpanel_disk_written_bytes_total{device="{#DEVICE}"}'
+                    - 'value'
+                    - ''
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+              master_item:
+                key: 'xpanel.metrics'
+              tags:
+                - tag: 'component'
+                  value: 'storage'
+            - uuid: 90e0831088d146d68f952029b256c921
+              name: '{#DEVICE}: busy'
+              type: DEPENDENT
+              key: 'xpanel.disk.busy[{#DEVICE}]'
+              delay: '0'
+              history: '31d'
+              value_type: FLOAT
+              units: '%'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'xpanel_disk_busy_seconds_total{device="{#DEVICE}"}'
+                    - 'value'
+                    - ''
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+                - type: MULTIPLIER
+                  parameters:
+                    - '100'
+              master_item:
+                key: 'xpanel.metrics'
+              tags:
+                - tag: 'component'
+                  value: 'storage'
+          master_item:
+            key: 'xpanel.metrics'
+          lld_macro_paths:
+            - lld_macro: '{#DEVICE}'
+              path: '$.labels.device'
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - 'xpanel_disk_busy_seconds_total{device=~".+"}'
+        - uuid: 3f840576c55d49d4ad4ba26d80e9730f
+          name: 'Network'
+          type: DEPENDENT
+          key: 'xpanel.network.discovery'
+          delay: '0'
+          item_prototypes:
+            - uuid: bfed7c4f77af410eb2c48c4455c1c10a
+              name: '{#INTERFACE}: received'
+              type: DEPENDENT
+              key: 'xpanel.network.received[{#INTERFACE}]'
+              delay: '0'
+              history: '31d'
+              value_type: FLOAT
+              units: 'Bps'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'xpanel_network_received_bytes_total{interface="{#INTERFACE}"}'
+                    - 'value'
+                    - ''
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+              master_item:
+                key: 'xpanel.metrics'
+              tags:
+                - tag: 'component'
+                  value: 'network'
+            - uuid: 98d6f48e445e48848d863979926b45dc
+              name: '{#INTERFACE}: sent'
+              type: DEPENDENT
+              key: 'xpanel.network.sent[{#INTERFACE}]'
+              delay: '0'
+              history: '31d'
+              value_type: FLOAT
+              units: 'Bps'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'xpanel_network_sent_bytes_total{interface="{#INTERFACE}"}'
+                    - 'value'
+                    - ''
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+              master_item:
+                key: 'xpanel.metrics'
+              tags:
+                - tag: 'component'
+                  value: 'network'
+          master_item:
+            key: 'xpanel.metrics'
+          lld_macro_paths:
+            - lld_macro: '{#INTERFACE}'
+              path: '$.labels.interface'
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - 'xpanel_network_received_bytes_total{interface=~".+"}'
+      tags:
+        - tag: 'target'
+          value: 'xpanel'
+      macros:
+        - macro: '{$XPANEL.CPU.MAX}'
+          value: '90'
+          description: 'Processor use in percent.'
+        - macro: '{$XPANEL.DISK.MIN}'
+          value: '10'
+          description: 'Space left on a file system in percent.'
+        - macro: '{$XPANEL.KEY}'
+          type: SECRET_TEXT
+          description: 'An API token with the scope metrics:read.'
+        - macro: '{$XPANEL.MEMORY.MAX}'
+          value: '95'
+          description: 'Memory use in percent.'
+        - macro: '{$XPANEL.URL}'
+          value: 'https://panel.example.com:2087'
+          description: 'The address of xWHM.'
+      valuemaps:
+        - uuid: 798f8a841bf84c9eb2ff2887c600ccbf
+          name: 'Service'
+          mappings:
+            - value: '0'
+              newvalue: 'Stopped'
+            - value: '1'
+              newvalue: 'Running'
+        - uuid: 6d742c1e4c9a45a6b9eeee9cfc8bb3ef
+          name: 'Yes or no'
+          mappings:
+            - value: '0'
+              newvalue: 'No'
+            - value: '1'
+              newvalue: 'Yes'

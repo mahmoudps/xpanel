@@ -1,14 +1,15 @@
-//! The words and requests of a notice: plain text for mail, Telegram, Slack and Discord, one short
-//! line for SMS, a JSON body for webhooks, and the HTTPS request each channel type sends. Text is written in
+//! The words and requests of a notice: plain text for mail, Telegram, Slack, Discord, ntfy and
+//! browsers, one short line for SMS, a JSON body for webhooks, and the HTTPS request each channel type sends. Text is written in
 //! English line by line and put into the panel's language through the backend catalog.
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use xpanel_core::{Locale, translator};
-use xpanel_state::monitoring_alerts::{ChannelKind, Severity, SmsProvider};
+use xpanel_state::monitoring_alerts::{ChannelKind, PushSubscription, Severity, SmsProvider};
 
-use super::model::{Alert, AlertState, Notice, NoticeKind};
-use crate::alerts::{SendError, webhook_signature};
+use super::model::{Alert, AlertState, Notice, NoticeKind, Owner};
+use super::web_push;
+use crate::alerts::{Panel, SendError, webhook_signature};
 
 /// Alerts a digest lists before it points to the inbox.
 pub const DIGEST_LISTED: usize = 20;
@@ -16,6 +17,11 @@ const TELEGRAM_CHARS: usize = 4000;
 const SLACK_CHARS: usize = 4000;
 const DISCORD_CHARS: usize = 2000;
 const SMS_CHARS: usize = 300;
+/// ntfy makes a file of a message over 4096 bytes.
+const NTFY_BYTES: usize = 3800;
+/// A title and a text whose JSON always fits one push, quotes and line breaks escaped.
+const TITLE_BYTES: usize = 250;
+const PUSH_BYTES: usize = 1500;
 
 pub fn rule_title(id: &str) -> &'static str {
     match id {
@@ -44,6 +50,7 @@ pub fn rule_title(id: &str) -> &'static str {
         "update-available" => "Panel update available",
         "repair-needed" => "Repair needed",
         "address-listed" => "Mail address on a block list",
+        "mail-tls-policy" => "Mail policy of a domain does not hold",
         "account-disk" => "Account disk space",
         "account-bandwidth" => "Account bandwidth limit reached",
         "account-certificate" => "Account certificates expiring",
@@ -169,6 +176,24 @@ fn chat_text(n: &Notice, server: &str, locale: Locale, max: usize) -> String {
     format!("{subject}\n\n{text}").chars().take(max).collect()
 }
 
+/// The start of `text` that fits `max` bytes, without a cut character.
+fn clip(text: &str, max: usize) -> &str {
+    &text[..text.floor_char_boundary(max)]
+}
+
+/// The title and the text of a notification. The title names the alert, its severity, its state and
+/// the server, so the text of one alert starts after those lines.
+fn notification(n: &Notice, server: &str, locale: Locale) -> (String, String) {
+    let (subject, body) = text(n, server);
+    let body = match n.kind {
+        NoticeKind::Test | NoticeKind::Digest => body,
+        _ => body.lines().skip(4).collect::<Vec<_>>().join("\n"),
+    };
+    let (title, mut text) = in_language(locale, &subject, body.trim_end());
+    text.retain(|c| c == '\n' || !c.is_control());
+    (clip(&title, TITLE_BYTES).to_owned(), text)
+}
+
 /// One line for SMS: the translated subject and the alert's subject.
 pub fn short(n: &Notice, server: &str, locale: Locale) -> String {
     let (subject, _) = text(n, server);
@@ -226,6 +251,12 @@ pub enum Request {
         body: String,
         headers: Vec<(String, String)>,
     },
+    /// An encrypted message for one browser.
+    Push {
+        url: String,
+        body: Vec<u8>,
+        headers: Vec<(String, String)>,
+    },
 }
 
 fn form_encode(pairs: &[(&str, &str)]) -> String {
@@ -250,17 +281,19 @@ fn json_headers() -> Vec<(String, String)> {
     vec![("content-type".into(), "application/json".into())]
 }
 
-/// The request of one delivery. `to` is the address or number of an email or SMS delivery;
-/// a channel whose secret is missing is not configured.
+/// The request of one delivery. `to` is the address or number of an email or SMS delivery, and
+/// `secret` the channel's own or, for a browser, how it is reached. A channel whose secret is
+/// missing is not configured.
 pub fn request(
     kind: &ChannelKind,
     secret: Option<&str>,
     to: Option<&str>,
     n: &Notice,
-    server: &str,
-    locale: Locale,
+    owner: &Owner,
+    panel: &Panel,
     now: OffsetDateTime,
 ) -> Result<Request, SendError> {
+    let (server, locale) = (panel.server.as_str(), panel.locale);
     let missing = ("secret_missing", None);
     let recipient = || to.map(str::to_owned).ok_or(("no_recipient", None));
     match kind {
@@ -344,6 +377,58 @@ pub fn request(
             .to_string(),
             headers: json_headers(),
         }),
+        ChannelKind::Ntfy { server: at, topic } => {
+            let (title, text) = notification(n, server, locale);
+            let (priority, tag) = match (n.kind, n.severity()) {
+                (NoticeKind::Resolved, _) => (3, "white_check_mark"),
+                (_, Severity::Critical) => (5, "rotating_light"),
+                (_, Severity::Warning) => (4, "warning"),
+                (_, Severity::Info) => (3, "information_source"),
+            };
+            let mut body = json!({
+                "topic": topic, "title": title, "message": clip(&text, NTFY_BYTES),
+                "priority": priority, "tags": [tag],
+            });
+            if let (Some(origin), page) = panel.alerts_page(owner) {
+                body["click"] = json!(format!("{origin}{page}"));
+            }
+            let mut headers = json_headers();
+            headers.extend(secret.map(|t| ("authorization".into(), format!("Bearer {t}"))));
+            Ok(Request::Post {
+                url: format!("{at}/"),
+                body: body.to_string(),
+                headers,
+            })
+        }
+        ChannelKind::Browser { .. } => {
+            let browser: PushSubscription = secret
+                .and_then(|s| serde_json::from_str(s).ok())
+                .ok_or(("no_browser", None))?;
+            let (title, text) = notification(n, server, locale);
+            // A later notice about the same alert takes the place of the one before.
+            let tag = match n.alerts.as_slice() {
+                [alert] => &alert.id,
+                _ => &n.id,
+            };
+            let body = json!({
+                "title": title, "body": clip(&text, PUSH_BYTES), "tag": tag,
+                "url": panel.alerts_page(owner).1,
+            });
+            let urgent = n.kind == NoticeKind::Test || n.severity() == Severity::Critical;
+            let urgency = if urgent { "high" } else { "normal" };
+            let sealed = panel.push_key.as_ref().and_then(|key| {
+                Some((
+                    web_push::encrypt(&browser, body.to_string().as_bytes())?,
+                    key.headers(&browser.endpoint, server, urgency, now)?,
+                ))
+            });
+            let (body, headers) = sealed.ok_or(("push_not_signed", None))?;
+            Ok(Request::Push {
+                url: browser.endpoint,
+                body,
+                headers,
+            })
+        }
         ChannelKind::Webhook { url } => {
             let key = secret.ok_or(missing)?;
             let body = payload(n, server).to_string();
@@ -416,10 +501,20 @@ pub(crate) mod tests {
 
     const NOW: OffsetDateTime = datetime!(2026-12-21 10:05 UTC);
 
+    pub(crate) fn panel(server: &str) -> Panel {
+        Panel {
+            server: server.into(),
+            locale: Locale::En,
+            xwhm: Some("https://whm.example.test:2087".into()),
+            xpanel: Some("https://panel.example.test:2083".into()),
+            push_key: Some(web_push::tests::push_key()),
+        }
+    }
+
     fn post(r: Request) -> (String, String, Vec<(String, String)>) {
         match r {
             Request::Post { url, body, headers } => (url, body, headers),
-            Request::Email { .. } => panic!("not a post"),
+            Request::Email { .. } | Request::Push { .. } => panic!("not a post"),
         }
     }
 
@@ -449,11 +544,21 @@ pub(crate) mod tests {
             chat_id: "-1001".into(),
         };
         assert_eq!(
-            request(&telegram, None, None, &n, "h", Locale::En, NOW),
+            request(&telegram, None, None, &n, &Owner::Server, &panel("h"), NOW),
             Err(("secret_missing", None))
         );
-        let (url, body, _) =
-            post(request(&telegram, Some("123:abc"), None, &n, "h", Locale::En, NOW).unwrap());
+        let (url, body, _) = post(
+            request(
+                &telegram,
+                Some("123:abc"),
+                None,
+                &n,
+                &Owner::Server,
+                &panel("h"),
+                NOW,
+            )
+            .unwrap(),
+        );
         assert_eq!(url, "https://api.telegram.org/bot123:abc/sendMessage");
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["chat_id"], "-1001");
@@ -471,8 +576,8 @@ pub(crate) mod tests {
                 Some("tok"),
                 Some("+15005550001"),
                 &n,
-                "h",
-                Locale::En,
+                &Owner::Server,
+                &panel("h"),
                 NOW,
             )
             .unwrap(),
@@ -495,8 +600,8 @@ pub(crate) mod tests {
                 Some("tok"),
                 Some("+15005550001"),
                 &n,
-                "h",
-                Locale::En,
+                &Owner::Server,
+                &panel("h"),
                 NOW,
             )
             .unwrap(),
@@ -511,8 +616,18 @@ pub(crate) mod tests {
             url: "https://hooks.example.com/x".into(),
         };
         let key = format!("whsec_{}", "k".repeat(43));
-        let (_, body, headers) =
-            post(request(&hook, Some(&key), None, &n, "h", Locale::En, NOW).unwrap());
+        let (_, body, headers) = post(
+            request(
+                &hook,
+                Some(&key),
+                None,
+                &n,
+                &Owner::Server,
+                &panel("h"),
+                NOW,
+            )
+            .unwrap(),
+        );
         let signature = webhook_signature(&key, NOW.unix_timestamp(), &body).unwrap();
         assert!(headers.contains(&("x-xpanel-signature".into(), signature)));
         assert!(headers.contains(&("x-xpanel-event".into(), "alert.fired".into())));
@@ -521,7 +636,15 @@ pub(crate) mod tests {
 
         let slack_url = "https://hooks.slack.com/services/T0/B0/x";
         assert_eq!(
-            request(&ChannelKind::Slack {}, None, None, &n, "h", Locale::En, NOW),
+            request(
+                &ChannelKind::Slack {},
+                None,
+                None,
+                &n,
+                &Owner::Server,
+                &panel("h"),
+                NOW
+            ),
             Err(("secret_missing", None))
         );
         let (url, body, _) = post(
@@ -530,8 +653,8 @@ pub(crate) mod tests {
                 Some(slack_url),
                 None,
                 &n,
-                "<h&>",
-                Locale::En,
+                &Owner::Server,
+                &panel("<h&>"),
                 NOW,
             )
             .unwrap(),
@@ -552,8 +675,8 @@ pub(crate) mod tests {
                 Some(discord_url),
                 None,
                 &n,
-                "h",
-                Locale::En,
+                &Owner::Server,
+                &panel("h"),
                 NOW,
             )
             .unwrap(),
@@ -578,11 +701,91 @@ pub(crate) mod tests {
                 None,
                 Some("ops@example.com"),
                 &n,
-                "h",
-                Locale::En,
+                &Owner::Server,
+                &panel("h"),
                 NOW
             ),
             Ok(Request::Email { .. })
         ));
+    }
+
+    #[test]
+    fn ntfy_gets_the_documented_json_with_the_severity_and_a_link() {
+        let kind = ChannelKind::Ntfy {
+            server: "https://ntfy.example.com".into(),
+            topic: "ops".into(),
+        };
+        let ask = |n: &Notice, owner: &Owner, secret: Option<&str>, panel: &Panel| {
+            let (url, body, headers) =
+                post(request(&kind, secret, None, n, owner, panel, NOW).unwrap());
+            assert_eq!(url, "https://ntfy.example.com/");
+            (serde_json::from_str::<Value>(&body).unwrap(), headers)
+        };
+        let fired = notice(NoticeKind::Fired);
+        let (body, headers) = ask(&fired, &Owner::Server, None, &panel("h.test"));
+        assert_eq!(headers, json_headers(), "an open topic needs no token");
+        assert_eq!(body["topic"], "ops");
+        assert_eq!(
+            body["title"],
+            "[xPanel] Warning: Account disk space on h.test"
+        );
+        let text = body["message"].as_str().unwrap();
+        assert!(
+            text.starts_with("Account: alice\n") && text.contains("Evidence: "),
+            "{text}"
+        );
+        assert_eq!(
+            (&body["priority"], &body["tags"]),
+            (&json!(4), &json!(["warning"]))
+        );
+        assert_eq!(
+            body["click"],
+            "https://whm.example.test:2087/whm/monitoring/alerts"
+        );
+
+        let mut critical = notice(NoticeKind::Fired);
+        critical.alerts[0].severity = Severity::Critical;
+        critical.alerts[0].evidence = "é".repeat(9000);
+        let alice = Owner::Account("alice".into());
+        let mut arabic = panel("h.test");
+        arabic.locale = Locale::Ar;
+        let (body, headers) = ask(&critical, &alice, Some("tk_secret"), &arabic);
+        assert!(headers.contains(&("authorization".into(), "Bearer tk_secret".into())));
+        assert_eq!(body["priority"], 5);
+        assert_eq!(body["click"], "https://panel.example.test:2083/alerts");
+        assert!(!body["title"].as_str().unwrap().contains("Critical"));
+        assert!(body["message"].as_str().unwrap().len() <= NTFY_BYTES);
+
+        let nameless = Panel {
+            xwhm: None,
+            ..panel("localhost")
+        };
+        let resolved = notice(NoticeKind::Resolved);
+        let (body, _) = ask(&resolved, &Owner::Server, None, &nameless);
+        assert_eq!((&body["priority"], body.get("click")), (&json!(3), None));
+    }
+
+    #[test]
+    fn a_browser_gets_one_encrypted_push_at_its_own_address() {
+        let kind = ChannelKind::Browser { browsers: vec![] };
+        let at = "https://push.example.net/w/1";
+        let saved = serde_json::to_string(&web_push::tests::subscription(at)).unwrap();
+        let mut n = notice(NoticeKind::Fired);
+        n.alerts[0].evidence = "\"\\".repeat(4000);
+        let ask = |secret: Option<&str>, panel: &Panel| {
+            request(&kind, secret, Some("br_1"), &n, &Owner::Server, panel, NOW)
+        };
+        let Ok(Request::Push { url, body, headers }) = ask(Some(&saved), &panel("h.test")) else {
+            panic!("not a push");
+        };
+        assert_eq!(url, at);
+        assert!(body.len() <= 4096 && !body.windows(5).any(|w| w == b"alice"));
+        assert!(headers.contains(&("urgency".into(), "normal".into())));
+        assert_eq!(ask(None, &panel("h.test")), Err(("no_browser", None)));
+        let unsigned = Panel {
+            push_key: None,
+            ..panel("h.test")
+        };
+        assert_eq!(ask(Some(&saved), &unsigned), Err(("push_not_signed", None)));
     }
 }

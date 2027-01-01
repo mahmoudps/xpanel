@@ -1,0 +1,188 @@
+=== etc/passwd
+root:x:0:0::/root:/bin/bash
+clp:x:1000:1000::/home/clp:/bin/bash
+shop:x:1001:1001::/home/shop:/bin/bash
+blog:x:1002:1002::/home/blog:/bin/bash
+app:x:1003:1003::/home/app:/bin/bash
+snake:x:1004:1004::/home/snake:/bin/bash
+docs:x:1005:1005::/home/docs:/bin/bash
+gate:x:1006:1006::/home/gate:/bin/bash
+shop-ftp:x:1007:1001::/home/shop/htdocs/shop.example:/bin/false
+shop-dev:x:1008:1001::/home/shop-dev:/bin/bash
+=== etc/shadow
+shop:$6$salt$@HASH@:1::::::
+blog:$6$salt$@HASH@:1::::::
+shop-ftp:$6$salt$@HASH@:1::::::
+shop-dev:$6$salt$@HASH@:1::::::
+=== etc/running
+4194304 1 nginx nginx: master process /usr/sbin/nginx -c /etc/nginx/nginx.conf
+4194307 1 php-fpm8.2 php-fpm: master process (/etc/pools)
+=== etc/pools
+[shop.example]
+listen = 127.0.0.1:18001
+=== etc/nginx/nginx.conf
+http {
+  include sites-enabled/*.conf;
+}
+=== etc/nginx/sites-enabled/default.conf
+server {
+  listen 80 default_server;
+  server_name _;
+  root /usr/share/nginx/html;
+}
+=== etc/nginx/sites-enabled/panel.conf
+server {
+  listen 8443 ssl;
+  server_name _;
+  root /home/clp/htdocs/app/files/public;
+}
+=== etc/nginx/sites-enabled/shop.example.conf
+server {
+  listen 80;
+  listen [::]:80;
+  listen 443 ssl;
+  ssl_certificate_key /etc/nginx/ssl-certificates/shop.example.key;
+  ssl_certificate /etc/nginx/ssl-certificates/shop.example.crt;
+  server_name www.shop.example;
+  return 301 https://shop.example$request_uri;
+}
+server {
+  listen 80;
+  listen [::]:80;
+  listen 443 ssl;
+  ssl_certificate_key /etc/nginx/ssl-certificates/shop.example.key;
+  ssl_certificate /etc/nginx/ssl-certificates/shop.example.crt;
+  server_name shop.example www1.shop.example;
+  root /home/shop/htdocs/shop.example/public;
+  if ($scheme != "https") {
+    rewrite ^ https://$host$uri permanent;
+  }
+  location ~ /.well-known {
+    auth_basic off;
+    allow all;
+  }
+  location / {
+    proxy_pass http://127.0.0.1:6081;
+    proxy_set_header Host $http_host;
+  }
+}
+server {
+  listen 8080;
+  listen [::]:8080;
+  server_name shop.example www1.shop.example;
+  root /home/shop/htdocs/shop.example/public;
+  add_header alt-svc 'h3=":443"; ma=86400';
+  index index.php index.html;
+  location ~ \.php$ {
+    fastcgi_param GEOIP_COUNTRY_CODE $geoip_country_code;
+    fastcgi_param MGT 1;
+    fastcgi_pass 127.0.0.1:18001;
+    fastcgi_param PHP_VALUE "
+memory_limit=512M;
+auto_prepend_file=/home/shop/.varnish-cache/controller.php;
+display_errors=off;";
+  }
+}
+=== etc/nginx/sites-enabled/blog.example.conf
+server {
+  listen 80;
+  server_name blog.example;
+  root /home/blog/htdocs/blog.example;
+  location / {
+    proxy_pass http://127.0.0.1:8080;
+  }
+}
+server {
+  listen 8080;
+  server_name blog.example;
+  root /home/blog/htdocs/blog.example;
+  location ~ \.php$ {
+    fastcgi_pass 127.0.0.1:17001;
+  }
+}
+=== etc/nginx/sites-enabled/app.example.conf
+server {
+  listen 80;
+  server_name app.example;
+  root /home/app/htdocs/app.example;
+  location / {
+    proxy_pass http://127.0.0.1:3000/;
+  }
+}
+=== etc/nginx/sites-enabled/snake.example.conf
+server {
+  listen 80;
+  server_name snake.example;
+  root /home/snake/htdocs/snake.example;
+  location / {
+    proxy_pass http://127.0.0.1:8090/;
+  }
+}
+=== etc/nginx/sites-enabled/docs.example.conf
+server {
+  listen 80;
+  server_name docs.example;
+  return 301 https://www.docs.example$request_uri;
+}
+server {
+  listen 80;
+  server_name www.docs.example www1.docs.example;
+  root /home/docs/htdocs/docs.example/öffentlich;
+}
+=== etc/nginx/sites-enabled/gate.example.conf
+server {
+  listen 80;
+  server_name gate.example;
+  root /home/gate/htdocs/gate.example;
+  location @reverse_proxy {
+    proxy_pass https://backend.test;
+  }
+  location / {
+    try_files $uri @reverse_proxy;
+  }
+}
+=== home/clp/index.html
+the panel
+=== home/shop/htdocs/shop.example/public/index.php
+<?php
+=== home/shop-dev/.profile
+umask 022
+=== home/blog/htdocs/blog.example/index.php
+<?php
+=== home/app/htdocs/app.example/server.js
+js
+=== home/snake/htdocs/snake.example/app.py
+py
+=== home/docs/htdocs/docs.example/öffentlich/index.html
+docs
+=== home/gate/htdocs/gate.example/index.html
+gate
+=== var/spool/cron/app
+@reboot pm2 resurrect
+0 3 * * * /home/app/bin/night
+=== records.sql
+CREATE TABLE site (id INTEGER, created_at, type, domain_name, root_directory, user, user_password, varnish_cache);
+INSERT INTO site VALUES
+  (1, '', 'php', 'shop.example', 'shop.example/public', 'shop', 'Plain-word-1', 1),
+  (2, '', 'php', 'blog.example', 'blog.example', 'blog', 'Plain-word-2', 1),
+  (3, '', 'nodejs', 'app.example', 'app.example', 'app', 'Plain-word-3', NULL),
+  (4, '', 'python', 'snake.example', 'snake.example', 'snake', 'Plain-word-4', NULL),
+  (5, '', 'static', 'www.docs.example', 'docs.example/öffentlich', 'docs', 'Plain-word-5', NULL),
+  (6, '', 'reverse-proxy', 'gate.example', 'gate.example', 'gate', 'Plain-word-6', NULL),
+  (7, '', 'php', 'ghost.example', 'ghost.example', 'ghost', 'Plain-word-7', 0);
+CREATE TABLE php_settings (site_id, php_version, pool_port, memory_limit);
+INSERT INTO php_settings VALUES (1, '8.2', 18001, '512M'), (2, '7.4', 17001, '128M'), (7, '8.2', 18002, '1M');
+CREATE TABLE database_server (id, host, user_name, password);
+INSERT INTO database_server VALUES (1, '127.0.0.1', 'root', 'Plain-word-8'), (2, 'db.other.test', 'root', 'Plain-word-9');
+CREATE TABLE "database" (site_id, name, database_server_id);
+INSERT INTO "database" VALUES (1, 'shop_live', 1), (1, 'shop_gone', 1), (2, 'blog-far', 2);
+CREATE TABLE cron_job (site_id, minute, hour, day, month, weekday, command);
+INSERT INTO cron_job VALUES (1, '*/5', '*', '*', '*', '*', '/usr/bin/php8.2 /home/shop/htdocs/shop.example/artisan run');
+CREATE TABLE ssh_user (site_id, user_name, password);
+INSERT INTO ssh_user VALUES (1, 'shop-dev', 'Plain-word-10');
+CREATE TABLE ftp_user (site_id, user_name, home_directory, password);
+INSERT INTO ftp_user VALUES (1, 'shop-ftp', '/home/shop/htdocs/shop.example', 'Plain-word-11');
+CREATE TABLE nodejs_settings (site_id, nodejs_version, port);
+INSERT INTO nodejs_settings VALUES (3, '22', 3000);
+CREATE TABLE python_settings (site_id, python_version, port);
+INSERT INTO python_settings VALUES (4, '3.12', 8090);

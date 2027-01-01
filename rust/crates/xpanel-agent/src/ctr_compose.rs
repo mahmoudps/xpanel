@@ -113,6 +113,8 @@ pub struct StackMount {
     pub source: String,
     pub target: String,
     pub read_only: bool,
+    /// `:U`: the folder belongs to the user the image runs as.
+    pub owned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,11 +185,42 @@ pub(crate) fn is_container_env_key(k: &str) -> bool {
         "CONTAINER_HOST",
         "DBUS_SESSION_BUS_ADDRESS",
     ];
+    // What the loader of any C library from 2.28 on reads; other names with `LD_` are settings of
+    // programs such as linkding.
+    const LOADER: [&str; 24] = [
+        "ASSUME_KERNEL",
+        "AUDIT",
+        "BIND_NOT",
+        "BIND_NOW",
+        "DEBUG",
+        "DEBUG_OUTPUT",
+        "DYNAMIC_WEAK",
+        "HWCAP_MASK",
+        "LIBRARY_PATH",
+        "LIBRARY_VERSION",
+        "NOWARN",
+        "ORIGIN_PATH",
+        "POINTER_GUARD",
+        "PREFER_MAP_32BIT_EXEC",
+        "PRELOAD",
+        "PROFILE",
+        "PROFILE_OUTPUT",
+        "RUN_PATH",
+        "SHOW_AUXV",
+        "TRACE_LOADED_OBJECTS",
+        "TRACE_PRELINKING",
+        "USE_LOAD_BIAS",
+        "VERBOSE",
+        "WARN",
+    ];
     // Of `STORAGE_` Podman reads two names; others are settings of programs such as Zipkin.
     is_env_key(k)
+        && !k
+            .strip_prefix("LD_")
+            .is_some_and(|name| LOADER.contains(&name))
         && !HOST.contains(&k)
         && !["STORAGE_DRIVER", "STORAGE_OPTS"].contains(&k)
-        && !["LD_", "CONTAINERS_", "PODMAN_", "XDG_", "GLIBC_"]
+        && !["CONTAINERS_", "PODMAN_", "XDG_", "GLIBC_"]
             .iter()
             .any(|prefix| k.starts_with(prefix))
 }
@@ -874,7 +907,7 @@ fn is_plain_segment(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
-/// `./folder:target[:ro|rw]` inside the stack folder or `volume:target[:ro|rw]` for a declared
+/// `./folder:target[:ro|rw|U]` inside the stack folder or `volume:target[:ro|rw|U]` for a declared
 /// volume; a host path is refused.
 fn parse_mount(raw: &Value, declared: &BTreeSet<String>, stack: &str) -> Result<StackMount> {
     let short = || {
@@ -897,10 +930,10 @@ fn parse_mount(raw: &Value, declared: &BTreeSet<String>, stack: &str) -> Result<
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
         && !target.split('/').any(|s| s == "..");
-    if !target_ok || mode.is_some_and(|m| m != "ro" && m != "rw") {
+    if !target_ok || mode.is_some_and(|m| !["ro", "rw", "U"].contains(&m)) {
         return Err(short());
     }
-    let read_only = mode == Some("ro");
+    let (read_only, owned) = (mode == Some("ro"), mode == Some("U"));
     if let Some(rel) = source.strip_prefix("./") {
         let rel = rel.trim_end_matches('/');
         if rel.is_empty() || !rel.split('/').all(is_plain_segment) || rel.split('/').count() > 8 {
@@ -914,6 +947,7 @@ fn parse_mount(raw: &Value, declared: &BTreeSet<String>, stack: &str) -> Result<
             source: rel.to_owned(),
             target: target.to_owned(),
             read_only,
+            owned,
         });
     }
     if !declared.contains(source) {
@@ -927,6 +961,7 @@ fn parse_mount(raw: &Value, declared: &BTreeSet<String>, stack: &str) -> Result<
         source: format!("{stack}_{source}"),
         target: target.to_owned(),
         read_only,
+        owned,
     })
 }
 
@@ -1278,7 +1313,7 @@ pub fn stack_volumes(s: &StackRecord) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const WORDPRESS: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    restart: always\n    environment:\n      MARIADB_PASSWORD: ${DB_PASSWORD}\n    volumes:\n      - ./database:/var/lib/mysql\n  app:\n    image: wordpress:${VERSION}\n    depends_on: [db]\n    environment:\n      - WORDPRESS_DB_HOST=127.0.0.1\n    ports:\n      - \"${BIND}:${HOST_PORT}:80\"\n    volumes:\n      - ./html:/var/www/html\n      - data:/data:ro\n    mem_limit: 512m\n    cpus: 0.5\nvolumes:\n  data:\n";
+    const WORDPRESS: &str = "services:\n  db:\n    image: docker.io/library/mariadb:11\n    restart: always\n    environment:\n      MARIADB_PASSWORD: ${DB_PASSWORD}\n    volumes:\n      - ./database:/var/lib/mysql\n  app:\n    image: wordpress:${VERSION}\n    depends_on: [db]\n    environment:\n      - WORDPRESS_DB_HOST=127.0.0.1\n    ports:\n      - \"${BIND}:${HOST_PORT}:80\"\n    volumes:\n      - ./html:/var/www/html:U\n      - data:/data:ro\n    mem_limit: 512m\n    cpus: 0.5\nvolumes:\n  data:\n";
 
     #[test]
     fn yaml_subset_reads_compose_shapes_and_refuses_the_rest() {
@@ -1337,6 +1372,7 @@ mod tests {
         );
         assert_eq!(app.mounts[1].source, "shop_data");
         assert!(app.mounts[1].volume && app.mounts[1].read_only);
+        assert!(app.mounts[0].owned && !app.mounts[0].read_only && !app.mounts[1].owned);
         assert_eq!((app.memory_mb, app.cpu_percent), (Some(512), Some(50)));
         assert_eq!(svcs[0].env["MARIADB_PASSWORD"], "s3cret");
         assert_eq!(svcs[0].restart, Restart::Always);
@@ -1391,6 +1427,8 @@ mod tests {
         assert!(parse_compose_services("shop", WORDPRESS, "VERSION=6\n").is_err());
         for forbidden in [
             "LD_PRELOAD=/home/alice/x.so",
+            "LD_AUDIT=/home/alice/x.so",
+            "LD_LIBRARY_PATH=/home/alice",
             "CONTAINERS_REGISTRIES_CONF=/home/alice/r.conf",
             "PATH=/home/alice/bin",
             "HOME=/home/alice/other",
@@ -1403,7 +1441,13 @@ mod tests {
             let err = refuse_host_variables(&saved).unwrap_err();
             assert_eq!(err.detail["field"], "environment", "{forbidden}");
         }
-        for allowed in ["PORT", "STORAGE_TYPE", "TZ", "MYSQL_USER"] {
+        for allowed in [
+            "PORT",
+            "STORAGE_TYPE",
+            "TZ",
+            "MYSQL_USER",
+            "LD_CSRF_TRUSTED_ORIGINS",
+        ] {
             assert!(is_container_env_key(allowed), "{allowed}");
         }
         let big_env = format!("A={}\n", "x".repeat(16_000));

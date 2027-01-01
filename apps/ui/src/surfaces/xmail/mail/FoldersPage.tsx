@@ -1,4 +1,5 @@
 import {
+  Download,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -46,6 +47,8 @@ import {
   setImapFolderSubscription,
 } from './mail-api.ts'
 import type { MailFolderView, WorkspacePageProps } from './types.ts'
+import { MailImport } from '../../MailImport.tsx'
+import '../../mailbox-tools.ts'
 import './messages.ts'
 
 const TOP_LEVEL_VALUE = '__top__'
@@ -83,6 +86,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
 
   const [renameTarget, setRenameTarget] = useState<MailFolderView | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  const [importing, setImporting] = useState(false)
   const [renameError, setRenameError] = useState<string | null>(null)
 
   const [deleteTarget, setDeleteTarget] = useState<MailFolderView | null>(null)
@@ -211,7 +215,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
     return [
       { value: TOP_LEVEL_VALUE, label: translate(locale, 'xmailMail.topLevel') },
       ...folders
-        .filter(item => item.delimiter !== null)
+        .filter(item => item.delimiter !== null && !item.readOnly)
         .map(item => ({
           value: item.folder,
           label: item.system ? mailFolderLabel(item.name, locale) : item.name,
@@ -231,7 +235,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         },
       })
     }
-    if (!row.system) {
+    if (!row.system && !row.sharedBy) {
       items.push({
         id: 'rename',
         label: translate(locale, 'xmailMail.folderRenameAction'),
@@ -255,7 +259,7 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         onSelect: () => setEmptyTarget(specialFolder),
       })
     }
-    if (!row.system && row.children === 0) {
+    if (!row.system && !row.sharedBy && row.children === 0) {
       items.push({
         id: 'delete',
         label: translate(locale, 'xmailMail.folderDeleteAction'),
@@ -305,6 +309,8 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             tone={row.system ? 'info' : 'neutral'}
             label={row.system ? translate(locale, 'xmailMail.folderSystem') : translate(locale, 'xmailMail.folderCustom')}
           />
+          {row.sharedBy && <StatusBadge tone="info" label={t('mailboxTools.sharing.by', { mailbox: row.sharedBy })} />}
+          {row.sharedBy && row.readOnly && <StatusBadge tone="neutral" label={t('mailboxTools.sharing.readOnly')} />}
           {!row.selectable && (
             <StatusBadge tone="warn" label={translate(locale, 'xmailMail.folderNonSelectable')} />
           )}
@@ -390,6 +396,13 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
             },
           },
           {
+            id: 'import-mail',
+            label: t('mailboxTools.mailImport.title'),
+            icon: <Download className="size-4" />,
+            disabled: !view?.mailbox,
+            onSelect: () => setImporting(true),
+          },
+          {
             id: 'empty-trash',
             label: translate(locale, 'xmailMail.emptyTrash'),
             icon: <Trash2 className="size-4" />,
@@ -408,6 +421,12 @@ export function FoldersPage({ surface, page }: WorkspacePageProps) {
         ]}
       />
 
+      {importing && view?.mailbox && (
+        <MailImport mailbox={view.mailbox} onClose={() => {
+          setImporting(false)
+          void loadFolders()
+        }} />
+      )}
       {stale && <ErrorState tone="warn" message={t('states.stale')} onRetry={loadFolders} />}
       {uncertain && (
         <ErrorState

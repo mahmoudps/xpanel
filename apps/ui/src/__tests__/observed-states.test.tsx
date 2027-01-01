@@ -195,7 +195,7 @@ describe('a status is what the host runs, not what is saved', () => {
     expect(shown).toContain('Last check 2027-01-14 02:47')
     expect(shown.match(/Fetch(?!ed)/g)).toHaveLength(1)
     expect(shown.match(/Start upgrade/g)).toHaveLength(2)
-    expect(await render({ reason: 'index_older' })).toContain('The list of releases is older than the last accepted one')
+    expect(await render({ reason: 'index_older' })).toContain('The list is older than the last accepted one')
   })
 
   it('names the last change of the release with its versions, result and reason', async () => {

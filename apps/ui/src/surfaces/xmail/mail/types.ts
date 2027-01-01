@@ -228,6 +228,9 @@ export interface MailFolderView {
   readonly system: boolean
   readonly selectable: boolean
   readonly subscribed: boolean | null
+  /** The mailbox that shares the folder with this one. */
+  readonly sharedBy?: string | null
+  readonly readOnly?: boolean
   readonly children: number
   readonly messages: number | null
   readonly unseen: number | null

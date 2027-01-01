@@ -793,7 +793,7 @@
     "checkEverything": "Check everything",
     "checkEverythingHint": "You get an alert only when customers feel something.",
     "installSecurity": "Install security updates",
-    "installSecurityHint": "Never restarts the server.",
+    "installSecurityHint": "At their own hour, set under System updates. Never restarts the server.",
     "repairFolders": "Repair customer folders",
     "repairFoldersHint": "Only owner and mode, with an undo.",
     "freeSpaceHint": "Only what fills again by itself."

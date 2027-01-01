@@ -244,6 +244,7 @@ fn mailbox(dir: &Path) -> ResolvedMailbox {
     }))
     .unwrap();
     ResolvedMailbox {
+        shared: Default::default(),
         account: snapshot.accounts[0].clone(),
         email: MAILBOX.to_owned(),
         local_part: "info".to_owned(),

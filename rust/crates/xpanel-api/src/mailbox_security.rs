@@ -1,6 +1,7 @@
 //! xMail mailbox security (`/api/webmail/security*`): the signed-in mailbox's own password and
-//! authenticator. Owner decision D5 (cPanel): the second factor guards xMail sign-in only; IMAP,
-//! POP3 and SMTP keep the password, and there are no app passwords. The password is the mailbox
+//! authenticator, and the passwords of its devices. The second factor guards xMail sign-in only;
+//! IMAP, POP3 and SMTP take the password or a device password, and the device passwords
+//! alone when the mailbox says so (`mailbox_access`). The password is the mailbox
 //! service user's, saved and applied to Dovecot through `service_users.update`; the authenticator
 //! is the mailbox principal's TOTP, checked at `/api/auth/login` on the xMail entry point.
 
@@ -24,11 +25,12 @@ use crate::auth::{
     is_password_allowed, new_recovery_codes, record_failed_prompt, render_otpauth_qr_svg,
     seal_totp_secret, unseal_totp_secret, verify_service_password, verify_totp_step,
 };
+use crate::mailbox_access;
 use crate::routes::{ApiError, CallerContext, MailboxContext, json_response};
 use crate::session::{clear_session_cookie, now_ms};
 
 fn scope() -> Value {
-    json!({ "protects": "xmail-sign-in", "mailProtocols": "password", "appPasswords": false })
+    json!({ "protects": "xmail-sign-in", "mailProtocols": "password", "appPasswords": true })
 }
 
 fn unchanged_with(code: ErrorCode, message: &str, extra: &[(&str, Value)]) -> ApiError {
@@ -78,7 +80,8 @@ async fn blocking<T: Send + 'static>(
         .map_err(ApiError::from_xpanel)
 }
 
-async fn mailbox_principal(
+/// The panel record of the signed-in user, a mailbox or not.
+pub(crate) async fn own_principal(
     state: &AppState,
     caller: &CallerContext,
 ) -> Result<PrincipalRecord, ApiError> {
@@ -95,7 +98,7 @@ fn text<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 
 /// Checks the mailbox's current password; a session that is wrong too often is refused for a while.
 /// Returns the mailbox's service user.
-async fn confirm_password(
+pub(crate) async fn confirm_password(
     state: &AppState,
     caller: &CallerContext,
     ctx: &MailboxContext,
@@ -212,7 +215,7 @@ pub(crate) async fn view(
     caller: &CallerContext,
     ctx: &MailboxContext,
 ) -> Result<Value, ApiError> {
-    let principal = mailbox_principal(state, caller).await?;
+    let principal = own_principal(state, caller).await?;
     let mfa_mode = state.mfa_mode();
     Ok(json!({
         "mailbox": ctx.mailbox,
@@ -272,6 +275,7 @@ pub(crate) async fn change_password(
             detail,
         ));
     }
+    mailbox_access::end_open(state, caller, &ctx.account_id, vec![su.login.clone()]).await;
     let db = state.require_db()?;
     let pid = caller.principal_id().to_owned();
     blocking("the mailbox sessions could not be ended", move || {
@@ -293,6 +297,45 @@ pub(crate) async fn change_password(
     Ok(resp)
 }
 
+/// `/api/webmail/security/app-passwords`: the passwords of this mailbox's own devices. Making one
+/// or changing which passwords mail programs may use asks for the mailbox password; taking one
+/// away does not, because it only closes a door.
+pub(crate) async fn app_passwords(
+    state: &AppState,
+    caller: &CallerContext,
+    ctx: &MailboxContext,
+    change: AppPasswordChange<'_>,
+) -> Result<Value, ApiError> {
+    interactive_session(caller)?;
+    let (account, id) = (&ctx.account_id, &ctx.service_user_id);
+    let confirm = |body: &Map<String, Value>| {
+        let password = text(body, "password").map(str::to_owned);
+        async move {
+            let reason = "invalid_app_password_reauthentication";
+            confirm_password(state, caller, ctx, password.as_deref(), reason).await
+        }
+    };
+    match change {
+        AppPasswordChange::Add(body) => {
+            confirm(body).await?;
+            mailbox_access::add_password(state, caller, account, id, body).await
+        }
+        AppPasswordChange::Only(body) => {
+            confirm(body).await?;
+            mailbox_access::set_only(state, caller, account, id, body).await
+        }
+        AppPasswordChange::Remove(password_id) => {
+            mailbox_access::remove_password(state, caller, account, id, password_id).await
+        }
+    }
+}
+
+pub(crate) enum AppPasswordChange<'a> {
+    Add(&'a Map<String, Value>),
+    Only(&'a Map<String, Value>),
+    Remove(&'a str),
+}
+
 /// `POST /api/webmail/security/2fa/setup`: a pending authenticator for this session.
 pub(crate) async fn setup(
     state: &AppState,
@@ -302,7 +345,7 @@ pub(crate) async fn setup(
 ) -> Result<Value, ApiError> {
     let sid = interactive_session(caller)?.to_owned();
     require_mfa_changes(state)?;
-    let principal = mailbox_principal(state, caller).await?;
+    let principal = own_principal(state, caller).await?;
     if principal.totp_enabled {
         return Err(ApiError::unchanged(
             ErrorCode::Conflict,
@@ -394,7 +437,7 @@ pub(crate) async fn disable(
 ) -> Result<Value, ApiError> {
     let sid = interactive_session(caller)?.to_owned();
     require_mfa_changes(state)?;
-    let principal = mailbox_principal(state, caller).await?;
+    let principal = own_principal(state, caller).await?;
     let sealed = principal
         .totp_secret_enc
         .clone()

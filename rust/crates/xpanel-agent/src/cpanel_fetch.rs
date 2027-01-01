@@ -987,13 +987,12 @@ pub(crate) async fn fetch_for(
     let executor = LinuxHostExecutor::with_limits(STEP_TIMEOUT.as_millis() as u64, 64 * 1024);
     let (known_hosts, _known) = pin(&executor, &source, pinned, id).await?;
 
-    // A server without a panel is asked at every run what its services are set to.
+    // A server without a panel of its own stream is asked at every run what its services are set to.
     let (stream, lies_in) = match &method {
-        Method::PanelStream {
-            panel: "linux",
-            account,
-        } => {
-            let server = inventory::plain_server(&source, &known_hosts, "whole").await?;
+        Method::PanelStream { panel, account }
+            if crate::cpanel_import::generic::asks_services(panel) =>
+        {
+            let server = inventory::plain_server(&source, &known_hosts, panel, "whole").await?;
             let account = server.account(account)?;
             (
                 export::generic_stream(&account.takes()?),

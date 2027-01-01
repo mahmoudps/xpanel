@@ -14,9 +14,11 @@ mod alerting;
 mod announcements;
 mod api_platform;
 mod api_shell;
+mod applications;
 mod assistant;
 mod audit_log;
 pub mod auth;
+mod billing;
 pub mod cli_socket;
 pub mod config;
 mod config_as_code;
@@ -27,6 +29,7 @@ pub mod csrf;
 mod default_index;
 mod demo_mode;
 mod dns_cluster;
+mod dns_mail_providers;
 mod dns_tools;
 mod domain_forwards;
 mod domain_ops;
@@ -40,24 +43,29 @@ pub mod ingress_gate;
 mod inplace_migration;
 mod integrations;
 pub(crate) mod ip_blocker;
+mod key_change;
 mod lifecycle_hooks;
 mod live_transfer;
+mod mail_domains;
 mod mail_filters;
 mod mail_import;
 mod mail_marketing;
 mod mail_outbound;
 mod mail_policy;
+mod mail_pull;
 mod mail_quality;
 mod mail_quarantine;
 mod mail_reports;
 mod mail_responders;
 pub mod mail_routing;
 mod mail_spam;
+mod mailbox_access;
 mod mailbox_security;
 mod measured_usage;
 mod migration_grants;
 mod nginx_proxy;
 mod ops_assistant;
+mod passkeys;
 mod portable_settings;
 pub use cpanel_imports::inplace::rehearse as rehearse_inplace_imports;
 pub use ops_assistant::ops_action_ids;
@@ -78,8 +86,10 @@ mod server_settings;
 mod server_ssh;
 mod server_tuning;
 pub mod session;
-mod site_software;
-pub(crate) mod site_staging;
+mod shared_bans;
+pub(crate) mod site_copies;
+mod site_sign_in;
+mod standby;
 mod startup;
 pub mod temporary_sessions;
 pub mod terminal_ws;
@@ -95,7 +105,6 @@ mod transfer_verify;
 mod tweak_settings;
 mod visitor_check;
 pub(crate) mod web_stats;
-mod whmcs;
 pub(crate) mod workspace_views;
 pub mod ws;
 
@@ -351,6 +360,7 @@ pub struct AppState {
     pub hub: Arc<LiveEventHub>,
     pub admission: Arc<LifecycleAdmissionController>,
     pub terminal_tickets: Arc<TerminalTickets>,
+    site_sign_ins: Arc<site_sign_in::SiteSignIns>,
     ops_lock: Arc<tokio::sync::Mutex<()>>,
     pub terminal_registry: Arc<TerminalRegistry>,
     pub auth_cache: Arc<AuthRuntimeCache>,
@@ -446,6 +456,7 @@ impl AppState {
             hub: Arc::new(LiveEventHub::new(ws::WS_MAX_HISTORY_LEN)),
             admission: Arc::new(LifecycleAdmissionController::new()),
             terminal_tickets: Arc::new(TerminalTickets::default()),
+            site_sign_ins: Arc::default(),
             ops_lock: Arc::default(),
             terminal_registry: Arc::new(TerminalRegistry::default()),
             auth_cache: Arc::new(AuthRuntimeCache::default()),
@@ -468,6 +479,7 @@ impl AppState {
             hub: self.hub.clone(),
             admission: self.admission.clone(),
             terminal_tickets: self.terminal_tickets.clone(),
+            site_sign_ins: self.site_sign_ins.clone(),
             ops_lock: self.ops_lock.clone(),
             terminal_registry: self.terminal_registry.clone(),
             auth_cache: self.auth_cache.clone(),
@@ -1004,7 +1016,12 @@ impl AppState {
                     record_api_token_use(&db_c3, &tid, ip_c.as_deref())
                 })
                 .await;
-                // Record authentication separately from the outcome of the requested operation.
+                // Record authentication separately from the outcome of the requested operation. A
+                // monitor reads the metrics each minute: the first read from an address is
+                // recorded here, and the last one on the key itself.
+                if path != integrations::METRICS_PATH
+                    || tok.last_used_at.is_none()
+                    || tok.last_used_ip != client_ip
                 {
                     self.emit_audit(
                         NewAuditEntry {
@@ -1978,6 +1995,15 @@ impl AppState {
                     "lockouts": entries,
                 }));
             }
+            if path == "passkeys" {
+                let db = self.require_db()?;
+                return tokio::task::spawn_blocking(move || passkeys::everybody(&db))
+                    .await
+                    .map_err(|_| {
+                        ApiError::unchanged(ErrorCode::ServiceUnavailable, "passkey lookup failed")
+                    })?
+                    .map_err(ApiError::from_xpanel);
+            }
             if path == "external-auth" {
                 let store = self.store.clone();
                 let db = self.db.clone();
@@ -2476,6 +2502,20 @@ impl AppState {
                 })?
                 .map_err(ApiError::from_xpanel);
             }
+            if let Some(id) = path.strip_prefix("passkeys/") {
+                let (db, id) = (self.require_db()?, id.to_owned());
+                return tokio::task::spawn_blocking(move || {
+                    xpanel_db::repos::passkeys::remove_passkey(&db, &id, None)?.ok_or_else(
+                        || XpanelError::new(ErrorCode::NotFound, "passkey not found"),
+                    )?;
+                    passkeys::everybody(&db)
+                })
+                .await
+                .map_err(|_| {
+                    ApiError::unchanged(ErrorCode::ServiceUnavailable, "passkey removal failed")
+                })?
+                .map_err(ApiError::from_xpanel);
+            }
             if let Some(link_id) = path.strip_prefix("external-auth/links/") {
                 let store = self.store.clone();
                 let db = self.db.clone();
@@ -2846,6 +2886,28 @@ impl AppState {
         {
             let installed = crate::server_php::installed_versions(self).await;
             obj.insert("_installedPhp".to_owned(), json!(installed));
+        }
+        if op == "domains.create" {
+            let text = |key: &str| {
+                let given = params.get(key).or_else(|| body.get(key));
+                given.and_then(Value::as_str).unwrap_or_default().to_owned()
+            };
+            domain_ops::require_proof(self, caller, &text("accountId"), &text("name")).await?;
+        }
+        if matches!(
+            op,
+            "account.proxy_projects.create" | "account.proxy_projects.put"
+        ) {
+            let of = |key: &str| params[key].as_str().map(str::to_owned);
+            let (account, project) = (of("accountId").unwrap_or_default(), of("id"));
+            let (store, aid, asked) = (self.store.clone(), account.clone(), body.clone());
+            let names = domain_ops::blocking(move || {
+                proxy_projects::new_names(&store, &aid, project.as_deref(), &asked)
+            })
+            .await?;
+            for name in names {
+                domain_ops::require_proof(self, caller, &account, &name).await?;
+            }
         }
         match op {
             "account.preferences.update" => {
@@ -3777,36 +3839,42 @@ impl AppState {
                         "a terminal session is already open; close it first",
                     ));
                 }
-                let rec = confirm_own_password(self, c, password, "bad_terminal_password").await?;
-                let mfa_enrolled = self.config.mfa_mode.as_str() != "disabled"
-                    && rec.totp_enabled
-                    && rec.totp_secret_enc.is_some();
-                if mfa_enrolled {
-                    let Some(code) = totp_code else {
-                        let mut detail = BTreeMap::new();
-                        detail.insert("stateChanged".to_owned(), Value::Bool(false));
-                        detail.insert(
-                            "secondFactor".to_owned(),
-                            Value::String("required".to_owned()),
-                        );
-                        return Err(ApiError::with_detail(
-                            ErrorCode::Unauthenticated,
-                            "the two-factor code is required",
-                            detail,
-                        ));
-                    };
-                    let sealed = rec.totp_secret_enc.as_deref().unwrap_or_default();
-                    let db = self.require_db()?;
-                    if !consume_second_factor(self, &db, &rec.id, sealed, Some(code), None).await? {
-                        record_failed_prompt(self, c, "bad_terminal_totp").await;
-                        return Err(ApiError::with_detail(
-                            ErrorCode::Unauthenticated,
-                            "the two-factor code is incorrect or already used",
-                            BTreeMap::from([
-                                ("stateChanged".to_owned(), Value::Bool(false)),
-                                ("secondFactor".to_owned(), json!("invalid")),
-                            ]),
-                        ));
+                // The route already took the passkey of this session as the proof.
+                if params.get("confirmed") != Some(&Value::Bool(true)) {
+                    let rec =
+                        confirm_own_password(self, c, password, "bad_terminal_password").await?;
+                    let mfa_enrolled = self.config.mfa_mode.as_str() != "disabled"
+                        && rec.totp_enabled
+                        && rec.totp_secret_enc.is_some();
+                    if mfa_enrolled {
+                        let Some(code) = totp_code else {
+                            let mut detail = BTreeMap::new();
+                            detail.insert("stateChanged".to_owned(), Value::Bool(false));
+                            detail.insert(
+                                "secondFactor".to_owned(),
+                                Value::String("required".to_owned()),
+                            );
+                            return Err(ApiError::with_detail(
+                                ErrorCode::Unauthenticated,
+                                "the two-factor code is required",
+                                detail,
+                            ));
+                        };
+                        let sealed = rec.totp_secret_enc.as_deref().unwrap_or_default();
+                        let db = self.require_db()?;
+                        if !consume_second_factor(self, &db, &rec.id, sealed, Some(code), None)
+                            .await?
+                        {
+                            record_failed_prompt(self, c, "bad_terminal_totp").await;
+                            return Err(ApiError::with_detail(
+                                ErrorCode::Unauthenticated,
+                                "the two-factor code is incorrect or already used",
+                                BTreeMap::from([
+                                    ("stateChanged".to_owned(), Value::Bool(false)),
+                                    ("secondFactor".to_owned(), json!("invalid")),
+                                ]),
+                            ));
+                        }
                     }
                 }
 
@@ -4454,6 +4522,7 @@ fn check_cas_hex(params: &Value, expected_hex: &str, message: &str) -> xpanel_co
 fn default_whmcs_settings_json() -> Value {
     json!({
         "enabled": false,
+        "system": "whmcs",
         "whmcsUrl": "",
         "allowedAddresses": [],
         "planMap": {},
@@ -4477,6 +4546,7 @@ fn build_whmcs_response(
     let settings_val = raw.get("settings").unwrap_or(&default_settings);
     let settings = json!({
         "enabled": settings_val.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+        "system": settings_val.get("system").and_then(Value::as_str).unwrap_or("whmcs"),
         "whmcsUrl": settings_val.get("whmcsUrl").and_then(Value::as_str).unwrap_or(""),
         "allowedAddresses": settings_val.get("allowedAddresses").cloned().unwrap_or_else(|| json!([])),
         "planMap": settings_val.get("planMap").cloned().unwrap_or_else(|| json!({})),
@@ -4509,7 +4579,7 @@ fn build_whmcs_response(
     let mut out = json!({
         "state": state_label,
         "settings": settings,
-        "apiIdentifier": "xpanel-whmcs",
+        "apiIdentifier": "xpanel-billing",
         "token": token,
         "updatedAt": updated_at,
         "revision": revision,
@@ -4559,14 +4629,14 @@ fn build_sec_waf_response(store: &StateStore) -> xpanel_core::Result<Value> {
 }
 
 fn build_sec_waf_sites_response(store: &StateStore) -> xpanel_core::Result<Value> {
-    Ok(format_sec_record_view(
-        "waf-sites",
-        store.get_sec_waf_sites()?,
-        SecWafSites::default,
-    ))
+    let sites = store.get_sec_waf_sites()?;
+    let mut view = format_sec_record_view("waf-sites", sites, SecWafSites::default);
+    view["aiCrawlers"] = xpanel_os::ai_crawlers::listed();
+    Ok(view)
 }
 
-/// One change to how a site is protected: its level, its cookies, or one rule it does without.
+/// One change to how a site is protected: its level, its cookies, whether AI crawlers read it, or
+/// one rule it does without.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WafSiteChange {
@@ -4576,6 +4646,8 @@ struct WafSiteChange {
     level: Option<String>,
     /// `on`, `off`, or `server`.
     cookies: Option<String>,
+    /// `block`, `allow`, or `server`.
+    ai_crawlers: Option<String>,
     rule: Option<u32>,
     /// The paths of the site the rule is off for; the whole site without them.
     path: Option<OneOrMore>,
@@ -4636,18 +4708,27 @@ fn waf_sites_after(
         "off" => Ok(false),
         _ => Err(invalid("cookies must be on or off, or server for one site")),
     };
+    let blocks = |value: &str| match value {
+        "block" => Ok(true),
+        "allow" => Ok(false),
+        _ => Err(invalid(
+            "aiCrawlers must be block or allow, or server for one site",
+        )),
+    };
     let (Some(site), Some(owner)) = (change.site, owner) else {
         match (
             change.level.as_deref(),
             change.cookies.as_deref(),
+            change.ai_crawlers.as_deref(),
             change.rule,
         ) {
-            (Some("adaptive"), None, None) => policy.adaptive = true,
-            (Some("server"), None, None) => policy.adaptive = false,
-            (None, Some(cookies), None) => policy.cookies = on(cookies)?,
+            (Some("adaptive"), None, None, None) => policy.adaptive = true,
+            (Some("server"), None, None, None) => policy.adaptive = false,
+            (None, Some(cookies), None, None) => policy.cookies = on(cookies)?,
+            (None, None, Some(crawlers), None) => policy.block_ai_crawlers = blocks(crawlers)?,
             _ => {
                 return Err(invalid(
-                    "for every site give level adaptive or server, or cookies on or off",
+                    "for every site give level adaptive or server, cookies on or off, or aiCrawlers block or allow",
                 ));
             }
         }
@@ -4659,22 +4740,25 @@ fn waf_sites_after(
     match (
         change.level.as_deref(),
         change.cookies.as_deref(),
+        change.ai_crawlers.as_deref(),
         change.rule,
     ) {
-        (Some("server"), None, None) => {
+        (Some("server"), None, None, None) => {
             entry.level = None;
             entry.modsecurity = true;
         }
-        (Some(level), None, None) => {
+        (Some(level), None, None, None) => {
             let level: WafLevel = serde_json::from_value(json!(level)).map_err(|_| {
                 invalid("level must be server, off, watch, adaptive, normal or strict")
             })?;
             entry.modsecurity = level != WafLevel::Off;
             entry.level = Some(level);
         }
-        (None, Some("server"), None) => entry.cookies = None,
-        (None, Some(cookies), None) => entry.cookies = Some(on(cookies)?),
-        (None, None, Some(rule)) => {
+        (None, Some("server"), None, None) => entry.cookies = None,
+        (None, Some(cookies), None, None) => entry.cookies = Some(on(cookies)?),
+        (None, None, Some("server"), None) => entry.block_ai_crawlers = None,
+        (None, None, Some(crawlers), None) => entry.block_ai_crawlers = Some(blocks(crawlers)?),
+        (None, None, None, Some(rule)) => {
             let paths = change.path.map_or_else(
                 || vec![None],
                 |path| path.list().into_iter().map(Some).collect(),
@@ -4693,7 +4777,7 @@ fn waf_sites_after(
         }
         _ => {
             return Err(invalid(
-                "give one change: the level of the site, its cookies, or one rule",
+                "give one change: the level of the site, its cookies, its AI crawlers, or one rule",
             ));
         }
     }
@@ -4743,13 +4827,15 @@ fn assert_in_person_change(
     method: &Method,
     agent_path: &str,
 ) -> std::result::Result<(), ApiError> {
-    const IN_PERSON: [&str; 8] = [
+    const IN_PERSON: [&str; 10] = [
+        "/host/backup-recovery",
         "/host/daemons",
         "/host/hooks",
         "/host/identity/root-password",
         "/host/saved-commands",
         "/host/scripts",
         "/host/security-tools/admin-group",
+        "/host/server-restore",
         "/host/tasks",
         "/host/triggers",
     ];
@@ -4889,6 +4975,7 @@ fn default_php_settings(store: &StateStore) -> PhpSettings {
         fpm: default_fpm_settings(),
         ini: BTreeMap::new(),
         disabled_functions: Vec::new(),
+        slow_log_seconds: None,
     }
 }
 
@@ -5675,6 +5762,11 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
             req_str_param(params, "zone", "zone name is required")?,
             body_of(params),
         )?,
+        "dns.mail_provider.preview" => dns_mail_providers::preview(
+            store,
+            req_str_param(params, "zone", "zone name is required")?,
+            body_of(params),
+        )?,
         "dns.templates.get" => {
             json!({ "templates": store.server_settings().list_dns_templates()? })
         }
@@ -5946,6 +6038,7 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
         | "account.mailx.routing.get"
         | "account.mailx.deliverability.get"
         | "account.mailx.deliverability.targets"
+        | "account.mailx.domains.get"
         | "account.mailx.tools.get"
         | "account.mailx.lists.get"
         | "account.mailx.learn.check" => {
@@ -5964,6 +6057,7 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
                 "account.mailx.deliverability.targets" => {
                     account_mailx::deliverability_targets(store, aid, body)?
                 }
+                "account.mailx.domains.get" => mail_domains::view(store, aid)?,
                 "account.mailx.tools.get" => account_mailx::tools_view(store, aid)?,
                 "account.mailx.lists.get" => account_mailx::lists_view(store, aid)?,
                 _ => account_mailx::learn_check(store, aid, body)?,
@@ -6067,22 +6161,13 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
             .server_settings()
             .read_or_default("plugins/installed.json", json!({ "plugins": [] }))?,
         "autossl.scheduler" => workspace_views::build_autossl_scheduler(store)?,
-        "staging.list" => {
+        "applications.list" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            site_staging::list(store, aid)?
+            applications::list(store, aid)?
         }
-        "staging.records" => {
+        "site_copies.list" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            let domain_id = req_str_param(params, "domainId", "domainId is required")?;
-            site_staging::records(store, aid, domain_id)?
-        }
-        "staging.get" => {
-            let aid = req_str_param(params, "accountId", "accountId is required")?;
-            let id = req_str_param(params, "id", "app id is required")?;
-            let app = store
-                .get_installed_app(aid, id)?
-                .ok_or_else(|| XpanelError::new(ErrorCode::NotFound, "staged app not found"))?;
-            json!({ "app": app })
+            site_copies::list(store, aid)?
         }
         "cache.project" | "account.edge_cache.get" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
@@ -6374,7 +6459,7 @@ fn dispatch_store_read(held: &StateStore, op: &str, params: &Value) -> xpanel_co
             }
         }
         "server.remote_service_ips.get" => server_network::remote_ips_view(store)?,
-        "server.site_software.get" => site_software::offer_view(store)?,
+        "server.applications.get" => applications::withheld(store)?,
         "server.support.contact" => workspace_views::support_contact(store)?,
         "server.web_stats.get" => web_stats::server_view(store)?,
         "server.sec.dispatch" => {
@@ -6766,7 +6851,10 @@ fn host_warnings_for(op: &str, applied: &Value, usernames: &BTreeSet<String>) ->
 fn untaken_databases<'a>(op: &str, outcome: &'a Value) -> Option<&'a str> {
     let of_databases = op.starts_with("databases.")
         || op.starts_with("database_users.")
-        || matches!(op, "accounts.trash" | "accounts.restore");
+        || matches!(
+            op,
+            "accounts.trash" | "accounts.restore" | "applications.add"
+        );
     if !of_databases {
         return None;
     }
@@ -6776,6 +6864,10 @@ fn untaken_databases<'a>(op: &str, outcome: &'a Value) -> Option<&'a str> {
 /// False for mutations of panel-only data (branding, preferences, team, audit settings…) that
 /// the host never reads; every other mutation is applied to the host before the request answers.
 fn mutation_applies_to_host(op: &str) -> bool {
+    // The firewall never refuses an address that is admitted to xWHM.
+    if op == "panel_access.put" {
+        return true;
+    }
     const PANEL_ONLY_PREFIXES: &[&str] = &[
         "panel.",
         "panel_access.",
@@ -6822,13 +6914,14 @@ fn mutation_applies_to_host(op: &str) -> bool {
         "server.integrations.put",
         "server.metrics_export.put",
         "server.error_reporting.put",
-        "server.site_software.put",
+        "server.applications.put",
         "dns.dnssec.post",
         "server.ops.resolvers.put",
         "server.mail_reports.send_limits.put",
         "server.account_enhancements.put",
         "accounts.enhancements.set",
-        "staging.record",
+        "site_copies.record",
+        "applications.job",
         "server.mailx.backups.create",
         "transfers.cpanel_imports.create",
         "transfers.cpanel_imports.fetch",
@@ -7200,6 +7293,8 @@ fn dispatch_store_mutate(
         "transfers.live.freeze" => live_transfer::freeze(store, params, &opts),
         "transfers.live.cutover" => live_transfer::cutover(store, params, &opts),
         "transfers.live.revert" => live_transfer::revert(store, params, &opts),
+        "standby.open" => standby::open(store, params, &opts),
+        "standby.close" => standby::close(store, params, &opts),
         "transfers.cpanel_imports.certificates" => cpanel_imports::certificates(store, params),
         "transfers.cpanel_imports.complete" => cpanel_imports::complete(store, params),
         "accounts.create" => {
@@ -8660,63 +8755,6 @@ fn dispatch_store_mutate(
             store.delete_database(id, &opts)?;
             Ok(json!({ "deleted": true }))
         }
-        // The database of a site application: created with its own user for an install, moved
-        // to the trash with its user deleted by a removal, or purged when an install failed.
-        "databases.application" => {
-            let aid = req_str_param(params, "accountId", "accountId is required")?;
-            let name = req_str_param(params, "name", "database name is required")?;
-            let user = req_str_param(params, "user", "database user is required")?;
-            match params.get("action").and_then(Value::as_str) {
-                Some("create") => {
-                    let auth_string =
-                        req_str_param(params, "authString", "authString is required")?;
-                    let db = store.create_database(aid, name, &opts)?;
-                    store.create_database_user(
-                        &NewDatabaseUser {
-                            account_id: aid.to_owned(),
-                            name: user.to_owned(),
-                            auth_string: auth_string.to_owned(),
-                            auth_plugin: Some("mysql_native_password".to_owned()),
-                            initial_grant: Some(DatabaseGrant {
-                                database_id: db.id.clone(),
-                                privileges: vec!["ALL PRIVILEGES".to_owned()],
-                            }),
-                        },
-                        &opts,
-                    )?;
-                    Ok(json!({ "database": name, "user": user }))
-                }
-                Some(action @ ("retire" | "discard")) => {
-                    let db = store
-                        .list_databases(Some(aid))?
-                        .into_iter()
-                        .find(|d| d.name == name);
-                    if let Some(db) = &db {
-                        if action == "discard" {
-                            store.delete_database(&db.id, &opts)?;
-                        } else if db.trashed_at.is_none() {
-                            store.set_database_trashed(
-                                &db.id,
-                                Some(xpanel_state::now_iso_utc()),
-                                &opts,
-                            )?;
-                        }
-                    }
-                    let found = store
-                        .list_database_users(Some(aid))?
-                        .into_iter()
-                        .find(|u| u.name == user);
-                    if let Some(u) = &found {
-                        store.delete_database_user(&u.id, &opts)?;
-                    }
-                    Ok(json!({ "database": name, "found": db.is_some() || found.is_some() }))
-                }
-                _ => Err(XpanelError::new(
-                    ErrorCode::Validation,
-                    "action must be create, retire or discard",
-                )),
-            }
-        }
         "databases.rename" => {
             let id = req_str_param(params, "id", "database id is required")?;
             let name = req_str_param(body, "name", "name is required")?;
@@ -9076,6 +9114,13 @@ fn dispatch_store_mutate(
             let revision = zone_revision(Some(&z));
             Ok(json!({ "zone": z, "revision": revision }))
         }
+        "dns.mail_provider.apply" => dns_mail_providers::apply(
+            store,
+            caller.username(),
+            req_str_param(params, "zone", "zone name is required")?,
+            body,
+            &opts,
+        ),
         "dns.zones.delete" => {
             let zone_name = req_str_param(params, "zone", "zone name is required")?;
             check_zone_revision(body, store.get_zone(zone_name)?.as_ref())?;
@@ -9561,7 +9606,7 @@ fn dispatch_store_mutate(
         }
         "server.integrations.put" => integrations::webhooks_put(store, body),
         "server.config_as_code.apply" => config_as_code::apply(store, caller, body),
-        "server.site_software.put" => site_software::put(store, body),
+        "server.applications.put" => applications::withhold(store, body),
         "server.web_stats.put" => web_stats::put_policy(store, body),
         "server.metrics_export.put" => integrations::metrics_export_put(store, body),
         "server.error_reporting.put" => integrations::error_reporting_put(store, body),
@@ -9626,6 +9671,9 @@ fn dispatch_store_mutate(
                 .ok_or_else(|| XpanelError::new(ErrorCode::Validation, "rows are required"))?;
             mail_import::run(store, aid, rows, false, &opts)
         }
+        op if op.starts_with("mail_access.") => {
+            mailbox_access::mutate(store, caller, op, params, &opts)
+        }
         "account.mailx.archive.put" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             account_mailx::archive_put(store, caller, aid, body, &opts)
@@ -9637,6 +9685,10 @@ fn dispatch_store_mutate(
         "account.mailx.routing.put" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             account_mailx::routing_put(store, caller, aid, body, &opts)
+        }
+        "account.mailx.domains.put" => {
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            mail_domains::put(store, aid, &body["change"], body["sound"] == true, &opts)
         }
         "account.mailx.apply" => account_mailx::apply_check(store, body),
         "team.create" => {
@@ -9995,7 +10047,7 @@ fn dispatch_store_mutate(
             check_cas_hex(
                 params,
                 current_rev,
-                "WHMCS settings changed; reload before saving",
+                "billing settings changed; reload before saving",
             )?;
             let mut stored = store
                 .server_settings()
@@ -10003,7 +10055,7 @@ fn dispatch_store_mutate(
             let Some(obj) = stored.as_object_mut() else {
                 return Err(XpanelError::new(
                     ErrorCode::ServiceUnavailable,
-                    "invalid stored WHMCS state",
+                    "invalid stored billing state",
                 ));
             };
             let existing_settings = obj
@@ -10016,8 +10068,12 @@ fn dispatch_store_mutate(
                     next_settings.insert(key.to_owned(), val.clone());
                 }
             }
+            if let Some(sent) = body.get("system") {
+                let system = billing::system(Some(sent.as_str().unwrap_or("")))?;
+                next_settings.insert("system".to_owned(), json!(system.id));
+            }
             if let Some(sent) = body.get("allowedAddresses") {
-                let allowed = whmcs::allowed_addresses(sent)?;
+                let allowed = billing::allowed_addresses(sent)?;
                 next_settings.insert("allowedAddresses".to_owned(), allowed);
             }
             obj.insert("settings".to_owned(), Value::Object(next_settings));
@@ -10034,7 +10090,7 @@ fn dispatch_store_mutate(
             let Some(obj) = stored.as_object_mut() else {
                 return Err(XpanelError::new(
                     ErrorCode::ServiceUnavailable,
-                    "invalid stored WHMCS state",
+                    "invalid stored billing state",
                 ));
             };
             let secret = format!("xpw_{}", auth::random_token_b64url(32));
@@ -10273,26 +10329,19 @@ fn dispatch_store_mutate(
         }
         "account.waf.put" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
-            let mut keys: Vec<&str> = body
-                .as_object()
-                .map(|o| o.keys().map(String::as_str).collect())
-                .unwrap_or_default();
-            keys.sort_unstable();
-            let (Some(domain), Some(enabled)) = (
+            let switch = |key: &str| body.get(key).and_then(Value::as_bool);
+            let (Some(domain), 3, Some(change)) = (
                 body.get("domain").and_then(Value::as_str),
-                body.get("modsecurity").and_then(Value::as_bool),
+                body.as_object().map_or(0, |o| o.len()),
+                switch("modsecurity")
+                    .map(|on| ("modsecurity", on))
+                    .or_else(|| switch("blockAiCrawlers").map(|on| ("blockAiCrawlers", on))),
             ) else {
                 return Err(XpanelError::new(
                     ErrorCode::Validation,
-                    "only domain, modsecurity and expectedRevision are accepted",
+                    "give domain, expectedRevision and one of modsecurity or blockAiCrawlers",
                 ));
             };
-            if keys != ["domain", "expectedRevision", "modsecurity"] {
-                return Err(XpanelError::new(
-                    ErrorCode::Validation,
-                    "only domain, modsecurity and expectedRevision are accepted",
-                ));
-            }
             if !store
                 .list_domains(Some(aid))?
                 .iter()
@@ -10316,8 +10365,13 @@ fn dispatch_store_mutate(
             // takes no entry.
             let own = sites.of(domain, aid).cloned();
             let mut entry = own.unwrap_or_else(|| SecWafSiteEntry::as_server(aid.to_owned()));
-            entry.modsecurity = enabled;
-            entry.level = None;
+            match change {
+                ("modsecurity", on) => {
+                    entry.modsecurity = on;
+                    entry.level = None;
+                }
+                (_, on) => entry.block_ai_crawlers = Some(on),
+            }
             if entry.follows_server() {
                 sites.sites.remove(domain);
             } else {
@@ -10358,6 +10412,10 @@ fn dispatch_store_mutate(
         "account.php_ini.apply" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             server_php::account_ini_apply(store, aid, body, &opts)
+        }
+        "account.php_slow_log.set" => {
+            let aid = req_str_param(params, "accountId", "accountId is required")?;
+            server_php::account_slow_log_set(store, aid, body, &opts)
         }
         "account.git.register"
         | "account.git.remove"
@@ -10538,7 +10596,13 @@ fn dispatch_store_mutate(
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             web_stats::put_choices(store, aid, body)
         }
-        "staging.record" => site_staging::record(store, caller.username(), params),
+        "databases.site_copy" => site_copies::prepare(store, caller.username(), params, &opts),
+        "databases.site_copy_settle" => site_copies::settled(store, params, &opts),
+        "databases.site_copy_delete" => site_copies::delete(store, params, &opts),
+        "applications.add" => applications::add(store, caller.username(), params, &opts),
+        "applications.job" => applications::job(store, params),
+        "applications.settle" => applications::settled(store, params, &opts),
+        "site_copies.record" => site_copies::record(store, params),
         "transfers.credentials.create" | "transfers.credentials.delete" => {
             let rel = "transfers/credentials.json";
             let mut cur = store
@@ -11908,6 +11972,8 @@ async fn inject_meta_and_security_headers(
         && path_str != "/api/internal/ingress-gate"
         // Visitors of every site ask it, over HTTP too; it takes only what nginx sends.
         && path_str != visitor_check::ROUTE
+        // So does the browser of a person who opens WordPress from the panel.
+        && path_str != site_sign_in::ROUTE
     {
         if state.config.require_secure_cookies && !is_tls && !is_cli_peer {
             let mut resp = ApiError::unchanged(
@@ -12364,6 +12430,11 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
         root: config.state_root.clone(),
         state_gid: None,
     }));
+    let old_secret = key_change::old_secret_path(&config.server_secret_file);
+    if config.server_secret.is_none() && old_secret.exists() {
+        let old = load_secret_from_opt_or_file(None, &old_secret, "old server secret")?;
+        key_change::take_over(&db, &store, &old, &server_secret)?;
+    }
     // Uploaded catalogs translate this process's server messages from the start.
     if let Err(err) = panel_languages::install_catalogs(&store) {
         tracing::warn!(error = %err, "saved language catalogs were not installed");
@@ -12400,6 +12471,8 @@ pub async fn run(config: ApiConfig) -> xpanel_core::Result<()> {
     account_provision::settle_interrupted(base_state.clone()).await;
     ops_assistant::spawn(base_state.clone(), shutdown_rx.clone()).await;
     server_nodes::spawn_pin_watch(base_state.clone(), shutdown_rx.clone());
+    standby::spawn(base_state.clone(), shutdown_rx.clone());
+    shared_bans::spawn(base_state.clone(), shutdown_rx.clone());
     firewall_workspace::resume_pending(&base_state);
     assistant::schedule(&base_state, shutdown_rx.clone());
 
@@ -12582,6 +12655,13 @@ mod waf_site_tests {
         );
         let back = after(&own, json!({ "site": "shop.example", "cookies": "server" })).unwrap();
         assert!(back.sites.is_empty());
+        let blocked = after(&none, json!({ "aiCrawlers": "block" })).unwrap();
+        assert!(blocked.blocks_ai_crawlers("shop.example", "a"));
+        let open = json!({ "site": "shop.example", "aiCrawlers": "allow" });
+        let own = after(&blocked, open).unwrap();
+        assert!(!own.blocks_ai_crawlers("shop.example", "a"));
+        // The choice of an account that had the name before does not count.
+        assert!(own.blocks_ai_crawlers("shop.example", "b"));
     }
 
     #[test]
@@ -12630,6 +12710,9 @@ mod waf_site_tests {
             json!({ "level": "strict" }),
             json!({ "rule": 942100 }),
             json!({ "level": "adaptive", "cookies": "on" }),
+            json!({ "cookies": "on", "aiCrawlers": "block" }),
+            json!({ "aiCrawlers": "server" }),
+            json!({ "site": "shop.example", "aiCrawlers": "on" }),
             json!({ "site": "shop.example", "level": "strict", "cookies": "on" }),
             json!({ "site": "shop.example", "level": "highest" }),
             json!({ "site": "shop.example", "cookies": "yes" }),
@@ -12651,11 +12734,21 @@ mod untaken_databases_tests {
             "databases.remote_hosts.put",
             "database_users.password",
             "accounts.trash",
+            // The job that starts next writes into the database.
+            "applications.add",
+            "databases.site_copy",
         ] {
+            assert!(mutation_applies_to_host(op), "{op}");
             assert_eq!(untaken_databases(op, &waits), Some("down"), "{op}");
             assert_eq!(untaken_databases(op, &json!({ "status": "applied" })), None);
         }
-        for op in ["domains.create", "accounts.suspend", "accounts.create"] {
+        for op in [
+            "domains.create",
+            "accounts.suspend",
+            "accounts.create",
+            "applications.settle",
+        ] {
+            assert!(mutation_applies_to_host(op), "{op}");
             assert_eq!(untaken_databases(op, &waits), None, "{op}");
         }
     }

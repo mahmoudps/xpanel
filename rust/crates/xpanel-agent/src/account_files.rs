@@ -26,7 +26,7 @@ use xpanel_core::protocol::{
     HelperProgress, HelperResponseEnvelope, HelperStdinPayload, MAX_CONFINED_ACCOUNT_ID,
     MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDERR_BYTES,
     MAX_HELPER_STDIN_BYTES, MAX_HELPER_STDOUT_BYTES, MAX_LIST_ENTRIES_CEILING,
-    MIN_CONFINED_ACCOUNT_ID,
+    MIN_CONFINED_ACCOUNT_ID, file_worker_memory,
 };
 use xpanel_core::{ErrorCode, Limit, Result};
 
@@ -38,7 +38,9 @@ pub const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 pub const MAX_ACTIVE_FILE_WORKERS: usize = 4;
 pub const MAX_ACTIVE_ARCHIVE_OPERATIONS: usize = 2;
 pub const DEFAULT_HELPER_TIMEOUT_MS: u64 = 15_000;
-pub const ARCHIVE_HELPER_TIMEOUT_MS: u64 = 120_000;
+pub const EMPTY_TRASH_TIMEOUT_MS: u64 = 120_000;
+/// Runs as a job: nothing waits for its end on an open request.
+pub const ARCHIVE_HELPER_TIMEOUT_MS: u64 = 900_000;
 /// The longest helper stderr line read whole: a progress line names one entry path.
 const MAX_HELPER_LINE_BYTES: usize = 8192;
 
@@ -262,8 +264,10 @@ impl AccountFileRunner {
             request,
             AccountFileRequest::EmptyTrash { .. } | AccountFileRequest::PurgeTrash { .. }
         );
-        let timeout_ms = if is_archive || empties {
+        let timeout_ms = if is_archive {
             ARCHIVE_HELPER_TIMEOUT_MS
+        } else if empties {
+            EMPTY_TRASH_TIMEOUT_MS
         } else {
             DEFAULT_HELPER_TIMEOUT_MS
         };
@@ -323,6 +327,7 @@ impl AccountFileRunner {
         }
 
         let slice_unit = format!("xpanel-{uid}.slice");
+        let memory = file_worker_memory(is_archive);
         let args = vec![
             "--system".to_string(),
             "--no-ask-password".to_string(),
@@ -340,7 +345,7 @@ impl AccountFileRunner {
             "--property=TimeoutStopSec=2s".to_string(),
             "--property=SendSIGKILL=yes".to_string(),
             "--property=NoNewPrivileges=yes".to_string(),
-            "--property=MemoryMax=64M".to_string(),
+            format!("--property=MemoryMax={memory}"),
             "--property=MemorySwapMax=0".to_string(),
             "--property=TasksMax=1".to_string(),
             "--property=CPUQuota=100%".to_string(),

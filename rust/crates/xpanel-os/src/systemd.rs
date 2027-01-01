@@ -538,6 +538,17 @@ net.ipv6.conf.all.forwarding = {v}\n"
     }
 }
 
+/// After an unclean stop systemd counts the quotas again, which `quotacheck` refuses on a mounted system disk, so the unit
+/// fails. Journaled quotas are right without it: the count is passed over where `/etc/fstab` has them. By the names
+/// of the unit before and since systemd 257.
+pub fn quota_check_dropins() -> [RenderedFile; 3] {
+    ["", "-root", "@"].map(|kind| RenderedFile {
+        path: format!("/etc/systemd/system/systemd-quotacheck{kind}.service.d/90-xpanel.conf"),
+        content: "# Managed by xPanel. Changes are overwritten on the next config generation.\n[Service]\nExecCondition=/bin/sh -c \"! grep -Eq ^[^#].*usrjquota= /etc/fstab\"\n".to_string(),
+        mode: 0o644,
+    })
+}
+
 // =================================================================================================
 // Scheduled host tasks, scripts, hooks & systemd units (packages/render/src/system/host-tools.ts)
 // =================================================================================================

@@ -1,9 +1,10 @@
-//! Root's Composer workspace (`/host/composer`): the saved PHP sites, the Composer binary, one
-//! project's manifest, lock and installed packages, and reviewed `install`/`update` jobs.
+//! The Composer workspace, root's for every site (`/host/composer`) and an account's for its own
+//! (`/accounts/{username}/composer`): the saved PHP sites, the Composer binary, one project's
+//! manifest, lock and installed packages, and reviewed `install`/`update` jobs.
 //!
 //! Composer runs as the site's account, in its slice and sandbox, like the account's own shell
-//! would: root never runs it, project scripts and plugins stay off, and the job log is the live
-//! output. Every file is read through the confined account file helper. A job is done only when
+//! would: root never runs it, project scripts and plugins stay off unless the request asks for
+//! them, and the job log is the live output. Every file is read through the confined account file helper. A job is done only when
 //! `vendor/` and `composer.lock` exist afterwards.
 
 use std::collections::BTreeMap;
@@ -218,11 +219,13 @@ struct Target {
     dir: String,
 }
 
-fn targets(state: &AgentAppState) -> Result<Vec<Target>> {
+/// The sites of `owner`, or of every account.
+fn targets(state: &AgentAppState, owner: Option<&str>) -> Result<Vec<Target>> {
     let store = state.store.live();
     let accounts: BTreeMap<String, AccountRecord> = store
         .list_account_records()?
         .into_iter()
+        .filter(|a| owner.is_none_or(|o| a.account.username == o))
         .map(|a| (a.account.id.clone(), a))
         .collect();
     let mut out = Vec::new();
@@ -293,22 +296,41 @@ fn project_view(selector: &str, state: &str, reason: Option<&str>) -> Value {
     })
 }
 
+/// Frameworks serve a folder below the project (`public`): without a `composer.json` in the
+/// document root, the project is the folder above that has one.
+fn folder_above(dir: &str) -> Option<&str> {
+    dir.rsplit_once('/').map(|(above, _)| above)
+}
+
+/// The project folder of the site and its manifest.
+async fn project(state: &AgentAppState, t: &Target) -> Result<(String, Option<String>)> {
+    for dir in [Some(t.dir.as_str()), folder_above(&t.dir)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(manifest) = read_text(state, &t.acc, &format!("{dir}/composer.json")).await? {
+            return Ok((dir.to_owned(), Some(manifest)));
+        }
+    }
+    Ok((t.dir.clone(), None))
+}
+
 /// One project's documents, read as the account. Flags are booleans, as the workspace page reads
 /// them; `state` and `reason` say why a flag is false.
 async fn inspect(state: &AgentAppState, t: &Target) -> Value {
     let selector = t.domain.id.as_str();
     let read = |name: String| async move { read_text(state, &t.acc, &name).await };
-    let manifest = match read(format!("{}/composer.json", t.dir)).await {
-        Ok(Some(m)) => m,
-        Ok(None) => {
+    let (dir, manifest) = match project(state, t).await {
+        Ok((dir, Some(m))) => (dir, m),
+        Ok((_, None)) => {
             return project_view(selector, "missing", Some("composer-json-missing"));
         }
         Err(_) => return project_view(selector, "unavailable", Some("project-read-unavailable")),
     };
     let documents = async {
-        let lock = read(format!("{}/composer.lock", t.dir)).await?;
-        let installed = read(format!("{}/vendor/composer/installed.json", t.dir)).await?;
-        let vendor = list_dir(state, &t.acc, &t.dir)
+        let lock = read(format!("{dir}/composer.lock")).await?;
+        let installed = read(format!("{dir}/vendor/composer/installed.json")).await?;
+        let vendor = list_dir(state, &t.acc, &dir)
             .await?
             .iter()
             .any(|(n, d)| n == "vendor" && *d);
@@ -328,13 +350,18 @@ async fn inspect(state: &AgentAppState, t: &Target) -> Value {
         && locked.iter().all(|r| r.locked == r.installed);
     json!({
         "selector": selector, "state": "read", "reason": null,
+        "directory": format!("{}/{dir}", t.acc.account.home),
         "manifest": true, "lock": lock.is_some(), "vendor": vendor && installed.is_some(),
         "lockMatch": matches, "lockFreshness": "not-verified", "packages": package_rows(&rows),
     })
 }
 
-/// `GET /host/composer[?domainId=<id>]`.
-pub async fn workspace(state: &AgentAppState, query: Option<&str>) -> Result<Value> {
+/// `GET /host/composer[?domainId=<id>]`, and the same of one account.
+pub async fn workspace(
+    state: &AgentAppState,
+    owner: Option<&str>,
+    query: Option<&str>,
+) -> Result<Value> {
     static SELECTOR: OnceLock<Regex> = OnceLock::new();
     let selector = match query.filter(|q| !q.is_empty()) {
         None => None,
@@ -349,7 +376,7 @@ pub async fn workspace(state: &AgentAppState, query: Option<&str>) -> Result<Val
                 })?,
         ),
     };
-    let mut all = targets(state)?;
+    let mut all = targets(state, owner)?;
     all.sort_by(|a, b| a.domain.name.cmp(&b.domain.name));
     let selected = match selector {
         None => Value::Null,
@@ -399,12 +426,13 @@ pub struct JobRequest {
     pub domain_id: String,
     pub php_version: Option<String>,
     pub mirror: Option<String>,
+    pub scripts: bool,
     pub expected_revision: Option<String>,
     pub review_fingerprint: Option<String>,
 }
 
 /// Exactly `action`, `domainId`, `phpVersion`, `mirror` (and on apply the reviewed revision and
-/// fingerprint).
+/// fingerprint); `scripts` lets the project's own scripts and plugins run.
 pub fn parse_job_request(body: &Value, apply: bool) -> Result<JobRequest> {
     static VERSION: OnceLock<Regex> = OnceLock::new();
     let invalid = || {
@@ -418,6 +446,13 @@ pub fn parse_job_request(body: &Value, apply: bool) -> Result<JobRequest> {
     if apply {
         keys.extend(["expectedRevision", "reviewFingerprint"]);
     }
+    let scripts = match obj.get("scripts") {
+        None => false,
+        Some(asked) => {
+            keys.push("scripts");
+            asked.as_bool().ok_or_else(invalid)?
+        }
+    };
     if obj.len() != keys.len() || keys.iter().any(|k| !obj.contains_key(*k)) {
         return Err(invalid());
     }
@@ -455,12 +490,13 @@ pub fn parse_job_request(body: &Value, apply: bool) -> Result<JobRequest> {
         domain_id: domain_id.to_owned(),
         php_version,
         mirror,
+        scripts,
         expected_revision: hash("expectedRevision")?,
         review_fingerprint: hash("reviewFingerprint")?,
     })
 }
 
-fn php_binary(family: OsFamily, version: &str) -> Result<String> {
+pub(crate) fn php_binary(family: OsFamily, version: &str) -> Result<String> {
     let v = xpanel_os::validate::assert_php_version(version)?;
     Ok(match family {
         OsFamily::Debian => format!("/usr/bin/php{v}"),
@@ -469,8 +505,8 @@ fn php_binary(family: OsFamily, version: &str) -> Result<String> {
 }
 
 /// The Composer commands of one job: the account's global mirror setting (cleared without a
-/// mirror, so a job never inherits an old one), then `install` or `update` with plugins and
-/// scripts off. Both run as the account in the project directory.
+/// mirror, so a job never inherits an old one), then `install` or `update`, with the project's
+/// plugins and scripts off unless `scripts`. Both run as the account in the project directory.
 pub fn job_argvs(
     acc: &AccountRecord,
     doc_root: &str,
@@ -478,6 +514,7 @@ pub fn job_argvs(
     php_version: &str,
     action: &str,
     mirror: Option<&str>,
+    scripts: bool,
 ) -> Result<[Vec<String>; 2]> {
     if !matches!(action, "install" | "update") || mirror.is_some_and(|m| !is_mirror(m)) {
         return Err(unchanged(
@@ -517,18 +554,20 @@ pub fn job_argvs(
             m.to_owned(),
         ]),
     }
-    let command = [
+    let mut command = [
         php.as_str(),
         COMPOSER,
         action,
         "--no-interaction",
-        "--no-plugins",
-        "--no-scripts",
         "--no-ansi",
         "--prefer-dist",
         "--no-progress",
     ]
-    .map(str::to_owned);
+    .map(str::to_owned)
+    .to_vec();
+    if !scripts {
+        command.extend(["--no-plugins", "--no-scripts"].map(str::to_owned));
+    }
     Ok([
         account_command(acc, &run(MIRROR_SECS), &config)?,
         account_command(acc, &run(RUN_SECS), &command)?,
@@ -539,22 +578,24 @@ fn sha_json(v: &Value) -> String {
     sha256_hex(serde_json::to_string(v).unwrap_or_default().as_bytes())
 }
 
-/// `POST /host/composer/jobs/{preview|apply}`: preview answers the review; apply checks it is
-/// still the reviewed project and queues the job (202).
+/// `POST /host/composer/jobs/{preview|apply}`: preview answers the review; apply checks it is still
+/// the reviewed project and queues the job (202). An account runs its own project at once (`run`).
 pub async fn job(
     state: &AgentAppState,
+    owner: Option<&str>,
     action: &str,
     body: &Value,
     actor: &str,
 ) -> Result<(StatusCode, Value)> {
-    let apply = match action {
-        "preview" => false,
-        "apply" => true,
+    let apply = match (action, owner) {
+        ("preview", None) => false,
+        ("apply", None) | ("run", Some(_)) => true,
         _ => return Err(unchanged(ErrorCode::NotFound, "action not found")),
     };
-    let req = parse_job_request(body, apply)?;
+    let reviewed = action == "apply";
+    let req = parse_job_request(body, reviewed)?;
     let family = state.os.family;
-    let t = targets(state)?
+    let t = targets(state, owner)?
         .into_iter()
         .find(|t| t.domain.id == req.domain_id)
         .ok_or_else(|| {
@@ -580,19 +621,18 @@ pub async fn job(
             "Composer is not installed at {COMPOSER}"
         )));
     }
-    let manifest = read_text(state, &t.acc, &format!("{}/composer.json", t.dir))
-        .await?
-        .ok_or_else(|| {
-            xpanel_err_detail(
-                ErrorCode::Validation,
-                "COMPOSER_JSON_MISSING",
-                &[
-                    ("stateChanged", json!(false)),
-                    ("reason", json!("COMPOSER_JSON_MISSING")),
-                ],
-            )
-        })?;
-    let lock = read_text(state, &t.acc, &format!("{}/composer.lock", t.dir)).await?;
+    let (dir, manifest) = project(state, &t).await?;
+    let manifest = manifest.ok_or_else(|| {
+        xpanel_err_detail(
+            ErrorCode::Validation,
+            "COMPOSER_JSON_MISSING",
+            &[
+                ("stateChanged", json!(false)),
+                ("reason", json!("COMPOSER_JSON_MISSING")),
+            ],
+        )
+    })?;
+    let lock = read_text(state, &t.acc, &format!("{dir}/composer.lock")).await?;
     let rows = parse_documents(&manifest, lock.as_deref(), None).ok_or_else(|| {
         xpanel_err_detail(
             ErrorCode::Validation,
@@ -606,10 +646,11 @@ pub async fn job(
     let expected_revision = sha_json(&json!([manifest, lock]));
     let review_fingerprint = sha_json(&json!([
         t.domain.id,
-        t.dir,
+        dir,
         req.action,
         version,
         req.mirror,
+        req.scripts,
         expected_revision
     ]));
     let packages: Vec<Value> = rows
@@ -631,8 +672,9 @@ pub async fn job(
     if !apply {
         return Ok((StatusCode::OK, json!({ "review": review })));
     }
-    if req.expected_revision.as_deref() != Some(expected_revision.as_str())
-        || req.review_fingerprint.as_deref() != Some(review_fingerprint.as_str())
+    if reviewed
+        && (req.expected_revision.as_deref() != Some(expected_revision.as_str())
+            || req.review_fingerprint.as_deref() != Some(review_fingerprint.as_str()))
     {
         return Err(unchanged(
             ErrorCode::Conflict,
@@ -644,13 +686,32 @@ pub async fn job(
     })?;
     let [mirror_argv, run_argv] = job_argvs(
         &t.acc,
-        &t.domain.doc_root,
+        &format!("{}/{dir}", t.acc.account.home),
         family,
         &version,
         &req.action,
         req.mirror.as_deref(),
+        req.scripts,
     )?;
-    let (acc, dir) = (t.acc.clone(), t.dir.clone());
+    let mut steps = vec![JobStep::new(
+        "composer-run",
+        StoredMessage::new("Run Composer as the account", json!({})),
+        run_argv,
+        u64::from(RUN_SECS + 10),
+    )];
+    // An account that names no mirror keeps the one it set for itself.
+    if owner.is_none() || req.mirror.is_some() {
+        steps.insert(
+            0,
+            JobStep::new(
+                "composer-mirror",
+                StoredMessage::new("Set the package mirror", json!({})),
+                mirror_argv,
+                u64::from(MIRROR_SECS + 10),
+            ),
+        );
+    }
+    let acc = t.acc.clone();
     let plan = JobPlan {
         kind: format!("composer.dependencies.{}", req.action),
         summary: StoredMessage::new(
@@ -660,23 +721,10 @@ pub async fn job(
         account_id: Some(t.acc.account.id.clone()),
         detail: json!({
             "domain": t.domain.name, "account": t.acc.account.username, "action": req.action,
-            "phpVersion": version, "mirror": req.mirror, "scripts": false, "plugins": false,
+            "phpVersion": version, "mirror": req.mirror, "scripts": req.scripts, "plugins": req.scripts,
             "reviewFingerprint": review_fingerprint,
         }),
-        steps: vec![
-            JobStep::new(
-                "composer-mirror",
-                StoredMessage::new("Set the package mirror", json!({})),
-                mirror_argv,
-                u64::from(MIRROR_SECS + 10),
-            ),
-            JobStep::new(
-                "composer-run",
-                StoredMessage::new("Run Composer as the account", json!({})),
-                run_argv,
-                u64::from(RUN_SECS + 10),
-            ),
-        ],
+        steps,
         on_failure: vec![],
         verify: Some(Box::new(move || {
             Box::pin(async move {
@@ -713,7 +761,10 @@ pub async fn job(
             })
         })),
     };
-    let job = state.jobs.submit(plan, actor).await?;
+    let job = match owner {
+        Some(_) => state.jobs.submit_own(plan, actor).await?,
+        None => state.jobs.submit(plan, actor).await?,
+    };
     Ok((StatusCode::ACCEPTED, json!({ "job": job })))
 }
 
@@ -745,6 +796,7 @@ mod tests {
             "8.3",
             "install",
             Some("https://mirror.example.test/packagist"),
+            false,
         )
         .unwrap();
         for argv in [&mirror, &run] {
@@ -770,11 +822,11 @@ mod tests {
                 COMPOSER,
                 "install",
                 "--no-interaction",
-                "--no-plugins",
-                "--no-scripts",
                 "--no-ansi",
                 "--prefer-dist",
-                "--no-progress"
+                "--no-progress",
+                "--no-plugins",
+                "--no-scripts"
             ]
         );
         assert_eq!(
@@ -789,15 +841,17 @@ mod tests {
                 "https://mirror.example.test/packagist"
             ]
         );
-        let [cleared, _] = job_argvs(
+        let [cleared, with_scripts] = job_argvs(
             &account(),
             "/home/alice/public_html",
             OsFamily::Rhel,
             "8.2",
             "update",
             None,
+            true,
         )
         .unwrap();
+        assert!(tail(&with_scripts).ends_with(&["--no-progress".to_owned()]));
         assert_eq!(tail(&cleared)[0], "/opt/remi/php82/root/usr/bin/php");
         assert_eq!(&tail(&cleared)[6..], ["--unset", "repos.packagist"]);
     }
@@ -806,7 +860,12 @@ mod tests {
     fn job_requests_refuse_option_injection_and_extra_keys() {
         let ok =
             json!({ "action": "install", "domainId": DOMAIN, "phpVersion": null, "mirror": null });
-        assert!(parse_job_request(&ok, false).is_ok());
+        assert!(!parse_job_request(&ok, false).unwrap().scripts);
+        let mut scripts = ok.clone();
+        scripts["scripts"] = json!(true);
+        assert!(parse_job_request(&scripts, false).unwrap().scripts);
+        scripts["scripts"] = json!("yes");
+        assert!(parse_job_request(&scripts, false).is_err());
         for body in [
             json!({ "action": "--working-dir=/", "domainId": DOMAIN, "phpVersion": null, "mirror": null }),
             json!({ "action": "require", "domainId": DOMAIN, "phpVersion": null, "mirror": null }),
@@ -835,14 +894,30 @@ mod tests {
                 OsFamily::Debian,
                 "8.3",
                 "--version",
-                None
+                None,
+                false
             )
             .is_err()
         );
         assert!(
-            job_argvs(&account(), "/etc", OsFamily::Debian, "8.3", "install", None).is_err(),
+            job_argvs(
+                &account(),
+                "/etc",
+                OsFamily::Debian,
+                "8.3",
+                "install",
+                None,
+                false
+            )
+            .is_err(),
             "the project directory stays in the home"
         );
+    }
+
+    #[test]
+    fn the_folder_above_a_public_folder_can_hold_the_project_but_never_the_home() {
+        assert_eq!(folder_above("shop/public"), Some("shop"));
+        assert_eq!(folder_above("public_html"), None);
     }
 
     #[test]

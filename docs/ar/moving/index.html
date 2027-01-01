@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>انقل حسابات الاستضافة إلى xPanel</title>
-<meta name="description" content="كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.">
+<meta name="description" content="كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel أو Virtualmin أو CloudPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.">
 <link rel="canonical" href="https://xpanel.atyaf.co/ar/moving/">
 <link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/moving/">
 <link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/moving/">
@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="xPanel">
 <meta property="og:locale" content="ar_AR">
 <meta property="og:title" content="انقل حسابات الاستضافة إلى xPanel">
-<meta property="og:description" content="كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.">
+<meta property="og:description" content="كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel أو Virtualmin أو CloudPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.">
 <meta property="og:url" content="https://xpanel.atyaf.co/ar/moving/">
 <meta property="og:image" content="https://xpanel.atyaf.co/site/share-ar.png">
 <meta property="og:image:width" content="1280">
@@ -25,7 +25,7 @@
 <link rel="preload" href="../../site/fonts/Tajawal-Medium.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../../site/fonts/Tajawal-Bold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../../site/site.css?8be63607">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/ar/moving/","url":"https://xpanel.atyaf.co/ar/moving/","name":"انقل حسابات الاستضافة إلى xPanel","description":"كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.","inLanguage":"ar","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/ar/"},{"@type":"ListItem","position":2,"name":"انقل حسابات الاستضافة إلى xPanel"}]}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/ar/moving/","url":"https://xpanel.atyaf.co/ar/moving/","name":"انقل حسابات الاستضافة إلى xPanel","description":"كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel أو Virtualmin أو CloudPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.","inLanguage":"ar","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/ar/"},{"@type":"ListItem","position":2,"name":"انقل حسابات الاستضافة إلى xPanel"}]}}]}</script>
 </head>
 <body>
 <a class="skip" href="#content">انتقل إلى المحتوى</a>
@@ -52,7 +52,7 @@
 <section class="wrap">
 <h2>ثلاث طرق</h2>
 <ul class="ways">
-<li><strong>إلى خادم جديد</strong><span>تقرأ xPanel الخادم القديم عبر SSH وتنسخ الحسابات. ويبقى القديم يخدم الزوار حتى تحوّل أنت.</span><span class="from">من cPanel وPlesk وDirectAdmin وHestiaCP وCyberPanel وaaPanel، ومن خادم بلا لوحة</span></li>
+<li><strong>إلى خادم جديد</strong><span>تقرأ xPanel الخادم القديم عبر SSH وتنسخ الحسابات. ويبقى القديم يخدم الزوار حتى تحوّل أنت.</span><span class="from">من cPanel وPlesk وDirectAdmin وHestiaCP وCyberPanel وaaPanel وVirtualmin وCloudPanel، ومن خادم بلا لوحة</span></li>
 <li><strong>على الخادم نفسه</strong><span>تبقى الملفات وقواعد البيانات والبريد على قرصها، وتحل xPanel محل اللوحة القديمة. وأمر واحد يعيد القديمة ما دمت لم تُزلها.</span><span class="from">من HestiaCP وCyberPanel وDirectAdmin وaaPanel، على الأنظمة أدناه</span></li>
 <li><strong>بين خادمي xPanel</strong><span>تُؤخذ نسخة أولى والحساب يعمل. ثم يتوقف قليلاً، وتلحق به آخر التغييرات، وينتقل الزوار إلى الخادم الجديد.</span><span class="from">من xPanel</span></li>
 </ul>
@@ -91,7 +91,7 @@
 <section class="band">
 <div class="wrap">
 <h2>من أي لوحة، وعلى أي نظام</h2>
-<p class="intro">في مختبرات تحاكي الخوادم الحقيقية نُقلت من كل لوحة عشرة مواقع من أنواع مختلفة وقورنت بمصدرها.</p>
+<p class="intro">في مختبرات تحاكي الخوادم الحقيقية نُقلت من كل لوحة عشرة مواقع أو أكثر من أنواع مختلفة، وقورنت بمصدرها.</p>
 <table class="moves">
 <thead><tr><th scope="col">من</th><th scope="col">إلى خادم جديد</th><th scope="col">على الخادم نفسه</th></tr></thead>
 <tbody>
@@ -101,11 +101,13 @@
 <tr><th scope="row"><bdi dir="ltr">HestiaCP</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12, 13</bdi></span></td></tr>
 <tr><th scope="row"><bdi dir="ltr">CyberPanel</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">AlmaLinux 8, 9, 10</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 8</bdi></span></td></tr>
 <tr><th scope="row"><bdi dir="ltr">aaPanel</bdi></th><td>نعم</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 9</bdi></span></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Virtualmin</bdi></th><td>نعم</td><td>لا</td></tr>
+<tr><th scope="row"><bdi dir="ltr">CloudPanel</bdi></th><td>نعم</td><td>لا</td></tr>
 <tr><th scope="row">خادم بلا لوحة</th><td>نعم</td><td>تعرض الخطة فقط</td></tr>
 <tr><th scope="row">خادم xPanel آخر</th><td>نعم، وهو يعمل</td><td>لا حاجة إليه</td></tr>
 </tbody>
 </table>
-<p class="note">يذكر <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/CONVERT.md">دليل التحويل</a> إصدارات اللوحات التي حُوّلت.</p>
+<p class="note">جُرّب Virtualmin 8 وCloudPanel 2 على Debian 12 فقط. وليس في CloudPanel بريد ولا DNS لينتقل. ويذكر <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/CONVERT.md">دليل التحويل</a> إصدارات اللوحات التي حُوّلت.</p>
 </div>
 </section>
 <section class="wrap split">

@@ -218,7 +218,8 @@ fn account_by_username(state: &AgentAppState, username: &str) -> Result<StoredAc
 /// back. `None` when the account is not moving.
 async fn settle(state: &AgentAppState, username: &str, actor: &str) -> Result<Option<bool>> {
     let account = account_by_username(state, username)?;
-    let Some(home_move) = &account.home_move else {
+    // A change of the user name ends by its own journal.
+    let Some(home_move) = (account.home_move.as_ref()).filter(|m| m.username.is_none()) else {
         return Ok(None);
     };
     let arrived = Path::new(&home_move.to).is_dir();
@@ -286,7 +287,7 @@ pub async fn view(state: &AgentAppState, username: &str) -> Result<Value> {
         .collect();
     Ok(json!({
         "home": account.home,
-        "movingTo": account.home_move.as_ref().map(|m| &m.to),
+        "movingTo": account.home_move.as_ref().filter(|m| m.username.is_none()).map(|m| &m.to),
         "running": is_running(state, &account.id).await?,
         "roots": roots,
     }))

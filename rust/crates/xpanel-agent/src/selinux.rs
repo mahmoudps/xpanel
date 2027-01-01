@@ -4,6 +4,7 @@ use std::path::Path;
 
 use xpanel_core::Result;
 
+use crate::error::host_gated;
 use crate::executor::{HostAction, LinuxHostExecutor};
 
 const RESTORECON: &str = "/usr/sbin/restorecon";
@@ -50,6 +51,54 @@ pub fn label_argv(listing: &str, kind: &str, port: u16) -> Option<Vec<String>> {
     };
     let argv = [SEMANAGE, "port", mode, "-t", kind, "-p", "tcp", &port];
     Some(argv.map(str::to_owned).to_vec())
+}
+
+const SEMODULE: &str = "/usr/sbin/semodule";
+/// The module that lets Postfix ask the two services beside it in its queue folder. It is
+/// loaded by the agent, since an update does not run the installer again.
+const MAIL_SOCKETS: &str = "/etc/xpanel/xpanel_mail_sockets.cil";
+
+fn mail_sockets() -> String {
+    let mut out =
+        "; Managed by xPanel: Postfix asks the agent and the footers' service.\n".to_owned();
+    for program in ["postfix_smtp_t", "postfix_smtpd_t", "postfix_cleanup_t"] {
+        out += &format!(
+            "(allow {program} postfix_spool_t (dir (search getattr)))\n\
+             (allow {program} postfix_spool_t (sock_file (write getattr)))\n\
+             (allow {program} unconfined_service_t (unix_stream_socket (connectto)))\n\
+             (allow {program} init_t (unix_stream_socket (connectto)))\n"
+        );
+    }
+    // systemd makes the two sockets there.
+    out += "(allow init_t postfix_spool_t (dir (search getattr open read write add_name remove_name)))\n\
+            (allow init_t postfix_spool_t (sock_file (create getattr setattr unlink write)))\n";
+    out
+}
+
+/// Loads [`MAIL_SOCKETS`] where SELinux labels files, once for each wording of it. Written only
+/// after it is loaded, so a refusal is tried again.
+pub(crate) async fn allow_mail_sockets(executor: &LinuxHostExecutor) -> Result<()> {
+    let module = mail_sockets();
+    let loaded = || std::fs::read_to_string(MAIL_SOCKETS).is_ok_and(|known| known == module);
+    if !Path::new(SEMODULE).exists() || !Path::new(ENFORCE).exists() || loaded() {
+        return Ok(());
+    }
+    let unwritten = |e: std::io::Error| {
+        host_gated(format!(
+            "the SELinux module of the mail sockets was not written: {e}"
+        ))
+    };
+    // semodule names the module after its file.
+    let fresh = MAIL_SOCKETS.replace("/etc/xpanel/", "/run/");
+    std::fs::write(&fresh, &module).map_err(unwritten)?;
+    let argv = [SEMODULE, "-i", &fresh].map(str::to_owned).to_vec();
+    let load = HostAction::Exec {
+        argv,
+        run_as_user: None,
+    };
+    executor.run_action(&load).await?;
+    std::fs::write(MAIL_SOCKETS, &module).map_err(unwritten)?;
+    std::fs::remove_file(&fresh).map_err(unwritten)
 }
 
 /// Gives a restored home the types Apache and PHP may read
@@ -114,5 +163,12 @@ mod tests {
             ]
         );
         assert!(enforces(Some("1")) && !enforces(Some("0\n")) && !enforces(None));
+    }
+
+    #[test]
+    fn systemd_may_make_the_sockets_beside_postfix() {
+        let module = mail_sockets();
+        assert!(module.contains("(allow init_t postfix_spool_t (sock_file (create "));
+        assert_eq!(module.matches('(').count(), module.matches(')').count());
     }
 }

@@ -26,7 +26,7 @@ use crate::ports::DurableJobRecord;
 use crate::release_channel;
 use crate::routes::AgentAppState;
 use crate::schedulers::iso;
-use crate::site_software::CatalogPaths;
+use crate::signed_files::CatalogPaths;
 use crate::state_store::{atomic_write_json, read_json_if_exists};
 
 pub const UPDATER_LEDGER: &str = "/var/lib/xpanel/updater.json";
@@ -292,6 +292,9 @@ async fn fetch_admitted(
 
 pub async fn tick(st: &AgentAppState, now: OffsetDateTime) -> Result<String> {
     let checked = release_channel::nightly(st, ACTOR, now).await;
+    if let Err(e) = crate::app_index::tick(st, now).await {
+        tracing::warn!(error = %e.message, "the application index was not read");
+    }
     let path = Path::new(UPDATER_LEDGER);
     let saved: UpdaterLedger = read_json_if_exists(path)?.unwrap_or_default();
     let current = st.lifecycle.current_version.clone();

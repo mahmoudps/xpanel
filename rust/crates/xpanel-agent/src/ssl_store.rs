@@ -1347,10 +1347,18 @@ pub fn check_carried_material(
     }
     let mut names = Vec::with_capacity(leaf.names.len());
     for n in &leaf.names {
-        names.push(host_name(&Value::String(n.clone()))?);
+        match host_name(&Value::String(n.clone())) {
+            Ok(name) => names.push(name),
+            // Some panels write `localhost` into the ones they sign for a site themselves.
+            Err(_) if leaf.self_signed() => {}
+            Err(e) => return Err(e),
+        }
     }
     names.sort();
     names.dedup();
+    if names.is_empty() {
+        return Err(invalid("names", "every name must be a valid host name"));
+    }
     if names.len() > MAX_NAMES {
         return Err(invalid(
             "names",
@@ -1595,7 +1603,11 @@ pub fn prepare_domain_certificate(
     } else {
         check_material
     };
-    let material = check(&fullchain, &key, now_ms())?;
+    let mut material = check(&fullchain, &key, now_ms())?;
+    if carried && material.leaf.self_signed() {
+        let own = |n: &String| name_owner(n, &domains) == Some(account_id);
+        material.names.retain(own);
+    }
     check_ownership(&material, &domain, &required, account_id, &domains)?;
     let id = uuid::Uuid::new_v4().to_string();
     write_certificate_files(

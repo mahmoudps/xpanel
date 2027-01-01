@@ -365,6 +365,22 @@ pub fn apply_copy(
     Ok(Decision::Write)
 }
 
+/// Gives a copy that another member sent to `peer`, which took that member's place: its zones come
+/// from there now. A zone this server holds itself stays its own.
+fn give_copy(store: &StateStore, peer: &str, zone: &str) -> Result<()> {
+    match store.get_zone(zone)? {
+        Some(mut held) if held.account_id.is_none() => match &mut held.replica {
+            Some(copy) if copy.peer != peer => {
+                copy.peer = peer.to_owned();
+                store.upsert_zone(&held, &MutationOptions::default())?;
+                Ok(())
+            }
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 pub fn remove_copy(store: &StateStore, peer: &str, zone: &str) -> Result<Decision> {
     let decision = decide_removal(store.get_zone(zone)?.as_ref(), peer);
     if decision == Decision::Write {
@@ -620,6 +636,9 @@ pub struct SyncRequest {
     pub zone: Option<String>,
     pub include_missing: bool,
     pub force: bool,
+    /// The zones this server takes from the one the members hold their copies of: nothing else is
+    /// pushed with them.
+    pub take_over: Option<BTreeSet<String>>,
 }
 
 impl SyncRequest {
@@ -645,11 +664,21 @@ impl SyncRequest {
         if force && !(push && zone.is_some()) {
             return Err(invalid("overwriting needs one zone pushed to one member"));
         }
+        let take_over = match &v["takeOver"] {
+            Value::Null => None,
+            zones => Some(
+                serde_json::from_value::<BTreeSet<String>>(zones.clone())
+                    .ok()
+                    .filter(|z| push && zone.is_none() && !z.is_empty() && z.len() <= PASS_LIMIT)
+                    .ok_or_else(|| invalid("a take-over names the zones it pushes"))?,
+            ),
+        };
         Ok(Self {
             push,
             zone,
             include_missing,
             force,
+            take_over,
         })
     }
 }
@@ -786,6 +815,7 @@ impl<H: ClusterHost> Pass<'_, H> {
         let local: Vec<&LocalZone> = all
             .iter()
             .filter(|z| req.zone.as_ref().is_none_or(|n| *n == z.zone))
+            .filter(|z| req.take_over.as_ref().is_none_or(|t| t.contains(&z.zone)))
             .collect();
         let at = self.host.now();
         let mut work = Vec::new();
@@ -797,7 +827,7 @@ impl<H: ClusterHost> Pass<'_, H> {
                 _ => work.push(*z),
             }
         }
-        let removals: Vec<String> = if req.zone.is_some() {
+        let removals: Vec<String> = if req.zone.is_some() || req.take_over.is_some() {
             Vec::new()
         } else {
             state
@@ -839,7 +869,10 @@ impl<H: ClusterHost> Pass<'_, H> {
                     continue;
                 }
             }
-            let body = json!({ "serial": z.serial, "text": z.text, "force": req.force });
+            let mut body = json!({ "serial": z.serial, "text": z.text, "force": req.force });
+            if req.take_over.is_some() {
+                body["takeOver"] = json!(true);
+            }
             sent = true;
             let Some((status, reply)) = self
                 .command(
@@ -1273,7 +1306,15 @@ pub async fn peer<H: ClusterHost>(store: &StateStore, host: &H, body: &Value) ->
             if u64::from(copy.serial) != serial {
                 return reply(422, "serial_mismatch");
             }
-            match apply_copy(store, &from, &copy, force, &host.now()) {
+            // Only a member this server let in calls here, and it names the take-over itself.
+            let take_over = body["takeOver"] == true;
+            let given = match take_over {
+                true => give_copy(store, &from, &zone),
+                false => Ok(()),
+            };
+            match given
+                .and_then(|()| apply_copy(store, &from, &copy, force || take_over, &host.now()))
+            {
                 Ok(Decision::Conflict(reason)) => {
                     (409, json!({ "outcome": "conflict", "reason": reason }))
                 }
@@ -1467,6 +1508,17 @@ mod tests {
             apply_copy(&store, "ns3.example.com", &copy, true, at).unwrap(),
             Decision::Conflict("other_origin")
         );
+        // A server that takes the other one's place has its copies from then on.
+        give_copy(&store, "ns3.example.com", "example.com").unwrap();
+        assert_eq!(
+            decide_removal(
+                store.get_zone("example.com").unwrap().as_ref(),
+                "ns2.example.com"
+            ),
+            Decision::Conflict("other_origin")
+        );
+        give_copy(&store, "ns2.example.com", "example.com").unwrap();
+        assert_eq!(store.get_zone("example.com").unwrap().unwrap(), held);
         let older = zone_copy_from_text("example.com", &text(4, "192.0.2.11")).unwrap();
         assert_eq!(
             apply_copy(&store, "ns2.example.com", &older, false, at).unwrap(),

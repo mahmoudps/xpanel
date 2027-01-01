@@ -374,6 +374,33 @@ pub fn find_principal_by_account_id(db: &Db, account_id: &str) -> Result<Option<
     })
 }
 
+/// Gives the account's own panel login another user name. Its id stays, and with it its password,
+/// its two-factor authentication, its open sessions and its API tokens.
+pub fn rename_account_principal(db: &Db, account_id: &str, username: &str) -> Result<()> {
+    let username = assert_principal_username(username)?;
+    let Some(login) = find_principal_by_account_id(db, account_id)? else {
+        return Ok(());
+    };
+    if login.username == username {
+        return Ok(());
+    }
+    if find_principal_by_username(db, &username)?.is_some() {
+        return Err(xpanel_core::XpanelError::new(
+            xpanel_core::ErrorCode::Conflict,
+            "another sign-in has this user name",
+        ));
+    }
+    let now = now_iso();
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE principals SET username = ?1, updated_at = ?2 WHERE id = ?3",
+            params![username, now, login.id],
+        )
+        .map_db()?;
+        Ok(())
+    })
+}
+
 /// The login record of the mailbox `username` stands for, made at its first sign-in. A record of
 /// another account is what a removed mailbox of the same address left: it is replaced.
 pub fn mailbox_principal(
@@ -537,6 +564,12 @@ pub fn set_password_hash(
             params![pid],
         )
         .map_db()?;
+        // Whoever knew the old password may have added a passkey with it.
+        tx.execute(
+            "DELETE FROM passkeys WHERE principal_id = ?1",
+            params![pid],
+        )
+        .map_db()?;
         revoke_all_sessions_for_principal_tx(tx, &pid)?;
         revoke_all_api_tokens_for_principal_tx(tx, &pid)?;
         if clear_lockout {
@@ -554,6 +587,37 @@ pub fn set_password_hash(
         if let Some(entry) = audit {
             append_audit_tx(tx, entry)?;
         }
+        Ok(())
+    })
+}
+
+/// Replaces every sealed two-factor key by what `again` answers for it (none: it stays), and ends
+/// every session and started enrollment, in one step.
+pub fn seal_totp_again(db: &Db, mut again: impl FnMut(&[u8]) -> Option<Vec<u8>>) -> Result<()> {
+    db.transaction(|tx| {
+        let sealed = tx
+            .prepare("SELECT id, totp_secret_enc FROM principals WHERE totp_secret_enc IS NOT NULL")
+            .map_db()?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_db()?
+            .collect::<rusqlite::Result<Vec<(String, Vec<u8>)>>>()
+            .map_db()?;
+        for (id, old) in sealed {
+            if let Some(new) = again(&old) {
+                assert_sealed_totp_secret(&new)?;
+                tx.execute(
+                    "UPDATE principals SET totp_secret_enc = ?1 WHERE id = ?2",
+                    params![new, id],
+                )
+                .map_db()?;
+            }
+        }
+        tx.execute("DELETE FROM totp_enrollments", []).map_db()?;
+        tx.execute(
+            "UPDATE sessions SET revoked_at = ?1 WHERE revoked_at IS NULL",
+            params![now_iso()],
+        )
+        .map_db()?;
         Ok(())
     })
 }
@@ -660,6 +724,12 @@ pub fn change_password_for_session(db: &Db, input: &PasswordChangeForSessionInpu
         .map_db()?;
         tx.execute(
             "DELETE FROM moved_password_hashes WHERE principal_id = ?1",
+            params![pid],
+        )
+        .map_db()?;
+        // Whoever knew the old password may have added a passkey with it.
+        tx.execute(
+            "DELETE FROM passkeys WHERE principal_id = ?1",
             params![pid],
         )
         .map_db()?;
@@ -1022,6 +1092,25 @@ mod tests {
                 moved_password_hash: Some(kept.to_owned()),
             },
         )
+    }
+
+    #[test]
+    fn an_account_login_takes_a_free_name_and_stays_the_same_login() {
+        let db = Db::open_test().unwrap();
+        let account = "11111111-1111-4111-8111-111111111111";
+        let login = moved_principal(&db, SHA_KEPT).unwrap();
+        rename_account_principal(&db, account, "renamed").unwrap();
+        let renamed = find_principal_by_username(&db, "renamed").unwrap().unwrap();
+        assert_eq!(renamed.id, login.id);
+        assert!(find_principal_by_username(&db, "moved").unwrap().is_none());
+        // Asked again, and for an account that has no sign-in, it changes nothing.
+        rename_account_principal(&db, account, "renamed").unwrap();
+        rename_account_principal(&db, &Uuid::new_v4().to_string(), "nobody").unwrap();
+        assert!(find_principal_by_username(&db, "nobody").unwrap().is_none());
+
+        let other = Uuid::new_v4().to_string();
+        create_user_principal(&db, None, "taken", ARGON_A, &other, Some(false), false).unwrap();
+        assert!(rename_account_principal(&db, account, "taken").is_err());
     }
 
     #[test]

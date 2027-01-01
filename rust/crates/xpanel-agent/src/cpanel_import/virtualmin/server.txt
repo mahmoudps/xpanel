@@ -1,0 +1,355 @@
+=== etc/passwd
+root:x:0:0::/root:/bin/bash
+shop:x:1001:1001::/home/shop:/bin/bash
+bob.shop:x:2001:1001::/home/shop/homes/bob:/dev/null
+sue.blog:x:2002:1001::/home/shop/domains/blog.example/homes/sue:/bin/false
+far.shop:x:2003:1001::/srv/mail/far:/dev/null
+up.shop:x:1001:1001::/home/shop/public_html/up:/bin/false
+shut.shop:x:2005:1001::/home/shop/public_html/up:/bin/false
+old:x:1002:1002::/srv/moved/old:/dev/null
+pat.old:x:2004:1002::/srv/moved/old/homes/pat:/dev/null
+=== etc/shadow
+shop:$6$salt$@HASH@:1::::::
+bob.shop:$6$salt$@HASH@:1::::::
+sue.blog:$6$salt$@HASH@:1::::::
+far.shop:$6$salt$@HASH@:1::::::
+up.shop:$6$salt$@HASH@:1::::::
+shut.shop:!$6$salt$@HASH@:1::::::
+old:!!:1::::::
+pat.old:!$6$salt$@HASH@:1::::::
+=== etc/webmin/virtual-server/config
+shell=/dev/null
+ftp_shell=/bin/false
+mail_system=0
+=== etc/webmin/virtual-server/plans/5
+name=Business
+quota=2097152
+=== etc/webmin/virtual-server/domains/100
+id=100
+dom=shop.example
+user=shop
+uid=1001
+gid=1001
+ugid=1001
+home=/home/shop
+public_html_dir=public_html
+public_html_path=/home/shop/public_html
+pass=Plain-word-1
+mysql_pass=Plain-word-2
+unix=1
+dir=1
+web=1
+ssl=1
+dns=1
+mail=1
+mysql=1
+db_mysql=shop_live shop_gone
+mysql_user=shop
+plan=5
+quota=2097152
+uquota=2097152
+bw_limit=1073741824
+mailboxlimit=10
+aliaslimit=
+dbslimit=3
+emailto=owner@shop.example
+php_mode=fpm
+php_fpm_version=8.2
+ssl_cert=/home/shop/ssl.cert
+ssl_key=/home/shop/ssl.key
+ssl_chain=/home/shop/ssl.ca
+=== etc/webmin/virtual-server/domains/101
+id=101
+dom=blog.example
+parent=100
+user=shop
+uid=1001
+gid=1001
+ugid=1001
+home=/home/shop/domains/blog.example
+public_html_dir=public_html
+public_html_path=/home/shop/domains/blog.example/public_html
+web=1
+dns=1
+mail=1
+php_version=7.4
+disabled=dns,mail
+=== etc/webmin/virtual-server/domains/102
+id=102
+dom=shop.example.net
+parent=100
+alias=100
+alias_mode=1
+user=shop
+uid=1001
+gid=1001
+home=/home/shop/domains/shop.example.net
+web=1
+mail=1
+=== etc/webmin/virtual-server/domains/103
+id=103
+dom=kaffee.example
+parent=100
+user=shop
+uid=1001
+gid=1001
+home=/home/shop/domains/kaffee.example
+public_html_dir=öffentlich/web
+public_html_path=/home/shop/domains/kaffee.example/öffentlich/web
+web=1
+dns=1
+disabled=web,dns
+disabled_why=unpaid
+=== etc/webmin/virtual-server/domains/104
+id=104
+dom=post.example
+parent=100
+user=shop
+uid=1001
+gid=1001
+home=/home/shop/domains/post.example
+dns=1
+dns_cloud=route53
+mail=1
+=== etc/webmin/virtual-server/domains/105
+id=105
+dom=a-shop.example
+parent=100
+alias=100
+alias_mode=1
+user=shop
+uid=1001
+gid=1001
+home=/home/shop/domains/a-shop.example
+web=1
+mail=1
+=== etc/webmin/virtual-server/domains/200
+id=200
+dom=old.example
+user=old
+uid=1002
+gid=1002
+ugid=1002
+home=/srv/moved/old
+public_html_dir=public_html
+public_html_path=/srv/moved/old/public_html
+web=1
+dns=1
+mail=1
+mysql=1
+db_mysql=old_db
+mysql_user=old
+domslimit=*
+disabled=unix,web,dns,mail,mysql
+disabled_oldpass=$6$salt$@HASH@
+disabled_oldmysql=*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19
+=== etc/webmin/virtual-server/domains/300
+id=300
+dom=ghost.example
+user=ghost
+gid=1009
+home=/home/ghost
+web=1
+=== etc/webmin/bind8/config
+chroot=
+named_conf=/etc/bind/named.conf
+=== etc/webmin/mysql/config
+login=root
+pass=Root-word 1
+=== etc/named.txt
+options {
+	directory "/var/cache/bind";
+};
+zone "shop.example" {
+	type master;
+	file "/var/lib/bind/shop.example.hosts";
+};
+zone "blog.example" {
+	type master;
+	file "blog.example.hosts";
+};
+zone "kaffee.example.disabled" {
+	type master;
+	file "/var/lib/bind/kaffee.example.hosts";
+};
+zone "old.example.disabled" {
+	type master;
+	file "/var/lib/bind/old.example.hosts";
+};
+zone "far.example" {
+	type slave;
+	file "/var/lib/bind/far.example.hosts";
+};
+=== etc/postfix/virtual
+# made by Virtualmin
+shop.example shop.example
+shop@shop.example	shop
+bob@shop.example	bob.shop
+robert@shop.example	bob.shop
+info@shop.example	bob.shop,
+	else@other.test
+sales@shop.example	sales-shop.example
+prog@shop.example	prog-shop.example
+spy@shop.example	spy-shop.example
+help@shop.example	help\@shop.example
+far@shop.example	far.shop
+@shop.example	bob.shop
+sue@blog.example	sue.blog
+@shop.example.net	@shop.example
+bob@a-shop.example	bob.shop
+shop@a-shop.example	shop
+pat@old.example	pat.old
+someone@third.example	x@other.test
+=== etc/aliases
+postmaster: root
+help\@shop.example: bob@shop.example,first@other.test
+sales-shop.example: "|/etc/webmin/virtual-server/autoreply.pl /home/shop/autoreply-sales.txt sales"
+prog-shop.example: "|/usr/local/bin/ticket --queue 1"
+spy-shop.example: "|/etc/webmin/virtual-server/autoreply.pl /etc/shadow spy"
+=== etc/running
+4194305 1 apache2 /usr/sbin/apache2 -k start
+4194307 1 php-fpm8.2 php-fpm: master process (/etc/pools)
+=== etc/pools
+[100]
+listen = /run/php/100.sock
+php_admin_value[memory_limit] = 300M
+=== etc/apache2/apache2.conf
+Listen 80
+IncludeOptional sites-enabled/*.conf
+=== etc/apache2/sites-enabled/shop.example.conf
+<VirtualHost 192.0.2.9:80 192.0.2.9:443>
+  SuexecUserGroup "#1001" "#1001"
+  ServerName shop.example
+  ServerAlias www.shop.example mail.shop.example webmail.shop.example admin.shop.example autoconfig.shop.example shop.example.net www.shop.example.net
+  DocumentRoot /home/shop/public_html
+  DirectoryIndex index.php index.html
+  <Directory /home/shop/public_html>
+    Options -Indexes +IncludesNOEXEC +SymLinksIfOwnerMatch
+    Require all granted
+    AllowOverride All
+  </Directory>
+  ProxyPass /.well-known !
+  RewriteEngine on
+  RewriteCond %{HTTP_HOST} =webmail.shop.example
+  RewriteRule ^(?!/.well-known)(.*) https://shop.example:20000/ [R]
+  RewriteCond %{HTTP_HOST} =admin.shop.example
+  RewriteRule ^(?!/.well-known)(.*) https://shop.example:10000/ [R]
+  RewriteRule ^/former$ /now [R=301,L]
+  Redirect /mail/config-v1.1.xml /cgi-bin/autoconfig.cgi
+  ScriptAlias /cgi-bin/ /home/shop/cgi-bin/
+  <Directory /home/shop/cgi-bin>
+    Require all granted
+    SetHandler proxy:unix:/var/fcgiwrap/100.sock/socket|fcgi://localhost
+    ProxyFCGIBackendType GENERIC
+  </Directory>
+  RemoveHandler .php
+  php_admin_value engine Off
+  <FilesMatch \.php$>
+    SetHandler proxy:unix:/run/php/100.sock|fcgi://127.0.0.1
+  </FilesMatch>
+  SSLEngine on
+  SSLCertificateFile /home/shop/ssl.cert
+  SSLCertificateKeyFile /home/shop/ssl.key
+  SSLCACertificateFile /home/shop/ssl.ca
+</VirtualHost>
+=== etc/apache2/sites-enabled/blog.example.conf
+<VirtualHost 192.0.2.9:80>
+  ServerName blog.example
+  ServerAlias www.blog.example mail.blog.example
+  DocumentRoot /home/shop/domains/blog.example/public_html
+  <Directory /home/shop/domains/blog.example/public_html>
+    Require all granted
+    AddHandler fcgid-script .php
+    FCGIWrapper /home/shop/domains/blog.example/fcgi-bin/php7.4.fcgi .php
+  </Directory>
+</VirtualHost>
+=== etc/apache2/sites-enabled/kaffee.example.conf
+<VirtualHost 192.0.2.9:80>
+  ServerName kaffee.example
+  DocumentRoot /home/shop/domains/kaffee.example/öffentlich/web
+  AliasMatch ^/.*$ /home/shop/domains/kaffee.example/öffentlich/web/disabled_by_virtualmin.html
+</VirtualHost>
+=== etc/apache2/sites-enabled/old.example.conf
+<VirtualHost 192.0.2.9:80>
+  ServerName old.example
+  DocumentRoot /srv/moved/old/public_html
+  RedirectMatch ^/.*$ https://unpaid.test/
+</VirtualHost>
+=== etc/apache2/sites-enabled/stray.conf
+<VirtualHost 192.0.2.9:80>
+  ServerName stray.example
+  DocumentRoot /srv/stray
+</VirtualHost>
+=== var/lib/bind/shop.example.hosts
+$ttl 38400
+@	IN	SOA	ns1.old-host.test. root.old-host.test. ( 1 10800 3600 604800 38400 )
+@	IN	NS	ns1.old-host.test.
+shop.example.	IN	A	192.0.2.9
+webmail.shop.example.	IN	A	192.0.2.9
+shop.example.	IN	MX	5 mail.shop.example.
+mail.shop.example.	IN	A	192.0.2.9
+=== var/cache/bind/blog.example.hosts
+$ttl 38400
+@	IN	SOA	ns1.old-host.test. root.old-host.test. ( 1 10800 3600 604800 38400 )
+@	IN	NS	ns1.old-host.test.
+blog.example.	IN	A	192.0.2.9
+=== var/lib/bind/kaffee.example.hosts
+$ttl 38400
+kaffee.example.disabled.	IN	SOA	ns1.old-host.test. root.old-host.test. ( 1 10800 3600 604800 38400 )
+kaffee.example.disabled.	IN	A	192.0.2.9
+=== var/lib/bind/old.example.hosts
+$ttl 38400
+old.example.disabled.	IN	SOA	ns1.old-host.test. root.old-host.test. ( 1 10800 3600 604800 38400 )
+old.example.disabled.	IN	A	192.0.2.9
+www.old.example.disabled.	IN	A	192.0.2.9
+=== home/shop/public_html/index.php
+<?php
+=== home/shop/cgi-bin/autoconfig.cgi
+of the panel
+=== home/shop/public_html/wp-config.php
+<?php
+define('DB_NAME', 'shop_live');
+define('DB_USER', 'data@shop.example');
+define('DB_PASSWORD', 'no-one-knows');
+define('DB_HOST', 'localhost');
+=== home/shop/public_html/up/readme.txt
+up
+=== home/shop/homes/bob/Maildir/cur/1
+Subject: to bob
+=== home/shop/homes/bob/.dovecot.sieve
+require ["fileinto"];
+if header :contains "subject" "bill" { fileinto "Bills"; }
+=== home/shop/homes/bob/.procmailrc
+:0
+* ^Subject:.*spam
+/dev/null
+=== home/shop/Maildir/cur/1
+Subject: to the owner
+=== home/shop/autoreply-sales.txt
+Reply-Tracking: /home/shop/replies-sales
+Reply-Period: 7200
+From: sales@shop.example
+We answer tomorrow.
+Reply-Tracking: is no setting here.
+=== home/shop/domains/blog.example/public_html/index.php
+<?php
+=== home/shop/domains/blog.example/homes/sue/Maildir/cur/1
+Subject: to sue
+=== home/shop/domains/kaffee.example/öffentlich/web/index.html
+Kaffee
+=== srv/mail/far/Maildir/cur/1
+Subject: to far
+=== srv/moved/old/public_html/index.html
+old
+=== srv/moved/old/homes/pat/Maildir/cur/1
+Subject: to pat
+=== srv/stray/index.html
+stray
+=== var/spool/cron/shop
+0 1 * * * /home/shop/bin/night
+# 1 2 3 is no task
+#5 4 * * 1-5 /home/shop/bin/week
+=== var/spool/cron/bob.shop
+5 5 * * * /home/shop/homes/bob/fetch
+=== var/spool/cron/old
+#0 2 * * * /srv/moved/old/bin/night # VIRTUALMIN DISABLE

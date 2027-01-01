@@ -1,0 +1,29 @@
+services:
+  db:
+    image: ${IMAGE_DB}
+    restart: always
+    command: ["--performance-schema=OFF", "--disable-log-bin", "--mysqlx=OFF"]
+    environment:
+      MYSQL_DATABASE: ghost
+      MYSQL_USER: ghost
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    volumes:
+      - ./database:/var/lib/mysql
+  app:
+    image: ${IMAGE}
+    restart: always
+    depends_on: [db]
+    environment:
+      url: ${URL}
+      database__client: mysql
+      database__connection__host: 127.0.0.1
+      database__connection__user: ghost
+      database__connection__password: ${DB_PASSWORD}
+      database__connection__database: ghost
+      # A sign-in from a new device needs a code by mail, and there is no mail server yet.
+      security__staffDeviceVerification: "false"
+    ports:
+      - "${BIND}:${HOST_PORT}:2368"
+    volumes:
+      - ./content:/var/lib/ghost/content

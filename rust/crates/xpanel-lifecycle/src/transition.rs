@@ -2352,7 +2352,7 @@ fn check_controller_schema(manifest: &release::ReleaseManifest) -> Result<()> {
     Ok(())
 }
 
-fn stop_participants(paths: &LifecyclePaths) -> Result<()> {
+pub(crate) fn stop_participants(paths: &LifecyclePaths) -> Result<()> {
     run_systemctl(
         paths,
         &[
@@ -2365,7 +2365,11 @@ fn stop_participants(paths: &LifecyclePaths) -> Result<()> {
     verify_cgroups_empty(paths, &["xpanel-api.service", "xpanel-agent.service"])
 }
 
-fn start_participants(paths: &LifecyclePaths, root: &Path, with_mcp: bool) -> Result<()> {
+pub(crate) fn start_participants(
+    paths: &LifecyclePaths,
+    root: &Path,
+    with_mcp: bool,
+) -> Result<()> {
     if !installed_binaries_ok(paths, root, with_mcp) {
         return Err(LifecycleError::attention(
             "LIFECYCLE_BINARY_DRIFT",
@@ -2572,7 +2576,7 @@ fn restore_previous(
 }
 
 /// The lifecycle head, when no other change of the release is open.
-fn settled_head(paths: &LifecyclePaths) -> Result<Option<LifecycleHead>> {
+pub(crate) fn settled_head(paths: &LifecyclePaths) -> Result<Option<LifecycleHead>> {
     if paths.barrier_path().exists() {
         return Err(LifecycleError::attention(
             "LIFECYCLE_BARRIER_ACTIVE",
@@ -2592,7 +2596,7 @@ fn settled_head(paths: &LifecyclePaths) -> Result<Option<LifecycleHead>> {
 }
 
 /// Refuses a change of the release while a job runs that it would cut. A stopped agent runs none.
-fn refuse_running_jobs(paths: &LifecyclePaths) -> Result<()> {
+pub(crate) fn refuse_running_jobs(paths: &LifecyclePaths) -> Result<()> {
     if run_systemctl(paths, &["is-active", "--quiet", "xpanel-agent.service"]).is_err() {
         return Ok(());
     }
@@ -2611,7 +2615,7 @@ fn refuse_running_jobs(paths: &LifecyclePaths) -> Result<()> {
 
 /// Refuses an update while nginx refuses its settings: the panel is served through it, so the
 /// update would stop at its reload, after the panel was stopped.
-fn refuse_broken_nginx(paths: &LifecyclePaths) -> Result<()> {
+pub(crate) fn refuse_broken_nginx(paths: &LifecyclePaths) -> Result<()> {
     if !paths.execute_host_commands || !paths.management_tls_path().exists() {
         return Ok(());
     }
@@ -2632,7 +2636,7 @@ fn reload_nginx(paths: &LifecyclePaths) -> Result<()> {
 }
 
 /// The version and folder `/opt/xpanel/current` selects.
-fn running_release(paths: &LifecyclePaths) -> Result<(String, PathBuf)> {
+pub(crate) fn running_release(paths: &LifecyclePaths) -> Result<(String, PathBuf)> {
     let target = fs::read_link(paths.current_link())
         .map_err(|e| LifecycleError::io("readlink /opt/xpanel/current", e))?;
     let version = target
@@ -3082,7 +3086,7 @@ fn refuse_newer_values(
             "release {target_release} does not take these saved values, and its lists would stop at \
              them for every account; in the panel, delete each such domain or address or give it \
              another name, rename each such database, make each such database user again under \
-             another name, and set default_charset where it is empty; then plan again: {}",
+             another name, delete each such alert channel, and set default_charset where it is empty; then plan again: {}",
             found.join("; ")
         ),
     ))

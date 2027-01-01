@@ -36,7 +36,7 @@ impl PanelPorts {
 }
 
 /// Networks no country owns: the server's own, and the ones behind a router.
-const PRIVATE_NETWORKS: [&str; 8] = [
+pub(crate) const PRIVATE_NETWORKS: [&str; 8] = [
     "10.0.0.0/8",
     "100.64.0.0/10",
     "127.0.0.0/8",
@@ -355,6 +355,10 @@ impl Plan {
             steps.push(Step::refused("blocked", "flood_block"));
             return steps;
         }
+        if now.known && !trusted && (now.known_sign_in || !self.operator_ports().contains(&port)) {
+            steps.push(Step::refused("known", "bad_address"));
+            return steps;
+        }
         let passage = self
             .passages
             .iter()
@@ -573,6 +577,10 @@ pub(crate) struct LiveSets {
     pub banned_ports: BTreeSet<u16>,
     pub held: Vec<ParsedCidr>,
     pub by_hand: Vec<ParsedCidr>,
+    /// Whether a list of bad addresses refuses the address that is asked for, and whether on the
+    /// ports of SSH and the panel too.
+    pub known: bool,
+    pub known_sign_in: bool,
 }
 
 /// One gate a connection met. `gate` and `reason` are the words the screens translate.
@@ -731,6 +739,7 @@ mod tests {
                 parse_cidr_str("192.0.2.4").unwrap(),
             ],
             by_hand: vec![parse_cidr_str("2001:db8:4a::/64").unwrap()],
+            ..Default::default()
         };
         let ask = |ip: &str, port| {
             p.test(parse_ip_str(ip).unwrap(), port, false, &live)

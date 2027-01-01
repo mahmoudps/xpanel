@@ -43,7 +43,7 @@ principal chose.
 
 **Signed catalog.** The trust anchors are the release signing keys in `/etc/xpanel/release-keys.json`. The agent verifies
 a stored catalog on every read and before every install, and keeps the highest accepted sequence, so an older catalog is
-refused. Root then chooses which applications accounts may install. Installing is in `2026-11-07-site-applications.md`.
+refused. Root then chooses which applications accounts may install. Installing is in `2026-12-31-applications.md`.
 
 ## Measurements
 

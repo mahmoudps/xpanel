@@ -1,0 +1,30 @@
+<dl>
+    <dt><?php $this->_('Xpanel.domain');?></dt>
+    <dd><bdi dir="ltr"><?php echo $this->Html->safe($fields->xpanel_domain ?? '');?></bdi></dd>
+    <dt><?php $this->_('Xpanel.username');?></dt>
+    <dd><bdi dir="ltr"><?php echo $this->Html->safe($fields->xpanel_username ?? '');?></bdi></dd>
+    <dt><?php $this->_('Xpanel.server');?></dt>
+    <dd><bdi dir="ltr"><?php echo $this->Html->safe($host);?></bdi></dd>
+</dl>
+<?php if (!$active) { ?>
+    <p><?php $this->_('Xpanel.notActive');?></p>
+<?php } else { ?>
+    <?php if ($link) { ?>
+        <p>
+            <?php $this->_('Xpanel.signInReady');?>
+            <a class="btn btn-primary" href="<?php echo $this->Html->safe($link);?>" target="_blank" rel="noopener noreferrer"><?php $this->_('Xpanel.open');?></a>
+        </p>
+    <?php } else { ?>
+        <?php $this->Form->create(null, ['class' => 'mb-3']); ?>
+            <?php $this->Form->fieldSubmit('sign_in', $this->_('Xpanel.signIn', true), ['class' => 'btn btn-primary']); ?>
+            <a class="btn btn-secondary" href="<?php echo $this->Html->safe('https://' . $host . ':2096/');?>" target="_blank" rel="noopener"><?php $this->_('Xpanel.webmail');?></a>
+        <?php $this->Form->end(); ?>
+    <?php } ?>
+    <?php $this->Form->create(null, ['autocomplete' => 'off']); ?>
+        <div class="mb-3">
+            <?php $this->Form->label($this->_('Xpanel.newPassword', true), 'new_password'); ?>
+            <?php $this->Form->fieldPassword('new_password', ['id' => 'new_password', 'class' => 'form-control', 'minlength' => 8, 'autocomplete' => 'new-password']); ?>
+        </div>
+        <?php $this->Form->fieldSubmit('change_password', $this->_('Xpanel.changePassword', true), ['class' => 'btn btn-secondary']); ?>
+    <?php $this->Form->end(); ?>
+<?php } ?>

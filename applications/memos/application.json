@@ -1,0 +1,25 @@
+{
+  "id": "memos",
+  "name": "Memos",
+  "category": "wiki",
+  "website": "https://usememos.com",
+  "license": "MIT",
+  "summary": {
+    "en": "Short notes in a private timeline, written in Markdown, with tags, search and sharing by link.",
+    "ar": "ملاحظات قصيرة في صفحة خاصة مرتبة بالزمن، تُكتب بصيغة Markdown، مع وسوم وبحث ومشاركة بالرابط."
+  },
+  "kind": "container",
+  "port": 5230,
+  "memoryMb": 256,
+  "secrets": [],
+  "compose": "@compose.yaml",
+  "check": { "path": "/", "contains": "<title>Memos</title>" },
+  "firstSteps": {
+    "en": "Open the address and create the first account: it is the administrator. Registration stays open to visitors until you turn it off in Settings.",
+    "ar": "افتح العنوان وأنشئ الحساب الأول، فهو حساب المدير. يبقى التسجيل مفتوحًا للزوار حتى توقفه من الإعدادات."
+  },
+  "releases": [
+    { "version": "26.11.3", "images": { "IMAGE": "ghcr.io/usememos/memos@sha256:544d36b5f2a0747addb16e320bd601fddf626e29d71ddcbd371c3443c2636274" } },
+    { "version": "26.10.0", "images": { "IMAGE": "ghcr.io/usememos/memos@sha256:fbc6ef8e9e0b377377f0d71d426d6192a9a0f08a8e3e35bec3557a43f4399260" } }
+  ]
+}

@@ -8,13 +8,15 @@ const SHOWN_FIRST = 'server'
 export const SYSTEMS = {
   Ubuntu: ['22.04', '24.04', '26.04'], Debian: ['12', '13'], AlmaLinux: ['8', '9', '10'], 'Rocky Linux': ['8', '9', '10'], 'CentOS Stream': ['9', '10'],
 }
-/** The systems a conversion in place is open on, as docs/CONVERT.md lists them; a panel without any is planned only. */
+/** The systems a conversion in place is open on, as docs/CONVERT.md lists them; a panel without any is planned only, and
+ *  `null` is a panel accounts move from alone. */
 export const CONVERSIONS = {
   cPanel: {}, Plesk: {},
   DirectAdmin: { AlmaLinux: ['9'] },
   HestiaCP: { Ubuntu: ['22.04', '24.04', '26.04'], Debian: ['12', '13'] },
   CyberPanel: { Ubuntu: ['22.04', '24.04', '26.04'], AlmaLinux: ['8', '9', '10'], 'Rocky Linux': ['8'] },
   aaPanel: { Ubuntu: ['22.04', '24.04'], Debian: ['12'], 'Rocky Linux': ['9'] },
+  Virtualmin: null, CloudPanel: null,
 }
 /** The pictures: their size on a computer and on a phone, and the address of the page they show. */
 export const PICTURES = {
@@ -279,8 +281,8 @@ ${installBand(kit)}`
 
 export function movingPage(kit) {
   const { t, ltr, link, file } = kit
-  const inPlace = (systems) => Object.keys(systems).length === 0
-    ? t('moving.matrix.planOnly')
+  const inPlace = (systems) => !systems ? t('moving.matrix.no')
+    : Object.keys(systems).length === 0 ? t('moving.matrix.planOnly')
     : Object.entries(systems).map(([name, list]) => `<span class="system">${ltr(`${name} ${list.join(', ')}`)}</span>`).join(' ')
   const row = (from, transfer, place) => `<tr><th scope="row">${from}</th><td>${transfer}</td><td>${place}</td></tr>`
   const step = named(kit, 'li')

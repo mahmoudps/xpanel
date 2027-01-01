@@ -5,6 +5,7 @@ GET /host/nodes/certificate
 GET /host/php-installed
 GET /host/php-settings
 GET /host/quota
+GET /host/security-tools/bad-addresses/own-bans
 GET /mail/unsubscribe
 POST /accounts/*/git
 POST /host/accounts/*/cleanup
@@ -15,6 +16,7 @@ POST /host/lifecycle-hooks/run
 POST /host/monitoring/processes/kill-user
 POST /host/nodes/call
 POST /host/nodes/observe
+POST /host/security-tools/bad-addresses/linked-bans
 POST /host/server-events/account
 POST /mail/op/*
 POST /mail/unsubscribe

@@ -28,6 +28,10 @@ async function openDemo(browser, {
   })
   const auth = { surface: 'xwhm', entryPoint: 'xwhm', mfaMode: 'disabled' }
   const responses = {
+    '/api/server/sec/bad-addresses': {
+      revision: 'example', policy: { sources: {}, signInPorts: false, crowdsecUrl: '' },
+      sources: [], linkedServers: [], crowdsecKeySaved: false, observedAt: '2026-01-01T00:00:00Z',
+    },
     ...headerAlertReplies,
     '/api/auth/context': {
       ...auth, defaultLocale: language, externalProviders: [], offlineMode: false,
@@ -117,7 +121,7 @@ async function openDemo(browser, {
     const path = url.pathname
     if (url.origin === origin && request.method() === 'GET') {
       if (path === routePath || path === firewallPath || path === floodPath) return route.fulfill({ path: resolve(dist, 'index.html') })
-      if (/^\/(assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(path)) {
+      if (/^\/((assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)|start\.js)$/.test(path)) {
         return route.fulfill({ path: resolve(dist, path.slice(1)) })
       }
       if (path === api) reads++

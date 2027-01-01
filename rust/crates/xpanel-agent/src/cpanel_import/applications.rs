@@ -53,8 +53,8 @@ enum Place {
     Folder(String),
 }
 
-/// A project of aaPanel, as its record says it.
-#[derive(Default, Serialize, Deserialize)]
+/// A project of aaPanel or CloudPanel, as its record says it.
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Project {
     pub(super) site: String,
     pub(super) kind: String,
@@ -944,14 +944,17 @@ fn recorded_project(
         variables.insert(name.to_owned(), value.to_owned());
         words.remove(0);
     }
+    if words.is_empty() {
+        return Err(Why::Start);
+    }
     let first = words
         .first()
         .map(|w| w.rsplit('/').next().unwrap_or_default());
     let program = match (project.kind.as_str(), first) {
         ("Node", Some("node" | "nodejs")) => "node",
-        ("Node", _) | ("Python", None) => return Err(Why::Command),
-        ("Python", Some(first)) => {
-            if !first.starts_with("python") {
+        ("Node", _) => return Err(Why::Command),
+        ("Python", first) => {
+            if !first.is_some_and(|f| f.starts_with("python")) {
                 words.insert(0, "python3".to_owned());
             }
             "python3"

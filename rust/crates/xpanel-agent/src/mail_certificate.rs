@@ -63,9 +63,14 @@ pub(crate) fn served(snapshot: &StateSnapshot, hostname: &str) -> Served {
 pub(crate) fn covering(snapshot: &StateSnapshot, name: &str) -> Option<MailTls> {
     let mut certs = crate::compiler::to_os_certificates(&snapshot.certificates);
     certs.retain(|c| crate::autossl::pair_on_disk(&c.id));
+    covering_in(&certs, name)
+}
+
+/// [`covering`] among `certs`, whose files are there.
+pub(crate) fn covering_in(certs: &[Certificate], name: &str) -> Option<MailTls> {
     mail_hostname_tls(
         name,
-        &certs,
+        certs,
         panel_certificate().as_ref(),
         now_epoch_millis(),
     )

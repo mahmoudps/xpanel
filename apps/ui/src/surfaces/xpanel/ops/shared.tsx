@@ -192,3 +192,11 @@ export function TechnicalCode({ children, className = '' }: { readonly children:
     </code>
   )
 }
+
+export function unitTone(state: string): 'ok' | 'info' | 'warn' | 'bad' | 'neutral' {
+  if (state === 'running' || state === 'succeeded') return 'ok'
+  if (state === 'starting') return 'info'
+  if (state === 'failed') return 'bad'
+  if (state === 'stopped') return 'neutral'
+  return 'warn'
+}

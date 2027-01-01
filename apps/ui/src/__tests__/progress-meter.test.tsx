@@ -155,14 +155,14 @@ describe('ProgressMeter', () => {
     expect(render(<JobProgress job={host} />)).toContain('Install the PHP 8.4 packages')
   })
 
-  it('names a site application change and its stages, with no stop once it runs', () => {
+  it('names the update of a site application and its stages, with no stop once it runs', () => {
     const change = job({
-      kind: 'application.install',
+      kind: 'application.update',
       cancellable: false,
       meter: meter({
-        steps: ['release', 'snapshot', 'apply', 'readback', 'commit'].map((id, i) => ({
+        steps: ['app-download', 'unpack', 'recovery', 'apply', 'site-check'].map((id, i) => ({
           id,
-          state: i < 2 ? 'done' : i === 2 ? 'running' : 'pending',
+          state: i < 3 ? 'done' : i === 3 ? 'running' : 'pending',
         })),
         phase: 'apply',
         bytes: 1048576,
@@ -171,8 +171,8 @@ describe('ProgressMeter', () => {
       }),
     })
     const html = render(<JobProgress job={change} />)
-    expect(html).toContain('Application install')
-    for (const stage of ['Checking the signed release', 'Saving the current files', 'Writing the application files', 'Checking the written files', 'Committing the change']) {
+    expect(html).toContain('Application update')
+    for (const stage of ['Downloading the application', 'Unpacking the archive', 'Recovery archive of the current files', 'Writing the application files', 'Checking that the site loads']) {
       expect(html).toContain(stage)
     }
     expect(html).not.toContain('<button')

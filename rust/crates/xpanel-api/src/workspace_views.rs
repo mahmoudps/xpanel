@@ -761,13 +761,13 @@ fn destination_row(store: &StateStore, d: &BackupDestination) -> xpanel_core::Re
     } else {
         "verified"
     };
-    let s3 = matches!(d.protocol.as_str(), "s3" | "backblaze");
+    let bucket = matches!(d.protocol.as_str(), "s3" | "backblaze" | "azure" | "google");
     Ok(json!({
         "id": d.id,
         "name": d.name,
         "kind": d.protocol,
         "endpoint": d.host,
-        "bucket": if s3 { json!(d.bucket_or_path) } else { Value::Null },
+        "bucket": if bucket { json!(d.bucket_or_path) } else { Value::Null },
         "region": d.region,
         "pathPrefix": d.path_prefix,
         "username": d.username,
@@ -777,6 +777,7 @@ fn destination_row(store: &StateStore, d: &BackupDestination) -> xpanel_core::Re
         "state": state,
         "effectiveActive": state == "active",
         "targetDigest": backup_target::target_digest(d),
+        "encrypted": proof.as_ref().is_some_and(|p| p.recovery_key.is_some()),
         "hostKeys": proof.map(|p| p.host_keys).unwrap_or_default(),
         "createdAt": d.created_at,
     }))
@@ -822,7 +823,7 @@ pub(crate) fn save_backup_destination(
     let kind = text("kind").unwrap_or_default();
     if !backup_target::TRANSFER_KINDS.contains(&kind.as_str()) {
         return Err(invalid(
-            "the destination kind must be s3, backblaze, sftp, rsync, ftp or local",
+            "the destination kind must be s3, backblaze, azure, google, rest, sftp, rsync, ftp or local",
         ));
     }
     let retention_days = body
@@ -896,14 +897,22 @@ pub(crate) fn mutate_backup_destination(
         ("POST", ["destinations", id, action @ ("activate" | "revoke")]) => {
             let mut dest = saved_backup_destination(store, id)?;
             let activate = *action == "activate";
-            if activate
-                && !backup_target::proof_current(&dest, destination_proof(store, id)?.as_ref())
-            {
-                return Err(XpanelError::with_detail(
-                    ErrorCode::PreconditionFailed,
-                    "test the destination before activating it",
-                    [("stateChanged".to_owned(), json!(false))].into(),
-                ));
+            if activate {
+                let proof = destination_proof(store, id)?;
+                let missing = if !backup_target::proof_current(&dest, proof.as_ref()) {
+                    Some("test the destination before activating it")
+                } else if proof.is_none_or(|p| p.recovery_key.is_none()) {
+                    Some("test the destination again with the recovery key before activating it")
+                } else {
+                    None
+                };
+                if let Some(missing) = missing {
+                    return Err(XpanelError::with_detail(
+                        ErrorCode::PreconditionFailed,
+                        missing,
+                        [("stateChanged".to_owned(), json!(false))].into(),
+                    ));
+                }
             }
             dest.enabled = activate;
             dest.updated_at = now_iso_utc();
@@ -926,10 +935,10 @@ fn backup_schedule_wire(
         "enabled": schedule.enabled,
         "frequency": schedule.frequency,
         "kind": schedule.kind,
-        "fullWeekday": schedule.full_weekday,
         "strictRetention": schedule.strict_retention,
         "cron": schedule.cron,
         "retentionCount": schedule.retention_count,
+        "localCount": schedule.local_count,
         "retentionWeekly": schedule.retention_weekly,
         "retentionMonthly": schedule.retention_monthly,
         "compress": schedule.compress,
@@ -975,24 +984,12 @@ pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_c
     }
     let kind = match body.get("kind") {
         None | Some(Value::Null) => "compressed",
-        Some(Value::String(k))
-            if ["compressed", "uncompressed", "incremental"].contains(&k.as_str()) =>
-        {
+        Some(Value::String(k)) if ["compressed", "uncompressed"].contains(&k.as_str()) => {
             k.as_str()
         }
         Some(_) => {
-            return Err(invalid(
-                "kind must be compressed, uncompressed or incremental",
-            ));
+            return Err(invalid("kind must be compressed or uncompressed"));
         }
-    };
-    let full_weekday = match body.get("fullWeekday") {
-        None | Some(Value::Null) => 0,
-        Some(v) => v
-            .as_u64()
-            .filter(|d| *d <= 6)
-            .ok_or_else(|| invalid("fullWeekday must be 0 (Sunday) to 6 (Saturday)"))?
-            as u8,
     };
     let cron = match body.get("cron") {
         None | Some(Value::Null) => None,
@@ -1023,6 +1020,7 @@ pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_c
     };
     let retention_weekly = count("retentionWeekly", 520)?;
     let retention_monthly = count("retentionMonthly", 240)?;
+    let local_count = count("localCount", 3650)?;
     let compress = match body.get("compress") {
         None | Some(Value::Null) => "gzip",
         Some(Value::String(c)) if c == "gzip" || c == "zstd" => c.as_str(),
@@ -1082,10 +1080,10 @@ pub(crate) fn save_backup_schedule(store: &StateStore, body: &Value) -> xpanel_c
         enabled: flag("enabled", false),
         frequency: frequency.to_owned(),
         kind: kind.to_owned(),
-        full_weekday,
         strict_retention: flag("strictRetention", false),
         cron,
         retention_count: retention_count as u32,
+        local_count,
         retention_weekly,
         retention_monthly,
         compress: compress.to_owned(),
@@ -1619,7 +1617,8 @@ pub(crate) fn db_remote_access_revision(
 }
 
 /// Canonical payload for `GET /api/account/sec/waf` (`AccountWafView`).
-/// The account's ModSecurity switches: one per domain, on unless the account turned it off. The
+/// The account's switches for each domain: ModSecurity, on unless the account turned it off, and
+/// whether AI crawlers are kept out, as the server does unless the account chose. The
 /// revision covers the whole switch file, so a save checks it like every other security record.
 pub(crate) fn build_account_waf(store: &StateStore, aid: &str) -> xpanel_core::Result<Value> {
     let sites = store.get_sec_waf_sites()?;
@@ -1632,7 +1631,7 @@ pub(crate) fn build_account_waf(store: &StateStore, aid: &str) -> xpanel_core::R
             )
         })
         .unwrap_or_else(|| panel_config_revision("sec-waf-sites", &Value::Null));
-    let switches = sites.map(|r| r.policy.sites).unwrap_or_default();
+    let choices = sites.map(|r| r.policy).unwrap_or_default();
     let mut names: Vec<String> = store
         .list_domains(Some(aid))?
         .into_iter()
@@ -1642,11 +1641,11 @@ pub(crate) fn build_account_waf(store: &StateStore, aid: &str) -> xpanel_core::R
     let domains: Vec<Value> = names
         .into_iter()
         .map(|name| {
-            let modsecurity = switches
-                .get(&name)
-                .filter(|s| s.account_id == aid)
-                .is_none_or(|s| s.modsecurity);
-            json!({ "domain": name, "modsecurity": modsecurity })
+            json!({
+                "domain": name,
+                "modsecurity": choices.of(&name, aid).is_none_or(|s| s.modsecurity),
+                "blockAiCrawlers": choices.blocks_ai_crawlers(&name, aid),
+            })
         })
         .collect();
     let server_view = store.get_sec_waf()?.map(|rec| {
@@ -1667,6 +1666,7 @@ pub(crate) fn build_account_waf(store: &StateStore, aid: &str) -> xpanel_core::R
         "clientMaxBodyMb": crate::server_settings::largest_upload_mb(store)?,
         "revision": revision,
         "domains": domains,
+        "aiCrawlers": xpanel_os::ai_crawlers::listed(),
     }))
 }
 
@@ -1887,7 +1887,7 @@ mod tests {
     }
 
     #[test]
-    fn an_incremental_schedule_is_validated_and_stored_as_sent() {
+    fn a_schedule_is_validated_and_stored_as_sent() {
         let dir = std::env::temp_dir().join(format!("xpanel-schedule-{}", Uuid::new_v4()));
         let store = StateStore::new(xpanel_state::StateStoreConfig {
             root: dir.clone(),
@@ -1912,24 +1912,23 @@ mod tests {
         for bad in [
             json!({ "kind": "tarball" }),
             json!({ "kind": 1 }),
-            json!({ "kind": "incremental", "fullWeekday": 7 }),
-            json!({ "kind": "incremental", "fullWeekday": "sunday" }),
+            json!({ "kind": "incremental" }),
+            json!({ "localCount": 3651 }),
         ] {
             let err = save_backup_schedule(&store, &body(bad.clone())).unwrap_err();
             assert_eq!(err.code, ErrorCode::Validation, "{bad}");
         }
         let saved = save_backup_schedule(
             &store,
-            &body(json!({ "kind": "incremental", "fullWeekday": 6, "strictRetention": true })),
+            &body(json!({ "localCount": 2, "strictRetention": true })),
         )
         .unwrap();
-        assert_eq!(saved["schedule"]["kind"], json!("incremental"));
-        assert_eq!(saved["schedule"]["fullWeekday"], json!(6));
+        assert_eq!(saved["schedule"]["localCount"], json!(2));
         assert_eq!(saved["schedule"]["strictRetention"], json!(true));
         let file = store.server_settings().get_backup_schedule().unwrap();
         assert_eq!(
-            (file.kind.as_str(), file.full_weekday, file.strict_retention),
-            ("incremental", 6, true)
+            (file.kind.as_str(), file.local_count, file.strict_retention),
+            ("compressed", 2, true)
         );
         let saved = save_backup_schedule(&store, &body(json!({ "kind": "uncompressed" }))).unwrap();
         assert_eq!(saved["schedule"]["kind"], json!("uncompressed"));

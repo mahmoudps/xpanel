@@ -29,11 +29,14 @@ import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { formatBytes } from '../../../lib/formatters.ts'
 import {
+  RECOVERY_KEY_PATH,
+  encryptedArchive,
   extractErrorInfo,
   formatCount,
   formatTimestamp,
   usePageIdentity,
   type ParsedErrorInfo,
+  type RecoveryKeyState,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
@@ -81,6 +84,7 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       cacFailure: exportRes.status === 'rejected' ? (exportRes.reason as unknown) : null,
     }
   })
+  const key = useLiveResource(signal => apiGet<RecoveryKeyState>(RECOVERY_KEY_PATH, { signal }))
   const backupsData = data?.backupsData ?? null
   const cacExport = data?.cacExport ?? null
   const error = loadError ? extractErrorInfo(loadError, locale) : null
@@ -311,8 +315,8 @@ export default function PanelDataPage(props: WorkspacePageProps) {
       id: 'download',
       action: row => (
         <a
-          href={`/api/server/panel-backups/${encodeURIComponent(row.file)}`}
-          download={row.file}
+          href={key.data?.savedAt ? encryptedArchive('_control', row.file) : `/api/server/panel-backups/${encodeURIComponent(row.file)}`}
+          download
           className="ds-btn ds-btn--ghost ds-btn--sm"
           aria-label={translate(locale, 'xwhmServer.panelData.downloadSnapshot')}
         >

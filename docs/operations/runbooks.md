@@ -139,21 +139,22 @@ Targets: A09-A10, A14-A17, A25.
 
 ### Preconditions
 
-- A consistent verified backup of the control DB, desired state, configuration, and required decryption/sealing material; protected off-host recovery access.
-- Inventory actual consumers of `/etc/xpanel/agent.token`, `/etc/xpanel/server.secret` and `/etc/xpanel/ingress.secret`, including the protected nginx ingress include. There is no implemented `vault rotate-master-key` CLI or atomic global secret migration command.
+- A panel snapshot (xWHM > Panel data) and a copy of `/etc/xpanel`, protected and off the host. The two belong together: the two-factor keys in an older snapshot can be read only with the `server.secret` of its time.
+- No running backup, restore, transfer or other job: the command refuses while one runs.
+- A second way into the server, such as its console.
 
 ### Execution Steps
 
-1. Quiesce affected services/writers in an approved maintenance window; preserve credential/config metadata and recovery material without printing values.
-2. Prepare and test an explicit migration for the relevant credential and its consumers. Agent credential changes must update both authenticated peers consistently.
-3. Do not replace `server.secret` blindly: encrypted authentication material may become unreadable. Decrypt/reseal or controlled factor recovery must be designed and tested before activation. If this cannot be proven, rotation is blocked.
-4. Apply only the reviewed procedure with protected files and atomic writes; restart only affected services, invalidate compromised sessions/tokens, and verify permissions and audit events.
+1. Read what changes: `xpanel-ctl keys change --plan`.
+2. Change the three keys the panel's own programs share (`/etc/xpanel/server.secret`, `agent.token` and `ingress.secret`): `xpanel-ctl keys change --apply --yes`. The panel is away for some seconds; websites and mail go on.
+3. If the command was cut or reports `KEYS_CHANGE_UNFINISHED`, repair what it names and run it again: it finishes the change it began.
+4. Sign in again. Make the API tokens of mailboxes again; every other API token, two-factor code, passkey, server link and saved transfer credential goes on.
 
 ### Verification Oracle
 
-- New credentials work only for intended principals; retired credentials fail; no bypass when a secret is missing/unreadable.
-- Existing protected authentication material remains recoverable under the approved migration, and revoked sessions/tokens do not revive.
-- Sanitized scans of state/DB/log exports find no exposed secret values; recovery is independently demonstrated. A changed file timestamp is not rotation proof.
+- `xpanel-ctl status` is healthy, and `/etc/xpanel/server.secret.old` is gone once the API has sealed everything again.
+- A session from before the change is refused, a two-factor code and a linked server work, and the audit log holds `server.keys_changed`.
+- Sanitized scans of state, database and log exports find no exposed secret values. A changed file timestamp is not rotation proof.
 
 ## Runbook 04: Backup
 

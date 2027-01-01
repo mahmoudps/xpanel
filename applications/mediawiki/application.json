@@ -1,0 +1,23 @@
+{
+  "id": "mediawiki",
+  "name": "MediaWiki",
+  "category": "wiki",
+  "website": "https://www.mediawiki.org",
+  "license": "GPL-2.0-or-later",
+  "summary": {
+    "en": "The wiki behind Wikipedia: pages everyone can write, with their full history.",
+    "ar": "برنامج ويكيبيديا نفسه: صفحات يكتبها الجميع مع تاريخ كل تعديل."
+  },
+  "kind": "site",
+  "php": { "minimum": "8.3", "maximum": "8.5", "extensions": ["dom", "fileinfo", "intl", "mbstring", "mysqli", "xml"] },
+  "database": true,
+  "version": { "file": "includes/Defines.php", "pattern": "^define\\( 'MW_VERSION', '([^']+)' \\);" },
+  "adminPath": "index.php?title=Special:UserLogin",
+  "check": { "path": "/index.php/Main_Page", "contains": "MediaWiki" },
+  "releases": [
+    { "version": "1.47.2", "archives": [{"url":"https://releases.wikimedia.org/mediawiki/1.47/mediawiki-1.47.2.tar.gz","sha256":"9fd4405e6bd85611dbf77c54863d5fe1c41980258a436ed1770b04c862ff8a87","bytes":107112345,"folder":"mediawiki-1.47.2"}] },
+    { "version": "1.46.6", "archives": [{"url":"https://releases.wikimedia.org/mediawiki/1.46/mediawiki-1.46.6.tar.gz","sha256":"9d20ebe7be6d8e141fabff1fec63985f579f1fa71cd3c11542dcf559a42c56f5","bytes":103319200,"folder":"mediawiki-1.46.6"}] }
+  ],
+  "install": [{ "script": "maintenance/run.php", "arguments": ["install", "--server={server}", "--scriptpath={path}", "--dbtype=mysql", "--dbserver={database.host}", "--dbname={database.name}", "--dbuser={database.user}", "--dbpass={database.password}", "--pass={adminPassword}", "--extensions=AbuseFilter,CategoryTree,CheckUser,Cite,CiteThisPage,CodeEditor,ConfirmEdit,DiscussionTools,Echo,Gadgets,ImageMap,InputBox,Linter,LoginNotify,Math,MultimediaViewer,Nuke,OATHAuth,PageImages,ParserFunctions,PdfHandler,Poem,ReplaceText,Scribunto,SecureLinkFixer,SpamBlacklist,TemplateData,TemplateStyles,TextExtracts,Thanks,TitleBlacklist,VisualEditor,WikiEditor", "{title}", "{adminName}"] }, { "code": "@locale.php" }],
+  "update": [{ "replace": { "keep": ["LocalSettings.php", "images"] } }, { "script": "maintenance/run.php", "arguments": ["update", "--quick"] }]
+}

@@ -6,6 +6,7 @@ import {
 import { apiGet, apiPut } from '../../../../lib/api-client.ts'
 import { useLiveResource } from '../../../../lib/live-resource.ts'
 import { useSecurityText } from '../i18n.ts'
+import { AiCrawlerNames } from '../../../AiCrawlers.tsx'
 import '../messages.ts'
 import type { Change } from './firewall.ts'
 import type { CookiesView } from './site.ts'
@@ -160,6 +161,35 @@ export function CookiesCard({ site, sites, change, own, available }: SiteCardPro
   )
 }
 
+/** Whether AI crawlers read a site, and who they are. */
+export function CrawlersCard({ site, sites, change, own }: SiteCardProps & {
+  /** The choice of the site; undefined where it does what every site does. */
+  readonly own: boolean | undefined
+}) {
+  const { t } = useSecurityText()
+  const [busy, setBusy] = useState(false)
+  const save = async (aiCrawlers: 'block' | 'allow' | 'server') => {
+    setBusy(true)
+    await change(() => saveSite(site, sites, { aiCrawlers }), t('xwhmSecurity.protection.crawlersSaved'))
+    setBusy(false)
+  }
+  return (
+    <Card>
+      <CardHeader title={t('xwhmSecurity.protection.crawlers')} subtitle={t('xwhmSecurity.protection.crawlersHint')} />
+      <CardBody className="@container/crawlers space-y-4">
+        <Switch checked={own ?? sites.policy?.blockAiCrawlers ?? false} disabled={busy} onCheckedChange={next => void save(next ? 'block' : 'allow')}
+          label={t('xwhmSecurity.protection.blockCrawlers')} description={t('xwhmSecurity.protection.blockCrawlersHint')} />
+        {own !== undefined && (
+          <button type="button" className="ds-range__back" disabled={busy} onClick={() => void save('server')}>
+            <RotateCcw className="size-3.5" aria-hidden="true" />{t('xwhmSecurity.protection.likeEveryWebsite')}
+          </button>
+        )}
+        <div className="border-t border-line pt-4"><AiCrawlerNames list={sites.aiCrawlers} /></div>
+      </CardBody>
+    </Card>
+  )
+}
+
 /** What every website without a choice of its own does. */
 export function EveryWebsite({ sites, cookiesAvailable, locked, change }: {
   readonly sites: SitesView
@@ -184,6 +214,9 @@ export function EveryWebsite({ sites, cookiesAvailable, locked, change }: {
         <Switch checked={cookiesAvailable && (sites.policy?.cookies ?? false)} disabled={!cookiesAvailable || busy} label={t('xwhmSecurity.protection.cookiesForAll')}
           description={cookiesAvailable ? t('xwhmSecurity.protection.guardCookiesHint') : t('xwhmSecurity.protection.cookiesUnavailable')}
           onCheckedChange={on => void save({ cookies: on ? 'on' : 'off' }, t('xwhmSecurity.protection.everySaved'))} />
+        <Switch checked={sites.policy?.blockAiCrawlers ?? false} disabled={busy} label={t('xwhmSecurity.protection.blockCrawlers')}
+          description={t('xwhmSecurity.protection.blockCrawlersHint')}
+          onCheckedChange={on => void save({ aiCrawlers: on ? 'block' : 'allow' }, t('xwhmSecurity.protection.everySaved'))} />
       </div>
     </Card>
   )

@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "2399bf454ed4bd01ee3d8a6e425b97c5440b02ef8982ce23a27fb966f11d6b71",
+  "at": "2027-01-01T04:09:24.617Z",
+  "seconds": 46,
+  "versions": [
+    "11.5.1",
+    "11.4.15"
+  ],
+  "stages": [
+    {
+      "stage": "start",
+      "seconds": 6
+    },
+    {
+      "stage": "install 11.4.15",
+      "seconds": 13
+    },
+    {
+      "stage": "sign in and write",
+      "seconds": 3
+    },
+    {
+      "stage": "back up",
+      "seconds": 1
+    },
+    {
+      "stage": "update to 11.5.1",
+      "seconds": 12
+    },
+    {
+      "stage": "restore",
+      "seconds": 4
+    },
+    {
+      "stage": "remove",
+      "seconds": 1
+    }
+  ],
+  "failure": null
+}

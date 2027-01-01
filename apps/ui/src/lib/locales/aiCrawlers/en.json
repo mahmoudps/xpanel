@@ -1,0 +1,6 @@
+{
+  "turnedAway": "Turned away when the switch is on",
+  "limits": "They get an error on every page, and robots.txt tells them to stay away. A crawler that hides its name still gets through.",
+  "askOnly": "Google and Apple",
+  "askOnlyHint": "They read your pages with their search crawler, so blocking it would take you out of search results. They only follow a wish in robots.txt. To ask them not to train AI with your pages, add these lines to the robots.txt file of your website:"
+}

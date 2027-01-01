@@ -625,10 +625,10 @@ export const xwhmManifest: SurfaceRouteManifest = {
         },
         {
           "id": "site-software",
-          "name": "Catalog settings",
+          "name": "App catalog",
           "route": "/whm/software/site-software",
           "template": "list",
-          "primaryAction": "Save",
+          "primaryAction": "Install for an account",
           "roles": [
             "root"
           ],
@@ -1053,6 +1053,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xwhm.restore-files"
         },
         {
+          "id": "recovery",
+          "name": "Recovery",
+          "route": "/whm/backups/recovery",
+          "template": "settings",
+          "primaryAction": "Show recovery sheet",
+          "roles": [
+            "root"
+          ],
+          "disposition": "verified",
+          "summaryKey": "nav.pages.xwhm.recovery"
+        },
+        {
           "id": "transfer-tool",
           "name": "Transfer tool",
           "route": "/whm/transfers",
@@ -1099,6 +1111,18 @@ export const xwhmManifest: SurfaceRouteManifest = {
           ],
           "disposition": "verified",
           "summaryKey": "nav.pages.xwhm.server-migration"
+        },
+        {
+          "id": "standby",
+          "name": "Standby server",
+          "route": "/whm/transfers/standby",
+          "template": "list",
+          "primaryAction": "Switch over",
+          "roles": [
+            "root"
+          ],
+          "disposition": "verified",
+          "summaryKey": "nav.pages.xwhm.standby"
         }
       ]
     },
@@ -1484,10 +1508,10 @@ export const xwhmManifest: SurfaceRouteManifest = {
         },
         {
           "id": "whmcs",
-          "name": "WHMCS",
+          "name": "Billing systems",
           "route": "/whm/panel/whmcs",
           "template": "settings",
-          "primaryAction": "Connect WHMCS",
+          "primaryAction": "Connect a billing system",
           "roles": [
             "root"
           ],

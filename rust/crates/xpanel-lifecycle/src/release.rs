@@ -72,6 +72,10 @@ pub const APACHE_MODULE: &str = "rust/bin/mod_xpanel_https.so";
 /// without it, so a rollback to a release from before it stays possible.
 pub const SITE_SENDMAIL: &str = "rust/bin/xpanel-sendmail";
 
+/// Reads the files of websites with the administrator's YARA rules. Every new release carries it,
+/// and an installed one runs without it, so a rollback to a release from before it stays possible.
+pub const FILE_RULES: &str = "rust/bin/xpanel-file-rules";
+
 /// The setup page of a new server and the program that serves it. Every new release carries them, and
 /// an installed one runs without them, so a rollback to a release from before them stays possible.
 pub const SETUP_FILES: [&str; 2] = ["rust/bin/xpanel-setup", "apps/ui/dist/setup.html"];
@@ -870,12 +874,14 @@ fn load_binary_bytes(source_root: &Path, rel_path: &str) -> Result<Vec<u8>> {
 }
 
 /// The installer and every script it sources or runs; a release without one cannot install. Last
-/// the package of ionCube's Loader and the build of PHP 5.4, which a server makes when it needs them.
-pub const INSTALLER_SCRIPTS: [&str; 6] = [
+/// the package of ionCube's Loader, the Node.js and Python versions beside the server's own, and the
+/// build of PHP 5.4, which a server makes when it needs them.
+pub const INSTALLER_SCRIPTS: [&str; 7] = [
     "scripts/install.sh",
     "scripts/install-kernel-quotas.sh",
     "scripts/el-source-builds.sh",
     "scripts/ioncube-loader.sh",
+    "scripts/language-runtime.sh",
     "scripts/selinux-account-homes.sh",
     "scripts/php-source/build.sh",
 ];
@@ -951,11 +957,12 @@ pub fn package_release(options: &PackageReleaseOptions) -> Result<PackageReceipt
     let mut files: BTreeMap<String, (Vec<u8>, u32)> = BTreeMap::new();
 
     // 1. Required Rust binaries (`rust/bin/xpanel-*`).
-    for rel in
-        REQUIRED_RUST_BINARIES
-            .iter()
-            .chain([&APACHE_MODULE, &SITE_SENDMAIL, &SETUP_FILES[0]])
-    {
+    for rel in REQUIRED_RUST_BINARIES.iter().chain([
+        &APACHE_MODULE,
+        &SITE_SENDMAIL,
+        &FILE_RULES,
+        &SETUP_FILES[0],
+    ]) {
         let bytes = load_binary_bytes(&source_root, rel)?;
         files.insert((*rel).to_string(), (bytes, 0o755));
     }

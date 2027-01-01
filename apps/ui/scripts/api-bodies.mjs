@@ -185,8 +185,8 @@ function replyRows([key, readers]) {
 }
 
 /** What the pages call with their own session only and no token may: sign-in, two-factor and mailbox passwords, the
- *  handoffs, the assistants, the account trash, and the two summaries that show the sessions of who is signed in. */
-const SESSION_ONLY = /^\/api\/(auth\/|handoff\/|webmail\/security|webmail\/mailing-lists\/admin|server\/account-trash$|server\/assistant|server\/ops-assistant|account\/home$|account\/security\/summary$|(server\/panel|account)\/developer\/call$)/
+ *  handoffs, the one-time link into a WordPress, the assistants, the account trash, and the two summaries that show the sessions of who is signed in. */
+const SESSION_ONLY = /^\/api\/(auth\/|handoff\/|webmail\/security|webmail\/mailing-lists\/admin|server\/account-trash$|server\/assistant|server\/ops-assistant|account\/home$|account\/wordpress\/[^/]+\/sign-in$|account\/security\/summary$|(server\/panel|account)\/developer\/call$)/
 const unserved = new Set()
 const served = (method, path) => {
   // A call whose last word is chosen at run time, as in `campaigns/${verb}`, is served by the operations for those words.

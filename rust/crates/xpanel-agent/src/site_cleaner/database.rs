@@ -217,6 +217,8 @@ pub(super) async fn look(
                 database: database.clone(),
                 rows,
             }),
+            rules: Vec::new(),
+            note: None,
         })
         .collect();
     Ok(found)

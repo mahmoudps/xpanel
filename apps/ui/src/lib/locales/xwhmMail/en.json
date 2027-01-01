@@ -1085,5 +1085,34 @@
     "noDates": "No date is known yet",
     "noDatesHint": "The registries are asked every night. Those of many countries publish no date.",
     "withoutDate": "Without a published date: {count}. Watch these at your registrar."
+  },
+  "secureDelivery": {
+    "title": "Secure delivery",
+    "note": "How this server hands mail to other servers.",
+    "keep": "Keep the MTA-STS rules of other domains",
+    "keepNote": "Mail to a domain that asks for it goes only over a connection with a valid certificate. When no safe server answers, the mail waits in the queue.",
+    "notListening": "The rules are not being read yet, so mail leaves as before.",
+    "ask": "Rules of a domain",
+    "askNote": "Reads what the domain publishes now, for mail that waits in the queue.",
+    "askNow": "Read rules",
+    "notSaved": "Delivery setting not saved",
+    "found": {
+      "enforce": "mail needs a protected connection.",
+      "testing": "rules found, not yet enforced by the domain.",
+      "none": "no rules published."
+    },
+    "held": "Rules of other domains",
+    "domain": "Domain",
+    "rule": "Rule",
+    "servers": "Mail servers",
+    "ends": "Valid until",
+    "mode": {
+      "enforce": "Enforced",
+      "testing": "Testing",
+      "none": "Withdrawn"
+    },
+    "noneTitle": "No rules held",
+    "noneNote": "Rules appear here after mail is sent to a domain that publishes them.",
+    "offNote": "Turn the setting on to keep the rules of other domains."
   }
 }

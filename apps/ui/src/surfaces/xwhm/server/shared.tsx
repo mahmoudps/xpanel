@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useMemo } from 'react'
 import type { ToastInput } from '../../../components/Toast.tsx'
 import { ApiError } from '../../../lib/api-client.ts'
@@ -160,4 +161,27 @@ export function sectionLabel(locale: LocaleCode, id: string): string {
     case 'branding': return translate(locale, 'xwhmServer.shared.brandingDefaultTheme')
     default: return id
   }
+}
+
+/** The server's recovery key, which opens every encrypted archive; never the key itself. */
+export interface RecoveryKeyState {
+  readonly fingerprint: string | null
+  readonly createdAt: string | null
+  readonly savedAt: string | null
+}
+
+export const RECOVERY_KEY_PATH = '/api/server/host-tools/backup-recovery'
+
+/** Where an archive, or a panel snapshot in `_control`, is downloaded encrypted. */
+export const encryptedArchive = (folder: string, file: string): string =>
+  `/api/backups/archives/${encodeURIComponent(folder)}/${encodeURIComponent(file)}`
+
+/** One fact of a `<dl>`: its value under its label. */
+export function Fact({ label, value }: { readonly label: string; readonly value: ReactNode }) {
+  return (
+    <div className="grid content-start gap-2">
+      <dt className="text-[13px] text-text-2">{label}</dt>
+      <dd className="min-w-0 break-words font-medium">{value}</dd>
+    </div>
+  )
 }

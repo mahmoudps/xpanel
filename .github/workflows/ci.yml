@@ -51,13 +51,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libsqlite3-dev
       - name: Check Rust formatting
-        run: cargo fmt --check
+        run: |
+          cargo fmt --check
+          cargo fmt --check --manifest-path rust/file-rules/Cargo.toml
       - name: Run Clippy across workspace
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path rust/file-rules/Cargo.toml --target-dir target --all-targets -- -D warnings
       - name: Run Rust workspace tests
-        run: cargo test --workspace -- --include-ignored --test-threads=2
+        run: |
+          cargo test --workspace -- --include-ignored --test-threads=2
+          cargo test --locked --manifest-path rust/file-rules/Cargo.toml --target-dir target
       - name: Build release workspace binaries
-        run: cargo build --release --workspace
+        run: |
+          cargo build --release --workspace
+          cargo build --release --locked --manifest-path rust/file-rules/Cargo.toml --target-dir target
       - name: Stage release binaries in rust/bin
         run: |
           mkdir -p rust/bin
@@ -75,6 +83,7 @@ jobs:
             xpanel-bind-guard \
             xpanel-sendmail \
             xpanel-account-files \
+            xpanel-file-rules \
             xpanel-terminal-pty; do
             cp "target/release/$bin" "rust/bin/$bin"
             chmod 0755 "rust/bin/$bin"

@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "1f052565a9a20294a2e6ac5c889af9b845812e2b45d056eadbdc4efa316238c9",
+  "at": "2026-12-31T18:23:36.919Z",
+  "seconds": 60,
+  "versions": [
+    "29.0.0",
+    "28.5.0"
+  ],
+  "stages": [
+    {
+      "stage": "install 28.5.0",
+      "seconds": 15
+    },
+    {
+      "stage": "write",
+      "seconds": 8
+    },
+    {
+      "stage": "back up",
+      "seconds": 5
+    },
+    {
+      "stage": "update to 29.0.0",
+      "seconds": 12
+    },
+    {
+      "stage": "restore",
+      "seconds": 11
+    },
+    {
+      "stage": "remove",
+      "seconds": 7,
+      "memoryMb": {
+        "all": 123,
+        "largest": 123
+      }
+    }
+  ],
+  "failure": null
+}

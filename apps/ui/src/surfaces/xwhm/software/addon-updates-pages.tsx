@@ -40,6 +40,7 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { translate } from '../../../lib/i18n.tsx'
+import { SecurityUpdates } from './SecurityUpdates.tsx'
 import './messages.ts'
 
 type AddonServiceId = 'memcached' | 'rabbitmq' | 'elasticsearch' | 'opensearch'
@@ -756,6 +757,8 @@ export function SystemUpdatesPage(props: WorkspacePageProps) {
           <StatStrip items={stats} />
         </div>
       )}
+
+      <SecurityUpdates />
 
       <ConfirmDialog
         reversible={false}

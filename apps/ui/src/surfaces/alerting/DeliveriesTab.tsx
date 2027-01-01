@@ -3,7 +3,8 @@ import { DataTable, type DataTableColumn } from '../../components/DataTable.tsx'
 import { StatusBadge } from '../../components/StatusBadge.tsx'
 import { formatDateTime, formatNumber } from '../../lib/formatters.ts'
 import { useI18n } from '../../lib/i18n.tsx'
-import { deliveryError, resultTone, ruleTitle, severityTone } from './labels.ts'
+import { channelTypeLabel, sendError } from './channel-words.ts'
+import { resultTone, ruleTitle, severityTone } from './labels.ts'
 import type { DeliveriesView, DeliveryEntry } from './types.ts'
 
 /** What each send did, newest first: a send counts only when the receiver accepted it. */
@@ -41,7 +42,7 @@ export function DeliveriesTab({ view }: { readonly view: DeliveriesView }) {
         <div className="flex min-w-0 flex-col gap-1">
           <span>{e.channelName}</span>
           <span className="text-sm text-muted">
-            {t(`alerting.channelType.${e.channelType}`)}
+            {channelTypeLabel(t, e.channelType)}
             {e.to ? <> · <Bdi>{e.to}</Bdi></> : null}
           </span>
         </div>
@@ -58,7 +59,7 @@ export function DeliveriesTab({ view }: { readonly view: DeliveriesView }) {
             <StatusBadge tone={resultTone[e.result]} label={t(`alerting.result.${e.result}`)} />
             {e.attempt > 1 ? t('alerting.deliveries.attempt', { count: formatNumber(e.attempt, locale) }) : null}
           </span>
-          {e.error ? <span className="text-sm text-muted">{deliveryError(t, e.error, e.status)}</span> : null}
+          {e.error ? <span className="text-sm text-muted">{sendError(t, e.error, e.status)}</span> : null}
           {e.providerMessage ? <span className="text-sm text-muted">{t('alerting.deliveries.providerSaid')} <Bdi>{e.providerMessage}</Bdi></span> : null}
         </div>
       ),

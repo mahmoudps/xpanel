@@ -559,9 +559,9 @@ const CATALOG: &[Component] = &[
         "Composer",
         "PHP dependency manager from the distribution repository.",
         &["composer"],
-        None,
+        Some(&["composer"]),
         0,
-        10
+        20
     ),
     component!(
         "sqlite",

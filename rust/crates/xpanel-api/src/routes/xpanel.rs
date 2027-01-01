@@ -201,11 +201,27 @@ pub fn router() -> Router<AppState> {
             "/api/web-features/{account}/directory-privacy",
             get(directory_privacy_get).put(directory_privacy_put),
         )
-        .route("/api/account/staging", get(account_staging_list))
-        .route("/api/account/staging/{id}", get(account_staging_get))
         .route(
-            "/api/account/staging/{id}/{action}",
-            post(account_staging_action),
+            "/api/account/site-copies",
+            get(site_copies_list).post(site_copies_create),
+        )
+        .route(
+            "/api/account/site-copies/{id}",
+            get(site_copies_look).delete(site_copies_delete),
+        )
+        .route(
+            "/api/account/site-copies/{id}/refresh",
+            post(site_copies_refresh),
+        )
+        .route("/api/account/site-copies/{id}/push", post(site_copies_push))
+        .route("/api/account/wordpress", get(wordpress_list))
+        .route(
+            "/api/account/wordpress/{site}",
+            get(wordpress_look).post(wordpress_change),
+        )
+        .route(
+            "/api/account/wordpress/{site}/sign-in",
+            post(wordpress_sign_in),
         )
         .route(
             "/api/account/dynamic-dns",
@@ -398,6 +414,34 @@ pub fn router() -> Router<AppState> {
             patch(service_users_update).delete(service_users_delete),
         )
         .route(
+            "/api/service-users/{id}/app-passwords",
+            get(crate::mailbox_access::passwords_get)
+                .post(crate::mailbox_access::passwords_post)
+                .put(crate::mailbox_access::passwords_put),
+        )
+        .route(
+            "/api/service-users/{id}/app-passwords/{passwordId}",
+            delete(crate::mailbox_access::passwords_delete),
+        )
+        .route(
+            "/api/service-users/{id}/import-mail",
+            get(crate::mail_pull::status)
+                .post(crate::mail_pull::start)
+                .delete(crate::mail_pull::stop),
+        )
+        .route(
+            "/api/service-users/{id}/import-mail/check",
+            post(crate::mail_pull::check),
+        )
+        .route(
+            "/api/service-users/{id}/shares",
+            get(crate::mailbox_access::shares_get).post(crate::mailbox_access::shares_post),
+        )
+        .route(
+            "/api/service-users/{id}/shares/{shareId}",
+            delete(crate::mailbox_access::shares_delete),
+        )
+        .route(
             "/api/account/email/disk-usage",
             get(account_email_disk_usage),
         )
@@ -441,6 +485,18 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/account/mailx/deliverability",
             get(mailx_deliverability_get).post(mailx_deliverability_check),
+        )
+        .route(
+            "/api/account/mailx/domains",
+            get(crate::mail_domains::read).put(crate::mail_domains::change),
+        )
+        .route(
+            "/api/account/mailx/domains/check",
+            post(crate::mail_domains::check),
+        )
+        .route(
+            "/api/account/mailx/domains/reports",
+            post(crate::mail_domains::reports),
         )
         .route(
             "/api/account/mailx/track-delivery",
@@ -641,8 +697,16 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/account/php/ini/apply", post(account_php_ini_apply))
         .route(
+            "/api/account/php/slow-log",
+            get(account_php_slow_log).post(account_php_slow_log_set),
+        )
+        .route(
             "/api/account/packages",
             get(account_packages_list).post(account_packages_install),
+        )
+        .route(
+            "/api/account/composer",
+            get(account_composer).post(account_composer_run),
         )
         .route(
             "/api/account/server-information",
@@ -675,6 +739,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/account/edge-cache",
             get(account_edge_cache_get).post(account_edge_cache_post),
+        )
+        .route(
+            "/api/account/edge-cache/purge",
+            post(account_edge_cache_purge),
         )
         .route(
             "/api/account/leech-protection",
@@ -719,10 +787,6 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/account/applications/jobs",
             post(account_applications_jobs),
-        )
-        .route(
-            "/api/account/applications/recover",
-            post(account_applications_recover),
         )
         .route("/api/cache/{account}", get(cache_get))
 }
@@ -1005,7 +1069,7 @@ async fn assert_database_item_access(
     Err(ApiError::unchanged(ErrorCode::NotFound, not_found_msg))
 }
 
-async fn assert_service_user_access(
+pub(crate) async fn assert_service_user_access(
     state: &AppState,
     caller: &CallerContext,
     su_id: &str,
@@ -3188,7 +3252,7 @@ fn htaccess_body(body: &Bytes, op: &str, keys: &[&str]) -> Result<Value, ApiErro
 }
 
 /// One audit entry of an account action that ran on the host, with its outcome.
-async fn account_audit(
+pub(crate) async fn account_audit(
     state: &AppState,
     caller: &CallerContext,
     account: &Account,
@@ -4086,241 +4150,279 @@ async fn directory_privacy_put(
     Ok(json_response(res?))
 }
 
-async fn account_staging_list(
+/// The signed-in owner of an account whose plan has copies of sites. `id` names a site.
+async fn site_copy_owner(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    method: &Method,
+    id: Option<&str>,
+) -> Result<(CallerContext, Account), ApiError> {
+    if id.is_some_and(|id| !is_canonical_uuid(id)) {
+        return Err(ApiError::unchanged(ErrorCode::NotFound, "domain not found"));
+    }
+    let action = if method == Method::GET {
+        "site-copies.read"
+    } else {
+        "site-copies.write"
+    };
+    let path = "/api/account/site-copies";
+    let (caller, account) = assert_active_owner(state, headers, meta, method, path, action).await?;
+    state
+        .assert_account_features(&caller, &account, &["site-staging"])
+        .await?;
+    Ok((caller, account))
+}
+
+async fn site_copies_list(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let (caller, account) = assert_active_owner(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        "/api/account/staging",
-        "staging.read",
-    )
-    .await?;
-    state
-        .assert_account_features(&caller, &account, &["site-staging"])
-        .await?;
-    let res = state
-        .store_read("staging.list", json!({ "accountId": account.id }))
-        .await?;
-    Ok(json_response(res))
+    let (caller, account) =
+        site_copy_owner(&state, &headers, meta.as_deref(), &Method::GET, None).await?;
+    Ok(json_response(
+        crate::site_copies::view(&state, &caller, &account).await?,
+    ))
 }
 
-async fn account_staging_get(
+/// What a copy of one site takes with it: its size, databases and folders.
+async fn site_copies_look(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    if !is_canonical_uuid(&id) {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "staging environment not found",
-        ));
-    }
-    let (caller, account) = assert_active_owner(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::GET,
-        &format!("/api/account/staging/{id}"),
-        "staging.read",
-    )
-    .await?;
-    state
-        .assert_account_features(&caller, &account, &["site-staging"])
-        .await?;
-    let res = state
-        .store_read("staging.get", json!({ "accountId": account.id, "id": id }))
-        .await?;
-    Ok(json_response(res))
+    let (caller, account) =
+        site_copy_owner(&state, &headers, meta.as_deref(), &Method::GET, Some(&id)).await?;
+    Ok(json_response(
+        crate::site_copies::look(&state, &caller, &account, &id).await?,
+    ))
 }
 
-async fn account_staging_action(
+/// Copies a site to an empty one, and remembers it as a staging copy when asked to.
+async fn site_copies_create(
     State(state): State<AppState>,
-    Path((id, action)): Path<(String, String)>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    if !is_canonical_uuid(&id)
-        || !matches!(action.as_str(), "copy" | "review" | "promote" | "discard")
-    {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "staging action not found",
-        ));
+    let (caller, account) =
+        site_copy_owner(&state, &headers, meta.as_deref(), &Method::POST, None).await?;
+    let body = parse_json_object(&body)?;
+    reject_unknown_keys(&body, &["sourceId", "targetId", "staging"], "a site copy")?;
+    let id = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .filter(|id| is_canonical_uuid(id))
+            .ok_or_else(|| {
+                ApiError::unchanged(ErrorCode::Validation, format!("{key} must name a domain"))
+            })
+    };
+    let sites = (id("sourceId")?, id("targetId")?);
+    let staging = optional_flag(&body, "staging")?;
+    let task = crate::site_copies::Task::New { staging };
+    let res = crate::site_copies::start(&state, &caller, &account, sites, task).await?;
+    agent_reply(&state, &caller, &headers, res, StatusCode::ACCEPTED).await
+}
+
+/// A field that is `true` or `false`, and `false` when it is left out.
+fn optional_flag(body: &serde_json::Map<String, Value>, key: &str) -> Result<bool, ApiError> {
+    match body.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(ApiError::unchanged(
+            ErrorCode::Validation,
+            format!("{key} must be true or false"),
+        )),
     }
-    let (caller, account) = assert_active_owner(
+}
+
+/// Copies the live site over its staging copy.
+async fn site_copies_refresh(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, account) =
+        site_copy_owner(&state, &headers, meta.as_deref(), &Method::POST, Some(&id)).await?;
+    reject_unknown_keys(&parse_json_object(&body)?, &[], "a refresh")?;
+    let copy = crate::site_copies::find(&state, &account, &id).await?;
+    let task = crate::site_copies::Task::Refresh;
+    let sites = (copy.source_id.as_str(), id.as_str());
+    let res = crate::site_copies::start(&state, &caller, &account, sites, task).await?;
+    agent_reply(&state, &caller, &headers, res, StatusCode::ACCEPTED).await
+}
+
+/// Copies a staging copy over its live site: its files, and its databases when asked to.
+async fn site_copies_push(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, account) =
+        site_copy_owner(&state, &headers, meta.as_deref(), &Method::POST, Some(&id)).await?;
+    let body = parse_json_object(&body)?;
+    reject_unknown_keys(&body, &["databases", "removeOtherFiles"], "a push")?;
+    let task = crate::site_copies::Task::Push {
+        databases: optional_flag(&body, "databases")?,
+        clean: optional_flag(&body, "removeOtherFiles")?,
+    };
+    let copy = crate::site_copies::find(&state, &account, &id).await?;
+    let sites = (copy.source_id.as_str(), id.as_str());
+    let res = crate::site_copies::start(&state, &caller, &account, sites, task).await?;
+    agent_reply(&state, &caller, &headers, res, StatusCode::ACCEPTED).await
+}
+
+/// Removes a staging copy: its domain, and its files and databases to the trash.
+async fn site_copies_delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let (caller, account) = site_copy_owner(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::POST,
-        &format!("/api/account/staging/{id}/{action}"),
-        "staging.write",
+        &Method::DELETE,
+        Some(&id),
     )
     .await?;
+    Ok(json_response(
+        crate::site_copies::remove(&state, &caller, &account, &id).await?,
+    ))
+}
+
+/// The signed-in owner of an account whose plan has applications. `id` names a site.
+async fn wordpress_owner(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    method: &Method,
+    id: Option<&str>,
+) -> Result<(CallerContext, Account), ApiError> {
+    if id.is_some_and(|id| !is_canonical_uuid(id)) {
+        return Err(ApiError::unchanged(ErrorCode::NotFound, "domain not found"));
+    }
+    let action = if method == Method::GET {
+        "wordpress.read"
+    } else {
+        "wordpress.write"
+    };
+    let path = "/api/account/wordpress";
+    let (caller, account) = assert_active_owner(state, headers, meta, method, path, action).await?;
     state
-        .assert_account_features(&caller, &account, &["site-staging"])
+        .assert_account_features(&caller, &account, &["application-manager"])
         .await?;
-    let body = parse_json_object(&body)?;
-    let fields: &[&str] = match action.as_str() {
-        "promote" => &["expectedRecordsRevision", "expectedRevision"],
-        "review" => &[],
-        _ => &["expectedRecordsRevision"],
-    };
-    if body.len() != fields.len()
-        || fields.iter().any(|k| {
-            !body
-                .get(*k)
-                .and_then(Value::as_str)
-                .is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-        })
-    {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            if fields.is_empty() {
-                "this staging request takes no fields".to_owned()
-            } else {
-                format!("this staging request takes only {}", fields.join(" and "))
-            },
-        ));
+    if let Some(id) = id {
+        let own = state.store.list_domains(Some(&account.id));
+        if !own.map_err(ApiError::from)?.iter().any(|d| d.id == id) {
+            return Err(ApiError::unchanged(ErrorCode::NotFound, "domain not found"));
+        }
     }
-    let saved = state
-        .store_read(
-            "staging.records",
-            json!({ "accountId": account.id, "domainId": id }),
-        )
+    Ok((caller, account))
+}
+
+/// The WordPress sites of the account.
+async fn wordpress_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let (caller, account) =
+        wordpress_owner(&state, &headers, meta.as_deref(), &Method::GET, None).await?;
+    let path = format!("/accounts/{}/wordpress", account.username);
+    let found = state
+        .forward_agent_json(Some(&caller), Method::GET, &path, None)
         .await?;
-    let domain = saved["domain"].clone();
-    if domain.is_null() {
-        return Err(ApiError::unchanged(
-            ErrorCode::NotFound,
-            "domain not found or it cannot be staged",
-        ));
-    }
-    let agent_path = format!("/accounts/{}/staging/{id}/{action}", account.username);
-    let unverified = || {
-        ApiError::unchanged(
-            ErrorCode::PreconditionFailed,
-            "the host staging response could not be verified",
-        )
-    };
-    if action == "review" {
-        let value = state
-            .forward_agent_json(Some(&caller), Method::POST, &agent_path, Some(json!({})))
-            .await?;
-        return if crate::site_staging::verified_reply(
-            "review",
-            &value,
-            &account.id,
-            &account.username,
-            &domain,
-        ) {
-            Ok(json_response(value))
-        } else {
-            Err(unverified())
+    Ok(json_response(found))
+}
+
+/// What one WordPress holds. `path` is its folder below the site's, and `refresh=true` asks its
+/// makers for newer versions first.
+async fn wordpress_look(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    let (caller, account) =
+        wordpress_owner(&state, &headers, meta.as_deref(), &Method::GET, Some(&id)).await?;
+    let query = ensure_allowed_single_query(
+        q.as_deref(),
+        &["path", "refresh"],
+        "WordPress accepts only path and refresh",
+    )?;
+    let body = json!({
+        "path": query.get("path").map_or("", String::as_str),
+        "refresh": query.get("refresh").is_some_and(|r| r == "true"),
+    });
+    let path = format!("/accounts/{}/wordpress/{id}/look", account.username);
+    let found = state
+        .forward_agent_json(Some(&caller), Method::POST, &path, Some(body))
+        .await?;
+    Ok(json_response(found))
+}
+
+/// Changes WordPress, its plugins, themes or people. An update answers a job.
+async fn wordpress_change(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, account) =
+        wordpress_owner(&state, &headers, meta.as_deref(), &Method::POST, Some(&id)).await?;
+    let mut change = parse_json_object(&body)?;
+    let place = change.remove("path").unwrap_or_else(|| json!(""));
+    if change.get("enabled") == Some(&json!(true)) {
+        // The site's plugin calls the purge over the local socket of the account's commands.
+        let needed: &[&str] = match change.get("action").and_then(Value::as_str) {
+            Some("page-cache") => &["nginx-cache-control", "command-line-api"],
+            Some("object-cache") => &["account-cache-services"],
+            _ => &[],
         };
+        for feature in needed {
+            state
+                .assert_account_features(&caller, &account, &[feature])
+                .await?;
+        }
     }
-    let records_revision = body["expectedRecordsRevision"].clone();
-    if saved["revision"] != records_revision {
-        return Err(ApiError::unchanged(
-            ErrorCode::Conflict,
-            "staging records changed since they were read; reload before continuing",
-        ));
-    }
-    let current = saved["records"]
-        .as_array()
-        .and_then(|r| r.iter().find(|r| r["domainId"] == id.as_str()))
-        .cloned();
-    if action == "copy" && current.is_some() {
-        return Err(ApiError::unchanged(
-            ErrorCode::Conflict,
-            "a staging copy is already recorded for this domain; discard it first",
-        ));
-    }
-    if action == "promote" && current.as_ref().map(|r| &r["state"]) != Some(&json!("ready")) {
-        return Err(ApiError::unchanged(
-            ErrorCode::PreconditionFailed,
-            "only a complete, verified staging copy can be promoted",
-        ));
-    }
-    let agent_body = if action == "promote" {
-        json!({ "expectedRevision": body["expectedRevision"] })
-    } else {
-        json!({})
-    };
-    // An agent refusal changed nothing on the host: it reaches the caller as it is.
-    let value = state
-        .forward_agent_json(Some(&caller), Method::POST, &agent_path, Some(agent_body))
+    let path = format!("/accounts/{}/wordpress/{id}/change", account.username);
+    let body = json!({ "path": place, "change": change });
+    let done = state
+        .forward_agent_json(Some(&caller), Method::POST, &path, Some(body))
         .await?;
-    let verified = crate::site_staging::verified_reply(
-        &action,
-        &value,
-        &account.id,
-        &account.username,
-        &domain,
-    );
-    let outcome = if verified {
-        value["outcome"].as_str().unwrap_or("unknown")
-    } else {
-        "unknown"
-    };
-    let files = if verified && action == "copy" {
-        value["counts"]["copied"].as_u64().unwrap_or(0)
-    } else {
-        current
-            .as_ref()
-            .and_then(|r| r["files"].as_u64())
-            .unwrap_or(0)
-    };
-    let saved = state
-        .store_mutate(
-            &caller,
-            "staging.record",
-            json!({
-                "accountId": account.id,
-                "domainId": id,
-                "domain": domain["name"],
-                "action": action,
-                "outcome": outcome,
-                "files": files,
-                "expectedRecordsRevision": records_revision,
-            }),
-        )
-        .await
-        .map_err(|mut err| {
-            err.message = format!(
-                "The staging change ran on the server but its record could not be saved: {}",
-                err.message
-            );
-            err.detail.insert("stateChanged".to_owned(), json!(true));
-            err.detail
-                .insert("verificationRequired".to_owned(), json!(true));
-            err
-        })?;
-    if !verified {
-        let mut err = unverified();
-        err.message =
-            "the staging outcome requires review; inspect the site and the staging folder"
-                .to_owned();
-        err.detail.insert("stateChanged".to_owned(), json!(true));
-        err.detail
-            .insert("verificationRequired".to_owned(), json!(true));
-        return Err(err);
+    if done.get("job").is_some() {
+        return agent_reply(&state, &caller, &headers, done, StatusCode::ACCEPTED).await;
     }
-    let mut reply = value;
-    if let Some(obj) = reply.as_object_mut() {
-        obj.insert("records".to_owned(), saved["records"].clone());
-        obj.insert(
-            "recordsRevision".to_owned(),
-            saved["recordsRevision"].clone(),
-        );
-    }
-    Ok(json_response(reply))
+    Ok(json_response(done))
+}
+
+/// A link that signs the person in to WordPress once.
+async fn wordpress_sign_in(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, account) =
+        wordpress_owner(&state, &headers, meta.as_deref(), &Method::POST, Some(&id)).await?;
+    let body = parse_json_object(&body)?;
+    reject_unknown_keys(&body, &["path", "login"], "a sign-in to WordPress")?;
+    let text = |key: &str| body.get(key).and_then(Value::as_str);
+    let (path, login) = (text("path").unwrap_or_default(), text("login"));
+    let link =
+        crate::site_sign_in::issue(&state, &caller, &account, &headers, &id, path, login).await?;
+    Ok(json_response(link))
 }
 
 /// Credentials are issued only to an interactive session of the account owner, never to an API token.
@@ -5606,6 +5708,7 @@ async fn databases_create(
         )?;
     }
     let mut parsed = parse_json_object(&body)?;
+    reject_unknown_keys(&parsed, &["accountId", "name"], "a MariaDB database")?;
     let req_aid = parsed
         .get("accountId")
         .and_then(Value::as_str)
@@ -7176,6 +7279,7 @@ async fn service_users_update(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    let new_password = parsed.contains_key("password");
     let res = state
         .store_mutate(
             &caller,
@@ -7183,6 +7287,13 @@ async fn service_users_update(
             json!({ "caller": caller, "id": id, "body": parsed }),
         )
         .await?;
+    let user = &res["serviceUser"];
+    // A program that is signed in would keep reading with the password that is gone.
+    if new_password && user["services"]["email"] == true {
+        let text = |key: &str| user[key].as_str().unwrap_or_default().to_owned();
+        let mailbox = vec![text("login")];
+        crate::mailbox_access::end_open(&state, &caller, &text("accountId"), mailbox).await;
+    }
     Ok(json_response(res))
 }
 
@@ -7545,15 +7656,15 @@ async fn pgp_public(
 
 const ARCHIVE_TOOLS: &[&str] = &["email-accounts", "email-archive"];
 const GREYLIST_TOOLS: &[&str] = &["email-accounts", "greylisting"];
-const ROUTING_TOOLS: &[&str] = &["email-accounts", "email-routing"];
-const DELIVERABILITY_TOOLS: &[&str] = &["email-accounts", "email-deliverability"];
+pub(crate) const ROUTING_TOOLS: &[&str] = &["email-accounts", "email-routing"];
+pub(crate) const DELIVERABILITY_TOOLS: &[&str] = &["email-accounts", "email-deliverability"];
 const TRACK_TOOLS: &[&str] = &["email-accounts", "track-delivery"];
 const MAIL_TOOLS: &[&str] = &["email-accounts", "spam-filters"];
 const LIST_TOOLS: &[&str] = &["email-accounts", "mailing-lists"];
 
 /// The active owner of the hosting account with the page's features; owner mail tools act on
 /// the caller's own account only, so they accept no account, mailbox or path selector.
-async fn mailx_owner(
+pub(crate) async fn mailx_owner(
     state: &AppState,
     headers: &HeaderMap,
     meta: Option<&RequestMeta>,
@@ -7598,7 +7709,7 @@ async fn mailx_observed(
         .map_err(|_| ())
 }
 
-async fn mailx_read(
+pub(crate) async fn mailx_read(
     state: &AppState,
     caller: &CallerContext,
     account: &Account,
@@ -7614,7 +7725,7 @@ async fn mailx_read(
 }
 
 /// A saved owner change: the generation applied it (a rolled-back apply came back as an error).
-async fn mailx_saved(
+pub(crate) async fn mailx_saved(
     state: &AppState,
     caller: &CallerContext,
     account: &Account,
@@ -10896,6 +11007,65 @@ async fn account_php_ini_apply(
     Ok(json_response(res))
 }
 
+async fn account_php_slow_log(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/account/php/slow-log",
+        "php.read",
+    )
+    .await?;
+    state
+        .assert_account_features(&caller, &account, &["multiphp-ini-editor"])
+        .await?;
+    let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/accounts/{}/php/slow-log{suffix}", account.username),
+            None,
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn account_php_slow_log_set(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/account/php/slow-log",
+        "php.write",
+    )
+    .await?;
+    state
+        .assert_account_features(&caller, &account, &["multiphp-ini-editor"])
+        .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = state
+        .store_mutate(
+            &caller,
+            "account.php_slow_log.set",
+            json!({ "accountId": account.id, "body": parsed }),
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
 async fn account_packages_list(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -10952,6 +11122,84 @@ async fn account_packages_install(
         )
         .await?;
     Ok(json_response(res))
+}
+
+async fn account_composer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/account/composer",
+        "composer.read",
+    )
+    .await?;
+    state
+        .assert_account_features(&caller, &account, &["composer"])
+        .await?;
+    // Only the one saved-site selector the agent accepts; it refuses anything else.
+    let suffix = q.map(|s| format!("?{s}")).unwrap_or_default();
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::GET,
+            &format!("/accounts/{}/composer{suffix}", account.username),
+            None,
+        )
+        .await?;
+    Ok(json_response(res))
+}
+
+/// Records a request for a Composer run in a site of the account.
+pub(crate) async fn composer_audit(
+    state: &AppState,
+    caller: &CallerContext,
+    account: &Account,
+    asked: &Value,
+    res: &Result<Value, ApiError>,
+) {
+    let mut detail = ["action", "domainId", "scripts"]
+        .map(|key| (key.to_owned(), asked[key].clone()))
+        .into();
+    let outcome = crate::audit_outcome(res, &mut detail);
+    let action = "composer.dependencies.requested";
+    account_audit(state, caller, account, action, detail, outcome).await;
+}
+
+async fn account_composer_run(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/account/composer",
+        "composer.write",
+    )
+    .await?;
+    state
+        .assert_account_features(&caller, &account, &["composer"])
+        .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("/accounts/{}/composer", account.username),
+            Some(parsed.clone()),
+        )
+        .await;
+    composer_audit(&state, &caller, &account, &parsed, &res).await;
+    Ok(json_response(res?))
 }
 
 async fn account_server_information(
@@ -11400,6 +11648,40 @@ async fn account_edge_cache_post(
         )
         .await?;
     Ok(json_response(res))
+}
+
+/// Lets single pages of the account's sites, or all of them, out of the page cache at once. The
+/// plugin the panel puts into a WordPress calls it when a post changes.
+async fn account_edge_cache_purge(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, account) = assert_active_owner(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/account/edge-cache/purge",
+        "edge.write",
+    )
+    .await?;
+    state
+        .assert_account_features(&caller, &account, &["nginx-cache-control"])
+        .await?;
+    let body = parse_json_object(&body)?;
+    reject_unknown_keys(&body, &["host", "paths"], "a purge")?;
+    let path = format!("/accounts/{}/page-cache/purge", account.username);
+    let done = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &path,
+            Some(Value::Object(body)),
+        )
+        .await?;
+    Ok(json_response(done))
 }
 
 fn leech_rel(account: &Account) -> String {
@@ -12034,6 +12316,24 @@ async fn account_runtime_list(
     Ok(json_response(res))
 }
 
+/// The audit name of a change of the account's own programs, with the name of what it changes;
+/// none for an operation that does not exist. The request also holds environment values, which the
+/// log must not have.
+fn runtime_audit(
+    asked: &Map<String, Value>,
+) -> Option<(String, std::collections::BTreeMap<String, Value>)> {
+    let action = format!("account.runtime.{}", asked.get("op")?.as_str()?);
+    xpanel_core::audit::audit_label_msgid(&action)?;
+    let inside = ["app", "worker", "container"]
+        .iter()
+        .find_map(|key| asked.get(*key)?.get("name"));
+    let name = (asked.get("name").or(inside))
+        .or_else(|| asked.get("service"))
+        .and_then(Value::as_str);
+    let named = name.map(|name| ("name".to_owned(), json!(name)));
+    Some((action, named.into_iter().collect()))
+}
+
 async fn account_runtime_mutate(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -12055,6 +12355,7 @@ async fn account_runtime_mutate(
         parsed.get("op").and_then(Value::as_str),
         Some("app.deps" | "webapp.stage" | "webapp.deploy" | "webapp.redeploy")
     );
+    let audited = runtime_audit(&parsed);
     let res = state
         .forward_agent_json(
             Some(&caller),
@@ -12062,7 +12363,12 @@ async fn account_runtime_mutate(
             &format!("/accounts/{}/runtime", account.username),
             Some(Value::Object(parsed)),
         )
-        .await?;
+        .await;
+    if let Some((action, mut detail)) = audited {
+        let outcome = crate::audit_outcome(&res, &mut detail);
+        account_audit(&state, &caller, &account, &action, detail, outcome).await;
+    }
+    let res = res?;
     Ok(if background {
         json_status(res, StatusCode::ACCEPTED)
     } else {
@@ -12101,7 +12407,6 @@ async fn account_applications_list(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
-    RawQuery(query): RawQuery,
 ) -> Result<Response, ApiError> {
     let (caller, account) = assert_active_owner(
         &state,
@@ -12115,32 +12420,8 @@ async fn account_applications_list(
     state
         .assert_account_features(&caller, &account, &["application-manager"])
         .await?;
-    // `domainId` and `path` only; the agent checks each value.
-    let query = query.unwrap_or_default();
-    let selection: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
-        .into_owned()
-        .collect();
-    if selection
-        .iter()
-        .any(|(k, _)| k != "domainId" && k != "path")
-    {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "select one owned domain and an optional directory under it",
-        ));
-    }
-    let mut agent_path = format!("/accounts/{}/applications", account.username);
-    if !selection.is_empty() {
-        let encoded = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(&selection)
-            .finish();
-        agent_path = format!("{agent_path}?{encoded}");
-    }
-    let mut res = state
-        .forward_agent_json(Some(&caller), Method::GET, &agent_path, None)
-        .await?;
-    crate::site_software::keep_offered(&mut res, &crate::site_software::offered(&state).await?);
-    Ok(json_response(res))
+    let view = crate::applications::view(&state, &caller, &account).await?;
+    Ok(json_response(view))
 }
 
 async fn account_applications_jobs(
@@ -12161,71 +12442,9 @@ async fn account_applications_jobs(
     state
         .assert_account_features(&caller, &account, &["application-manager"])
         .await?;
-    let parsed = parse_json_object(&body)?;
-    // Owners install only what root offers; removing and rolling back stay possible after an
-    // application leaves the offer. The database credentials are the API's to add.
-    if parsed.contains_key("database") {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "the application database is prepared by the panel",
-        ));
-    }
-    if matches!(
-        parsed.get("action").and_then(Value::as_str),
-        Some("install" | "update")
-    ) && !crate::site_software::offered(&state)
-        .await?
-        .iter()
-        .any(|id| parsed.get("appId").and_then(Value::as_str) == Some(id))
-    {
-        return Err(ApiError::with_detail(
-            ErrorCode::NotFound,
-            "the application is not offered on this server",
-            [
-                ("stateChanged".to_owned(), json!(false)),
-                ("reason".to_owned(), json!("application_not_offered")),
-            ]
-            .into(),
-        ));
-    }
-    let res = crate::site_software::run_job(
-        &state,
-        &caller,
-        &format!("/accounts/{}/applications/jobs", account.username),
-        Value::Object(parsed),
-    )
-    .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let res = crate::applications::change(&state, &caller, &account, &parsed).await?;
     agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
-}
-
-async fn account_applications_recover(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    meta: Option<Extension<RequestMeta>>,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let (caller, account) = assert_active_owner(
-        &state,
-        &headers,
-        meta.as_deref(),
-        &Method::POST,
-        "/api/account/applications/recover",
-        "applications.write",
-    )
-    .await?;
-    state
-        .assert_account_features(&caller, &account, &["application-manager"])
-        .await?;
-    let parsed = parse_json_object(&body)?;
-    let res = crate::site_software::recover(
-        &state,
-        &caller,
-        &account.id,
-        &format!("/accounts/{}/applications/recover", account.username),
-        Value::Object(parsed),
-    )
-    .await?;
-    Ok(json_response(res))
 }
 
 async fn cache_get(
@@ -12253,4 +12472,35 @@ async fn cache_get(
         )
         .await?;
     Ok(json_response(res))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_runtime_change_is_recorded_by_name_without_its_environment() {
+        let read = |asked: Value| runtime_audit(asked.as_object().unwrap());
+        for (asked, name) in [
+            (
+                json!({ "op": "worker.save", "worker": { "name": "queue", "env": { "DB_URL": "hidden" } } }),
+                "queue",
+            ),
+            (
+                json!({ "op": "container.run", "container": { "name": "web", "env": {} } }),
+                "web",
+            ),
+            (json!({ "op": "app.start", "name": "blog" }), "blog"),
+            (json!({ "op": "cache.flush", "service": "redis" }), "redis"),
+        ] {
+            let (action, detail) = read(asked.clone()).unwrap();
+            assert_eq!(
+                action,
+                format!("account.runtime.{}", asked["op"].as_str().unwrap())
+            );
+            assert_eq!(detail, [("name".to_owned(), json!(name))].into());
+        }
+        assert_eq!(read(json!({ "op": "container.prune" })).unwrap().1.len(), 0);
+        assert!(read(json!({ "op": "made.up", "name": "x" })).is_none());
+    }
 }

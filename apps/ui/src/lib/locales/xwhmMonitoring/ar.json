@@ -793,7 +793,7 @@
     "checkEverything": "فحص كل شيء",
     "checkEverythingHint": "يصلك تنبيه فقط عندما يتأثر الزبائن.",
     "installSecurity": "تثبيت التحديثات الأمنية",
-    "installSecurityHint": "لا يعيد تشغيل الخادم أبدًا.",
+    "installSecurityHint": "في ساعة خاصة بها تُضبط من تحديثات النظام. ولا يعيد تشغيل الخادم أبدًا.",
     "repairFolders": "إصلاح مجلدات الزبائن",
     "repairFoldersHint": "المالك والصلاحية فقط، مع إمكان التراجع.",
     "freeSpaceHint": "فقط ما يمتلئ من جديد تلقائيًا."

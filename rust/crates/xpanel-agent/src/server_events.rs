@@ -461,7 +461,7 @@ mod tests {
         async fn post(
             &self,
             _: &str,
-            _: &str,
+            _: &[u8],
             _: &[(String, String)],
         ) -> std::result::Result<(u16, String), SendError> {
             Ok((200, String::new()))

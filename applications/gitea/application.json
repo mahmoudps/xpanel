@@ -1,0 +1,25 @@
+{
+  "id": "gitea",
+  "name": "Gitea",
+  "category": "development",
+  "website": "https://about.gitea.com",
+  "license": "MIT",
+  "summary": {
+    "en": "Git repositories with issues, pull requests and packages. Cloning and pushing go over HTTPS.",
+    "ar": "مستودعات Git مع المشكلات وطلبات الدمج والحزم. يتم النسخ والدفع عبر HTTPS."
+  },
+  "kind": "container",
+  "port": 3000,
+  "memoryMb": 512,
+  "secrets": [],
+  "compose": "@compose.yaml",
+  "check": { "path": "/", "contains": "Powered by Gitea" },
+  "firstSteps": {
+    "en": "Open the address: the settings are filled in. Under Administrator Account Settings enter a name, an e-mail address and a password, then press Install Gitea. Visitors cannot register; the administrator adds the accounts.",
+    "ar": "افتح العنوان، وستجد الإعدادات معبأة. في قسم إعدادات حساب المدير أدخل اسمًا وبريدًا إلكترونيًا وكلمة مرور، ثم اضغط زر التثبيت. لا يستطيع الزوار التسجيل، والمدير هو من يضيف الحسابات."
+  },
+  "releases": [
+    { "version": "29.0.0", "images": { "IMAGE": "docker.io/gitea/gitea@sha256:33bc0c980fc8e4b4760f14b4c0beeed6c0539127f8c14d7b1a474091b54b2605" } },
+    { "version": "28.5.0", "images": { "IMAGE": "docker.io/gitea/gitea@sha256:619803f3608fee9d3689e7747343f09ca341230a0c32122740802609b097fa3d" } }
+  ]
+}

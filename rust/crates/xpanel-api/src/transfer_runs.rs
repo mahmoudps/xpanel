@@ -71,7 +71,7 @@ pub(crate) fn is_running(id: &str) -> bool {
     RUNNING.lock().map(|r| r.contains(id)).unwrap_or(false)
 }
 
-fn set_running(id: &str, on: bool) -> bool {
+pub(crate) fn set_running(id: &str, on: bool) -> bool {
     let Ok(mut r) = RUNNING.lock() else {
         return false;
     };
@@ -425,7 +425,8 @@ pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value>
         .filter(|m| own(&m.account_id))
         .map(|m| {
             json!({ "login": m.login, "passwordHash": m.password_hash, "services": m.services,
-                    "mailboxQuotaMb": m.mailbox_quota_mb, "ftpDir": m.ftp_dir, "ftpLogin": m.ftp_login })
+                    "mailboxQuotaMb": m.mailbox_quota_mb, "ftpDir": m.ftp_dir, "ftpLogin": m.ftp_login,
+                    "mailAccess": m.mail_access })
         })
         .collect();
     let zones: Vec<Value> = snap
@@ -459,9 +460,24 @@ pub(crate) fn source_bundle(store: &StateStore, username: &str) -> Result<Value>
             None => domain.is_some_and(|d| names.values().any(|n| *n == d)),
         }
     })?;
+    let runtime = store
+        .read_json_value(&xpanel_state::paths::account_runtime(username))?
+        .unwrap_or_default();
+    let caches: serde_json::Map<String, Value> = runtime["cache"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, c)| c["enabled"] == true)
+        .map(|(service, c)| (service.clone(), c["memoryMb"].clone()))
+        .collect();
+    let php = (snap.domains.iter().filter(|d| own(&d.account_id)))
+        .map(|d| d.php.version.as_str())
+        .collect();
+    let left_behind = sessions::left_behind(store, &snap, acc, &php)?;
     Ok(json!({
+        "caches": caches,
         "account": { "username": acc.username, "home": acc.home, "primaryDomain": acc.primary_domain,
-                     "contactEmail": acc.contact_email, "ipv4": acc.ipv4, "limits": acc.limits,
+                     "contactEmail": acc.contact_email, "ipv4": acc.ipv4, "limits": acc.limits, "leftBehind": left_behind,
                      "suspended": acc.status == xpanel_core::AccountStatus::Suspended },
         "mailRouting": routing,
         "plan": without(json!(plan), &["id", "ownerId", "featureListId"]),
@@ -796,7 +812,7 @@ pub(crate) fn import_account(store: &StateStore, params: &Value) -> Result<Value
 
 /// The password the owner set on the source while the account was copied is the one that opens it
 /// here. One set here since the import stays.
-fn follow_password(
+pub(crate) fn follow_password(
     db: &xpanel_db::Db,
     account_id: &str,
     first: &Value,
@@ -895,17 +911,24 @@ fn build(
         account.username.clone(),
     );
     let source_home = b["account"]["home"].as_str().unwrap_or_default();
-    let template = crate::account_templates::records_for_new_account(
-        store,
-        &account.plan_id,
-        &account.primary_domain,
-    )?;
-    provision_default_zone(
-        store,
-        account,
-        parse_mail_auth_options(&json!({}))?,
-        template.as_deref(),
-    )?;
+    // A standby server leaves the zones to its primary until it takes over.
+    let primary_host = params["standby"].as_str();
+    if let Some(host) = primary_host {
+        let at = b["account"]["ipv4"].as_str();
+        crate::live_transfer::write_moved(store, &account.id, at, host)?;
+    } else {
+        let template = crate::account_templates::records_for_new_account(
+            store,
+            &account.plan_id,
+            &account.primary_domain,
+        )?;
+        provision_default_zone(
+            store,
+            account,
+            parse_mail_auth_options(&json!({}))?,
+            template.as_deref(),
+        )?;
+    }
     let fallback = default_php_settings(store);
     let php = |v: &Value| -> PhpSettings { moved_php(v, observed_php, &fallback) };
     let rebased = |root: &str| -> Result<String> {
@@ -1103,6 +1126,23 @@ fn build(
         }
         mailbox_ids.insert(made.login.to_ascii_lowercase(), made.id);
     }
+    // Shares name the other mailboxes, so they come once all are here. A source of an earlier
+    // version has neither shares nor device passwords.
+    for m in mailboxes.iter().filter(|m| m["mailAccess"].is_object()) {
+        let login = m["login"].as_str().unwrap_or_default().to_ascii_lowercase();
+        let Some(id) = mailbox_ids.get(&login) else {
+            continue;
+        };
+        let mut access: xpanel_state::MailAccess = serde_json::from_value(m["mailAccess"].clone())
+            .map_err(|_| precondition("the access of a mailbox cannot be read here"))?;
+        access.shares.retain(|s| mailbox_ids.contains_key(&s.with));
+        if !access.is_empty() {
+            store.change_mail_access(id, &opts, |held| {
+                *held = access;
+                Ok(())
+            })?;
+        }
+    }
     // Forwarders, default addresses, filters, replies, lists and spam settings of what moved. A
     // source of an earlier version does not name them.
     let mut routing: MailRoutingState =
@@ -1145,7 +1185,7 @@ fn build(
     // named the source address name the account's address here.
     let shaped = json!({
         "account": { "sourceIps": [b["account"]["ipv4"]] },
-        "dnsZones": list(&b["zones"]).iter().map(|z| json!({ "zone": z["name"], "records": z["records"] })).collect::<Vec<_>>(),
+        "dnsZones": list(&b["zones"]).iter().filter(|_| primary_host.is_none()).map(|z| json!({ "zone": z["name"], "records": z["records"] })).collect::<Vec<_>>(),
     });
     let (zones, skipped) = crate::cpanel_imports::import_zones(store, account, &shaped, &domains)?;
     // Both servers hold the same record types: a record this one refuses stops the move.
@@ -1555,14 +1595,14 @@ pub(crate) fn save_result(
     })
 }
 
-struct Source {
-    url: String,
-    token: String,
-    tls: Option<String>,
-    hostname: String,
+pub(crate) struct Source {
+    pub(crate) url: String,
+    pub(crate) token: String,
+    pub(crate) tls: Option<String>,
+    pub(crate) hostname: String,
 }
 
-async fn source_call(
+pub(crate) async fn source_call(
     state: &AppState,
     caller: &CallerContext,
     src: &Source,
@@ -1861,7 +1901,7 @@ pub(crate) async fn install_php_versions(
     lines
 }
 
-fn package_path(username: &str, id: Option<&str>) -> String {
+pub(crate) fn package_path(username: &str, id: Option<&str>) -> String {
     let base = format!("/api/transfers/source/accounts/{username}/package");
     id.map_or(base.clone(), |id| format!("{base}/{id}"))
 }
@@ -1869,7 +1909,7 @@ fn package_path(username: &str, id: Option<&str>) -> String {
 /// Starts a package on the source (its id goes to `started` at once, for the cleanup) and waits
 /// for its signed manifest. A live transfer asks for a live package, and for its final one, what
 /// changed since the first (`base`).
-async fn package_on_source(
+pub(crate) async fn package_on_source(
     state: &AppState,
     caller: &CallerContext,
     src: &Source,
@@ -2294,22 +2334,19 @@ async fn run_account(
         )
         .await?;
         fetches.clear();
-        let carried = restored["certificates"].as_array().is_some_and(|c| !c.is_empty());
-        if let (true, Some(acc)) = (carried, &created) {
-            state
-                .store_mutate(
-                    caller,
-                    "transfers.accounts.certificates",
-                    json!({ "accountId": acc.id, "certificates": restored["certificates"] }),
-                )
-                .await?;
+        if let Some(acc) = &created {
+            bind_carried(state, caller, &acc.id, &restored).await?;
         }
         let mut result = imported["result"].clone();
         let waiting = result.as_object_mut().and_then(|r| r.remove("cronWaiting"));
         let names = result.as_object_mut().and_then(|r| r.remove("ftpNamesLeft"));
         let left = list(&restored["certificatesLeft"]);
         let two_factor = result.as_object_mut().and_then(|r| r.remove("twoFactorLeft"));
+        let caches = start_caches(state, caller, &account.target, &manifest["bundle"]).await;
         let _ = change(store, id, |s| {
+            for (service, why) in &caches {
+                log(s, "cache", format!("{service} of {source} does not run here: {why}"));
+            }
             if result["passwordResetRequired"] == true {
                 log(s, "login", format!(
                     "The panel password of {source} did not move; set a new one with: \
@@ -2393,6 +2430,7 @@ async fn run_account(
         )
         .await?;
         fetches.clear();
+        bind_carried(state, caller, &acc.id, &synced).await?;
         // Nothing overwrites the copy from here on, so it opens with the same apply.
         crate::live_transfer::open_copy(store, &acc.id).map_err(api)?;
         // The final sync set the home to the source's: what this server keeps in it comes back.
@@ -2579,6 +2617,51 @@ async fn run_account(
     }
 }
 
+/// The sites of the account serve the certificates its package `restored` here, if any came.
+pub(crate) async fn bind_carried(
+    state: &AppState,
+    caller: &CallerContext,
+    account: &str,
+    restored: &Value,
+) -> std::result::Result<(), ApiError> {
+    if restored["certificates"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+    {
+        return Ok(());
+    }
+    let carried = json!({ "accountId": account, "certificates": restored["certificates"] });
+    state
+        .store_mutate(caller, "transfers.accounts.certificates", carried)
+        .await
+        .map(|_| ())
+}
+
+/// Starts the Redis and Memcached the account has at the source: a site whose settings name one
+/// answers with an error without it. Answers why each other one does not run here.
+pub(crate) async fn start_caches(
+    state: &AppState,
+    caller: &CallerContext,
+    username: &str,
+    bundle: &Value,
+) -> Vec<(String, String)> {
+    let path = format!("/accounts/{username}/runtime");
+    let mut left = Vec::new();
+    for (service, memory) in bundle["caches"].as_object().into_iter().flatten() {
+        let started = async {
+            let ask = |method, body| state.forward_agent_json(Some(caller), method, &path, body);
+            let view = ask(Method::GET, None).await?;
+            let save = json!({ "op": "cache.save", "expectedRevision": view["revision"],
+                               "service": service, "enabled": true, "memoryMb": memory });
+            ask(Method::POST, Some(save)).await
+        };
+        if let Err(e) = started.await {
+            left.push((service.clone(), e.message));
+        }
+    }
+    left
+}
+
 /// Copies a verified package here; its fetch id is kept in `fetches` for the cleanup.
 async fn fetch_package(
     state: &AppState,
@@ -2629,7 +2712,7 @@ async fn fetch_package(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn the_source_host_is_read_from_its_panel_address() {
         assert_eq!(
@@ -2653,6 +2736,7 @@ mod tests {
             fpm: crate::server_php::built_in_pool(),
             ini: std::collections::BTreeMap::new(),
             disabled_functions: Vec::new(),
+            slow_log_seconds: None,
         };
         let host = json!({ "state": "read", "installable": [], "versions": [
             { "version": "7.4", "fpmInstalled": true }, { "version": "8.3", "fpmInstalled": true } ] });
@@ -2841,7 +2925,7 @@ mod tests {
         sessions::write_all(store, std::slice::from_ref(s)).unwrap();
     }
 
-    fn scratch() -> (crate::test_dir::TestDir, StateStore, Db) {
+    pub(crate) fn scratch() -> (crate::test_dir::TestDir, StateStore, Db) {
         let dir = crate::test_dir::TestDir::new("xpanel-transfer-job");
         let store = StateStore::new(xpanel_state::StateStoreConfig {
             root: dir.to_path_buf(),
@@ -2850,7 +2934,7 @@ mod tests {
         (dir, store, Db::open_test().unwrap())
     }
 
-    fn ready_for_accounts(store: &StateStore) {
+    pub(crate) fn ready_for_accounts(store: &StateStore) {
         let opts = MutationOptions::default();
         store
             .save_server_settings(
@@ -2936,7 +3020,7 @@ mod tests {
         assert!(conflicts("pwp2").is_empty());
     }
 
-    fn source_plan() -> Value {
+    pub(crate) fn source_plan() -> Value {
         serde_json::to_value(NewPlan {
             name: String::new(),
             owner_id: None,
@@ -3086,6 +3170,28 @@ mod tests {
         )
         .unwrap();
         let bundle = source_bundle(&old, "shop").unwrap();
+        assert_eq!(bundle["caches"], json!({}));
+        old.write_setting_json(
+            &xpanel_state::paths::account_runtime("shop"),
+            &json!({ "cache": { "redis": { "enabled": true, "memoryMb": 64 },
+                                "memcached": { "enabled": false, "memoryMb": 32 } } }),
+            0o600,
+        )
+        .unwrap();
+        let bundle = source_bundle(&old, "shop").unwrap();
+        assert_eq!(bundle["caches"], json!({ "redis": 64 }));
+
+        // An address this server has itself leads nowhere.
+        let here = old.get_account_by_id(aid).unwrap().unwrap().ipv4;
+        for (to, kept) in [
+            (here.as_str(), Value::Null),
+            ("198.51.100.9", json!("198.51.100.9")),
+        ] {
+            crate::live_transfer::write_moved(&old, aid, Some(to), "b.example.test").unwrap();
+            let saved = old
+                .read_account_setting::<Value>(aid, xpanel_state::paths::AccountSetting::EdgeMoved);
+            assert_eq!(saved.unwrap().unwrap()["ipv4"], kept);
+        }
 
         let (_dir, new, _db) = scratch();
         ready_for_accounts(&new);
@@ -3286,6 +3392,7 @@ mod tests {
         let inventory = sessions::source_inventory(&old, &disk).unwrap();
         assert_eq!(inventory["accounts"][0]["leftBehind"], json!(["team"]));
         let bundle = source_bundle(&old, "shop").unwrap();
+        assert_eq!(bundle["account"]["leftBehind"], json!(["team"]));
 
         let (_dir, new, _db) = scratch();
         ready_for_accounts(&new);

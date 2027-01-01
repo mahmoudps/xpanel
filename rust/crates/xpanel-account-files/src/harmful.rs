@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use crate::php_tokens::{Kind, Token, tokens};
 use serde::Serialize;
+use xpanel_core::file_kinds::{PICTURES, extension, is_picture};
 use xpanel_core::protocol::without;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -57,10 +58,6 @@ const DECODES: [&str; 8] = [
     "strrev",
 ];
 const SENT: [&str; 4] = ["$_GET", "$_POST", "$_REQUEST", "$_COOKIE"];
-const PICTURES: [&str; 8] = ["jpg", "jpeg", "png", "gif", "ico", "webp", "bmp", "svg"];
-const PROGRAMS: [&str; 8] = [
-    "php", "phtml", "phar", "php3", "php4", "php5", "php7", "phps",
-];
 const PICTURE_FOLDERS: [&str; 3] = ["uploads", "images", "img"];
 const SEARCH_ENGINES: [&str; 5] = ["google", "bing", "yahoo", "yandex", "msn"];
 /// A text this long inside a program is data somebody packed.
@@ -70,25 +67,6 @@ const PACKED: usize = 5000;
 const STEPS: usize = 50_000_000;
 /// A file with more marked parts than this is taken out as a whole.
 const CUTS: usize = 200;
-
-fn extension(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let ending = name.rsplit_once('.').map_or("", |(_, e)| e);
-    ending.to_ascii_lowercase()
-}
-
-pub fn is_program(path: &str) -> bool {
-    PROGRAMS.contains(&extension(path).as_str())
-}
-
-pub fn is_picture(path: &str) -> bool {
-    PICTURES.contains(&extension(path).as_str())
-}
-
-pub fn is_setting(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    name == ".htaccess" || name == ".user.ini"
-}
 
 fn line_of(source: &[u8], at: usize) -> usize {
     source[..at].iter().filter(|b| **b == b'\n').count() + 1
@@ -724,7 +702,6 @@ mod tests {
         assert!(judge_picture(b"<?php echo 1;").unwrap().certain);
         assert!(!judge_picture(b"\x89PNG....<?php echo 1;").unwrap().certain);
         assert_eq!(judge_picture(b"\x89PNG......"), None);
-        assert!(is_picture("a/b.ICO") && !is_picture("a/ico") && is_program("a.PhP5"));
     }
 
     #[test]

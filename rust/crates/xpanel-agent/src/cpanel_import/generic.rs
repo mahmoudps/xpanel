@@ -5,6 +5,9 @@
 //! certificates and password files its sites name (`files/<number>`) and its folder (`home/`); in
 //! place the same description is read beside the files where they lie. Read against Rocky Linux with
 //! nginx, Apache, PHP-FPM and MySQL, and the script against Debian's nginx and Apache.
+//!
+//! Virtualmin and CloudPanel set those same services, so their servers answer the same questions;
+//! what their own records say comes first, and [`super::recorded`] makes the accounts by it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -16,15 +19,16 @@ use xpanel_core::Result;
 use xpanel_lifecycle::inplace::model::{Host, Panel};
 
 use super::formats::{
-    Entry, Origin, Source, Walk, add_domain, add_wildcard, add_wildcard_name, crypt_hash, home_rel,
-    is_db_name, join, name_account, parent_of, password_notices, rehome, set_redirect, under,
-    unlimited_account, unpacked,
+    Entry, Origin, Source, WEBMAIL, Walk, add_domain, add_wildcard, add_wildcard_name, crypt_hash,
+    home_rel, is_db_name, join, name_account, parent_of, password_notices, rehome, set_redirect,
+    under, unlimited_account, unpacked,
 };
 use super::live::{Layout, Root, Settings, client, login, starts};
+use super::recorded::Recorded;
 use super::web_config::{self, Above, Directive, Guarded, Passenger, Proxy, Site, carry, places};
 use super::{
     Held, Kind, PhpPool, Planned, ReadResult, Services, build_databases, build_db_users, clip,
-    invalid, is_domain, mail_route,
+    cloudpanel, invalid, is_domain, mail_route, virtualmin,
 };
 
 /// Prints what [`Server::parse`] reads.
@@ -33,8 +37,24 @@ pub(crate) const FACTS: &str = concat!(
     include_str!("generic.sh")
 );
 
+/// Whether the accounts of `panel` are made of what the services of their server are set to: those
+/// of a server without a panel, and of the panels that only set up the services.
+pub(crate) fn asks_services(panel: &str) -> bool {
+    matches!(panel, "linux" | "virtualmin" | "cloudpanel")
+}
+
+/// [`FACTS`] with the records of `panel` before them.
+pub(crate) fn facts_of(panel: &str) -> String {
+    let records = match panel {
+        "virtualmin" => virtualmin::RECORDS,
+        "cloudpanel" => cloudpanel::RECORDS,
+        _ => "",
+    };
+    format!("{records}{FACTS}")
+}
+
 /// A password that opens the server's databases is no site's own.
-const SERVER_LOGINS: [&str; 7] = [
+pub(super) const SERVER_LOGINS: [&str; 7] = [
     "root",
     "mysql",
     "mariadb.sys",
@@ -63,38 +83,41 @@ struct Pool {
     allows: PhpPool,
 }
 
-struct User {
-    name: String,
+pub(super) struct User {
+    pub(super) name: String,
     uid: u32,
-    home: String,
-    real: String,
+    pub(super) home: String,
+    pub(super) real: String,
     shell: String,
 }
 
 /// The database the settings file of an application names.
-struct Use {
-    file: String,
-    db: String,
-    user: String,
-    host: String,
+pub(super) struct Use {
+    pub(super) file: String,
+    pub(super) db: String,
+    pub(super) user: String,
+    pub(super) host: String,
     /// `yes` when the database server knows this user by the password the file holds, `no`, or
     /// `postgresql`.
-    proof: String,
+    pub(super) proof: String,
 }
 
 /// The answer of [`FACTS`].
 #[derive(Default)]
 pub(crate) struct Server {
+    /// The panel whose records came before the answer, empty for none, and the rows of them.
+    pub(super) panel: String,
+    pub(super) records: Vec<Vec<String>>,
     webs: Vec<Web>,
     pools: Vec<Pool>,
-    users: Vec<User>,
-    shadow: BTreeMap<String, String>,
-    cron: BTreeMap<String, String>,
+    pub(super) users: Vec<User>,
+    pub(super) shadow: BTreeMap<String, String>,
+    pub(super) cron: BTreeMap<String, String>,
     /// Each folder a site is served from, as the configuration writes it, and where it lies.
     roots: BTreeMap<String, String>,
     /// The owner of each of those folders and of every folder above it.
     places: BTreeMap<String, u32>,
-    uses: Vec<Use>,
+    pub(super) uses: Vec<Use>,
     /// The databases with their sizes.
     pub(crate) schemas: BTreeMap<String, Option<u64>>,
     /// User, host and database, whose name may end in `%`; `*` is every one.
@@ -103,7 +126,7 @@ pub(crate) struct Server {
     show: Vec<(String, String)>,
     /// `ok`, `none` where no database server runs, or `failed`.
     databases: String,
-    postgresql: Vec<String>,
+    pub(super) postgresql: Vec<String>,
     /// Each FTP login with its folder and, where the FTP server keeps it, its stored password.
     ftp: Vec<[String; 3]>,
     mail: BTreeSet<String>,
@@ -115,21 +138,21 @@ pub(crate) struct Server {
 
 /// A name that sends every visitor to another address.
 #[derive(Serialize, Deserialize)]
-struct Redirect {
-    name: String,
-    to: String,
+pub(super) struct Redirect {
+    pub(super) name: String,
+    pub(super) to: String,
     code: String,
     keep_path: bool,
 }
 
 /// One site of an account, as [`Site`] holds it.
 #[derive(Default, Serialize, Deserialize)]
-struct Served {
-    name: String,
-    names: Vec<String>,
+pub(super) struct Served {
+    pub(super) name: String,
+    pub(super) names: Vec<String>,
     /// Its folder below the account's.
-    root: String,
-    php: Option<String>,
+    pub(super) root: String,
+    pub(super) php: Option<String>,
     force_https: bool,
     #[serde(default)]
     root_slash: bool,
@@ -144,7 +167,7 @@ struct Served {
     #[serde(default)]
     open: Vec<String>,
     #[serde(default)]
-    proxies: Vec<Proxy>,
+    pub(super) proxies: Vec<Proxy>,
     #[serde(default)]
     passenger: Vec<Passenger>,
 }
@@ -160,37 +183,41 @@ pub(crate) struct Account {
     pub(crate) real: String,
     /// The login's shell and stored password, for a user.
     shell: Option<String>,
-    shadow: Option<String>,
-    sites: Vec<Served>,
-    redirects: Vec<Redirect>,
-    /// `cert`, `key` or `password`, and the path of each file the sites name.
-    files: Vec<(String, String)>,
+    pub(super) shadow: Option<String>,
+    pub(super) sites: Vec<Served>,
+    pub(super) redirects: Vec<Redirect>,
+    /// `cert`, `key` or `password`, and the path of each file the sites name; `record` for one that
+    /// a panel's records name.
+    pub(super) files: Vec<(String, String)>,
     pub(crate) databases: Vec<String>,
     grants: String,
-    auth: Value,
+    pub(super) auth: Value,
     /// Settings files that sign in to a database as the server's own administrator.
-    as_root: Vec<String>,
-    odd_databases: Vec<String>,
+    pub(super) as_root: Vec<String>,
+    pub(super) odd_databases: Vec<String>,
     /// The ones the settings of another account's sites sign in to as well. The logins of those
     /// sites come with the database, whichever account brings it.
     #[serde(default)]
     shared_databases: Vec<String>,
-    loose_databases: Vec<String>,
-    remote_databases: Vec<String>,
-    postgresql: Vec<String>,
-    cron: String,
+    pub(super) loose_databases: Vec<String>,
+    pub(super) remote_databases: Vec<String>,
+    pub(super) postgresql: Vec<String>,
+    pub(super) cron: String,
     /// How many tasks of the same crontab name no folder of this account.
     cron_left: usize,
     /// Who else reaches the account's files and gets no login here.
-    ftp: Vec<String>,
+    pub(super) ftp: Vec<String>,
     /// The FTP server's own logins below the account's folder: name, folder and stored password.
     #[serde(default)]
-    ftp_logins: Vec<[String; 3]>,
+    pub(super) ftp_logins: Vec<[String; 3]>,
     mail: Vec<String>,
     /// The folder above this one, which stays behind.
     above: Option<String>,
     hostname: String,
     addresses: Vec<String>,
+    /// What the panel of the server says of it.
+    #[serde(default)]
+    pub(super) recorded: Option<Recorded>,
 }
 
 fn malformed() -> xpanel_core::XpanelError {
@@ -204,11 +231,17 @@ impl Server {
         }
         let mut s = Self::default();
         let mut pool = false;
+        let mut records_end = false;
         for line in said.lines() {
             let (kind, rest) = line.split_once('\t').unwrap_or((line, ""));
             let words: Vec<&str> = rest.split('\t').collect();
             let own = |at: usize| words.get(at).copied().unwrap_or_default().to_owned();
             match (kind, words.as_slice()) {
+                ("record", ["panel", panel]) => s.panel = (*panel).to_owned(),
+                ("record", ["end", ..]) => records_end = true,
+                ("record", _) => s
+                    .records
+                    .push(words.iter().map(|w| (*w).to_owned()).collect()),
                 ("server", [server]) => s.webs.push(Web {
                     apache: *server == "apache",
                     ..Web::default()
@@ -316,6 +349,12 @@ impl Server {
                 _ => {}
             }
         }
+        if !s.panel.is_empty() && !records_end {
+            return Err(invalid(format!(
+                "the records of {} on the source server were not read to their end",
+                clip(&s.panel, 32)
+            )));
+        }
         Ok(s)
     }
 
@@ -334,7 +373,7 @@ impl Server {
     fn checked(&self) -> Result<()> {
         if !self.databases_read() {
             return Err(invalid(
-                "the source's database server refused the list of its databases; let root sign in to it there without a password",
+                "the source's database server refused the list of its databases; let root sign in to it there without a password, or on CloudPanel make its own database server the active one",
             ));
         }
         Ok(())
@@ -357,6 +396,25 @@ impl Server {
     pub(crate) fn accounts(&self, in_place: bool) -> (Vec<Account>, Vec<String>) {
         let mut left = self.others.clone();
         let (found, redirects) = self.sites(&mut left);
+        let (accounts, apart) = match self.panel.as_str() {
+            "virtualmin" => virtualmin::accounts(self, found, redirects),
+            "cloudpanel" => cloudpanel::accounts(self, found, redirects),
+            _ => self.by_folder(found, redirects, in_place),
+        };
+        left.extend(apart);
+        left.sort();
+        left.dedup();
+        (accounts, left)
+    }
+
+    /// The accounts of a server without a panel, by the folder each site is served from.
+    fn by_folder(
+        &self,
+        found: Vec<Site>,
+        redirects: Vec<Redirect>,
+        in_place: bool,
+    ) -> (Vec<Account>, Vec<String>) {
+        let mut left = Vec::new();
         let mut folders: BTreeMap<(String, String), Vec<(Site, String)>> = BTreeMap::new();
         let roots: BTreeSet<&str> = found
             .iter()
@@ -385,26 +443,27 @@ impl Server {
             }
         }
         for r in redirects {
-            let host = r.to.split("://").nth(1).unwrap_or_default();
-            let host = host.split(['/', ':']).next().unwrap_or_default();
+            let host = r.host();
             let bare = host.strip_prefix("www.").unwrap_or(host);
             let to = accounts.iter_mut().find(|a| {
                 let mut names = a.sites.iter().flat_map(|s| s.names.iter());
                 names.any(|n| n == host || n == bare)
             });
             match to {
-                Some(account) => account.redirects.push(r),
+                Some(account) => {
+                    if !account.leads(&r) {
+                        account.redirects.push(r);
+                    }
+                }
                 None => left.push(format!("{} ({})", r.name, r.to)),
             }
         }
         self.add_databases(&mut accounts);
         self.add_tasks_and_logins(&mut accounts);
-        left.sort();
-        left.dedup();
         (accounts, left)
     }
 
-    fn real_root(&self, site: &Site) -> Option<&String> {
+    pub(super) fn real_root(&self, site: &Site) -> Option<&String> {
         self.roots.get(site.root.as_deref()?)
     }
 
@@ -446,24 +505,34 @@ impl Server {
         mut sites: Vec<(Site, String)>,
     ) -> std::result::Result<Account, String> {
         let user = self.users.iter().find(|u| u.name == user);
-        let main = |s: &Site| s.names.iter().find(|n| !n.starts_with("*.")).cloned();
         // A name above another comes first, so the main domain is no subdomain of a second one; a
         // site outside the home, whose files do not come along, is the main one last.
         sites.sort_by_cached_key(|(s, real)| {
-            let name = main(s);
+            let name = main_name(s);
             let outside = real != folder && under(real, folder).is_none();
             let order = name.as_ref().map(|n| (n.matches('.').count(), n.clone()));
             (name.is_none(), outside, order)
         });
         // The main one is the site of the account's web root, before the alphabet decides.
-        if let Some(at) = web_root(&sites, folder, &main) {
+        if let Some(at) = web_root(&sites, folder, &main_name) {
             let site = sites.remove(at);
             sites.insert(0, site);
         }
-        let Some(domain) = main(&sites[0].0) else {
+        let Some(domain) = main_name(&sites[0].0) else {
             let names: Vec<String> = sites.iter().flat_map(|(s, _)| s.names.clone()).collect();
             return Err(names.join(", "));
         };
+        Ok(self.described(user, folder, domain, sites))
+    }
+
+    /// The account of `sites` in `folder`, whose main one is `domain`.
+    pub(super) fn described(
+        &self,
+        user: Option<&User>,
+        folder: &str,
+        domain: String,
+        sites: Vec<(Site, String)>,
+    ) -> Account {
         let mut account = Account {
             name: user.map_or(&domain, |u| &u.name).clone(),
             domain,
@@ -488,7 +557,7 @@ impl Server {
             }
             let rewrites = site.rewrites();
             account.sites.push(Served {
-                name: main(&site)
+                name: main_name(&site)
                     .or_else(|| site.names.first().cloned())
                     .unwrap_or_default(),
                 names: site.names,
@@ -520,19 +589,21 @@ impl Server {
         account.above = above
             .filter(|up| self.places.get(*up) == self.places.get(folder))
             .map(str::to_owned);
-        Ok(account)
+        account
+    }
+
+    /// Whether `host` in the settings of a site is this server.
+    pub(super) fn is_local(&self, host: &str) -> bool {
+        let name = host.split(':').next().unwrap_or_default();
+        matches!(host, "" | "::1" | "[::1]")
+            || matches!(name, "localhost" | "127.0.0.1")
+            || name.eq_ignore_ascii_case(&self.name)
+            || self.addresses.iter().any(|a| a == name)
     }
 
     /// Gives each account the databases that are its own: the ones the settings of its sites sign in
     /// to, and, where no settings do, those its login's name heads. The rest are named in every review.
     fn add_databases(&self, accounts: &mut [Account]) {
-        let local = |host: &str| {
-            let name = host.split(':').next().unwrap_or_default();
-            matches!(host, "" | "::1" | "[::1]")
-                || matches!(name, "localhost" | "127.0.0.1")
-                || name.eq_ignore_ascii_case(&self.name)
-                || self.addresses.iter().any(|a| a == name)
-        };
         let may = |user: &str, db: &str| {
             let mut all = self.grants.iter();
             all.any(|[u, _, on]| u == user && covers(on, db))
@@ -548,7 +619,7 @@ impl Server {
             for u in own {
                 if u.proof == "postgresql" {
                     account.postgresql.push(u.db.clone());
-                } else if !local(&u.host) {
+                } else if !self.is_local(&u.host) {
                     let named = format!("{} on {}", u.db, u.host);
                     account.remote_databases.push(named);
                 } else if self.schemas.contains_key(&u.db)
@@ -583,8 +654,7 @@ impl Server {
                 *signed.entry(db.clone()).or_default() += 1;
             }
         }
-        let mut taken = BTreeSet::new();
-        for (account, users) in accounts.iter_mut().zip(&mut users) {
+        for (account, mut users) in accounts.iter_mut().zip(users) {
             for all in [
                 &mut account.databases,
                 &mut account.postgresql,
@@ -594,8 +664,6 @@ impl Server {
                 all.sort();
                 all.dedup();
             }
-            taken.extend(account.databases.iter().cloned());
-            taken.extend(account.postgresql.iter().cloned());
             (account.databases, account.odd_databases) = std::mem::take(&mut account.databases)
                 .into_iter()
                 .partition(|db| is_db_name(db));
@@ -604,16 +672,28 @@ impl Server {
             for db in &account.shared_databases {
                 users.extend(signers.get(db.as_str()).into_iter().flatten());
             }
-            for [user, _, on] in &self.grants {
-                if on != "*"
-                    && !SERVER_LOGINS.contains(&user.as_str())
-                    && account.databases.iter().any(|db| covers(on, db))
-                {
-                    users.insert(user);
-                }
-            }
-            (account.grants, account.auth) = self.logins(users, &account.databases);
+            self.grant(account, users);
         }
+        self.name_loose(accounts);
+    }
+
+    /// Gives `account` the logins of `users` and of everyone else who may use its databases.
+    pub(super) fn grant<'a>(&'a self, account: &mut Account, mut users: BTreeSet<&'a str>) {
+        for [user, _, on] in &self.grants {
+            if on != "*"
+                && !SERVER_LOGINS.contains(&user.as_str())
+                && account.databases.iter().any(|db| covers(on, db))
+            {
+                users.insert(user);
+            }
+        }
+        (account.grants, account.auth) = self.logins(&users, &account.databases);
+    }
+
+    /// Names the databases that are none of `accounts`' in each of them.
+    pub(super) fn name_loose(&self, accounts: &mut [Account]) {
+        let all = |a: &Account| [&a.databases, &a.odd_databases, &a.postgresql].map(Clone::clone);
+        let taken: BTreeSet<String> = accounts.iter().flat_map(all).flatten().collect();
         let loose: Vec<String> = self
             .schemas
             .keys()
@@ -829,8 +909,19 @@ impl Server {
         upstreams.walk(&all, &defined);
         let upstreams = upstreams.upstreams;
         name_programs(&mut all, &upstreams);
+        if self.panel == "virtualmin" {
+            virtualmin::without_own(self, &mut all);
+        } else if self.panel == "cloudpanel" {
+            cloudpanel::without_own(&mut all);
+        }
         let mut found = Found::default();
         found.walk(&all, &defined);
+        if self.panel == "cloudpanel" {
+            // Its nginx hands the requests of a PHP site on to another port of itself.
+            let listens = found.hosts.iter().flat_map(|h| h.block());
+            let listens = listens.filter(|d| d.name == "listen");
+            ports.extend(listens.filter_map(|d| d.args.first()).map(|at| port(at)));
+        }
         ports.extend(found.ports);
         left.extend(found.macros);
         // Requests go on to Apache by its port.
@@ -882,6 +973,11 @@ impl Server {
                     && port(&p.listen) == port(socket))
         })
     }
+}
+
+/// The name a site has by itself: the first that is none for all names below another.
+fn main_name(site: &Site) -> Option<String> {
+    site.names.iter().find(|n| !n.starts_with("*.")).cloned()
 }
 
 /// Which of the account's sites is served from its web root: `public_html`, else the folder all its
@@ -942,7 +1038,6 @@ struct Found<'a> {
 
 impl<'a> Found<'a> {
     fn walk(&mut self, all: &'a [Directive], defined: &[&str]) {
-        let port = |at: &String| at.rsplit(':').next().unwrap_or(at).to_owned();
         for d in all {
             let first = d.args.first().map_or("", String::as_str);
             self.above.keep(d);
@@ -969,9 +1064,9 @@ impl<'a> Found<'a> {
                 }
                 "virtualhost" => {
                     self.hosts.push(d);
-                    self.ports.extend(d.args.iter().map(port));
+                    self.ports.extend(d.args.iter().map(|at| port(at)));
                 }
-                "listen" => self.ports.extend(d.args.first().map(port)),
+                "listen" => self.ports.extend(d.args.first().map(|at| port(at))),
                 "use" => self
                     .macros
                     .push(format!("Use {}", clip(&d.args.join(" "), 100))),
@@ -982,6 +1077,11 @@ impl<'a> Found<'a> {
             }
         }
     }
+}
+
+/// The port of what a web server listens on.
+fn port(at: &str) -> String {
+    at.rsplit(':').next().unwrap_or(at).to_owned()
 }
 
 /// Writes the first server of each `upstream` where a `proxy_pass` has its name.
@@ -1230,7 +1330,37 @@ impl Served {
     }
 }
 
+impl Redirect {
+    /// The host it leads to.
+    pub(super) fn host(&self) -> &str {
+        let host = self.to.split("://").nth(1).unwrap_or_default();
+        host.split(['/', ':']).next().unwrap_or_default()
+    }
+}
+
+/// Whether `a` and `b` are one name with and without its `www`.
+pub(super) fn is_www_of(a: &str, b: &str) -> bool {
+    a.strip_prefix("www.") == Some(b) || b.strip_prefix("www.") == Some(a)
+}
+
 impl Account {
+    /// Takes a redirect between a site's name and its `www`, which both answer here, as a rule of
+    /// that site. False for any other redirect.
+    pub(super) fn leads(&mut self, r: &Redirect) -> bool {
+        let host = r.host();
+        if !is_www_of(&r.name, host) {
+            return false;
+        }
+        let own = |n: &String| *n == host || *n == r.name;
+        let Some(served) = self.sites.iter_mut().find(|s| s.names.iter().any(own)) else {
+            return false;
+        };
+        let mut site = served.site();
+        let led = site.lead(&r.name, &r.to, &r.code, r.keep_path);
+        served.rewrites = site.rewrites();
+        led
+    }
+
     /// What the stream takes along, one fact a line as the source's script reads it.
     pub(crate) fn takes(&self) -> Result<String> {
         if !plain_path(&self.real) {
@@ -1260,6 +1390,16 @@ impl Account {
     /// Whether it is a login's, and no folder named by its domain.
     pub(crate) fn is_user(&self) -> bool {
         self.shell.is_some()
+    }
+
+    /// The plan the panel of the server gives it.
+    pub(crate) fn plan(&self) -> Option<&str> {
+        self.recorded.as_ref()?.limits.as_ref()?.plan.as_deref()
+    }
+
+    /// Whether the panel of the server has it switched off.
+    pub(crate) fn is_suspended(&self) -> bool {
+        self.recorded.as_ref().is_some_and(|r| r.suspended)
     }
 
     /// The folder of the new home that the account's own becomes. A web root cannot be the home.
@@ -1416,7 +1556,8 @@ pub(super) fn read(
         .get("generic.json")
         .and_then(|t| serde_json::from_str(t).ok())
         .ok_or_else(|| invalid("the stream's generic.json is not readable"))?;
-    name_account(&mut w.s, "generic", &d.name, target, &d.home)?;
+    let format = d.recorded.as_ref().map_or("generic", Recorded::format);
+    name_account(&mut w.s, format, &d.name, target, &d.home)?;
     if d.real != d.home {
         w.s.old_homes.push(d.real.clone());
     }
@@ -1429,25 +1570,33 @@ pub(super) fn read(
             w.hold_htaccess(&join(place, &site.root));
         }
     }
-    let mut passwords = BTreeMap::new();
+    let mut texts = BTreeMap::new();
     w.walk(src, &mut |w, e, body| {
-        on_entry(&d, place, &mut passwords, w, e, body)
+        on_entry(&d, place, &mut texts, w, e, body)
     })?;
-    finish(&d, place, &passwords, live, w, now_iso)
+    finish(&d, place, &texts, live, w, now_iso)
 }
 
 fn on_entry(
     d: &Account,
     place: &str,
-    passwords: &mut BTreeMap<String, String>,
+    texts: &mut BTreeMap<String, String>,
     w: &mut Walk<'_>,
     e: &Entry,
     body: &mut dyn Read,
 ) -> Result<()> {
     let path = e.path.as_str();
     if let Some(rel) = under(path, "home") {
-        let map = |t: &str| under(t, "home").map(|t| join(place, t));
-        return w.home(&join(place, rel), e, body, &map);
+        let recorded = d.recorded.as_ref();
+        if let Some(mailbox) = recorded.and_then(|r| r.filters_of(rel)) {
+            return w.sieve(mailbox, e, body);
+        }
+        let to = |rel: &str| {
+            let mail = recorded.and_then(|r| r.mail_place(rel));
+            mail.unwrap_or_else(|| join(place, rel))
+        };
+        let map = |t: &str| under(t, "home").map(to);
+        return w.home(&to(rel), e, body, &map);
     }
     if e.kind != Kind::File {
         return Ok(());
@@ -1459,9 +1608,9 @@ fn on_entry(
     let Some((kind, source)) = file else {
         return Ok(());
     };
-    if kind == "password" {
+    if matches!(kind.as_str(), "password" | "record") {
         if let Some(text) = w.text(body, super::META_CAP, path)? {
-            passwords.insert(source.clone(), text);
+            texts.insert(source.clone(), text);
         }
     } else if let Some(pem) = w.pem(body, source)? {
         let store = match kind.as_str() {
@@ -1476,7 +1625,7 @@ fn on_entry(
 fn finish(
     d: &Account,
     place: &str,
-    passwords: &BTreeMap<String, String>,
+    texts: &BTreeMap<String, String>,
     live: bool,
     mut w: Walk<'_>,
     now_iso: &str,
@@ -1509,8 +1658,13 @@ fn finish(
             own.doc_root_slash = site.root_slash;
             s.php_pools.insert(site.name.clone(), site.php_pool);
         }
-        let www = format!("www.{}", site.name);
-        for alias in site.names.iter().filter(|n| **n != site.name && **n != www) {
+        // A name answers with its `www.` name here.
+        let of_other = |n: &str| {
+            n.strip_prefix("www.")
+                .is_some_and(|bare| site.names.iter().any(|x| x == bare) || site.name == bare)
+        };
+        let aliases = site.names.iter();
+        for alias in aliases.filter(|n| **n != site.name && !of_other(n)) {
             if !alias.starts_with("*.") {
                 add_domain(
                     s,
@@ -1524,7 +1678,8 @@ fn finish(
             }
         }
     }
-    if d.sites.iter().filter(|x| !x.name.starts_with("*.")).count() > 1 {
+    let sites = d.sites.iter().filter(|x| !x.name.starts_with("*."));
+    if d.recorded.is_none() && sites.count() > 1 {
         s.warn(
             "primary-domain-chosen",
             format!(
@@ -1573,6 +1728,10 @@ fn finish(
         }
         set_redirect(s, &mut domains, &r.name, &r.to, &r.code, r.keep_path);
     }
+    let recorded = d.recorded.as_ref();
+    if let Some(r) = recorded {
+        r.mark(s, &mut domains);
+    }
     s.source_hostname = Some(d.hostname.clone()).filter(|n| !n.is_empty());
     s.shell.clone_from(&d.shell);
     s.account_shadow = d.shadow.clone().filter(|h| crypt_hash(h).is_some());
@@ -1583,15 +1742,24 @@ fn finish(
             None,
         );
     }
-    let account = unlimited_account(s, &d.domain, d.addresses.clone());
+    let account = match recorded {
+        Some(r) => r.account(s, &d.domain, d.addresses.clone()),
+        None => unlimited_account(s, &d.domain, d.addresses.clone()),
+    };
     s.postgresql.extend(d.postgresql.iter().cloned());
     s.grants = Some(d.grants.clone());
     s.db_auth = Some(d.auth.to_string());
     s.shared_databases.extend(d.shared_databases.clone());
     let (databases, db_map) = build_databases(s);
     let (db_users, remote) = build_db_users(s, &db_map);
-    let ftp_accounts = ftp_accounts(s, d, &domains, place);
-    password_notices(s, &db_users, &[], &ftp_accounts);
+    let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
+    let kept = recorded.map(|r| r.kept(s, &own, texts)).unwrap_or_default();
+    let mut mailboxes = kept.mailboxes;
+    let mut ftp_accounts = ftp_accounts(s, d, &own, place);
+    if let Some(r) = recorded {
+        r.ftp(s, &own, &mut mailboxes, &mut ftp_accounts, d, place);
+    }
+    password_notices(s, &db_users, &mailboxes, &ftp_accounts);
     let new_home = join(&s.new_home(), place);
     let cron = rehome(&d.cron, &s.old_homes, &new_home);
     s.cron = Some(cron.unwrap_or_else(|| d.cron.clone()));
@@ -1606,40 +1774,59 @@ fn finish(
             }
             w.s.applications.site(&site.name, &site.site());
         } else {
-            let users = |file: &str| passwords.get(file).cloned();
+            let users = |file: &str| texts.get(file).cloned();
             carry(&mut w, &site.name, &folder, &site.site(), &places, &users)?;
         }
     }
     w.release_htaccess()?;
+    w.dns_leftovers(
+        &kept.zones,
+        &[("webmail", &["A", "AAAA", "CNAME"], WEBMAIL)],
+    );
     let planned = Planned {
         account,
         domains,
         databases,
         db_users,
         remote,
-        zones: Vec::new(),
-        mailboxes: Vec::new(),
+        zones: kept.zones,
+        mailboxes,
         ftp_accounts,
-        mail: Vec::new(),
+        mail: kept.mail,
         services: Services {
             web: Held::Read,
             php: Held::Read,
             databases: Held::Read,
-            mail: if d.mail.is_empty() {
+            mail: if d.mail.is_empty() && recorded.is_none_or(|r| r.mail.is_none()) {
                 Held::Never
             } else {
                 Held::Read
             },
-            dns: Held::Unsaid,
+            dns: match recorded {
+                Some(r) if r.zones.is_some() => Held::Read,
+                Some(_) => Held::Never,
+                None => Held::Unsaid,
+            },
             ftp: Held::Read,
             cron: Held::Read,
             certificates: Held::Read,
-            limits: Held::Never,
+            limits: match recorded.and_then(|r| r.limits.as_ref()) {
+                Some(_) => Held::Read,
+                None => Held::Never,
+            },
         },
     };
     let mut read = w.finish(planned, now_iso)?;
-    let listed = |name: &str| d.mail.iter().any(|x| x == name);
-    mail_route::leave_to_dns(&mut read.plan, listed);
+    match recorded.and_then(|r| r.mail.as_ref()) {
+        Some(mail) => {
+            let listed = |name: &str| mail.iter().any(|x| x == name);
+            mail_route::off_the_list(&mut read.plan, &own, listed);
+        }
+        None => {
+            let listed = |name: &str| d.mail.iter().any(|x| x == name);
+            mail_route::leave_to_dns(&mut read.plan, listed);
+        }
+    }
     Ok(read)
 }
 
@@ -1647,10 +1834,9 @@ fn finish(
 fn ftp_accounts(
     s: &mut super::ReadState,
     d: &Account,
-    domains: &[super::PlanDomain],
+    own: &BTreeSet<String>,
     place: &str,
 ) -> Vec<Value> {
-    let own: BTreeSet<String> = domains.iter().map(|d| d.name.clone()).collect();
     let mut out = Vec::new();
     for [source, folder, password] in &d.ftp_logins {
         let lower = source.to_ascii_lowercase();
@@ -1664,15 +1850,22 @@ fn ftp_accounts(
             source,
         };
         let rel = home_rel(folder, &d.real).map(|rel| join(place, &rel));
-        super::add_ftp(s, &own, &mut [], &mut out, login, rel, crypt_hash(password));
+        super::add_ftp(s, own, &mut [], &mut out, login, rel, crypt_hash(password));
     }
     out
 }
 
 /// What the account has at the source and an import does not make here.
 fn name_the_rest(s: &mut super::ReadState, d: &Account) {
+    if let Some(r) = &d.recorded {
+        r.name_the_rest(s);
+    }
     let named = |all: &[String], cap: usize| (!all.is_empty()).then(|| clip(&all.join(", "), cap));
-    for (kind, path) in d.files.iter().filter(|(kind, _)| kind != "password") {
+    for (kind, path) in d
+        .files
+        .iter()
+        .filter(|(kind, _)| matches!(kind.as_str(), "cert" | "key"))
+    {
         let read = if kind == "key" {
             s.keys.contains_key(path)
         } else {
@@ -1927,6 +2120,66 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
         file("var/spool/cron/ann-b", "0 1 * * * /home/ann-b/bin/night\n");
         std::fs::create_dir_all(dir.join("home/ann-b/up")).unwrap();
         dir
+    }
+
+    /// A server of `text`: `=== <path>` and a file's lines, for each file. `@HASH@` stands for the
+    /// long end of a password's hash.
+    pub(crate) fn server_of(text: &str) -> TestDir {
+        let dir = TestDir::new("xpanel-recorded-server");
+        for file in format!("\n{text}").split("\n=== ").skip(1) {
+            let (path, lines) = file.split_once('\n').unwrap();
+            let at = dir.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let lines = lines.trim_end().replace("@HASH@", &"h".repeat(86));
+            std::fs::write(at, lines + "\n").unwrap();
+        }
+        dir
+    }
+
+    /// As [`facts`], with the records of `panel` before them and the shell functions of `more`.
+    pub(crate) fn recorded_facts(
+        panel: &str,
+        root: &Path,
+        part: &str,
+        answers: &[(&str, &str)],
+        more: &str,
+    ) -> String {
+        let all = facts_of(panel).replace(r#"trusted "$at""#, "true");
+        said(&format!("{more}\n{all}"), root, part, answers)
+    }
+
+    /// `account` of the server below `root`, sent as [`Account::takes`] asks and read again.
+    pub(crate) fn moved(
+        root: &Path,
+        account: &Account,
+    ) -> (super::super::ReadResult, BTreeMap<String, Vec<u8>>) {
+        let below = |path: &str| root.join(path.trim_start_matches('/'));
+        let doc = serde_json::to_vec(account).unwrap();
+        let mut sent = vec![("./generic.json".to_owned(), doc)];
+        for (at, (_, path)) in account.files.iter().enumerate() {
+            if let Ok(file) = std::fs::read(below(path)) {
+                sent.push((format!("./files/{at}"), file));
+            }
+        }
+        for db in &account.databases {
+            let dump = gz(b"CREATE TABLE t (id int);\n");
+            sent.push((format!("./databases/{db}.sql.gz"), dump));
+        }
+        let home = below(&account.real);
+        let mut folders = vec![home.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let rel = path.strip_prefix(&home).unwrap().to_str().unwrap();
+                    sent.push((format!("home/{rel}"), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let files = sent.iter().map(|(path, data)| Item::File(path, data));
+        staged(&gz(&tar_of(&files.collect::<Vec<_>>())))
     }
 
     pub(crate) const ANSWERS: [(&str, &str); 6] = [

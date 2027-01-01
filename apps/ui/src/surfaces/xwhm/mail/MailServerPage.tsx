@@ -26,6 +26,7 @@ import { Bdi, DateCell } from '../../../components/Bdi.tsx';
 import { apiGet, apiPost, apiPut } from '../../../lib/api-client.ts';
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts';
 import { translate, useI18n } from '../../../lib/i18n.tsx';
+import { SecureDelivery } from './SecureDelivery.tsx';
 import {
   Textarea,
   buildBreadcrumbs,
@@ -676,6 +677,11 @@ export function MailServerPage({ surface, section, page }: WorkspacePageProps) {
                   </CardFooter>
                 </Card>
               ),
+            },
+            {
+              value: 'delivery',
+              label: t('xwhmMail.secureDelivery.title'),
+              content: <SecureDelivery />,
             },
             {
               value: 'advanced',

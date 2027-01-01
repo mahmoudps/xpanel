@@ -12,11 +12,24 @@ import { ApplicationsPage, ContainersPage } from '../surfaces/xpanel/ops/Softwar
 const runtime = {
   revision: 'r1',
   domains: [{ id: 'd1', name: 'shop.example.test' }],
-  apps: [],
+  apps: [
+    { name: 'blog', runtime: 'node', root: 'apps/blog', startup: 'server.js', domainId: 'd1', path: '/blog', env: [{ name: 'MODE', value: 'live' }],
+      enabled: false, state: 'stopped', restarts: null, deps: 'none', pythonEnv: null, version: '20', project: null, webapp: null, updatedAt: '' },
+  ],
+  workers: [
+    { name: 'queue', root: 'apps/blog', command: 'node queue.js', nodeVersion: '24', pythonVersion: null, restart: 'on-failure', env: [],
+      enabled: true, state: 'running', restarts: 2, memoryBytes: 1048576 },
+  ],
   containers: [],
   stacks: [],
-  plan: { apps: true, maxApps: 5, memoryMb: 512, containers: true, maxContainers: 5 },
-  host: { runtimes: [{ kind: 'node', available: true }], containers: { available: true, version: '5.4.2' } },
+  plan: { apps: true, maxApps: 5, maxWorkers: 10, memoryMb: 512, containers: true, maxContainers: 5 },
+  host: {
+    versions: [
+      { language: 'node', line: '24', version: '24.24.0', lifecycle: { state: 'active', activeUntil: '2026-10-20', securityUntil: '2028-04-30' } },
+      { language: 'node', line: '20', version: '20.20.2', lifecycle: { state: 'end-of-life', activeUntil: '2024-10-22', securityUntil: '2026-04-30' } },
+    ],
+    runtimes: [{ kind: 'node', available: true }], containers: { available: true, version: '5.4.2' },
+  },
 }
 
 vi.mock('../lib/auth-context.tsx', () => ({ useAuth: () => ({ surface: 'xpanel', context: {} }) }))
@@ -80,6 +93,41 @@ it('sends the variables of the application, and holds a line that is none back',
     op: 'app.save',
     app: expect.objectContaining({ name: 'web-api', env: { API_URL: 'https://api.example.test/?a=b', MODE: 'live' } }),
   }))
+  await act(async () => { root.unmount() })
+})
+
+it('changes a saved application with the version it runs on', async () => {
+  const root = await open('/software/apps', ApplicationsPage)
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label="Edit: blog"]')!.click() })
+  expect(labelled('Version').textContent).toBe('Node.js 20 (End of life)')
+  expect((labelled('Environment variables') as HTMLTextAreaElement).value).toBe('MODE=live')
+  await act(async () => { button('Save').click() })
+  expect(apiPost).toHaveBeenCalledWith('/api/account/runtime', {
+    op: 'app.save',
+    expectedRevision: 'r1',
+    app: { name: 'blog', runtime: 'node', root: 'apps/blog', startup: 'server.js', domainId: 'd1', path: '/blog', env: { MODE: 'live' }, version: '20' },
+  })
+  await act(async () => { root.unmount() })
+})
+
+it('creates a worker without a port, and stops a running one', async () => {
+  const root = await open('/software/apps', ApplicationsPage)
+  await act(async () => {
+    [...document.querySelectorAll('[role="tab"]')].find(tab => tab.textContent === 'Workers')!
+      .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+  })
+  await act(async () => { button('Stop').click() })
+  expect(apiPost).toHaveBeenLastCalledWith('/api/account/runtime', { op: 'worker.stop', expectedRevision: 'r1', name: 'queue' })
+  await act(async () => { button('Create worker').click() })
+  await type('Name', 'mail')
+  await type('Folder', 'apps/shop')
+  await type('Command', 'php artisan queue:work')
+  await act(async () => { button('Create').click() })
+  expect(apiPost).toHaveBeenLastCalledWith('/api/account/runtime', {
+    op: 'worker.save',
+    expectedRevision: 'r1',
+    worker: { name: 'mail', root: 'apps/shop', command: 'php artisan queue:work', nodeVersion: null, pythonVersion: null, restart: 'always', env: {} },
+  })
   await act(async () => { root.unmount() })
 })
 

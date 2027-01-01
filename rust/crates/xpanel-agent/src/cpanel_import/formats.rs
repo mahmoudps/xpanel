@@ -24,6 +24,7 @@ use xpanel_lifecycle::inplace::model::{Feature, Limit};
 pub(super) use xpanel_os::service_password::kept as crypt_hash;
 pub(super) use xpanel_os::service_password::kept_for_mail as mail_hash;
 use xpanel_os::validate as v;
+pub(super) use xpanel_state::account_rename::rehome;
 
 use super::{
     HomeEntry, Kind, Limits, Notice, PlanDomain, Planned, ReadResult, ReadState, Sink, UserIniFile,
@@ -477,7 +478,7 @@ impl<'k> Walk<'k> {
             .domains
             .iter()
             .filter(|d| d.kind != "alias" && d.redirect.is_none() && !d.without_site)
-            .filter(|d| !self.holds_any(&d.doc_root))
+            .filter(|d| !self.holds_any(&d.doc_root) && !self.s.renamed_roots.contains(&d.name))
             // The files of an application lie in its own folder, not in its domain's.
             .filter(|_| self.s.old_home_place != "application")
             .map(|d| d.name.as_str())
@@ -1227,39 +1228,6 @@ pub(super) fn name_account(
     Ok(())
 }
 
-/// `text` with each absolute path below a home folder of the source naming `new_home` instead;
-/// None when it names none. A folder is matched whole, never as part of a longer name.
-pub(super) fn rehome(text: &str, old_homes: &[String], new_home: &str) -> Option<String> {
-    let in_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut changed = false;
-    while let Some(c) = rest.chars().next() {
-        let starts_path = match out.chars().next_back() {
-            // `file:///home/bob`, and never the host of `https://home/bob`.
-            Some('/') => out.ends_with("//"),
-            before => before.is_none_or(|p| !in_name(p)),
-        };
-        let tail = old_homes
-            .iter()
-            .filter(|old| starts_path && old.as_str() != new_home)
-            .filter_map(|old| rest.strip_prefix(old.as_str()))
-            .find(|tail| tail.chars().next().is_none_or(|n| !in_name(n)));
-        match tail {
-            Some(tail) => {
-                out.push_str(new_home);
-                rest = tail;
-                changed = true;
-            }
-            None => {
-                out.push(c);
-                rest = &rest[c.len_utf8()..];
-            }
-        }
-    }
-    changed.then_some(out)
-}
-
 /// A file of the home under the path the home has here.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Rehomed {
@@ -1285,26 +1253,36 @@ pub(crate) fn rehome_file(bytes: &[u8], old_homes: &[String], new_home: &str) ->
     // One character a byte.
     let old: Vec<String> = old_homes.iter().map(|h| wide(h.as_bytes())).collect();
     let new = wide(new_home.as_bytes());
-    if rehome(&wide(bytes), &old, &new).is_none() {
+    rewrite_file(bytes, &|text| rehome(text, &old, &new))
+}
+
+/// `change` applied to the text of a file, one character a byte, and to the lengths PHP's
+/// `serialize` wrote beside what it changes; `change` answers None where it leaves a text as it is.
+pub(crate) fn rewrite_file(bytes: &[u8], change: &dyn Fn(&str) -> Option<String>) -> Rehomed {
+    if bytes.contains(&0) || change(&wide(bytes)).is_none() {
         return Rehomed::Same;
     }
-    rehome_values(bytes, &old, &new, 0).map_or(Rehomed::Unsure, Rehomed::New)
+    rewrite_values(bytes, change, 0).map_or(Rehomed::Unsure, Rehomed::New)
 }
 
 fn wide(bytes: &[u8]) -> String {
     bytes.iter().copied().map(char::from).collect()
 }
 
-/// `bytes` with [`rehome`] applied beside and inside the strings PHP's `serialize` wrote, each of
+/// `bytes` with `change` applied beside and inside the strings PHP's `serialize` wrote, each of
 /// which begins with its length in bytes; None where such a length cannot be told.
-fn rehome_values(bytes: &[u8], old: &[String], new: &str, depth: usize) -> Option<Vec<u8>> {
+fn rewrite_values(
+    bytes: &[u8],
+    change: &dyn Fn(&str) -> Option<String>,
+    depth: usize,
+) -> Option<Vec<u8>> {
     /// How deep serialized values may lie in each other.
     const DEPTH: usize = 16;
     // `S` and `C` count in other ways, and a backslash is of a text around the value.
     static VALUE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
         regex::bytes::Regex::new(r#"(?-u)([sSC]):([0-9]+):(\\*)""#).expect("static pattern")
     });
-    let plain = |part: &[u8]| match rehome(&wide(part), old, new) {
+    let plain = |part: &[u8]| match change(&wide(part)) {
         Some(text) => text.chars().map(|c| c as u8).collect(),
         None => part.to_vec(),
     };
@@ -1330,7 +1308,7 @@ fn rehome_values(bytes: &[u8], old: &[String], new: &str, depth: usize) -> Optio
         if depth == DEPTH {
             return None;
         }
-        let value = rehome_values(value, old, new, depth + 1)?;
+        let value = rewrite_values(value, change, depth + 1)?;
         out.extend(plain(&rest[..start]));
         out.extend(format!("s:{}:\"", value.len()).bytes());
         out.extend(value);
@@ -1556,7 +1534,7 @@ pub(super) fn add_domain(
     };
     let doc_root = match inside_home(s, doc_root) {
         Some(d) => d,
-        None => {
+        None if doc_root.starts_with('/') => {
             s.warn(
                 "docroot-outside-home",
                 format!(
@@ -1565,6 +1543,18 @@ pub(super) fn add_domain(
                 ),
                 None,
             );
+            fallback
+        }
+        None => {
+            s.warn(
+                "docroot-name",
+                format!(
+                    "{name}: a site's folder cannot have the name {} here, so the site opens {fallback}; the files are in the home, move them from the old folder into this one",
+                    clip(doc_root, 200)
+                ),
+                None,
+            );
+            s.renamed_roots.insert(name.clone());
             fallback
         }
     };

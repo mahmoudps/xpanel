@@ -32,6 +32,7 @@ mod applications;
 pub(crate) mod beside;
 pub mod check;
 mod cleanup;
+pub(crate) mod cloudpanel;
 mod cyberpanel;
 mod db_names;
 mod directadmin;
@@ -50,14 +51,16 @@ pub(crate) mod php_directives;
 mod php_handlers;
 mod plesk;
 pub(crate) mod proof;
+mod recorded;
 mod server_facts;
 pub(crate) mod source_php;
 mod tar_links;
+pub(crate) mod virtualmin;
 mod web_config;
 pub(crate) mod webmail;
 
 pub use db_names::ServerNames;
-pub(crate) use formats::{Rehomed, rehome_file};
+pub(crate) use formats::{Rehomed, rehome_file, rewrite_file};
 
 /// Root-owned parent of the per-import staging folders; 0711 so an account reaches only its own.
 pub const IMPORT_STAGING_DIR: &str = "/var/lib/xpanel-import-staging";
@@ -1078,6 +1081,8 @@ struct ReadState {
     warnings: Vec<Value>,
     warning_count: usize,
     reported_once: HashSet<String>,
+    /// The domains whose folder cannot keep its name here.
+    renamed_roots: HashSet<String>,
     /// The folder the account's home lies in here; `/home` when None.
     home_base: Option<String>,
     /// The account's login shell at the source, as its records name it.
@@ -4501,7 +4506,7 @@ fn select_certificates(
             );
             continue;
         };
-        let names = if cert.names.is_empty() {
+        let mut names = if cert.names.is_empty() {
             cert.common_name
                 .iter()
                 .map(|c| c.to_ascii_lowercase())
@@ -4516,7 +4521,12 @@ fn select_certificates(
             .or_else(|| names.first().cloned())
             .unwrap_or_else(|| path.clone());
         let until = Some(cert.not_after.as_str());
-        if names.is_empty() || !names.iter().all(|n| covered_by(domains, n)) {
+        // One that signed itself vouches for no name: some panels write the server's own in each.
+        let own = |n: &String| covered_by(domains, n);
+        if cert.self_signed() && names.iter().any(own) {
+            names.retain(own);
+        }
+        if names.is_empty() || !names.iter().all(own) {
             s.warn(
                 "ssl-cert-foreign",
                 format!("{path} covers names outside this account"),
@@ -4695,7 +4705,7 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
     );
     let new_home = s.new_home();
     // Programs that came with the source panel and are not on this server.
-    const PANEL_PROGRAMS: [&str; 10] = [
+    const PANEL_PROGRAMS: [&str; 14] = [
         "/opt/plesk/",
         "/opt/psa/",
         "/opt/cpanel/",
@@ -4706,6 +4716,10 @@ fn build_cron(s: &mut ReadState) -> Vec<Value> {
         "/usr/local/directadmin/",
         "/usr/local/CyberCP/",
         "/www/server/",
+        "/etc/webmin/",
+        "/usr/share/webmin/",
+        "/usr/libexec/webmin/",
+        "/home/clp/",
     ];
     // They choose cron's own shell, home and clock, not something a command reads.
     const OF_CRON: [&str; 6] = [
@@ -8598,7 +8612,12 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             ("old", vec!["bob.example"], 1),
             ("new", vec!["bob.example", "shop.example"], 30),
             ("shop", vec!["shop.example"], 1),
-            ("blog", vec!["blog.example"], 1),
+            // It signed itself, so the server's own names in it are nobody's.
+            (
+                "blog",
+                vec!["*.blog.example", "blog.example", "localhost"],
+                1,
+            ),
             // One in cPanel's store that no site is served with.
             ("sslcerts/kept", vec!["kept.example"], 1),
         ] {

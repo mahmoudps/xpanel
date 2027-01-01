@@ -14,7 +14,7 @@ use axum::extract::{Path, RawQuery, State, WebSocketUpgrade};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{delete, get, post};
-use serde_json::json;
+use serde_json::{Value, json};
 use xpanel_core::{EntryPoint, ErrorCode, Principal};
 
 pub fn router() -> Router<AppState> {
@@ -37,6 +37,10 @@ pub fn router() -> Router<AppState> {
         .route(
             crate::visitor_check::ROUTE,
             post(crate::visitor_check::handle),
+        )
+        .route(
+            crate::site_sign_in::ROUTE,
+            get(crate::site_sign_in::show).post(crate::site_sign_in::enter),
         )
         .route("/api/integrations/whmcs", post(whmcs_provision))
         .route("/api/integrations/whmcs/provision", post(whmcs_provision))
@@ -98,6 +102,12 @@ pub fn router() -> Router<AppState> {
             "/api/auth/external-identities/{id}",
             delete(auth_external_identities_delete),
         )
+        .route("/api/auth/passkeys", get(auth_passkeys_list))
+        .route("/api/auth/passkeys/start", post(auth_passkeys_start))
+        .route("/api/auth/passkeys/finish", post(auth_passkeys_finish))
+        .route("/api/auth/passkeys/confirm", post(auth_passkeys_confirm))
+        .route("/api/auth/passkeys/sign-in", post(auth_passkeys_sign_in))
+        .route("/api/auth/passkeys/{id}", delete(auth_passkeys_delete))
         // Shared event stream, catalog & WebSocket endpoints
         .route("/api/events/recent", get(events_recent))
         .route("/api/catalog", get(catalog_get))
@@ -813,6 +823,65 @@ async fn auth_external_identities_delete(
             "",
             Some(json!({ "id": id })),
         )
+        .await
+}
+
+async fn auth_passkeys_list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    state
+        .handle_auth_op("passkeys-list", &headers, "", None)
+        .await
+}
+
+async fn auth_passkeys_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let parsed = Value::Object(parse_json_object(&body)?);
+    state
+        .handle_auth_op("passkeys-start", &headers, "", Some(parsed))
+        .await
+}
+
+async fn auth_passkeys_finish(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let parsed = Value::Object(parse_json_object(&body)?);
+    state
+        .handle_auth_op("passkeys-finish", &headers, "", Some(parsed))
+        .await
+}
+
+async fn auth_passkeys_confirm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    state
+        .handle_auth_op("passkeys-confirm", &headers, "", None)
+        .await
+}
+
+async fn auth_passkeys_sign_in(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    state
+        .handle_auth_op("passkeys-sign-in", &headers, "", None)
+        .await
+}
+
+async fn auth_passkeys_delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    state
+        .handle_auth_op("passkeys-delete", &headers, "", Some(json!({ "id": id })))
         .await
 }
 

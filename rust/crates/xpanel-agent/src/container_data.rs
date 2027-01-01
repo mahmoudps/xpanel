@@ -50,6 +50,15 @@ pub(crate) fn holds(path: &str) -> bool {
     })
 }
 
+/// Whether the home holds containers: Podman's own database of them names their storage by its full
+/// path, so they do not start under another home.
+pub(crate) fn has_containers(home: &str) -> bool {
+    let storage = Path::new(home).join(STORAGE);
+    ["db.sql", "libpod/bolt_state.db"]
+        .iter()
+        .any(|database| storage.join(database).exists())
+}
+
 fn has_storage(home: &str) -> bool {
     Path::new(PODMAN).exists() && Path::new(home).join(STORAGE).is_dir()
 }

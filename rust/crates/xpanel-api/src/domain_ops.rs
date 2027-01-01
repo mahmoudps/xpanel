@@ -725,6 +725,49 @@ async fn move_maildirs_back(
     ok
 }
 
+/// Refuses a name that an account adds and cannot prove to be its own, where the administrator
+/// asked for a proof; the refusal carries the record that proves it. The administrator's own
+/// change is never asked.
+pub(crate) async fn require_proof(
+    state: &AppState,
+    caller: &CallerContext,
+    account_id: &str,
+    name: &str,
+) -> Result<(), ApiError> {
+    if caller.is_root() || account_id.is_empty() || name.is_empty() {
+        return Ok(());
+    }
+    let answer = state
+        .forward_agent_json(
+            Some(caller),
+            Method::POST,
+            "/host/domain-proof/check",
+            Some(json!({ "account": account_id, "name": name.trim().to_ascii_lowercase() })),
+        )
+        .await?;
+    if answer["allowed"] != json!(false) {
+        return Ok(());
+    }
+    let record = &answer["record"];
+    let line = format!(
+        "{}. {} \"{}\"",
+        record["name"].as_str().unwrap_or_default(),
+        record["type"].as_str().unwrap_or_default(),
+        record["value"].as_str().unwrap_or_default(),
+    );
+    let mut refusal = ApiError::unchanged(
+        ErrorCode::PreconditionFailed,
+        format!(
+            "show that this domain is yours by adding this TXT record to its DNS zone, then try again: {line}"
+        ),
+    );
+    refusal
+        .detail
+        .insert("reason".into(), json!("domain_unproven"));
+    refusal.detail.insert("record".into(), record.clone());
+    Err(refusal)
+}
+
 /// `POST /api/account/domains/rename-primary`: `{ newDomain, currentDomain,
 /// keepOldAsAlias? }`. The primary and its subdomains move to the new name with their service
 /// users, DNS zones and Maildirs; a refused apply puts all of it back.
@@ -756,6 +799,7 @@ pub(crate) async fn rename_primary(
         return Err(invalid("newDomain and currentDomain are required"));
     }
     let keep_alias = body["keepOldAsAlias"].as_bool() == Some(true);
+    require_proof(state, caller, account_id, &new_name).await?;
 
     let store = state.store.clone();
     let aid = account_id.to_owned();

@@ -3,7 +3,7 @@
 xPanel turns what the server already detects into alerts: security events (sign-ins, lockouts, malware, bans) and
 monitoring conditions (health checks, quotas, certificates, backups, failed configuration). An alert has a state the
 operator can act on, and it reaches the people responsible for it, inside their permission boundary, by email,
-Telegram, SMS, Slack, Discord or a signed webhook.
+browser notification, ntfy, Telegram, SMS, Slack, Discord or a signed webhook.
 
 This document records what exists, what mature tools do, and the design that replaces the server-only alert rules and
 notification channels with one pipeline.
@@ -124,14 +124,29 @@ the agent; the API never receives a secret back.
 | Webhook | https URL on a public host | signing key, made by the server, shown once | `POST <url>`, JSON, `X-Xpanel-Signature` |
 | Slack | — | incoming-webhook URL (`https://hooks.slack.com/services/…`) | `POST <url>`, JSON `{ "text" }`, `&`, `<`, `>` escaped |
 | Discord | — | channel webhook URL (`https://discord.com/api/webhooks/…`) | `POST <url>`, JSON `{ "content" }`, mentions off |
+| ntfy | https server (`https://ntfy.sh` unless changed), topic | access token, only for a protected topic | `POST <server>/`, JSON `{ topic, title, message, priority, tags, click }`, bearer token when set |
+| Browser | up to 10 browsers: name, who added it and when | each browser's push address and keys | `POST` to the browser's push service, body encrypted for that browser, signed with the server's key |
 
-A channel without its secret is saved and shown as **not configured**; nothing is sent to it and the log says so.
-Every channel has **Send test**, which reports the real outcome. Slack and Discord addresses are secrets: the API
-never returns them, only whether one is set.
+An ntfy message carries the severity as its priority and tag (critical 5, warning 4, information and resolved 3) and
+opens the Alerts page when tapped.
 
-A saved secret belongs to its field and its receiver: the Twilio account SID, or the host and port of a gateway or
-webhook URL. An update that changes either (another SMS provider, account or host) drops the saved secret unless it
-sends a new one, so a token never reaches a receiver it was not given for; the form then asks for the new one. A
+**Browser notifications** follow the Web Push standards: the message is encrypted for one browser (RFC 8291, one
+`aes128gcm` record of RFC 8188) and signed with the server's own key (VAPID, RFC 8292), so the push service of the
+browser's maker carries it without reading it. The server makes its key pair on the first use and keeps it in
+`server/alerting/push-key.json` (root, `0600`); only the public half leaves the server. An unreadable key file is an
+error, never replaced, because a new key ends every subscription. A browser is added by the person who sits at it, after
+the browser asked for permission; its address must be HTTPS on a public host, as a webhook's. When the push service
+answers 404 or 410 the subscription is over: that browser leaves the channel and the log says `browser_gone`.
+`/alert-worker.js`, served by the panel, shows the notification and opens the Alerts page on a click. It answers no
+request of a page and keeps nothing.
+
+A channel without its secret, or a browser channel without a browser, is saved and shown as **not configured**; nothing
+is sent to it and the log says so. Every channel has **Send test**, which reports the real outcome. Slack and Discord
+addresses are secrets: the API never returns them, only whether one is set.
+
+A saved secret belongs to its field and its receiver: the Twilio account SID, or the host and port of a gateway, webhook
+or ntfy server URL. An update that changes either (another SMS provider, account or host) drops the saved secret unless
+it sends a new one, so a token never reaches a receiver it was not given for; the form then asks for the new one. A
 webhook moved to another host gets a new signing key, shown once.
 
 ### 3.5 Delivery
@@ -139,7 +154,7 @@ webhook moved to another host gets a new signing key, shown once.
 - Notices: `fired`, `worsened` (severity rose), `reopened`, `escalated`, `resolved` (condition rules), `digest`,
   `test`.
 - Each notice goes to every matching channel of every recipient. The outbox retries on the backoff schedule.
-- **Rate limit:** at most 20 notices an hour per channel (5 for SMS); the rest are held and sent as one digest when the
+- **Rate limit:** at most 20 messages an hour per channel (5 for SMS), one for each recipient; the rest are held and sent as one digest when the
   hour allows.
 - **Quiet hours:** non-critical notices are held and sent as one digest when the window ends.
 - **Log results:** `sent` (the provider answered 2xx, or the local MTA accepted the message), `failed` (will retry),
@@ -171,13 +186,14 @@ for the providers.
 - xPanel **Alerts** for the account owner: the same five tabs for the account.
 - The xWHM Notifications page keeps the message templates; its channels move to Alerts.
 - API: `/api/alerting/…` on xWHM (root and resellers; saving rules and Evaluate now are root only) and
-  `/api/account/alerting/…` on xPanel. Every change is audited without secrets, also when the host refused it or
-  its outcome is unknown.
+  `/api/account/alerting/…` on xPanel. Every change is audited without secrets, also when the host refused it or its
+  outcome is unknown. A browser is added with `POST …/channels/{id}/browsers` and removed with `DELETE
+  …/browsers/{browser}`; `GET …/push-key` answers the server's public key.
 - CLI: `xwhmapi alert list`, `alert acknowledge <id>`, `alert resolve <id>`, `alert evaluate`, `alert-rule list`,
   `alert-rule save`, `alert-channel list`, `alert-channel create`, `alert-channel update <id>`, `alert-channel delete
-  <id>`, `alert-channel test <id>`, `alert-policy show`, `alert-policy save`, `alert-delivery list`; `xuapi` has the
-  same commands for the account except `alert evaluate` and `alert-rule save`. Each command prints the API answer as
-  one JSON document.
+  <id>`, `alert-channel test <id>`, `alert-browser remove <browser>`, `alert-policy show`, `alert-policy save`,
+  `alert-delivery list`; `xuapi` has the same commands for the account except `alert evaluate` and `alert-rule save`.
+  Each command prints the API answer as one JSON document.
 
 ## 4. Replaced
 

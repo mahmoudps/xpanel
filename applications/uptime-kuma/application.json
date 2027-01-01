@@ -1,0 +1,25 @@
+{
+  "id": "uptime-kuma",
+  "name": "Uptime Kuma",
+  "category": "monitoring",
+  "website": "https://uptime.kuma.pet",
+  "license": "MIT",
+  "summary": {
+    "en": "Checks that sites and services are up, sends alerts, and shows public status pages.",
+    "ar": "يراقب عمل المواقع والخدمات، ويرسل التنبيهات عند توقفها، ويعرض صفحات حالة عامة."
+  },
+  "kind": "container",
+  "port": 3001,
+  "memoryMb": 512,
+  "secrets": [],
+  "compose": "@compose.yaml",
+  "check": { "path": "/dashboard", "contains": "<title>Uptime Kuma</title>" },
+  "firstSteps": {
+    "en": "Open the address and create the administrator. There is only this one account: nobody can register after it.",
+    "ar": "افتح العنوان وأنشئ حساب المدير. هذا هو الحساب الوحيد، ولا يستطيع أحد التسجيل بعده."
+  },
+  "releases": [
+    { "version": "2.5.14", "images": { "IMAGE": "ghcr.io/louislam/uptime-kuma@sha256:fd09f16a2ba7e7f46e41938c3bdd3c9be29838b5123f9c5699658316d6a96e8a" } },
+    { "version": "2.5.13", "images": { "IMAGE": "ghcr.io/louislam/uptime-kuma@sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e" } }
+  ]
+}

@@ -687,6 +687,7 @@ pub fn render_waf_http(
         "# xPanel WAF: server-wide lists".to_string(),
         "limit_req_status 429;".to_string(),
         "limit_conn_status 429;".to_string(),
+        "limit_req_zone $binary_remote_addr zone=xpanel_site_sign_in:1m rate=1r/s;".to_string(),
     ];
     let mut trusted_body = vec!["default 0;".to_string()];
     trusted_body.extend(trusted.iter().map(|ip| format!("{ip} 1;")));
@@ -758,6 +759,27 @@ pub fn render_waf_http(
         &deny_ua_body,
     ));
 
+    // A crawler reads `robots.txt` first, and takes a refusal of it for leave to read everything
+    // (RFC 9309, 2.3.1.3). So that one address answers it, and says no.
+    lines.extend(nginx_block(
+        "map $http_user_agent $xpanel_ai_crawler",
+        &[
+            "default 0;".to_string(),
+            format!(
+                "{} 1;",
+                nginx_regex_quote(&crate::ai_crawlers::pattern(), "nginx pattern")?
+            ),
+        ],
+    ));
+    lines.extend(nginx_block(
+        "map \"$xpanel_ai_crawler $uri\" $xpanel_crawler_asks",
+        &[
+            "default \"\";".to_string(),
+            "\"1 /robots.txt\" robots;".to_string(),
+            "\"~^1 \" page;".to_string(),
+        ],
+    ));
+
     let mut deny_path_body = vec!["default 0;".to_string()];
     for r in &paths {
         deny_path_body.push(format!(
@@ -775,7 +797,7 @@ pub fn render_waf_http(
         "map \"$status $upstream_status $xpanel_waf_deny_ip$xpanel_waf_deny_ua$xpanel_waf_deny_path$xpanel_refusal $uri\" $xpanel_refused",
         &[
             "default \"\";".to_string(),
-            "\"~^4(?:03|44)  000(?<xpanel_reason>held|direct) \" $xpanel_reason;".to_string(),
+            "\"~^4(?:03|44)  000(?<xpanel_reason>held|direct|crawler) \" $xpanel_reason;".to_string(),
             "\"~^4(?:03|44)  [01]*1\" listed;".to_string(),
             "\"~^429  \" speed;".to_string(),
             format!("\"~^503  000 {VISITOR_CHECK_PATH}/page$\" check;"),
@@ -874,6 +896,13 @@ pub const MANAGEMENT_INGRESS_INCLUDE: &str = "/etc/nginx/xpanel-management/ingre
 pub const VISITOR_CHECK_PATH: &str = "/.well-known/xpanel-visitor";
 /// Where the panel's program answers it.
 pub const VISITOR_CHECK_ROUTE: &str = "/api/visitor-check";
+
+/// The path on every site with PHP where a person who opened WordPress from the panel is signed in.
+pub const SITE_SIGN_IN_PATH: &str = "/.well-known/xpanel-sign-in";
+/// Where the panel's program answers it.
+pub const SITE_SIGN_IN_ROUTE: &str = "/api/site-sign-in";
+/// What its page may do: run its own script and send the link's secret back to the site.
+pub const SITE_SIGN_IN_CSP: &str = VISITOR_CHECK_CSP;
 
 /// What the cookies of a visitor who proved a browser hold: the end time, and the signature that
 /// [`render_visitor_check`] makes nginx compare.
@@ -1094,18 +1123,40 @@ fn visitor_check_lines() -> Vec<String> {
             "limit_req zone=xpanel_visitor burst=10 nodelay;".to_string(),
             "limit_req zone=xpanel_visitor_all burst=200 nodelay;".to_string(),
             "client_max_body_size 1k;".to_string(),
-            format!("proxy_pass http://127.0.0.1:12083{VISITOR_CHECK_ROUTE};"),
-            format!("include {MANAGEMENT_INGRESS_INCLUDE};"),
-            "proxy_set_header Host $host;".to_string(),
-            "proxy_set_header X-Forwarded-Proto $scheme;".to_string(),
-            "proxy_set_header X-Real-IP $remote_addr;".to_string(),
-            "proxy_set_header X-Forwarded-For \"\";".to_string(),
-            "proxy_set_header Forwarded \"\";".to_string(),
-            "proxy_set_header Cookie \"\";".to_string(),
-            "proxy_set_header Authorization \"\";".to_string(),
-        ],
+        ]
+        .into_iter()
+        .chain(to_the_panel(VISITOR_CHECK_ROUTE))
+        .collect::<Vec<_>>(),
     ));
     lines
+}
+
+/// Sends a request of a site to the panel's program, with nothing of the site's visitor but the
+/// address and the browser.
+fn to_the_panel(route: &str) -> Vec<String> {
+    vec![
+        format!("proxy_pass http://127.0.0.1:12083{route};"),
+        format!("include {MANAGEMENT_INGRESS_INCLUDE};"),
+        "proxy_set_header Host $host;".to_string(),
+        "proxy_set_header X-Forwarded-Proto $scheme;".to_string(),
+        "proxy_set_header X-Real-IP $remote_addr;".to_string(),
+        "proxy_set_header X-Forwarded-For \"\";".to_string(),
+        "proxy_set_header Forwarded \"\";".to_string(),
+        "proxy_set_header Cookie \"\";".to_string(),
+        "proxy_set_header Authorization \"\";".to_string(),
+    ]
+}
+
+/// Where a person who opened WordPress from the panel is signed in.
+fn site_sign_in_location() -> Vec<String> {
+    let mut lines = vec![
+        "limit_req zone=xpanel_site_sign_in burst=10 nodelay;".to_string(),
+        "client_max_body_size 1k;".to_string(),
+        // WordPress starts twice when a plugin stops it.
+        "proxy_read_timeout 150s;".to_string(),
+    ];
+    lines.extend(to_the_panel(SITE_SIGN_IN_ROUTE));
+    nginx_block(&format!("location = {SITE_SIGN_IN_PATH}"), &lines)
 }
 
 pub fn render_waf_site(
@@ -1146,6 +1197,13 @@ pub fn render_waf_site(
             &format!("-f {HELD_DIR}/{site}/$xpanel_visitor"),
             "held",
         ));
+    }
+    if p.blocks_ai_crawlers {
+        server.push(
+            "if ($xpanel_crawler_asks = robots) { return 200 \"User-agent: *\\nDisallow: /\\n\"; }"
+                .to_string(),
+        );
+        server.push(turn_away("$xpanel_crawler_asks = page", "crawler"));
     }
     let mut http = Vec::new();
     if p.enabled != Some(false) {
@@ -2069,6 +2127,9 @@ pub struct NginxSiteOptions {
     pub account_edge: Option<AccountEdgePolicyExt>,
     /// What mail programs are told, by domain; one without an entry answers nothing of the kind.
     pub mail_autoconfig: BTreeMap<String, MailAutoconfig>,
+    /// The names that serve a policy for incoming mail (MTA-STS), each with its certificate and
+    /// the policy.
+    pub mail_policies: Vec<(String, MailTls, crate::mta_sts::Policy)>,
     /// The sites with such documents of their own, which stay what those sites answer.
     pub own_mail_documents: BTreeSet<String>,
     pub cal_dav_names: Vec<String>,
@@ -2279,7 +2340,7 @@ fn proxy_location(t: &ProxyTarget, cache: Option<&SiteResponses>, at: &str) -> R
         };
         body.extend([
             "proxy_cache xpanel_cache;".to_string(),
-            "proxy_cache_key $xpanel_cache_epoch$scheme$host$request_uri;".to_string(),
+            "proxy_cache_key $xpanel_cache_epoch$scheme://$host$request_uri;".to_string(),
             "proxy_cache_methods GET HEAD;".to_string(),
             format!("proxy_cache_bypass $xpanel_nocache_method $xpanel_nocache_cookie $http_authorization{path};"),
             format!("proxy_no_cache $xpanel_nocache_method $xpanel_nocache_cookie $http_authorization $upstream_http_set_cookie{path};"),
@@ -2601,6 +2662,9 @@ fn site_body(
             &["return 301 https://$host$request_uri;".to_string()],
         ));
         return Ok(body);
+    }
+    if g.main.site_type == SiteType::Php {
+        body.extend(site_sign_in_location());
     }
 
     let plain = SiteResponses::default();
@@ -2997,6 +3061,37 @@ fn partition_by_cert<'a>(g: &SiteGroup, certs: &'a [Certificate]) -> Vec<NamePar
     parts
 }
 
+/// The site that answers the policy for incoming mail of `domain` (RFC 8461 3.2), and nothing else.
+fn mail_policy_site(
+    domain: &str,
+    name: &str,
+    tls: &MailTls,
+    policy: &crate::mta_sts::Policy,
+    listen: Vec<String>,
+) -> Result<String> {
+    let mut server = listen;
+    server.extend([
+        format!("server_name {};", normalize_hostname(name, "host name")?),
+        format!("ssl_certificate {};", tls.cert_file),
+        format!("ssl_certificate_key {};", tls.key_file),
+        "access_log off;".to_string(),
+    ]);
+    // nginx reads the escapes of a line end inside the quotes.
+    let text = policy.text().replace("\r\n", "\\r\\n");
+    server.extend(nginx_block(
+        &format!("location = {}", crate::mta_sts::PATH),
+        &[
+            "default_type text/plain;".to_string(),
+            format!("return 200 \"{text}\";"),
+        ],
+    ));
+    server.extend(nginx_block("location /", &["return 404;".to_string()]));
+    Ok(format!(
+        "# policy for incoming mail of {domain}\n{}",
+        nginx_block("server", &server).join("\n")
+    ))
+}
+
 pub fn render_nginx_site(
     account: &AccountRenderExt,
     domains: &[Domain],
@@ -3198,6 +3293,12 @@ pub fn render_nginx_site(
             default6: false,
         };
         for d in std::iter::once(&g.main).chain(&g.aliases) {
+            let host = crate::mail_domains::policy_host(&d.name);
+            let served = opts.mail_policies.iter().filter(|(name, ..)| *name == host);
+            for (name, tls, policy) in served {
+                let listen = listen_lines(443, &e, "", Some(&bind));
+                parts.push(mail_policy_site(&d.name, name, tls, policy, listen)?);
+            }
             let Some(settings) = opts.mail_autoconfig.get(&d.name) else {
                 continue;
             };
@@ -3460,6 +3561,51 @@ mod traffic_limit_tests {
 #[cfg(test)]
 mod site_protection_tests {
     use super::*;
+
+    #[test]
+    fn a_mail_policy_is_served_line_by_line_under_its_own_name() {
+        let tls = MailTls {
+            cert_file: "/c.pem".into(),
+            key_file: "/k.pem".into(),
+        };
+        let policy = crate::mta_sts::Policy {
+            mode: crate::mta_sts::Mode::Enforce,
+            mx: vec!["mail.example.com".into()],
+            max_age: 604_800,
+        };
+        let listen = vec!["listen 443 ssl;".to_owned()];
+        let name = crate::mail_domains::policy_host("example.com");
+        let site = mail_policy_site("example.com", &name, &tls, &policy, listen).unwrap();
+        for line in [
+            "server_name mta-sts.example.com;",
+            "location = /.well-known/mta-sts.txt {",
+            r#"return 200 "version: STSv1\r\nmode: enforce\r\nmx: mail.example.com\r\nmax_age: 604800\r\n";"#,
+            "return 404;",
+        ] {
+            assert!(site.contains(line), "{line} in {site}");
+        }
+    }
+
+    #[test]
+    fn a_site_that_blocks_ai_crawlers_still_answers_their_robots_txt() {
+        let http = render_waf_http(None, None).unwrap();
+        assert!(http.contains("GPTBot|ClaudeBot"), "{http}");
+        let site = |blocks_ai_crawlers| {
+            let policy = WafSitePolicy {
+                blocks_ai_crawlers,
+                ..Default::default()
+            };
+            let site = render_waf_site("shop.example", Some(&policy), false, None).unwrap();
+            site.server.join("\n")
+        };
+        let on = site(true);
+        let robots = on
+            .find("return 200 \"User-agent: *\\nDisallow: /\\n\"")
+            .unwrap();
+        let page = on.find("set $xpanel_refusal crawler; return 403;").unwrap();
+        assert!(robots < page, "{on}");
+        assert!(!site(false).contains("crawler"));
+    }
 
     #[test]
     fn one_customer_has_one_file_name_as_nginx_makes_it() {

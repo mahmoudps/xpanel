@@ -28,6 +28,7 @@ use axum::{
     response::Response,
 };
 use dispatch::{Actor, Plan};
+pub(crate) use ledger::sign_again as sign_ledger_again;
 use ledger::{Entry, Ledger, Mode, Review, Rule, Undo};
 pub(crate) use schedule::spawn;
 use serde::Deserialize;

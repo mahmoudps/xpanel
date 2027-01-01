@@ -1224,7 +1224,7 @@ pub(crate) fn conflicts(
     let username = plan["account"]["username"].as_str().unwrap_or_default();
     if store.get_account(username)?.is_some() {
         out.push(json!({ "kind": "username", "value": username }));
-    } else if let Some((_, name)) = store.mariadb_name_under(username)? {
+    } else if let Some((_, name)) = store.mariadb_name_under(username, None)? {
         out.push(json!({ "kind": "username", "value": username, "heldBy": name }));
     }
     let existing = store.list_domains(None)?;
@@ -2849,7 +2849,7 @@ fn build(
         }
     }
     let elsewhere = list(&plan["mailRoutes"]);
-    crate::account_mailx::route_elsewhere(store, &elsewhere, &opts)?;
+    crate::account_mailx::route_elsewhere(store, "import", &elsewhere, &opts)?;
     for row in &elsewhere {
         let (domain, mode) = (
             row["domain"].as_str().unwrap_or_default(),

@@ -16,10 +16,11 @@ use xpanel_os::web::{MODSEC_VENDOR_DIR, modsec_rule_ids, modsec_rule_problem, mo
 
 use crate::crypto_util::sha256_hex;
 use crate::error::xpanel_err;
-use crate::executor::{HostAction, LinuxHostExecutor};
-use crate::host_call::{self as call, HostCall, argv, invalid, refused, revision, saved};
+use crate::executor::HostAction;
+use crate::host_call::{self as call, HostCall, invalid, refused, revision, saved};
 use crate::owasp_rules;
 use crate::ports::{LiveEventScope, now_iso_millis_utc};
+use crate::public_fetch::Fetched;
 use crate::routes::AgentAppState;
 
 pub(crate) const FILE: &str = "security-tools/waf-vendors.json";
@@ -396,68 +397,25 @@ fn finish(metadata: Metadata) -> Result<Metadata> {
 /// HTTPS from a public address, without a redirect: the request runs as root for a saved URL.
 pub(crate) async fn fetch(url: &str, max: u64) -> Result<Vec<u8>> {
     let target = https(url).ok_or_else(|| invalid("vendor_url", "an https address is required"))?;
-    let host = target.host_str().unwrap_or("").to_owned();
-    let port = target.port_or_known_default().unwrap_or(443);
-    let found: Vec<std::net::IpAddr> =
-        tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
-            .await
-            .map(|all| all.map(|a| a.ip()).collect())
-            .unwrap_or_default();
-    let public = |ip: &std::net::IpAddr| xpanel_core::validation::is_public_ip(&ip.to_string());
-    let Some(address) = found.first().filter(|_| found.iter().all(public)) else {
-        return Err(refused(
+    let (code, reason, message) = match crate::public_fetch::get(&target, max, 60).await? {
+        Fetched::Body(body) => return Ok(body),
+        Fetched::NotPublic => (
             ErrorCode::PreconditionFailed,
             "vendor_address",
             "the vendor address is not a public address",
-        ));
-    };
-    let directory = call::scratch("waf-vendor")?;
-    let output = directory.0.join("download");
-    let shown = match address {
-        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
-        std::net::IpAddr::V4(v4) => v4.to_string(),
-    };
-    // The address that was checked is the one that is asked.
-    let command = argv([
-        "/usr/bin/curl",
-        "-q",
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--noproxy",
-        "*",
-        "--proto",
-        "=https",
-        "--max-time",
-        "60",
-        "--max-filesize",
-        &max.to_string(),
-        "--write-out",
-        "%{http_code}",
-        "--resolve",
-        &format!("{host}:{port}:{shown}"),
-        "--output",
-        &output.display().to_string(),
-        "--",
-        target.as_str(),
-    ]);
-    let done = LinuxHostExecutor::with_limits(70_000, 4096)
-        .run_command(&command)
-        .await?;
-    let body = std::fs::read(&output).unwrap_or_default();
-    if !done.ok || body.is_empty() || body.len() as u64 > max {
-        let missing = done.stdout.trim() == "404";
-        return Err(refused(
-            if missing {
-                ErrorCode::NotFound
-            } else {
-                ErrorCode::ServiceUnavailable
-            },
+        ),
+        Fetched::Status(404) => (
+            ErrorCode::NotFound,
             "vendor_unreachable",
             "the vendor could not be reached or refused the download",
-        ));
-    }
-    Ok(body)
+        ),
+        Fetched::Status(_) | Fetched::Failed => (
+            ErrorCode::ServiceUnavailable,
+            "vendor_unreachable",
+            "the vendor could not be reached or refused the download",
+        ),
+    };
+    Err(refused(code, reason, message))
 }
 
 async fn metadata(url: &str) -> Result<Metadata> {

@@ -54,4 +54,6 @@ jobs:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
       - uses: rustsec/actions/cargo-audit-install@1d0b89e904527e962e0423d2add11ea2208817bc # main
       - name: Audit Cargo.lock for security advisories
-        run: cargo audit
+        run: |
+          cargo audit
+          cargo audit --file rust/file-rules/Cargo.lock

@@ -75,13 +75,14 @@
 </figure>
 <ul class="items items-two">
 <li><strong>PHP لكل موقع</strong><span>عدة إصدارات معاً، ولكل منها إعداداته وإضافاته.</span></li>
-<li><strong>نسخ للتجربة</strong><span>للمواقع حتى 500 ملف: عدّل نسخة، وشاهد الملفات المختلفة، ثم انقلها إلى الموقع.</span></li>
+<li><strong>نسخ الموقع</strong><span>انسخ الموقع مع قواعده، وعدّل النسخة وحدّثها، أو انقلها إلى الموقع الأصلي. وإن فشل النقل رجع الأصلي كما كان.</span></li>
 <li><strong>النشر من Git</strong><span>انسخ مستودعاً عاماً. ومع كل push أو بنقرة تجلب اللوحة الجديد وتنفّذ خطوات النشر التي تكتبها.</span></li>
-<li><strong>التطبيقات</strong><span>برامج Node.js وPython وRuby، ولكل منها متغيّراته وسجله، متى توفرت بيئة تشغيلها على الخادم.</span></li>
+<li><strong>التطبيقات</strong><span>برامج Node.js وPython وRuby، ولكل منها إصداره ومتغيّراته وسجله، وعمليات تعمل بلا منفذ.</span></li>
 <li><strong>الحاويات</strong><span>تعمل بلا صلاحية root وتأخذ المتغيّرات التي تحددها. ويستطيع مدير الخادم تشغيل ملفات compose أيضاً.</span></li>
-<li><strong>دليل التطبيقات</strong><span>يستطيع مدير الخادم تثبيت WordPress وGitea وn8n وثلاثة غيرها، كل منها في حاويات خاصة به.</span></li>
+<li><strong>دليل التطبيقات</strong><span>قائمة موقّعة فيها 19 تطبيقاً. تثبّت الحسابات WordPress وJoomla وDrupal وNextcloud وغيرها، ويشغّل مدير الخادم ما يعمل في حاويات.</span></li>
 <li><strong>التحويل والقواعد</strong><span>تحويل الروابط ووكيل عكسي. ومع Apache محرر ⁦.htaccess⁩ ومجلدات محمية أيضاً.</span></li>
 <li><strong>الإحصاءات</strong><span>AWStats، وWebalizer حيث يتوفر في النظام، وسجل الزيارات أولاً بأول، وأبطأ صفحات الموقع.</span></li>
+<li><strong>WordPress</strong><span>الإصدارات والإضافات والقوالب والمستخدمون لكل مواقع WordPress في صفحة واحدة، مع دخول بنقرة. والتحديث الذي يعطّل الموقع يرجع وحده.</span></li>
 </ul>
 </section>
 <section class="part" id="domains">
@@ -126,6 +127,10 @@
 <li><strong>السمعة</strong><span>تُسأل ثلاث قوائم حظر كل ليلة عن عناوين الخادم.</span></li>
 <li><strong>حدود الإرسال</strong><span>ما يزيد عن حد الصندوق من الرسائل يُحتجز، والقرار لمدير الخادم.</span></li>
 <li><strong>تتبّع الرسالة</strong><span>أين ذهبت ومتى، وبماذا ردّ الخادم الآخر.</span></li>
+<li><strong>كلمة مرور لكل جهاز</strong><span>لكل هاتف أو برنامج بريد كلمة مرور خاصة به، تلغيها وحدها.</span></li>
+<li><strong>صناديق مشتركة</strong><span>أعطِ زميلك مجلداً أو الصندوق كله، للقراءة أو للعمل فيه.</span></li>
+<li><strong>استيراد من خادم آخر</strong><span>يجلب مجلدات صندوقك القديم. والتشغيل الثاني يجلب الجديد فقط.</span></li>
+<li><strong>MTA-STS والتقارير</strong><span>سياسة للتسليم المشفّر، وتقارير DMARC وTLS من الخوادم الأخرى بأرقام واضحة.</span></li>
 </ul>
 </section>
 <section class="part" id="files">
@@ -143,10 +148,11 @@
 <ul class="items items-two">
 <li><strong>مدير الملفات</strong><span>ارفع وعدّل واضغط وشارك، داخل مجلد الحساب.</span></li>
 <li><strong>FTP وWeb Disk</strong><span>دخول FTP لمجلد واحد، والحساب قرصاً على الشبكة.</span></li>
-<li><strong>كامل وتزايدي</strong><span>أرشيف كامل، ثم ما تغيّر فقط.</span></li>
-<li><strong>وجهة النسخ</strong><span>قرص محلي، أو تخزين S3، أو SFTP، أو rsync، أو FTP عبر TLS.</span></li>
+<li><strong>مشفّر، وما تغيّر فقط</strong><span>تحفظ الوجهة البعيدة مخزناً واحداً مشفّراً، ويُرسل إليها الجديد فقط. وتفتحه ورقة استرجاع تطبعها أنت.</span></li>
+<li><strong>وجهة النسخ</strong><span>قرص محلي، أو تخزين S3، أو SFTP، أو rsync، أو خادم restic REST، أو FTP عبر TLS.</span></li>
 <li><strong>استعادة جزء</strong><span>ملفات مفردة ومجلدات صغيرة، أو قاعدة بيانات واحدة، دون الباقي.</span></li>
-<li><strong>خادم ضائع</strong><span>يمكن إرجاع الحسابات والإعدادات وبيانات الدخول على خادم جديد، خطوة بخطوة مع الدليل.</span></li>
+<li><strong>خادم ضائع</strong><span>أمر واحد يعيد الحسابات والإعدادات وبيانات الدخول على خادم جديد، مع فحص قبله وتقرير بعده.</span></li>
+<li><strong>خادم احتياطي</strong><span>يتبع خادماً مرتبطاً به، ويستطيع أن يتولى حساباته وسجلات DNS مكانه.</span></li>
 </ul>
 </section>
 <section class="part" id="databases">
@@ -190,6 +196,8 @@
 <li><strong>سلة الحسابات</strong><span>الحساب الذي في السلة يمكن إرجاعه ما دمت لم تحذفه نهائياً.</span></li>
 <li><strong>هويتك</strong><span>شعارك، وسمات ألوان تختار منها، وقوالب الرسائل باللغتين.</span></li>
 <li><strong>تقرير أسبوعي</strong><span>إن شغّلته تصل كل زبون رسالة بالاستخدام والنسخ وما يحتاج إلى انتباه.</span></li>
+<li><strong>تغيير اسم المستخدم</strong><span>غيّر اسم الحساب بعد خطة تعدّد ما سيتغيّر. وإن فشلت خطوة رجع الاسم القديم.</span></li>
+<li><strong>أنظمة الفوترة</strong><span>وحدات لـFOSSBilling وWHMCS وBlesta وWiseCP. جُرّبت الأولى على تثبيت حقيقي، أما الثلاث الباقية فتحتاج رخصة، وجُرّبت على بديل يحاكيها.</span></li>
 </ul>
 </section>
 <section class="part" id="server">
@@ -206,12 +214,13 @@
 </figure>
 <ul class="items items-two">
 <li><strong>تقرير الصحة</strong><span>كل نتيجة مع سببها وما قيس فيها.</span></li>
-<li><strong>التنبيهات</strong><span>بالبريد أو SMS أو Telegram أو Slack أو Discord أو webhook موقّع.</span></li>
+<li><strong>التنبيهات</strong><span>بالبريد أو SMS أو Telegram أو Slack أو Discord أو ntfy، أو في المتصفح، أو webhook موقّع.</span></li>
 <li><strong>السجل الزمني</strong><span>المعالج والذاكرة والحمل والقرص عبر الزمن. وتظهر أبطأ صفحات الموقع في حسابه.</span></li>
 <li><strong>الخدمات</strong><span>حارس يخبرك بما توقف عن الرد، ويعيد تشغيله إن سمحت له.</span></li>
-<li><strong>تحديثات النظام</strong><span>الحزم يدوياً. والتحديثات الأمنية كل ليلة أيضاً إن شغّلت ذلك.</span></li>
+<li><strong>تحديثات النظام</strong><span>تُثبَّت التحديثات الأمنية وحدها مرة كل يوم في الساعة التي تختارها. ولا يعيد الخادم تشغيل نفسه أبداً.</span></li>
 <li><strong>إصلاح القواعد والقرص والبريد</strong><span>مركز الإصلاح: نسخة من الجدول قبل إصلاحه، وتراجع عن تغيير سجلات DNS ومالكي الملفات.</span></li>
 <li><strong>النقل بين الخوادم</strong><span>خادما xPanel مرتبطان ينقلان الحساب بتوقف قصير في النهاية.</span></li>
+<li><strong>ملفات النظام</strong><span>تُقارن كل ليلة ملفات حزم النظام بما سجّله مدير الحزم.</span></li>
 </ul>
 </section>
 <section class="part" id="automation">
@@ -228,7 +237,7 @@
 </figure>
 <ul class="items items-two">
 <li><strong>الأوامر</strong><span><bdi dir="ltr">1,300</bdi> أمر: ‏xwhmapi للخادم وxuapi للحساب.</span></li>
-<li><strong>HTTP API</strong><span><bdi dir="ltr">1,412</bdi> عملية في ثلاث وثائق OpenAPI.</span></li>
+<li><strong>HTTP API</strong><span><bdi dir="ltr">1,501</bdi> عملية في ثلاث وثائق OpenAPI.</span></li>
 <li><strong>حزم SDK</strong><span>بلغتي TypeScript وPython.</span></li>
 <li><strong>الرموز</strong><span>لصلاحيات تختارها، مع حد للاستدعاءات وتاريخ انتهاء.</span></li>
 <li><strong>خادم MCP</strong><span>يستخدم مساعدك الذكي اللوحة بالصلاحيات التي تعطيه إياها.</span></li>

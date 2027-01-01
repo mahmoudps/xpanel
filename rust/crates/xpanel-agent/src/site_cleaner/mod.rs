@@ -6,11 +6,13 @@
 //! Root never opens a customer's file: the confined helper reads and writes as the account. What
 //! was found and kept is history of this server, not configuration, one file for each account.
 
+mod arrival;
 mod clean;
 mod database;
 mod originals;
 mod pages;
 mod programs;
+mod rules;
 mod scan;
 mod trace;
 mod update;
@@ -49,6 +51,13 @@ struct Policy {
     nightly: bool,
     /// Take out by itself what is certain.
     clean: bool,
+    /// Read new files as they arrive.
+    #[serde(default = "yes")]
+    arrival: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Policy {
@@ -56,6 +65,7 @@ impl Default for Policy {
         Self {
             nightly: true,
             clean: false,
+            arrival: true,
         }
     }
 }
@@ -84,6 +94,11 @@ struct Found {
     origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     script: Option<database::Script>,
+    /// The administrator's rules that name the file, and what the first says of itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 impl Found {
@@ -105,6 +120,8 @@ impl Found {
             found_at: String::new(),
             origin: None,
             script: None,
+            rules: Vec::new(),
+            note: None,
         }
     }
 }
@@ -171,6 +188,8 @@ struct Record {
     days: BTreeMap<String, Day>,
     last: Option<clean::Outcome>,
     programs: Vec<programs::Program>,
+    /// The administrator's rules the files were read with, and how far.
+    rules: Option<rules::Reading>,
     /// When a WordPress got new secret keys, by its folder inside the home.
     renewed: BTreeMap<String, String>,
 }
@@ -200,6 +219,12 @@ impl Record {
 
 /// `check`, `clean` or `update`, with the account it is at.
 static PLACE: WorkPlace = WorkPlace::new();
+
+/// Held from the reading of a record to its writing, where new files may be written down beside
+/// the work that holds [`PLACE`].
+static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) use arrival::spawn as watch_arrivals;
 
 fn turn(kind: &'static str, total: usize) -> Result<Turn> {
     PLACE.take(kind, total).ok_or_else(|| {
@@ -395,6 +420,7 @@ fn overview(state: &AgentAppState) -> Result<Value> {
         "revision": call::revision(&policy),
         "policy": policy,
         "work": PLACE.now(),
+        "arrival": arrival::watch(),
         "checkedAt": checked,
         "nextAt": policy.nightly.then(|| crate::nightly::next_night(now)),
         "sites": sites,
@@ -410,6 +436,9 @@ async fn update(op: HostCall) -> Result<Value> {
     let previous = policy(&op.state)?;
     let next: Policy = op.policy(&previous)?;
     save(&op.state, FILE, &next)?;
+    if next.arrival != previous.arrival {
+        arrival::changed();
+    }
     overview(&op.state)
 }
 
@@ -433,7 +462,7 @@ async fn site(op: HostCall) -> Result<Value> {
     let shown = |f: &Found| {
         json!({ "id": f.id, "path": f.path, "reason": f.reason, "certain": f.certain,
             "line": f.line, "bytes": f.bytes, "changedAt": iso_of(f.changed_at),
-            "foundAt": f.found_at, "way": clean::way(f) })
+            "foundAt": f.found_at, "way": clean::way(f), "rules": f.rules, "note": f.note })
     };
     let honest = record.honest.iter().filter(|h| here(&h.found));
     let originals = record.originals.iter().rev().filter(|o| here(&o.found));
@@ -604,6 +633,7 @@ async fn start_update(op: HostCall) -> Result<Value> {
         if let Err(e) = &done {
             tracing::warn!(domain = %domain.name, error = %e.message, "program not updated");
         }
+        let _one = WRITES.lock().await;
         let told = Record::read(&acc.account.id).and_then(|mut record| {
             let left = done.err().map(|e| clean::Left {
                 path: program.folder(),
@@ -641,6 +671,7 @@ async fn keep(op: HostCall) -> Result<Value> {
         .as_bool()
         .ok_or_else(|| invalid("honest_required", "honest is required"))?;
     let _turn = turn("clean", 1)?;
+    let _one = WRITES.lock().await;
     let mut record = Record::read(&acc.account.id)?;
     if honest {
         let found = find(&record, &id)?.clone();
@@ -669,6 +700,10 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
     const BASE: &str = "/host/security-tools/cleaner";
     Router::new()
         .route(BASE, call::get(view).merge(call::put(update)))
+        .route(
+            &format!("{BASE}/rules"),
+            call::get(rules::view).merge(call::put(rules::update)),
+        )
         .route(&format!("{BASE}/site"), call::get(site))
         .route(&format!("{BASE}/file"), call::get(file))
         .route(&format!("{BASE}/trace"), call::get(how_it_got_in))
@@ -781,6 +816,8 @@ mod tests {
             found_at: String::new(),
             origin: None,
             script: None,
+            rules: Vec::new(),
+            note: None,
         }
     }
 

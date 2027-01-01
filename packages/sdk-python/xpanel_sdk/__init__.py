@@ -109,7 +109,7 @@ class Client:
         body: Mapping[str, Any] | None = None,
         idempotency_key: str | None = None,
     ) -> Any:
-        """Calls one operation and returns its JSON body.
+        """Calls one operation and returns its JSON body, or the text of `server.metrics`.
 
         With ``idempotency_key`` a POST or PATCH is safe to repeat, so it is retried like a read.
         """
@@ -134,6 +134,8 @@ class Client:
             try:
                 with self._open(request, timeout=self._timeout) as response:
                     text = response.read()
+                    if response.headers.get_content_type() == "application/openmetrics-text":
+                        return text.decode()
                     return json.loads(text) if text else None
             except urllib.error.HTTPError as error:
                 try:

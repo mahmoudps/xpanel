@@ -431,7 +431,7 @@ fn write_server(store: &StateStore, v: &Value) -> Result<()> {
 // ---- Mail ---------------------------------------------------------------------------------------
 
 /// The relay holds a password; routing, greylisting and sender limits name hosted domains.
-const MAIL_SECTIONS: [&str; 7] = [
+const MAIL_SECTIONS: [&str; 8] = [
     "spam",
     "bcc",
     "marketing",
@@ -439,6 +439,7 @@ const MAIL_SECTIONS: [&str; 7] = [
     "spamd",
     "country",
     "advanced",
+    "delivery",
 ];
 
 /// A mail section without the certificates of one server.

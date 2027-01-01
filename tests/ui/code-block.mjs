@@ -154,7 +154,7 @@ async function checkExamples(browser, [surface, origin, path, role, preview], la
       const url = new URL(req.url())
       if (req.method() === 'GET' && url.origin === origin) {
         if (url.pathname === path) return route.fulfill({ path: resolve(dist, 'index.html') })
-        if (/^\/(assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(url.pathname)) {
+        if (/^\/((assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)|start\.js)$/.test(url.pathname)) {
           return route.fulfill({ path: resolve(dist, url.pathname.slice(1)) })
         }
         if (Object.hasOwn(responses, url.pathname)) return route.fulfill({ json: responses[url.pathname] })

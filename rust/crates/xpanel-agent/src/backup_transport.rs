@@ -8,7 +8,12 @@
 //! on this server and accept only the host keys pinned for the destination's target digest
 //! (`StrictHostKeyChecking=yes`). FTP never sends a login without TLS and connects only to the
 //! public address it resolved first. A destination is used only while the proof its last probe
-//! wrote still matches its saved target and credential.
+//! wrote still matches its saved target, its credential and the recovery key.
+//!
+//! What leaves the server is encrypted: every kind but FTP holds a [`crate::restic`] repository,
+//! and FTP, which restic cannot use, whole archives encrypted with the recovery key. A destination
+//! verified before the server had a recovery key goes on receiving plain archives until it is
+//! tested again, so that an update never stops the backups outside the server.
 
 use std::fs::File;
 use std::os::fd::AsRawFd;
@@ -30,6 +35,8 @@ use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::{CommandResult, LinuxHostExecutor, TIMED_OUT};
 use crate::job_progress;
 use crate::ports::now_iso_utc;
+use crate::recovery_key::{KeyStore, RecoveryKey, SUFFIX};
+use crate::restic::{self, Repository};
 use crate::state_store::{atomic_write_json, read_json_if_exists};
 
 const CURL: &str = "/usr/bin/curl";
@@ -68,6 +75,10 @@ pub struct TransportPaths {
     pub work_dir: PathBuf,
     /// The local archive store; a local destination must be on another filesystem.
     pub archive_root: PathBuf,
+    pub keys: KeyStore,
+    /// Where the pinned restic is kept, and what it remembers of the repositories.
+    pub tool_dir: PathBuf,
+    pub cache_dir: PathBuf,
 }
 
 impl TransportPaths {
@@ -78,6 +89,9 @@ impl TransportPaths {
             known_hosts_dir: "/var/lib/xpanel/backup-known-hosts".into(),
             work_dir: "/var/lib/xpanel/backup-transfer".into(),
             archive_root: crate::backups::default_backup_root(),
+            keys: KeyStore::host(),
+            tool_dir: restic::BIN_DIR.into(),
+            cache_dir: "/var/lib/xpanel/backup-cache".into(),
         }
     }
 }
@@ -101,7 +115,24 @@ pub enum StoredCredential {
         kinds: Vec<String>,
         private_key_path: String,
     },
-    /// An FTP login password.
+    /// The key of an Azure storage account.
+    #[serde(rename_all = "camelCase")]
+    Azure {
+        r#ref: String,
+        label: String,
+        kinds: Vec<String>,
+        account_key: String,
+    },
+    /// A Google service account: its key file as Google gives it, in the key folder.
+    #[serde(rename_all = "camelCase")]
+    Google {
+        r#ref: String,
+        label: String,
+        kinds: Vec<String>,
+        service_account_path: String,
+        project_id: String,
+    },
+    /// The password of an FTP or REST server login.
     #[serde(rename_all = "camelCase")]
     Password {
         r#ref: String,
@@ -112,25 +143,60 @@ pub enum StoredCredential {
 }
 
 impl StoredCredential {
-    fn r#ref(&self) -> &str {
+    fn parts(&self) -> (&str, &str, &[String]) {
         match self {
-            Self::S3 { r#ref, .. } | Self::Sftp { r#ref, .. } | Self::Password { r#ref, .. } => {
-                r#ref
+            Self::S3 {
+                r#ref,
+                label,
+                kinds,
+                ..
             }
+            | Self::Sftp {
+                r#ref,
+                label,
+                kinds,
+                ..
+            }
+            | Self::Azure {
+                r#ref,
+                label,
+                kinds,
+                ..
+            }
+            | Self::Google {
+                r#ref,
+                label,
+                kinds,
+                ..
+            }
+            | Self::Password {
+                r#ref,
+                label,
+                kinds,
+                ..
+            } => (r#ref, label, kinds),
         }
+    }
+    fn r#ref(&self) -> &str {
+        self.parts().0
     }
     fn label(&self) -> &str {
-        match self {
-            Self::S3 { label, .. } | Self::Sftp { label, .. } | Self::Password { label, .. } => {
-                label
-            }
-        }
+        self.parts().1
     }
     fn kinds(&self) -> &[String] {
+        self.parts().2
+    }
+    /// The file of the key folder that holds the secret, for a kind whose program reads a file.
+    fn key_file(&self) -> Option<&str> {
         match self {
-            Self::S3 { kinds, .. } | Self::Sftp { kinds, .. } | Self::Password { kinds, .. } => {
-                kinds
-            }
+            Self::Sftp {
+                private_key_path, ..
+            } => Some(private_key_path),
+            Self::Google {
+                service_account_path,
+                ..
+            } => Some(service_account_path),
+            _ => None,
         }
     }
 }
@@ -175,14 +241,15 @@ fn valid(c: &StoredCredential, key_dir: &Path) -> bool {
             secret_access_key,
             ..
         } => {
-            let token = |s: &str, extra: &[u8]| {
-                (16..=128).contains(&s.len())
+            // Stores people run themselves take shorter keys than Amazon's, with these marks in them.
+            let token = |s: &str, least: usize, extra: &[u8]| {
+                (least..=128).contains(&s.len())
                     && s.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
             };
             kinds.iter().all(|k| k == "s3" || k == "backblaze")
-                && token(access_key_id, b"")
-                && token(secret_access_key, b"/+=")
+                && token(access_key_id, 3, b"-_.")
+                && token(secret_access_key, 8, b"/+=-_.")
         }
         StoredCredential::Sftp {
             r#ref,
@@ -195,10 +262,31 @@ fn valid(c: &StoredCredential, key_dir: &Path) -> bool {
                 ["sftp"] | ["rsync"] | ["sftp", "rsync"]
             ) && Path::new(private_key_path) == key_dir.join(r#ref)
         }
+        StoredCredential::Azure {
+            kinds, account_key, ..
+        } => {
+            kinds == &["azure"]
+                && (16..=256).contains(&account_key.len())
+                && account_key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/+=".contains(&b))
+        }
+        StoredCredential::Google {
+            r#ref,
+            kinds,
+            service_account_path,
+            project_id,
+            ..
+        } => {
+            kinds == &["google"]
+                && Path::new(service_account_path) == key_dir.join(r#ref)
+                && (1..=128).contains(&project_id.len())
+                && !project_id.chars().any(char::is_control)
+        }
         StoredCredential::Password {
             kinds, password, ..
         } => {
-            kinds == &["ftp"]
+            (kinds == &["ftp"] || kinds == &["rest"])
                 && (1..=256).contains(&password.chars().count())
                 && !password.chars().any(char::is_control)
         }
@@ -237,6 +325,44 @@ fn read_file(paths: &TransportPaths) -> Result<CredentialFile> {
     }
 }
 
+/// Adds the credential profiles, keys and pinned host keys of another server, whose files lie under
+/// `lost` as under its root. What is here already stays: a destination may be in use with it.
+pub fn take_credentials(paths: &TransportPaths, lost: &Path) -> Result<()> {
+    let from = |here: &Path| lost.join(here.strip_prefix("/").unwrap_or(here));
+    let copy = |from: &Path, to: &Path| {
+        std::fs::copy(from, to)
+            .map(drop)
+            .map_err(|_| unavailable("the credentials of the lost server cannot be put in place"))
+    };
+    let pinned = std::fs::read_dir(from(&paths.known_hosts_dir));
+    for host in pinned.into_iter().flatten().flatten() {
+        ensure_dir(&paths.known_hosts_dir)?;
+        let to = paths.known_hosts_dir.join(host.file_name());
+        if !to.exists() {
+            copy(&host.path(), &to)?;
+        }
+    }
+    let theirs: Option<CredentialFile> = read_json_if_exists(&from(&paths.credentials))?;
+    let mut file = read_file(paths)?;
+    for profile in theirs.map(|f| f.profiles).unwrap_or_default() {
+        let known = file.profiles.iter().any(|p| p.r#ref() == profile.r#ref());
+        if known || file.profiles.len() >= MAX_PROFILES || !valid(&profile, &paths.key_dir) {
+            continue;
+        }
+        if let Some(key) = profile.key_file() {
+            ensure_dir(&paths.key_dir)?;
+            for key in [key.to_owned(), format!("{key}.pub")] {
+                let lies = from(Path::new(&key));
+                if lies.is_file() {
+                    copy(&lies, Path::new(&key))?;
+                }
+            }
+        }
+        file.profiles.push(profile);
+    }
+    atomic_write_json(&paths.credentials, &file, 0o600)
+}
+
 /// Changes whenever a key is rotated: S3 keys are hashed in, an SFTP key file by its content.
 fn revision(c: &StoredCredential) -> String {
     let material = match c {
@@ -253,14 +379,26 @@ fn revision(c: &StoredCredential) -> String {
             password,
             ..
         } => json!([r#ref, kinds, password]).to_string(),
+        StoredCredential::Azure {
+            r#ref,
+            kinds,
+            account_key,
+            ..
+        } => json!([r#ref, kinds, account_key]).to_string(),
         StoredCredential::Sftp {
             r#ref,
             kinds,
-            private_key_path,
+            private_key_path: path,
+            ..
+        }
+        | StoredCredential::Google {
+            r#ref,
+            kinds,
+            service_account_path: path,
             ..
         } => {
-            let key = std::fs::read(private_key_path).unwrap_or_default();
-            json!([r#ref, kinds, private_key_path, hex(&Sha256::digest(&key))]).to_string()
+            let key = std::fs::read(path).unwrap_or_default();
+            json!([r#ref, kinds, path, hex(&Sha256::digest(&key))]).to_string()
         }
     };
     hex(&Sha256::digest(material.as_bytes()))
@@ -317,8 +455,9 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
 
 /// `{ref, label[, kinds]}` creates an ed25519 key pair on this server for SFTP and rsync (or the
 /// `kinds` named); `{ref, label, kind, accessKeyId, secretAccessKey}` saves an S3 key pair;
-/// `{ref, label, kind: "ftp", password}` saves an FTP login. Answers the profile without its
-/// secret.
+/// `{ref, label, kind, password}` saves an FTP or REST server login; `{ref, label, accountKey}` the
+/// key of an Azure storage account; `{ref, label, serviceAccountKey}` the key file of a Google service
+/// account. Answers the profile without its secret.
 pub async fn create_profile(
     executor: &LinuxHostExecutor,
     paths: &TransportPaths,
@@ -418,9 +557,54 @@ pub async fn create_profile(
         if !valid(&created, &paths.key_dir) {
             return Err(xpanel_err(
                 ErrorCode::Validation,
-                "a password profile is for ftp and holds 1 to 256 printable characters",
+                "a password profile is for ftp or rest and holds 1 to 256 printable characters",
             ));
         }
+        created
+    } else if only(&["ref", "label", "accountKey"]) {
+        let created = StoredCredential::Azure {
+            r#ref: r.to_owned(),
+            label,
+            kinds: vec!["azure".to_owned()],
+            account_key: text("accountKey").trim().to_owned(),
+        };
+        if !valid(&created, &paths.key_dir) {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "the account key is not in the form Azure gives it",
+            ));
+        }
+        created
+    } else if only(&["ref", "label", "serviceAccountKey"]) {
+        let key = text("serviceAccountKey").trim();
+        let parsed: Value = serde_json::from_str(key).unwrap_or_default();
+        let of = |k: &str| parsed[k].as_str().unwrap_or_default();
+        let created = StoredCredential::Google {
+            r#ref: r.to_owned(),
+            label,
+            kinds: vec!["google".to_owned()],
+            service_account_path: paths.key_dir.join(r).to_string_lossy().into_owned(),
+            project_id: of("project_id").to_owned(),
+        };
+        // Only a service account's own key: other forms name a program or an address to ask.
+        if key.len() > 16 * 1024
+            || of("type") != "service_account"
+            || !of("private_key").starts_with("-----BEGIN ")
+            || !of("client_email").contains('@')
+            || !valid(&created, &paths.key_dir)
+        {
+            return Err(xpanel_err(
+                ErrorCode::Validation,
+                "paste the whole JSON key file of a Google service account",
+            ));
+        }
+        ensure_dir(&paths.key_dir)?;
+        if paths.key_dir.join(r).exists() {
+            return Err(unavailable(
+                "a key file with this name exists; remove it first",
+            ));
+        }
+        crate::state_store::atomic_write_root_only(&paths.key_dir.join(r), key.as_bytes())?;
         created
     } else if only(&["ref", "label", "kind", "accessKeyId", "secretAccessKey"]) {
         let created = StoredCredential::S3 {
@@ -489,11 +673,8 @@ pub fn delete_profile(paths: &TransportPaths, r: &str, used_by: &[String]) -> Re
     }
     let removed = file.profiles.remove(at);
     atomic_write_json(&paths.credentials, &file, 0o600)?;
-    if let StoredCredential::Sftp {
-        private_key_path, ..
-    } = &removed
-    {
-        for key in [private_key_path.clone(), format!("{private_key_path}.pub")] {
+    if let Some(file) = removed.key_file() {
+        for key in [file.to_owned(), format!("{file}.pub")] {
             match std::fs::remove_file(&key) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     return Err(xpanel_err_detail(
@@ -1079,18 +1260,23 @@ async fn pin_host_keys(
 
 // ---------------------------------------------------------------- rsync
 
+/// The options of ssh(1) for a program that runs it: the key profile, only the pinned host keys.
+fn ssh_options(key: &str, known_hosts: &str) -> String {
+    format!(
+        "-F none -i {key} -o IdentitiesOnly=yes -o BatchMode=yes \
+         -o StrictHostKeyChecking=yes -o UserKnownHostsFile={known_hosts} \
+         -o GlobalKnownHostsFile=none -o ConnectTimeout=15 \
+         -o ServerAliveInterval={}",
+        SILENCE_SECS / 3
+    )
+}
+
 /// rsync(1) over ssh(1) with the key profile and only the pinned host keys; `--protect-args`
 /// keeps the remote path away from the remote shell, and nothing is ever deleted remotely.
 /// The remote folder has to exist: [`sftp_make_folders`] creates it, as `--mkpath` needs rsync 3.2.3
 /// on both ends.
 pub fn rsync_argv(port: u16, key: &str, known_hosts: &str, from: &str, to: &str) -> Vec<String> {
-    let ssh = format!(
-        "{SSH} -F none -i {key} -o IdentitiesOnly=yes -o BatchMode=yes \
-         -o StrictHostKeyChecking=yes -o UserKnownHostsFile={known_hosts} \
-         -o GlobalKnownHostsFile=none -o ConnectTimeout=15 \
-         -o ServerAliveInterval={} -p {port}",
-        SILENCE_SECS / 3
-    );
+    let ssh = format!("{SSH} {} -p {port}", ssh_options(key, known_hosts));
     [
         RSYNC,
         "--protect-args",
@@ -1385,49 +1571,20 @@ fn read_local(dir: &File, name: &str, into: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Writes, reads back and removes the probe file; answers (matched, cleaned, error). `backed_up`
-/// says that the archive store was there once, so that its absence is a failure.
-fn probe_local(
+/// Why the local folder cannot take archives. `backed_up` says that the archive store was there
+/// once, so that its absence is a failure.
+fn local_refusal(
     directory: &str,
     archive_root: &Path,
     backed_up: bool,
     owner: u32,
-    key: &str,
-    local: &Path,
-    payload: &[u8],
-) -> (bool, bool, Option<String>) {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir = match open_local_target(Path::new(directory), archive_root, owner) {
-        Ok(d) => d,
-        Err(e) => {
-            let not_made = e == STORE_UNREADABLE
-                && !backed_up
-                && std::fs::symlink_metadata(archive_root)
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-            let why = if not_made { STORE_NOT_MADE } else { e };
-            return (false, true, Some(why.to_owned()));
-        }
-    };
-    if write_local(&dir, key, local).is_err() {
-        return (
-            false,
-            true,
-            Some("the probe file could not be written to the local folder".to_owned()),
-        );
-    }
-    let mut back = Vec::new();
-    let read = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(in_dir(&dir, key))
-        .and_then(|f| f.take(payload.len() as u64 + 1).read_to_end(&mut back));
-    let matched = read.is_ok() && back == payload;
-    let removed = std::fs::remove_file(in_dir(&dir, key)).is_ok();
-    let gone = std::fs::symlink_metadata(in_dir(&dir, key))
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    let error = (!matched).then(|| "the probe file read back differs".to_owned());
-    (matched, removed && gone, error)
+) -> Option<&'static str> {
+    let why = open_local_target(Path::new(directory), archive_root, owner).err()?;
+    let not_made = why == STORE_UNREADABLE
+        && !backed_up
+        && std::fs::symlink_metadata(archive_root)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    Some(if not_made { STORE_NOT_MADE } else { why })
 }
 
 // ---------------------------------------------------------------- destinations
@@ -1513,24 +1670,6 @@ fn probe_bytes() -> Vec<u8> {
         .into_bytes()
 }
 
-/// The first step of an S3 probe that failed, from the HTTP status of each and whether the read
-/// returned what was written.
-fn s3_probe_failure(put: u16, got: u16, same: bool, del: u16, gone: u16) -> Option<String> {
-    let answered = |code: u16, step: &str| {
-        Some(format!(
-            "the storage answered HTTP {code} to the probe {step}"
-        ))
-    };
-    match () {
-        () if put != 200 => answered(put, "write"),
-        () if got != 200 => answered(got, "read"),
-        () if !same => Some("the storage returned other bytes than the probe wrote".to_owned()),
-        () if !(200..300).contains(&del) => answered(del, "delete"),
-        () if gone != 404 => answered(gone, "read after the delete"),
-        () => None,
-    }
-}
-
 /// What a probe that did not pass comes to.
 fn probe_outcome(cleaned: bool, error: Option<&str>) -> &'static str {
     match (cleaned, error) {
@@ -1540,9 +1679,10 @@ fn probe_outcome(cleaned: bool, error: Option<&str>) -> &'static str {
     }
 }
 
-/// Writes, reads back and deletes a random probe object at the destination. On success the
-/// proof binds the saved target, the credential revision and the pinned host keys. `backed_up`
-/// says that a backup of this server made an archive before.
+/// A trial restore: keeps random bytes at the destination as an archive is kept, brings them back,
+/// compares and removes them. It needs the recovery sheet to be saved. On success the proof binds
+/// the saved target, the credential revision, the recovery key and the pinned host keys.
+/// `backed_up` says that a backup of this server made an archive before.
 pub async fn probe(
     executor: &LinuxHostExecutor,
     paths: &TransportPaths,
@@ -1565,164 +1705,31 @@ pub async fn probe(
             &[("stateChanged", json!(false))],
         ));
     }
+    let recovery = paths.keys.saved()?;
     let target = transport(&dest).map_err(unavailable)?;
     let (cred, cred_rev) = credential_for(paths, &dest)?;
     ensure_dir(&paths.work_dir)?;
     let key = format!(".xpanel-probe-{}", uuid::Uuid::new_v4());
     let payload = probe_bytes();
-    let local = paths.work_dir.join(&key);
-    crate::state_store::atomic_write_bytes(&local, &payload, 0o600)?;
-    let back = paths.work_dir.join(format!("{key}.back"));
+    let back = Removed(paths.work_dir.join(format!("{key}.back")));
+    crate::state_store::atomic_write_bytes(&back.0, b"", 0o600)?;
     let mut host_keys = Vec::new();
+    if let Transport::Sftp { host, port, .. } | Transport::Rsync { host, port, .. } = &target {
+        host_keys = pin_host_keys(executor, paths, &digest, host, *port).await?;
+    }
+    let refused = match &target {
+        // A destination that passed a test before was compared with the store.
+        Transport::Local { directory } => local_refusal(
+            directory,
+            &paths.archive_root,
+            backed_up || proof_path(state_root, id).exists(),
+            ROOT_UID,
+        ),
+        _ => None,
+    };
+    let quick = executor.for_unit_job();
     let (matched, cleaned, error) = match (&target, cred.as_ref()) {
-        (
-            Transport::S3 {
-                authority,
-                bucket,
-                region,
-                prefix,
-            },
-            Some(StoredCredential::S3 {
-                access_key_id,
-                secret_access_key,
-                ..
-            }),
-        ) => {
-            let s3 = S3 {
-                authority,
-                bucket,
-                region,
-                prefix,
-                access: access_key_id,
-                secret: secret_access_key,
-            };
-            let sha = hex(&Sha256::digest(&payload));
-            // Every step is tried, so that the probe object does not stay; the first cause is kept.
-            let mut why = None;
-            let mut answer = |step: Result<(u16, Vec<u8>)>| {
-                step.unwrap_or_else(|e| {
-                    why.get_or_insert(e.message);
-                    (0, Vec::new())
-                })
-            };
-            let put = answer(
-                s3.request(
-                    executor,
-                    "PUT",
-                    &key,
-                    Body::Upload(&local, sha),
-                    PROBE_TIMEOUT_SECS,
-                )
-                .await,
-            );
-            let got = answer(
-                s3.request(executor, "GET", &key, Body::None, PROBE_TIMEOUT_SECS)
-                    .await,
-            );
-            let del = answer(
-                s3.request(executor, "DELETE", &key, Body::None, PROBE_TIMEOUT_SECS)
-                    .await,
-            );
-            let gone = answer(
-                s3.request(executor, "GET", &key, Body::None, PROBE_TIMEOUT_SECS)
-                    .await,
-            );
-            let same = got.1 == payload;
-            let matched = put.0 == 200 && got.0 == 200 && same;
-            let error = why.or_else(|| s3_probe_failure(put.0, got.0, same, del.0, gone.0));
-            (matched, (200..300).contains(&del.0) && gone.0 == 404, error)
-        }
-        (
-            Transport::Sftp {
-                host,
-                port,
-                user,
-                base,
-            },
-            Some(StoredCredential::Sftp {
-                private_key_path, ..
-            }),
-        ) => {
-            host_keys = pin_host_keys(executor, paths, &digest, host, *port).await?;
-            let argv = sftp_argv(
-                host,
-                *port,
-                user,
-                private_key_path,
-                &known_hosts_path(paths, &digest).to_string_lossy(),
-            );
-            let remote = format!("{base}/{key}");
-            let put = sftp_upload_batch(base, "", &local.to_string_lossy(), &key);
-            let batch = format!(
-                "{put}get \"{remote}\" \"{}\"\nrm \"{remote}\"\n",
-                back.to_string_lossy()
-            );
-            let out = executor
-                .run_command_input(&argv, None, Some(batch.as_bytes()))
-                .await?;
-            let matched =
-                out.ok && std::fs::read(&back).ok().as_deref() == Some(payload.as_slice());
-            let gone = executor
-                .run_command_input(&argv, None, Some(format!("ls \"{remote}\"\n").as_bytes()))
-                .await?;
-            let error = (!matched).then(|| last_error_line(&out.stderr, "the SFTP probe failed"));
-            (matched, out.ok && !gone.ok, error)
-        }
-        (
-            Transport::Rsync {
-                host,
-                port,
-                user,
-                base,
-            },
-            Some(StoredCredential::Sftp {
-                private_key_path, ..
-            }),
-        ) => {
-            host_keys = pin_host_keys(executor, paths, &digest, host, *port).await?;
-            let known = known_hosts_path(paths, &digest)
-                .to_string_lossy()
-                .into_owned();
-            let remote = format!("{base}/{key}");
-            let at = format!("{user}@{host}:{remote}");
-            let sftp = sftp_argv(host, *port, user, private_key_path, &known);
-            make_remote_folders(executor, &sftp, base, "").await?;
-            let put = executor
-                .run_command(&rsync_argv(
-                    *port,
-                    private_key_path,
-                    &known,
-                    &local.to_string_lossy(),
-                    &at,
-                ))
-                .await?;
-            let got = executor
-                .run_command(&rsync_argv(
-                    *port,
-                    private_key_path,
-                    &known,
-                    &at,
-                    &back.to_string_lossy(),
-                ))
-                .await?;
-            let matched = put.ok
-                && got.ok
-                && std::fs::read(&back).ok().as_deref() == Some(payload.as_slice());
-            // rsync never deletes remotely here; the same key removes and checks over SFTP.
-            let del = executor
-                .run_command_input(&sftp, None, Some(format!("rm \"{remote}\"\n").as_bytes()))
-                .await?;
-            let gone = executor
-                .run_command_input(&sftp, None, Some(format!("ls \"{remote}\"\n").as_bytes()))
-                .await?;
-            let error = (!matched).then(|| {
-                last_error_line(
-                    if put.ok { &got.stderr } else { &put.stderr },
-                    "the rsync probe failed",
-                )
-            });
-            (matched, del.ok && !gone.ok, error)
-        }
+        _ if refused.is_some() => (false, true, refused.map(str::to_owned)),
         (
             Transport::Ftp {
                 implicit_tls,
@@ -1741,12 +1748,18 @@ pub async fn probe(
                 user,
                 password,
             };
+            let sealed = Removed(paths.work_dir.join(&key));
+            let plain = Removed(paths.work_dir.join(format!("{key}.plain")));
+            crate::state_store::atomic_write_bytes(&plain.0, &payload, 0o600)?;
+            crate::state_store::atomic_write_bytes(&sealed.0, b"", 0o600)?;
+            let encrypted = recovery.encrypt(&plain.0, &sealed.0);
+            encrypted.map_err(|_| unavailable("the probe file could not be encrypted"))?;
             let remote = format!("{base}/{key}");
             let put = ftp
                 .run(
                     executor,
                     &remote,
-                    FtpAction::Upload(&local),
+                    FtpAction::Upload(&sealed.0),
                     PROBE_TIMEOUT_SECS,
                 )
                 .await?;
@@ -1754,14 +1767,15 @@ pub async fn probe(
                 .run(
                     executor,
                     &remote,
-                    FtpAction::Download(&back),
+                    FtpAction::Download(&back.0),
                     PROBE_TIMEOUT_SECS,
                 )
                 .await?;
             let matched = put.ok
                 && got.ok
-                && std::fs::read(&back).ok().as_deref() == Some(payload.as_slice());
-            let _ = std::fs::remove_file(&back);
+                && std::fs::File::open(&back.0)
+                    .is_ok_and(|file| recovery.decrypt(file, &plain.0).is_ok())
+                && std::fs::read(&plain.0).ok().as_deref() == Some(payload.as_slice());
             let del = ftp
                 .run(executor, &remote, FtpAction::Delete, PROBE_TIMEOUT_SECS)
                 .await?;
@@ -1770,32 +1784,25 @@ pub async fn probe(
                 .run(
                     executor,
                     &remote,
-                    FtpAction::Download(&back),
+                    FtpAction::Download(&back.0),
                     PROBE_TIMEOUT_SECS,
                 )
                 .await?;
             let error = (!matched).then(|| curl_failure(if put.ok { &got } else { &put }));
             (matched, del.ok && gone.code == 78, error)
         }
-        (Transport::Local { directory }, None) => probe_local(
-            directory,
-            &paths.archive_root,
-            // A destination that passed a test before was compared with the store.
-            backed_up || proof_path(state_root, id).exists(),
-            ROOT_UID,
-            &key,
-            &local,
-            &payload,
-        ),
         _ => {
-            let _ = std::fs::remove_file(&local);
-            return Err(unavailable(
-                "the credential profile does not fit this destination",
-            ));
+            let Some(repository) =
+                repository(&quick, paths, &digest, &target, cred.as_ref()).await?
+            else {
+                return Err(unavailable(
+                    "the credential profile does not fit this destination",
+                ));
+            };
+            let trial = repository.trial(&payload, &back.0).await;
+            (trial.is_ok(), true, trial.err().map(|e| e.message))
         }
     };
-    let _ = std::fs::remove_file(&back);
-    let _ = std::fs::remove_file(&local);
     let verified = matched && cleaned;
     if verified {
         let proof = DestinationProof {
@@ -1804,6 +1811,7 @@ pub async fn probe(
             credential_revision: cred_rev,
             verified_at: now_iso_utc(),
             host_keys: host_keys.clone(),
+            recovery_key: Some(recovery.fingerprint),
         };
         atomic_write_json(&proof_path(state_root, id), &proof, 0o600)?;
     }
@@ -1818,13 +1826,132 @@ pub async fn probe(
     }))
 }
 
-/// The destination's transport and credential, refused unless the proof of its last probe still
-/// matches its saved settings and key.
-fn verified(
+/// The repository at a destination, or `None` when its kind or its credential has none.
+/// `digest` is the target digest its host keys are pinned for.
+async fn repository(
+    executor: &LinuxHostExecutor,
     paths: &TransportPaths,
-    state_root: &Path,
-    dest: &BackupDestination,
-) -> Result<(Transport, Option<StoredCredential>)> {
+    digest: &str,
+    target: &Transport,
+    cred: Option<&StoredCredential>,
+) -> Result<Option<Repository>> {
+    let folder = restic::FOLDER;
+    let mut env = restic::bounded_environment();
+    let mut options = Vec::new();
+    let location = match (target, cred) {
+        (
+            Transport::S3 {
+                authority,
+                bucket,
+                region,
+                prefix,
+            },
+            Some(StoredCredential::S3 {
+                access_key_id,
+                secret_access_key,
+                ..
+            }),
+        ) => {
+            env.push(("AWS_ACCESS_KEY_ID", access_key_id.clone()));
+            env.push(("AWS_SECRET_ACCESS_KEY", secret_access_key.clone()));
+            options.push(format!("s3.region={region}"));
+            options.push("s3.bucket-lookup=path".to_owned());
+            options.push("s3.connections=2".to_owned());
+            format!("s3:https://{authority}/{bucket}/{prefix}/{folder}")
+        }
+        (
+            Transport::Sftp {
+                host,
+                port,
+                user,
+                base,
+            }
+            | Transport::Rsync {
+                host,
+                port,
+                user,
+                base,
+            },
+            Some(StoredCredential::Sftp {
+                private_key_path, ..
+            }),
+        ) => {
+            let known = known_hosts_path(paths, digest);
+            options.push(format!(
+                "sftp.args={}",
+                ssh_options(private_key_path, &known.to_string_lossy())
+            ));
+            options.push("sftp.connections=2".to_owned());
+            // An absolute folder has two slashes after the port, one of the login's home has one.
+            format!("sftp://{user}@{host}:{port}/{base}/{folder}")
+        }
+        (Transport::Local { directory }, None) => format!("{directory}/{folder}"),
+        (
+            Transport::Azure {
+                account,
+                container,
+                prefix,
+            },
+            Some(StoredCredential::Azure { account_key, .. }),
+        ) => {
+            env.push(("AZURE_ACCOUNT_NAME", account.clone()));
+            env.push(("AZURE_ACCOUNT_KEY", account_key.clone()));
+            options.push("azure.connections=2".to_owned());
+            format!("azure:{container}:/{prefix}/{folder}")
+        }
+        (
+            Transport::Google { bucket, prefix },
+            Some(StoredCredential::Google {
+                service_account_path,
+                project_id,
+                ..
+            }),
+        ) => {
+            env.push((
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                service_account_path.clone(),
+            ));
+            env.push(("GOOGLE_PROJECT_ID", project_id.clone()));
+            options.push("gs.connections=2".to_owned());
+            format!("gs:{bucket}:/{prefix}/{folder}")
+        }
+        (
+            Transport::Rest {
+                authority,
+                user,
+                prefix,
+            },
+            Some(StoredCredential::Password { password, .. }),
+        ) => {
+            env.push(("RESTIC_REST_USERNAME", user.clone()));
+            env.push(("RESTIC_REST_PASSWORD", password.clone()));
+            options.push("rest.connections=2".to_owned());
+            format!("rest:https://{authority}/{prefix}/{folder}/")
+        }
+        _ => return Ok(None),
+    };
+    ensure_dir(&paths.cache_dir)?;
+    Ok(Some(Repository {
+        program: restic::program(&paths.tool_dir).await?,
+        location,
+        options,
+        executor: executor.with_env(env),
+        key_file: paths.keys.file.clone(),
+        cache: paths.cache_dir.clone(),
+    }))
+}
+
+/// How a verified destination is reached.
+struct Access {
+    target: Transport,
+    cred: Option<StoredCredential>,
+    /// `None` for one verified before the server had a recovery key: it takes plain archives.
+    key: Option<RecoveryKey>,
+}
+
+/// How the destination is reached, refused unless the proof of its last probe still matches its
+/// saved settings, its credential and the recovery key.
+fn verified(paths: &TransportPaths, state_root: &Path, dest: &BackupDestination) -> Result<Access> {
     let target = transport(dest).map_err(unavailable)?;
     let proof: Option<DestinationProof> = read_json_if_exists(&proof_path(state_root, &dest.id))?;
     let (cred, cred_rev) = credential_for(paths, dest)?;
@@ -1837,11 +1964,24 @@ fn verified(
             "the destination is not verified for its saved settings and key; test it again",
         ));
     }
-    Ok((target, cred))
+    let key = match proof.and_then(|p| p.recovery_key) {
+        Some(proven) => {
+            let key = paths.keys.saved()?;
+            if key.fingerprint != proven {
+                return Err(unavailable(
+                    "the destination was tested with another recovery key; test it again",
+                ));
+            }
+            Some(key)
+        }
+        None => None,
+    };
+    Ok(Access { target, cred, key })
 }
 
-/// Sends one archive to `<prefix>/<folder>/<file>`, then its checksum beside it, which proves the
-/// archive when it is fetched back; refuses a destination whose proof is stale.
+/// Sends one archive to the destination: into its repository, or as the file
+/// `<prefix>/<folder>/<file>` with its checksum beside it, which proves the archive when it is
+/// fetched back. Refuses a destination whose proof is stale.
 pub async fn upload(
     executor: &LinuxHostExecutor,
     paths: &TransportPaths,
@@ -1851,42 +1991,16 @@ pub async fn upload(
     local: &Path,
 ) -> Result<()> {
     let executor = &executor.for_account_data();
-    let sha = crate::backups::sha256_of(executor, local).await?;
-    let file = local.file_name().unwrap_or_default().to_string_lossy();
-    let line = format!("{sha}  {file}\n");
-    put(executor, paths, state_root, dest, folder, local, sha).await?;
-    ensure_dir(&paths.work_dir)?;
-    let beside = Removed(paths.work_dir.join(checksum_name(&file)));
-    crate::state_store::atomic_write_bytes(&beside.0, line.as_bytes(), 0o600)?;
-    let sum = hex(&Sha256::digest(line.as_bytes()));
-    put(executor, paths, state_root, dest, folder, &beside.0, sum)
-        .await
-        .map_err(|e| {
-            unavailable(&format!(
-                "the archive was sent without its checksum: {}",
-                e.message
-            ))
-        })
-}
-
-/// Sends the file `local`, whose sha256 is `sha`, to `<prefix>/<folder>/`.
-async fn put(
-    executor: &LinuxHostExecutor,
-    paths: &TransportPaths,
-    state_root: &Path,
-    dest: &BackupDestination,
-    folder: &str,
-    local: &Path,
-    sha: String,
-) -> Result<()> {
-    let file = local
+    let access = verified(paths, state_root, dest)?;
+    let mut file = local
         .file_name()
         .and_then(|f| f.to_str())
         .filter(|f| {
             f.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
-        .ok_or_else(|| unavailable("the archive name is not a plain file name"))?;
+        .ok_or_else(|| unavailable("the archive name is not a plain file name"))?
+        .to_owned();
     if folder.is_empty()
         || !folder
             .bytes()
@@ -1894,8 +2008,61 @@ async fn put(
     {
         return Err(unavailable("the archive folder is not a plain name"));
     }
-    let (target, cred) = verified(paths, state_root, dest)?;
-    match (&target, cred.as_ref()) {
+    let mut sealed = None;
+    if let Some(key) = access.key.clone() {
+        let digest = target_digest(dest);
+        let cred = access.cred.as_ref();
+        if let Some(repository) = repository(executor, paths, &digest, &access.target, cred).await?
+        {
+            if let Transport::Local { directory } = &access.target {
+                open_local_target(Path::new(directory), &paths.archive_root, ROOT_UID)
+                    .map_err(unavailable)?;
+            }
+            return repository.keep(folder, local).await;
+        }
+        let dir = local.parent().unwrap_or(&paths.archive_root);
+        let part = crate::backups::encrypted_copy(&key, local, dir).await?;
+        file.push_str(SUFFIX);
+        sealed = Some(part);
+    }
+    let local = sealed.as_ref().map_or(local, |part| part.0.as_path());
+    let sha = crate::backups::sha256_of(executor, local).await?;
+    let line = format!("{sha}  {file}\n");
+    put(executor, paths, dest, &access, (folder, &file), local, sha).await?;
+    ensure_dir(&paths.work_dir)?;
+    let name = checksum_name(&file);
+    let beside = Removed(paths.work_dir.join(&name));
+    crate::state_store::atomic_write_bytes(&beside.0, line.as_bytes(), 0o600)?;
+    let sum = hex(&Sha256::digest(line.as_bytes()));
+    put(
+        executor,
+        paths,
+        dest,
+        &access,
+        (folder, &name),
+        &beside.0,
+        sum,
+    )
+    .await
+    .map_err(|e| {
+        unavailable(&format!(
+            "the archive was sent without its checksum: {}",
+            e.message
+        ))
+    })
+}
+
+/// Sends the file `local`, whose sha256 is `sha`, to `<prefix>/<folder>/<file>`.
+async fn put(
+    executor: &LinuxHostExecutor,
+    paths: &TransportPaths,
+    dest: &BackupDestination,
+    access: &Access,
+    (folder, file): (&str, &str),
+    local: &Path,
+    sha: String,
+) -> Result<()> {
+    match (&access.target, access.cred.as_ref()) {
         (
             Transport::S3 {
                 authority,
@@ -2071,8 +2238,47 @@ async fn put(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteArchive {
     pub folder: String,
+    /// Its own name, as the archive has here once it is fetched.
     pub file: String,
     pub bytes: u64,
+    pub stored: Stored,
+}
+
+/// The form an archive has at the destination.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Stored {
+    /// The file itself, as every archive was stored before the server had a recovery key.
+    #[default]
+    Plain,
+    /// The file encrypted with the recovery key, `<file>.age`.
+    Encrypted,
+    /// A snapshot of the repository, by its id.
+    Snapshot(String),
+}
+
+impl RemoteArchive {
+    /// The name of its file at the destination.
+    fn stored_file(&self) -> String {
+        match self.stored {
+            Stored::Encrypted => format!("{}{SUFFIX}", self.file),
+            _ => self.file.clone(),
+        }
+    }
+
+    /// Whether only a holder of the recovery key can have made what is stored.
+    pub(crate) fn is_encrypted(&self) -> bool {
+        self.stored != Stored::Plain
+    }
+
+    /// The time in its name, which sorts.
+    pub(crate) fn stamp(&self) -> &str {
+        let prefix = if self.folder == crate::backups::PANEL_BACKUP_SUBDIR {
+            "xpanel-control-".len()
+        } else {
+            "xpanel-backup--".len() + self.folder.len()
+        };
+        self.file.get(prefix..prefix + 16).unwrap_or_default()
+    }
 }
 
 /// Free and total bytes where a destination stores archives.
@@ -2091,6 +2297,10 @@ fn is_archive_folder(name: &str) -> bool {
 /// The archive `file` in `folder`, when its name is an archive name of that folder. Any other
 /// file is never listed, so retention never touches it.
 pub(crate) fn archive_in(folder: &str, file: &str, bytes: u64) -> Option<RemoteArchive> {
+    let (file, stored) = match file.strip_suffix(SUFFIX) {
+        Some(plain) => (plain, Stored::Encrypted),
+        None => (file, Stored::Plain),
+    };
     let fits = if folder == crate::backups::PANEL_BACKUP_SUBDIR {
         crate::backups::is_valid_control_snapshot_name(file)
     } else {
@@ -2101,11 +2311,13 @@ pub(crate) fn archive_in(folder: &str, file: &str, bytes: u64) -> Option<RemoteA
         folder: folder.to_owned(),
         file: file.to_owned(),
         bytes,
+        stored,
     })
 }
 
 /// The folder an archive name belongs in: its account's username, or `_control`.
 fn folder_of(file: &str) -> Option<&str> {
+    let file = file.strip_suffix(SUFFIX).unwrap_or(file);
     if crate::backups::is_valid_control_snapshot_name(file) {
         return Some(crate::backups::PANEL_BACKUP_SUBDIR);
     }
@@ -2130,6 +2342,11 @@ fn long_listing(text: &str) -> Vec<(bool, u64, &str)> {
 
 /// A verified destination, opened to list, delete and measure its archives.
 pub enum Remote {
+    /// A repository, and the archives the same destination received before it had one.
+    Repository {
+        repository: Repository,
+        before: Option<Box<Remote>>,
+    },
     S3 {
         authority: String,
         bucket: String,
@@ -2148,6 +2365,7 @@ pub enum Remote {
         user: String,
         password: String,
         base: String,
+        key: Option<RecoveryKey>,
     },
     Local {
         directory: PathBuf,
@@ -2157,14 +2375,45 @@ pub enum Remote {
 }
 
 impl Remote {
+    /// Whether the archives stay on this server, where only its administrator writes.
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self, Self::Local { .. })
+    }
+
     /// Opens a destination whose last probe still matches its saved settings and key.
     pub async fn open(
         paths: &TransportPaths,
         state_root: &Path,
         dest: &BackupDestination,
     ) -> Result<Self> {
-        let (target, cred) = verified(paths, state_root, dest)?;
-        Ok(match (target, cred) {
+        let access = verified(paths, state_root, dest)?;
+        if access.key.is_some() {
+            let digest = target_digest(dest);
+            let cred = access.cred.as_ref();
+            let executor = LinuxHostExecutor::default().for_account_data();
+            if let Some(repository) =
+                repository(&executor, paths, &digest, &access.target, cred).await?
+            {
+                let files = Self::files(paths, dest, access).await?;
+                return Ok(Self::Repository {
+                    repository,
+                    before: files.map(Box::new),
+                });
+            }
+        }
+        Self::files(paths, dest, access)
+            .await?
+            .ok_or_else(|| unavailable("the credential profile does not fit this destination"))
+    }
+
+    /// The destination as folders of files, or `None` for a kind that only holds a repository.
+    async fn files(
+        paths: &TransportPaths,
+        dest: &BackupDestination,
+        access: Access,
+    ) -> Result<Option<Self>> {
+        let Access { target, cred, key } = access;
+        Ok(Some(match (target, cred) {
             (
                 Transport::S3 {
                     authority,
@@ -2228,23 +2477,27 @@ impl Remote {
                 user,
                 password,
                 base,
+                key,
             },
             (Transport::Local { directory }, None) => Self::Local {
                 directory: directory.into(),
                 archive_root: paths.archive_root.clone(),
                 owner: ROOT_UID,
             },
-            _ => {
-                return Err(unavailable(
-                    "the credential profile does not fit this destination",
-                ));
-            }
-        })
+            _ => return Ok(None),
+        }))
     }
 
     /// Every archive stored at the destination.
     pub async fn list(&self, executor: &LinuxHostExecutor) -> Result<Vec<RemoteArchive>> {
         match self {
+            Self::Repository { repository, before } => {
+                let mut out = repository.list().await?;
+                if let Some(before) = before {
+                    out.extend(Box::pin(before.list(executor)).await?);
+                }
+                Ok(out)
+            }
             Self::S3 {
                 authority,
                 bucket,
@@ -2272,6 +2525,7 @@ impl Remote {
                 user,
                 password,
                 base,
+                ..
             } => {
                 let ftp = Ftp {
                     implicit_tls: *implicit_tls,
@@ -2353,15 +2607,38 @@ impl Remote {
         }
     }
 
-    /// Deletes one archive, then the checksum beside it, which an older archive does not have.
-    pub async fn delete(
+    /// Deletes every archive named; answers whether each one went. The snapshots go in one step,
+    /// since the repository then looks once for what no other archive needs.
+    pub async fn delete(&self, executor: &LinuxHostExecutor, archives: &[&RemoteArchive]) -> bool {
+        let mut whole = true;
+        let (files, repository) = match self {
+            Self::Repository { repository, before } => (before.as_deref(), Some(repository)),
+            _ => (Some(self), None),
+        };
+        let mut snapshots = Vec::new();
+        for archive in archives {
+            match (&archive.stored, files) {
+                (Stored::Snapshot(id), _) => snapshots.push(id.as_str()),
+                (_, Some(files)) => whole &= files.delete_file(executor, archive).await.is_ok(),
+                (_, None) => whole = false,
+            }
+        }
+        if let Some(repository) = repository.filter(|_| !snapshots.is_empty()) {
+            whole &= repository.forget(&snapshots).await.is_ok();
+        }
+        whole
+    }
+
+    /// Deletes one file, then the checksum beside it, which an older archive does not have.
+    async fn delete_file(
         &self,
         executor: &LinuxHostExecutor,
         archive: &RemoteArchive,
     ) -> Result<()> {
-        let RemoteArchive { folder, file, .. } = archive;
+        let (folder, file) = (&archive.folder, archive.stored_file());
         let refused = |why: &str| Err(unavailable(why));
         match self {
+            Self::Repository { .. } => refused("an archive of a repository is not a file"),
             Self::S3 {
                 authority,
                 bucket,
@@ -2399,6 +2676,7 @@ impl Remote {
                 user,
                 password,
                 base,
+                ..
             } => {
                 let ftp = Ftp {
                     implicit_tls: *implicit_tls,
@@ -2453,6 +2731,47 @@ impl Remote {
         }
     }
 
+    /// Brings an archive, decrypted, over the empty private file `into`. Answers whether the way it
+    /// was stored proves that it is whole and the one that was sent.
+    pub async fn bring(
+        &self,
+        executor: &LinuxHostExecutor,
+        archive: &RemoteArchive,
+        into: &Path,
+    ) -> Result<bool> {
+        let RemoteArchive { folder, file, .. } = archive;
+        match (self, &archive.stored) {
+            (Self::Repository { repository, .. }, Stored::Snapshot(id)) => {
+                let name = format!("/{folder}/{file}");
+                repository.dump(id, &name, into).await?;
+                Ok(true)
+            }
+            (Self::Ftp { key: Some(key), .. }, Stored::Encrypted) => {
+                let dir = into.parent().unwrap_or(Path::new("/"));
+                let sealed = crate::backups::new_part(dir)?;
+                self.fetch(executor, folder, &archive.stored_file(), &sealed.0)
+                    .await?;
+                let (key, into) = (key.clone(), into.to_path_buf());
+                job_progress::blocking(move || key.decrypt(std::fs::File::open(&sealed.0)?, &into))
+                    .await
+                    .map_err(|_| unavailable("the archive could not be decrypted"))?
+                    .map_err(|_| {
+                        unavailable(
+                            "the archive at the destination is damaged, or it was encrypted with another recovery key",
+                        )
+                    })?;
+                Ok(true)
+            }
+            (_, Stored::Plain) => {
+                self.fetch(executor, folder, file, into).await?;
+                Ok(false)
+            }
+            _ => Err(unavailable(
+                "the archive is encrypted; test the destination with the recovery key first",
+            )),
+        }
+    }
+
     /// Copies the file `folder/file` of the destination over the empty private file `into`.
     pub async fn fetch(
         &self,
@@ -2463,6 +2782,10 @@ impl Remote {
     ) -> Result<()> {
         let executor = &executor.for_account_data();
         match self {
+            Self::Repository { before, .. } => match before {
+                Some(before) => Box::pin(before.fetch(executor, folder, file, into)).await,
+                None => Err(unavailable("the destination holds a repository only")),
+            },
             Self::S3 {
                 authority,
                 bucket,
@@ -2503,6 +2826,7 @@ impl Remote {
                 user,
                 password,
                 base,
+                ..
             } => {
                 let ftp = Ftp {
                     implicit_tls: *implicit_tls,
@@ -2565,6 +2889,10 @@ impl Remote {
     /// disk, or an SFTP/rsync server with the statvfs extension. S3 and FTP have no such read.
     pub async fn space(&self, executor: &LinuxHostExecutor) -> Result<Option<StorageSpace>> {
         match self {
+            Self::Repository { before, .. } => match before {
+                Some(before) => Box::pin(before.space(executor)).await,
+                None => Ok(None),
+            },
             Self::Ssh { argv, base } => {
                 let out = run_sftp(executor, argv, &format!("df \"{base}\"\n")).await?;
                 Ok(out.ok.then(|| sftp_df(&out.stdout)).flatten())
@@ -2703,7 +3031,7 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_survives_the_text_a_command_answers_with_and_names_the_step_that_failed() {
+    fn a_probe_survives_the_text_a_command_answers_with() {
         let payload = probe_bytes();
         assert_eq!(payload.len(), PROBE_BYTES);
         assert_eq!(
@@ -2711,22 +3039,6 @@ mod tests {
             payload.as_slice()
         );
         assert_ne!(payload, probe_bytes());
-
-        assert_eq!(s3_probe_failure(200, 200, true, 204, 404), None);
-        for (answers, said) in [
-            ((403, 404, false, 204, 404), "HTTP 403 to the probe write"),
-            ((200, 403, false, 204, 404), "HTTP 403 to the probe read"),
-            ((200, 200, false, 204, 404), "other bytes"),
-            ((200, 200, true, 403, 200), "HTTP 403 to the probe delete"),
-            (
-                (200, 200, true, 204, 200),
-                "HTTP 200 to the probe read after the delete",
-            ),
-        ] {
-            let (put, got, same, del, gone) = answers;
-            let error = s3_probe_failure(put, got, same, del, gone).unwrap();
-            assert!(error.contains(said), "{error}");
-        }
     }
 
     /// A transfer curl ends without an answer names the cause, and the reader has it in Arabic.
@@ -2834,6 +3146,9 @@ mod tests {
             known_hosts_dir: dir.join("known"),
             work_dir: dir.join("work"),
             archive_root: dir.join("archives"),
+            keys: KeyStore::at(&dir.join("etc")),
+            tool_dir: restic::tests::test_tools(),
+            cache_dir: dir.join("cache"),
         };
         let file = CredentialFile {
             version: 1,
@@ -2852,6 +3167,59 @@ mod tests {
         std::fs::set_permissions(&paths.credentials, std::fs::Permissions::from_mode(0o644))
             .unwrap();
         assert!(profiles_view(&paths).is_err(), "a readable file is refused");
+    }
+
+    #[test]
+    fn the_credentials_of_a_lost_server_come_beside_those_that_are_here() {
+        let dir = crate::test_dir::TestDir::new("xpanel-cred");
+        let paths = TransportPaths {
+            credentials: dir.join("backup-credentials.json"),
+            key_dir: dir.join("keys"),
+            known_hosts_dir: dir.join("known"),
+            work_dir: dir.join("work"),
+            archive_root: dir.join("archives"),
+            keys: KeyStore::at(&dir.join("etc")),
+            tool_dir: restic::tests::test_tools(),
+            cache_dir: dir.join("cache"),
+        };
+        let password = |name: &str, password: &str| StoredCredential::Password {
+            r#ref: name.into(),
+            label: name.into(),
+            kinds: vec!["ftp".into()],
+            password: password.into(),
+        };
+        let ssh = StoredCredential::Sftp {
+            r#ref: "ssh".into(),
+            label: "Ssh".into(),
+            kinds: vec!["sftp".into()],
+            private_key_path: paths.key_dir.join("ssh").to_string_lossy().into(),
+        };
+        let of = |profiles| CredentialFile {
+            version: 1,
+            profiles,
+        };
+        let here = of(vec![password("same", "of this server")]);
+        atomic_write_json(&paths.credentials, &here, 0o600).unwrap();
+        let lost = dir.join("lost");
+        let there = |path: &Path| lost.join(path.strip_prefix("/").unwrap());
+        for folder in [&paths.key_dir, &paths.known_hosts_dir] {
+            std::fs::create_dir_all(there(folder)).unwrap();
+        }
+        std::fs::write(there(&paths.key_dir.join("ssh")), "a key").unwrap();
+        std::fs::write(there(&paths.known_hosts_dir.join("pin")), "a host").unwrap();
+        let theirs = of(vec![password("same", "of the lost one"), ssh]);
+        atomic_write_json(&there(&paths.credentials), &theirs, 0o600).unwrap();
+
+        for _ in 0..2 {
+            take_credentials(&paths, &lost).unwrap();
+            let file = read_file(&paths).unwrap();
+            let refs: Vec<&str> = file.profiles.iter().map(StoredCredential::r#ref).collect();
+            assert_eq!(refs, ["same", "ssh"]);
+            assert_eq!(revision(&file.profiles[0]), revision(&here.profiles[0]));
+        }
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(paths.key_dir.join("ssh")), "a key");
+        assert_eq!(read(paths.known_hosts_dir.join("pin")), "a host");
     }
 
     #[test]
@@ -2966,6 +3334,9 @@ mod tests {
             known_hosts_dir: dir.join("known"),
             work_dir: dir.join("work"),
             archive_root: dir.join("archives"),
+            keys: KeyStore::at(&dir.join("etc")),
+            tool_dir: restic::tests::test_tools(),
+            cache_dir: dir.join("cache"),
         };
         (dir, paths)
     }
@@ -3140,16 +3511,8 @@ mod tests {
         assert!(err.contains("same disk"), "{err}");
         let src = dir.join("probe");
         std::fs::write(&src, b"probe").unwrap();
-        let (matched, cleaned, error) = probe_local(
-            &target.to_string_lossy(),
-            &paths.archive_root,
-            true,
-            me,
-            ".xpanel-probe-x",
-            &src,
-            b"probe",
-        );
-        assert!(!matched && cleaned && error.unwrap().contains("same disk"));
+        let refused = local_refusal(&target.to_string_lossy(), &paths.archive_root, true, me);
+        assert!(refused.unwrap().contains("same disk"));
         // Another owner (root, for the agent), a link, a missing folder, a shared folder.
         assert!(open_owned_dir(&target, me.wrapping_add(1)).is_err());
         let link = dir.join("link");
@@ -3196,9 +3559,8 @@ mod tests {
         let me = std::fs::metadata(&target).unwrap().uid();
         let probe = |target: &Path, backed_up| {
             let (target, store) = (target.to_string_lossy(), &paths.archive_root);
-            let (_, cleaned, error) = probe_local(&target, store, backed_up, me, "x", &dir, b"x");
-            let error = error.unwrap();
-            (probe_outcome(cleaned, Some(&error)), error)
+            let error = local_refusal(&target, store, backed_up, me).unwrap();
+            (probe_outcome(true, Some(error)), error.to_owned())
         };
         let unreadable = ("failed", STORE_UNREADABLE.to_owned());
         assert_eq!(
@@ -3300,6 +3662,19 @@ mod tests {
             .unwrap();
         assert_eq!(made["profile"]["kinds"], json!(["s3", "backblaze"]));
         assert!(!made.to_string().contains("wJalrXUtnFEMI"));
+        for (at, (id, secret, taken)) in [
+            ("minio-admin", "minio-secret_1", true),
+            ("ab", "minio-secret_1", false),
+            ("admin", "with \"quote", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let own = json!({ "ref": format!("own{at}"), "label": "Own", "kind": "s3",
+                "accessKeyId": id, "secretAccessKey": secret });
+            let made = create_profile(&LinuxHostExecutor::default(), &paths, &own).await;
+            assert_eq!(made.is_ok(), taken, "{id}");
+        }
     }
 
     /// A server slower than the limit of an ordinary command must not cut a transfer: an archive
@@ -3349,6 +3724,7 @@ mod tests {
             credential_revision: revision(&credential),
             verified_at: now_iso_utc(),
             host_keys: Vec::new(),
+            recovery_key: None,
         };
         let proof_file = proof_path(&dir, &dest.id);
         std::fs::create_dir_all(proof_file.parent().unwrap()).unwrap();
@@ -3552,7 +3928,7 @@ mod tests {
             rows.iter()
                 .any(|r| r.action == "delete" && r.name == format!("{}/{}", x.folder, x.file))
         }) {
-            remote.delete(&executor, archive).await.unwrap();
+            assert!(remote.delete(&executor, &[archive]).await);
         }
         let names = |root: &Path, folder: &str| {
             let mut n: Vec<String> = std::fs::read_dir(root.join(folder))

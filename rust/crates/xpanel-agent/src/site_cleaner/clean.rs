@@ -10,7 +10,8 @@ use xpanel_core::protocol::{AccountFileRequest, TrashItem, without};
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
 use super::{
-    DIR, Found, KEEP_DAYS, Original, Record, Turn, allowed, database, helper, iso, site_of, update,
+    DIR, Found, KEEP_DAYS, Original, Record, Turn, WRITES, allowed, database, helper, iso, site_of,
+    update,
 };
 use crate::account_software::{AccountRun, account_command};
 use crate::antivirus::{QUARANTINE_DIR, quarantine_folder};
@@ -310,10 +311,14 @@ async fn one(
         actor: actor.to_owned(),
         program: None,
     };
-    let mut record = Record::read(account)?;
-    record.originals.push(original.clone());
-    record.write(account)?;
+    {
+        let _one = WRITES.lock().await;
+        let mut record = Record::read(account)?;
+        record.originals.push(original.clone());
+        record.write(account)?;
+    }
     let done = carry_out(state, acc, found, &original.id, &change).await;
+    let _one = WRITES.lock().await;
     let mut record = Record::read(account)?;
     if let Err(e) = done {
         if is_as_before(state, acc, found, &change).await {
@@ -391,6 +396,7 @@ pub(super) async fn website(
             left.push(Left { path, reason });
         }
     }
+    let _one = WRITES.lock().await;
     let mut record = Record::read(id)?;
     record.last = Some(Outcome {
         domain: domain.name.clone(),
@@ -404,6 +410,7 @@ pub(super) async fn website(
 
 /// Puts back what a cleaning changed; it is on the list of findings again.
 pub(super) async fn restore(state: &AgentAppState, acc: &AccountRecord, id: &str) -> Result<Found> {
+    let _one = WRITES.lock().await;
     let mut record = Record::read(&acc.account.id)?;
     let at = record.originals.iter().position(|o| o.id == id);
     let at = at.ok_or_else(|| {
@@ -505,6 +512,7 @@ pub(super) async fn trash_for_good(
 /// Deletes the originals that were kept long enough.
 pub(super) async fn forget_old(state: &AgentAppState, acc: &AccountRecord) {
     let now = iso(OffsetDateTime::now_utc());
+    let _one = WRITES.lock().await;
     let Ok(mut record) = Record::read(&acc.account.id) else {
         return;
     };

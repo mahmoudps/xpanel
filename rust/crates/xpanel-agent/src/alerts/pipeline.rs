@@ -14,14 +14,16 @@ use xpanel_state::monitoring_alerts::{
 };
 use xpanel_state::paths::{AlertingFile, server_alerting_file};
 
-use super::delivery::{Job, Owners, flush_held, record_results, route, send_jobs, take_due};
+use super::delivery::{
+    Job, Owners, flush_held, gone_browsers, record_results, route, send_jobs, take_due,
+};
 use super::engine::{Change, Reading, RuleBook, escalations, merge};
 use super::model::{
-    AlertState, AlertsFile, Cursors, read_alerts, read_cursors, read_deliveries, write_alerts,
-    write_cursors, write_deliveries,
+    AlertState, AlertsFile, Cursors, read_alerts, read_cursors, read_deliveries,
+    remove_gone_browsers, write_alerts, write_cursors, write_deliveries,
 };
 use super::sources;
-use crate::alerts::AlertTransport;
+use crate::alerts::{AlertTransport, Panel};
 use crate::ports::{LiveEvent, LiveEventScope, StateSnapshot};
 use crate::routes::AgentAppState;
 use crate::server_health::iso_millis;
@@ -321,6 +323,7 @@ async fn read_sources(
         readings.extend(sources::update_readings(updater.ok().flatten().as_ref()));
         readings.extend(sources::repair_readings(&crate::repair_areas::needs()));
         readings.extend(sources::listed_readings(crate::reputation::listed()));
+        readings.push(sources::mail_policy_reading(crate::mail_domains::broken()));
         if let Some(snapshot) = snapshot {
             readings.extend(account_readings(st, snapshot, book, now).await);
             if book.enabled("account-app") {
@@ -358,7 +361,8 @@ fn escalate(file: &mut AlertsFile, owners: &mut Owners<'_>, now: OffsetDateTime)
 }
 
 /// Sends the taken deliveries without the alerting lock, then records their results under it, so
-/// a slow receiver never holds up a route or the next pass.
+/// a slow receiver never holds up a route or the next pass. A browser whose subscription ended
+/// leaves its channel.
 pub(crate) async fn send_and_record<T: AlertTransport>(
     root: &Path,
     jobs: Vec<Job>,
@@ -370,6 +374,7 @@ pub(crate) async fn send_and_record<T: AlertTransport>(
     }
     let done = send_jobs(t, jobs).await;
     let _guard = ALERTING_LOCK.lock().await;
+    remove_gone_browsers(root, &gone_browsers(&done))?;
     let mut deliveries = read_deliveries(root)?;
     record_results(&mut deliveries, done, now);
     write_deliveries(root, &deliveries)
@@ -393,13 +398,12 @@ pub fn emit_changed(st: &AgentAppState, account_id: Option<&str>, reseller_id: O
 pub async fn run<T: AlertTransport>(
     st: &AgentAppState,
     t: &T,
-    server: &str,
+    panel: &Panel,
     force_conditions: bool,
     now: OffsetDateTime,
 ) -> Result<String> {
     let root = st.store.root_dir().to_path_buf();
     let server_dir = root.join(xpanel_state::paths::SERVER_DIR);
-    let locale = crate::alerts::panel_locale(&server_dir);
     let rules = rules_in_force(&root);
     let ssh_login = crate::ssh_login_alarm::alarm_on(st).unwrap_or(false);
     let snapshot = st.store.live().read_snapshot().ok();
@@ -443,7 +447,7 @@ pub async fn run<T: AlertTransport>(
     let deliveries_before = deliveries.clone();
     route(&mut deliveries, &changes, &mut owners, now);
     flush_held(&mut deliveries, &mut owners, now);
-    let jobs = take_due(&mut deliveries, &mut owners, server, locale, now);
+    let jobs = take_due(&mut deliveries, &mut owners, panel, now);
     if file != before {
         write_alerts(&root, &file)?;
     }

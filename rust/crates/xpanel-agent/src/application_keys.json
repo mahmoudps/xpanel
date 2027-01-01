@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "keys": [
+    {
+      "keyId": "xpanel-applications-2026",
+      "algorithm": "ed25519",
+      "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAkjjj8ETFB5FKAIMEJiaJNw6uX9XOMi9TA+TyY0pv1CQ=\n-----END PUBLIC KEY-----\n"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+services:
+  db:
+    image: ${IMAGE_DB}
+    restart: always
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+    volumes:
+      - ./database:/var/lib/mysql
+  app:
+    image: ${IMAGE}
+    restart: always
+    depends_on: [db]
+    # The image copies WordPress into an empty folder only. This also brings an older one there up to the
+    # release of the image, and leaves one alone that WordPress itself has updated further.
+    command:
+      - bash
+      - -c
+      - 'if [ -e index.php ] && php -r ''include "/usr/src/wordpress/wp-includes/version.php"; $$new = $$wp_version; $$wp_version = "0"; @include "wp-includes/version.php"; exit(version_compare($$new, $$wp_version, ">") ? 0 : 1);''; then rm -rf wp-admin wp-includes && cp -a /usr/src/wordpress/*.php /usr/src/wordpress/wp-admin /usr/src/wordpress/wp-includes .; fi; exec docker-entrypoint.sh apache2-foreground'
+    environment:
+      WORDPRESS_DB_HOST: 127.0.0.1
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}
+      WORDPRESS_CONFIG_EXTRA: "define('WP_HOME', '${URL}'); define('WP_SITEURL', '${URL}');"
+    ports:
+      - "${BIND}:${HOST_PORT}:80"
+    volumes:
+      - ./html:/var/www/html

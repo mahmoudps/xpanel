@@ -1,0 +1,26 @@
+{
+  "id": "joomla",
+  "name": "Joomla",
+  "category": "site",
+  "website": "https://www.joomla.org",
+  "license": "GPL-2.0-or-later",
+  "summary": {
+    "en": "Websites with articles, menus, several languages and detailed permissions for editors.",
+    "ar": "مواقع فيها مقالات وقوائم ولغات متعددة وصلاحيات مفصّلة للمحرّرين."
+  },
+  "kind": "site",
+  "php": { "minimum": "8.3", "maximum": "8.5", "extensions": ["curl", "dom", "fileinfo", "gd", "intl", "mbstring", "mysqli", "simplexml", "xml", "zip"] },
+  "database": true,
+  "version": { "file": "administrator/manifests/files/joomla.xml", "pattern": "<version>([^<]+)</version>" },
+  "adminPath": "administrator/",
+  "check": { "path": "/index.php?option=com_users&view=login", "contains": "com-users-login" },
+  "releases": [
+    { "version": "6.2.2", "archives": [{ "url": "https://github.com/joomla/joomla-cms/releases/download/6.2.2/Joomla_6.2.2-Stable-Full_Package.tar.gz", "sha256": "b8987dfdef77427af23f5133670d847411f922fceefac24154a191905fb32283", "bytes": 29195846 }] },
+    { "version": "5.4.12", "archives": [{ "url": "https://github.com/joomla/joomla-cms/releases/download/5.4.12/Joomla_5.4.12-Stable-Full_Package.tar.gz", "sha256": "4879cf58816eeb9a9018cae4eeb1192b427b212354b1dc6f5b41b9dcd759d471", "bytes": 28458968 }] }
+  ],
+  "install": [
+    { "script": "installation/joomla.php", "arguments": ["install", "--no-interaction", "--site-name=Joomla", "--admin-user={adminName}", "--admin-username={adminName}", "--admin-password={adminPassword}", "--admin-email={adminEmail}", "--db-type=mysqli", "--db-host={database.host}", "--db-user={database.user}", "--db-pass={database.password}", "--db-name={database.name}"] },
+    { "code": "@settings.php" }
+  ],
+  "update": [{ "code": "@prepare.php" }, { "lay": { "except": ["images"] } }, { "code": "@finish.php" }]
+}

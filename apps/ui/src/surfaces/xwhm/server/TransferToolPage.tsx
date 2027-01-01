@@ -199,6 +199,8 @@ const SOURCE_PANELS: Readonly<Record<string, string>> = {
   plesk: 'Plesk',
   cyberpanel: 'CyberPanel',
   aapanel: 'aaPanel',
+  virtualmin: 'Virtualmin',
+  cloudpanel: 'CloudPanel',
 }
 
 const sourcePanel = (item: CpanelImportRecord): string | undefined => SOURCE_PANELS[item.plan?.format ?? '']

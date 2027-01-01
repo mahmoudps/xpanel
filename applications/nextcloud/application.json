@@ -1,0 +1,42 @@
+{
+  "id": "nextcloud",
+  "name": "Nextcloud",
+  "category": "files",
+  "website": "https://nextcloud.com",
+  "license": "AGPL-3.0-or-later",
+  "summary": {
+    "en": "Files on your own server: sync across computers and phones, sharing by link, photos, and extra apps such as a calendar.",
+    "ar": "ملفاتك على خادمك: مزامنة بين الحواسيب والهواتف، ومشاركة بالروابط، وصور، وتطبيقات إضافية مثل التقويم."
+  },
+  "kind": "site",
+  "php": { "minimum": "8.3", "maximum": "8.5", "extensions": ["bcmath", "ctype", "curl", "dom", "fileinfo", "gd", "intl", "mbstring", "openssl", "pdo_mysql", "posix", "simplexml", "xmlreader", "xmlwriter", "zip", "zlib"] },
+  "database": true,
+  "dataFolder": true,
+  "version": { "file": "version.php", "pattern": "^\\$OC_VersionString = '([^']+)';" },
+  "adminPath": "index.php/settings/admin/overview",
+  "check": { "path": "/", "contains": "initial-state-core-loginCanResetPassword" },
+  "cron": { "schedule": "*/5 * * * *", "script": "cron.php", "arguments": [] },
+  "releases": [
+    { "version": "35.0.4", "updatesFrom": "34.0", "archives": [{ "url": "https://download.nextcloud.com/server/releases/nextcloud-35.0.4.tar.bz2", "sha256": "512ba61a58aa033d42c1fe672637c26c3826b78684e18260f1447a55d3d1d5ec", "bytes": 249927740, "folder": "nextcloud" }] },
+    { "version": "34.0.7", "updatesFrom": "33.0", "archives": [{ "url": "https://download.nextcloud.com/server/releases/nextcloud-34.0.7.tar.bz2", "sha256": "777636551dd3318c0be5b30635770aa4cac92d122b73ecfbf0b703cf7ec66c2f", "bytes": 247132511, "folder": "nextcloud" }] }
+  ],
+  "install": [
+    { "script": "occ", "arguments": ["maintenance:install", "--no-interaction", "--database=mysql", "--database-host={database.host}", "--database-name={database.name}", "--database-user={database.user}", "--database-pass={database.password}", "--admin-user={adminName}", "--admin-pass={adminPassword}", "--admin-email={adminEmail}", "--data-dir={data}"] },
+    { "code": "@tidy.php" },
+    { "script": "occ", "arguments": ["config:system:set", "trusted_domains", "0", "--value={domain}"] },
+    { "script": "occ", "arguments": ["config:system:set", "overwrite.cli.url", "--value={url}"] },
+    { "script": "occ", "arguments": ["config:system:set", "htaccess.RewriteBase", "--value={path}/"] },
+    { "script": "occ", "arguments": ["maintenance:update:htaccess"] },
+    { "script": "occ", "arguments": ["config:system:set", "maintenance_window_start", "--type=integer", "--value=1"] },
+    { "script": "occ", "arguments": ["background:cron"] },
+    { "script": "occ", "arguments": ["theming:config", "--", "name", "{title}"] }
+  ],
+  "update": [
+    { "script": "occ", "arguments": ["maintenance:mode", "--on"] },
+    { "code": "@carry.php" },
+    { "replace": { "keep": ["config"] } },
+    { "script": "occ", "arguments": ["upgrade", "--no-interaction"] },
+    { "script": "occ", "arguments": ["maintenance:mode", "--off"] },
+    { "script": "occ", "arguments": ["db:add-missing-indices", "--no-interaction"] }
+  ]
+}

@@ -19,6 +19,7 @@ import {
   LiveFormNotice,
   LiveReadState,
   PageHeader,
+  Select,
   Skeleton,
   StatStrip,
   StatusBadge,
@@ -41,6 +42,15 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
+// Each billing system with a module, and the two steps that are its own.
+const SYSTEMS = [
+  { id: 'whmcs', name: 'WHMCS', serverStep: 'xwhmServer.whmcs.stepServerWhmcs', productStep: 'xwhmServer.whmcs.stepProductWhmcs' },
+  { id: 'fossbilling', name: 'FOSSBilling', serverStep: 'xwhmServer.whmcs.stepServerFossbilling', productStep: 'xwhmServer.whmcs.stepProductFossbilling' },
+  { id: 'blesta', name: 'Blesta', serverStep: 'xwhmServer.whmcs.stepServerBlesta', productStep: 'xwhmServer.whmcs.stepProductBlesta' },
+  { id: 'wisecp', name: 'WiseCP', serverStep: 'xwhmServer.whmcs.stepServerWisecp', productStep: 'xwhmServer.whmcs.stepProductWisecp' },
+] as const
+type SystemId = (typeof SYSTEMS)[number]['id']
+
 interface WhmcsPlan {
   readonly id: string
   readonly name: string
@@ -51,6 +61,7 @@ interface WhmcsResponse {
   readonly state: string
   readonly settings: {
     readonly enabled: boolean
+    readonly system: SystemId
     readonly whmcsUrl: string
     readonly allowedAddresses: readonly string[]
     readonly planMap: Record<string, string>
@@ -65,6 +76,7 @@ interface WhmcsResponse {
 
 interface WhmcsActivityRow {
   readonly at: string
+  readonly system: SystemId
   readonly action: string
   readonly username: string
   readonly result: string
@@ -92,6 +104,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       data
         ? {
             enabled: data.settings.enabled,
+            system: data.settings.system,
             whmcsUrl: data.settings.whmcsUrl,
             allowedIpsText: data.settings.allowedAddresses.join('\n'),
             planMapText: JSON.stringify(data.settings.planMap, null, 2),
@@ -102,12 +115,14 @@ export default function WhmcsPage(props: WorkspacePageProps) {
   )
   const settingsForm = useLiveForm(savedSettings, {
     enabled: false,
+    system: 'whmcs',
     whmcsUrl: '',
     allowedIpsText: '',
     planMapText: '{}',
     revision: '',
   })
-  const { enabled, whmcsUrl, allowedIpsText, planMapText } = settingsForm.values
+  const { enabled, system, whmcsUrl, allowedIpsText, planMapText } = settingsForm.values
+  const chosen = SYSTEMS.find(item => item.id === system) ?? SYSTEMS[0]
   const setEnabled = (value: boolean) => settingsForm.set('enabled', value)
   const setWhmcsUrl = (value: string) => settingsForm.set('whmcsUrl', value)
   const setAllowedIpsText = (value: string) => settingsForm.set('allowedIpsText', value)
@@ -137,6 +152,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
     try {
       await apiPut<WhmcsResponse>('/api/server/panel/whmcs', {
         enabled,
+        system,
         whmcsUrl: whmcsUrl.trim(),
         allowedAddresses: parseCommaOrLineList(allowedIpsText),
         planMap: parsedPlanMap,
@@ -146,13 +162,13 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       await loadAll()
       pushToast({
         tone: 'ok',
-        title: translate(locale, 'xwhmServer.whmcs.whmcsProvisioningSettingsSaved'),
+        title: translate(locale, 'xwhmServer.whmcs.settingsSaved'),
       })
     } catch (err) {
       const parsed = extractErrorInfo(err, locale)
       pushToast({
         tone: parsed.unknownOutcome ? 'warn' : 'bad',
-        title: translate(locale, 'xwhmServer.whmcs.failedSaveWhmcsSettings'),
+        title: translate(locale, 'xwhmServer.whmcs.failedSaveSettings'),
         description: parsed.message,
       })
     } finally {
@@ -175,7 +191,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
     })
   }
 
-  // The first token replaces nothing; a new one cuts WHMCS off until it is entered there.
+  // The first token replaces nothing; a new one cuts the billing system off until it is entered there.
   const requestToken = async () => {
     if (data?.token) {
       setRotateConfirmOpen(true)
@@ -201,6 +217,12 @@ export default function WhmcsPage(props: WorkspacePageProps) {
             <div className="font-mono text-[12px] text-text-2"><Bdi>{row.username}</Bdi></div>
           </div>
         ),
+      },
+      {
+        id: 'system',
+        header: translate(locale, 'xwhmServer.whmcs.billingSystem'),
+        mobileRole: 'secondary',
+        cell: (row) => SYSTEMS.find(item => item.id === row.system)?.name ?? row.system,
       },
       {
         id: 'result',
@@ -236,7 +258,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         primaryAction={tab === 'configuration' ? {
-          label: translate(locale, 'xwhmServer.whmcs.saveWhmcsSettings'),
+          label: translate(locale, 'xwhmServer.whmcs.saveSettings'),
           icon: <Save className="size-4" />,
           onClick: () => void handleSave(),
           disabled: loading || saving || !data,
@@ -317,10 +339,26 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                         <Switch
                           checked={enabled}
                           onCheckedChange={setEnabled}
-                          label={translate(locale, 'xwhmServer.whmcs.enableWhmcsProvisioningApi')}
+                          label={translate(locale, 'xwhmServer.whmcs.enableConnection')}
+                          className="sm:col-span-2"
                         />
 
-                        <Field label={translate(locale, 'xwhmServer.whmcs.whmcsPortalUrl')}>
+                        <Field
+                          label={translate(locale, 'xwhmServer.whmcs.billingSystem')}
+                          hint={translate(locale, 'xwhmServer.whmcs.billingSystemHint')}
+                        >
+                          {({ id, describedBy }) => (
+                            <Select
+                              id={id}
+                              ariaDescribedBy={describedBy}
+                              value={system}
+                              options={SYSTEMS.map(item => ({ value: item.id, label: item.name }))}
+                              onValueChange={(value) => settingsForm.set('system', value as SystemId)}
+                            />
+                          )}
+                        </Field>
+
+                        <Field label={translate(locale, 'xwhmServer.whmcs.systemUrl')}>
                           {({ id }) => (
                             <Input
                               id={id}
@@ -351,7 +389,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                         </Field>
 
                         <Field
-                          label={translate(locale, 'xwhmServer.whmcs.whmcsPackageXpanelPlanMapping')}
+                          label={translate(locale, 'xwhmServer.whmcs.packagePlanMapping')}
                           hint={translate(locale, 'xwhmServer.whmcs.planMapHint')}
                         >
                           {({ id, describedBy }) => (
@@ -374,7 +412,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                           loading={saving}
                           onClick={() => void handleSave()}
                         >
-                          {translate(locale, 'xwhmServer.whmcs.saveWhmcsSettings')}
+                          {translate(locale, 'xwhmServer.whmcs.saveSettings')}
                         </Button>
                       </CardFooter>
                     </Card>
@@ -414,33 +452,41 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                 content: (
                   <Card>
                     <CardHeader
-                      title={translate(locale, 'xwhmServer.whmcs.moduleInstallation')}
+                      title={translate(locale, 'xwhmServer.whmcs.moduleInstallation', { system: chosen.name })}
                       actions={
-                        <a href="/api/server/panel/whmcs/module" download="xpanel-whmcs-module.tar.gz" className="ds-btn ds-btn--primary">
+                        <a href={`/api/server/panel/whmcs/module?system=${chosen.id}`} download={`xpanel-${chosen.id}-module.tar.gz`} className="ds-btn ds-btn--primary">
                           <Download className="size-4" />
                           {translate(locale, 'xwhmServer.whmcs.downloadModule')}
                         </a>
                       }
                     />
-                    <CardBody>
+                    <CardBody className="space-y-6">
+                      {chosen.id !== 'whmcs' && (
+                        <p className="text-[14px] text-text-2">{translate(locale, 'xwhmServer.whmcs.moduleUntried', { system: chosen.name })}</p>
+                      )}
                       <ol className="list-decimal space-y-6 ps-6 text-[14px] leading-[22px]">
                         <li className="space-y-2">
-                          <p>{translate(locale, 'xwhmServer.whmcs.stepUnpack')}</p>
-                          <CodeBlock title={translate(locale, 'xwhmServer.whmcs.unpackCommand')} code="tar -xzf xpanel-whmcs-module.tar.gz -C /path/to/whmcs" />
-                        </li>
-                        <li>{translate(locale, 'xwhmServer.whmcs.stepAllow')}</li>
-                        <li className="space-y-2">
-                          <p>{translate(locale, 'xwhmServer.whmcs.stepServer')}</p>
-                          <CodeBlock title={translate(locale, 'xwhmServer.whmcs.panelHostname')} code={window.location.hostname} />
-                        </li>
-                        <li>{translate(locale, 'xwhmServer.whmcs.stepProduct')}</li>
-                        <li className="space-y-2">
-                          <p>{translate(locale, 'xwhmServer.whmcs.stepMove')}</p>
+                          <p>{translate(locale, 'xwhmServer.whmcs.stepUnpack', { system: chosen.name })}</p>
                           <CodeBlock
-                            title={translate(locale, 'xwhmServer.whmcs.lookCommand')}
-                            code="php modules/servers/xpanel/move-services.php --from=OLD_SERVER_ID --to=XPANEL_SERVER_ID --map=OLD_PRODUCT_ID:NEW_PRODUCT_ID"
+                            title={translate(locale, 'xwhmServer.whmcs.unpackCommand', { system: chosen.name })}
+                            code={`tar -xzf xpanel-${chosen.id}-module.tar.gz -C /path/to/${chosen.id}`}
                           />
                         </li>
+                        <li>{translate(locale, 'xwhmServer.whmcs.stepAllow', { system: chosen.name })}</li>
+                        <li className="space-y-2">
+                          <p>{translate(locale, chosen.serverStep)}</p>
+                          <CodeBlock title={translate(locale, 'xwhmServer.whmcs.panelHostname')} code={window.location.hostname} />
+                        </li>
+                        <li>{translate(locale, chosen.productStep)}</li>
+                        {chosen.id === 'whmcs' && (
+                          <li className="space-y-2">
+                            <p>{translate(locale, 'xwhmServer.whmcs.stepMove')}</p>
+                            <CodeBlock
+                              title={translate(locale, 'xwhmServer.whmcs.lookCommand')}
+                              code="php modules/servers/xpanel/move-services.php --from=OLD_SERVER_ID --to=XPANEL_SERVER_ID --map=OLD_PRODUCT_ID:NEW_PRODUCT_ID"
+                            />
+                          </li>
+                        )}
                       </ol>
                     </CardBody>
                   </Card>
@@ -456,7 +502,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
                     getRowId={(r) => `${r.at}:${r.action}:${r.username}:${r.result}`}
                     getRowLabel={(r) => `${r.action} ${r.username}`}
                     searchable
-                    emptyTitle={translate(locale, 'xwhmServer.whmcs.noWhmcsProvisioningCallsLogged')}
+                    emptyTitle={translate(locale, 'xwhmServer.whmcs.noCallsLogged')}
                     emptyDescription={translate(locale, 'xwhmServer.whmcs.callsAppearHere')}
                   />
                 ),
@@ -470,8 +516,8 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         reversible={false}
         open={rotateConfirmOpen}
         onOpenChange={setRotateConfirmOpen}
-        title={translate(locale, 'xwhmServer.whmcs.rotateWhmcsProvisioningToken')}
-        description={translate(locale, 'xwhmServer.whmcs.whmcsCannotReachServerUntil')}
+        title={translate(locale, 'xwhmServer.whmcs.rotateTokenTitle')}
+        description={translate(locale, 'xwhmServer.whmcs.cannotReachServerUntil')}
         targetLabel={data?.token?.hint ?? ''}
         confirmLabel={translate(locale, 'xwhmServer.whmcs.generateToken')}
         destructive
@@ -483,7 +529,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
         onOpenChange={(open) => {
           if (!open) setRevealedToken(null)
         }}
-        title={translate(locale, 'xwhmServer.whmcs.whmcsProvisioningTokenIssued')}
+        title={translate(locale, 'xwhmServer.whmcs.tokenIssued')}
         footer={
           <Button variant="primary" onClick={() => setRevealedToken(null)}>
             {t('common.close')}
@@ -492,7 +538,7 @@ export default function WhmcsPage(props: WorkspacePageProps) {
       >
         <div className="space-y-3 text-[14px]">
           <p className="text-text-2">
-            {translate(locale, 'xwhmServer.whmcs.copyTokenWhmcsXpanelServer')}
+            {translate(locale, 'xwhmServer.whmcs.copyTokenToSystem')}
           </p>
           <CodeBlock title={translate(locale, 'xwhmServer.whmcs.token')} wrap code={revealedToken ?? ''} />
         </div>

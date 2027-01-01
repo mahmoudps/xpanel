@@ -38,10 +38,12 @@ use crate::syscall::{
 };
 
 pub const XP_ARCHIVE_LIMIT_MESSAGE: &str =
-    "archive exceeds the entry, 512 MiB size or disk quota limit";
+    "an archive holds up to 120,000 entries and 2 GiB, and no more than the disk quota";
 const XP_ARCHIVE_RATIO_FLOOR: u64 = 16 * 1024 * 1024;
 const XP_MAX_ARCHIVE_RATIO: u64 = 250;
-const XP_MAX_ZIP_DIRECTORY_BYTES: u64 = 8 * 1024 * 1024;
+const XP_MAX_ZIP_DIRECTORY_BYTES: u64 = 16 * 1024 * 1024;
+/// How many links may stand between a link of an archive and its file.
+const XP_MAX_LINK_STEPS: usize = 8;
 const XP_MAX_PAX_BYTES: usize = 65536;
 const XP_IO_CHUNK: usize = 65536;
 /// How often an archive run writes its progress at most.
@@ -604,7 +606,7 @@ pub fn op_compress(
     uid: u32,
     req: &Value,
     max_file_mode: i64,
-    max_list_entries: usize,
+    max_entries: usize,
     archive_quota_bytes: u64,
     progress: &mut ArchiveProgress<'_>,
 ) -> HelperResult<Value> {
@@ -629,7 +631,7 @@ pub fn op_compress(
             "compress requires paths and destination",
         ));
     }
-    if paths_arr.len() > max_list_entries {
+    if paths_arr.len() > max_entries {
         return Err(HelperError::new(
             ErrorCode::LimitExceeded,
             libc::EFBIG,
@@ -711,7 +713,7 @@ pub fn op_compress(
     let mut scanned = CopyBudget {
         entries: 0,
         bytes: 0,
-        max_entries: max_list_entries as u64,
+        max_entries: max_entries as u64,
         max_bytes,
         limit_message: XP_ARCHIVE_LIMIT_MESSAGE,
     };
@@ -737,7 +739,7 @@ pub fn op_compress(
     let mut budget = CopyBudget {
         entries: 0,
         bytes: 0,
-        max_entries: max_list_entries as u64,
+        max_entries: max_entries as u64,
         max_bytes,
         limit_message: XP_ARCHIVE_LIMIT_MESSAGE,
     };
@@ -1156,6 +1158,65 @@ impl ExtractState {
         file.write_all(data)
             .map_err(|e| HelperError::from_io(&e, "write archive output failed"))
     }
+
+    /// Writes each link to a file beside it as a file of its own with the same content: no link
+    /// reaches the disk, so none can lead out of the folder. One may name another.
+    fn copy_links(&mut self, mut links: Vec<(String, String)>) -> HelperResult<()> {
+        for _ in 0..XP_MAX_LINK_STEPS {
+            let mut later = Vec::new();
+            for (path, target) in links {
+                let (parent, leaf) = self.ensure_parent(&target)?;
+                match xp_openat2(
+                    parent,
+                    &leaf,
+                    OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK,
+                    0,
+                ) {
+                    Ok(fd) => self.copy_file(File::from(fd), &path)?,
+                    Err(Errno::ENOENT) => later.push((path, target)),
+                    Err(e) => return Err(HelperError::from_nix(e, "open archive file failed")),
+                }
+            }
+            links = later;
+        }
+        if links.is_empty() {
+            Ok(())
+        } else {
+            Err(link_refused())
+        }
+    }
+
+    fn copy_file(&mut self, mut from: File, path: &str) -> HelperResult<()> {
+        let st =
+            fstat(from.as_fd()).map_err(|e| HelperError::from_nix(e, "inspect file failed"))?;
+        if !is_reg_mode(st.st_mode) {
+            return Err(link_refused());
+        }
+        let mut out = self.extract_file_open(path, st.st_size as u64)?;
+        let mut buf = [0u8; XP_IO_CHUNK];
+        loop {
+            let got = from
+                .read(&mut buf)
+                .map_err(|e| HelperError::from_io(&e, "read archive output failed"))?;
+            if got == 0 {
+                return extract_file_close(out, st.st_mode, st.st_mtime);
+            }
+            self.extract_write(&mut out, &buf[..got])?;
+        }
+    }
+}
+
+fn link_refused() -> HelperError {
+    HelperError::new(
+        ErrorCode::Forbidden,
+        libc::ELOOP,
+        "archive contains a link; links are not extracted",
+    )
+}
+
+/// Whether the target of a link is the bare name of something in the link's own folder.
+fn names_a_neighbour(target: &[u8]) -> bool {
+    !matches!(target, b"" | b"." | b"..") && !target.contains(&b'/') && target.len() <= XP_NAME_MAX
 }
 
 fn extract_file_close(file: File, mode: u32, mtime_sec: i64) -> HelperResult<()> {
@@ -1268,6 +1329,7 @@ fn tar_checksum_ok(h: &[u8; 512]) -> bool {
 fn tar_parse_pax(
     data: &[u8],
     override_path: &mut Option<Vec<u8>>,
+    override_link: &mut Option<Vec<u8>>,
     override_size: &mut Option<u64>,
 ) -> HelperResult<()> {
     let mut pos = 0usize;
@@ -1297,7 +1359,7 @@ fn tar_parse_pax(
         };
         let key = &kv[..eq_pos];
         let value = &kv[eq_pos + 1..];
-        if key == b"path" {
+        if key == b"path" || key == b"linkpath" {
             if value.len() > XP_MAX_PATH_BYTES {
                 return Err(HelperError::new(
                     ErrorCode::LimitExceeded,
@@ -1312,7 +1374,11 @@ fn tar_parse_pax(
                     "archive entry name contains a NUL byte",
                 ));
             }
-            *override_path = Some(value.to_vec());
+            if key == b"path" {
+                *override_path = Some(value.to_vec());
+            } else {
+                *override_link = Some(value.to_vec());
+            }
         } else if key == b"size" {
             if value.is_empty() || value.len() > 18 || !value.iter().all(|b| b.is_ascii_digit()) {
                 return Err(archive_malformed());
@@ -1348,6 +1414,8 @@ fn extract_tar(
     let mut h = [0u8; 512];
     let mut use_first = true;
     let mut override_path: Option<Vec<u8>> = None;
+    let mut override_link: Option<Vec<u8>> = None;
+    let mut links: Vec<(String, String)> = Vec::new();
     let mut override_size: Option<u64> = None;
     let mut buf = [0u8; XP_IO_CHUNK];
 
@@ -1358,7 +1426,7 @@ fn extract_tar(
         } else {
             let n = r.read_full(&mut h)?;
             if n == 0 {
-                return Ok(());
+                return x.copy_links(links);
             }
             if n != 512 {
                 return Err(archive_malformed());
@@ -1367,7 +1435,7 @@ fn extract_tar(
         if h.iter().all(|&b| b == 0) {
             let n = r.read_full(&mut h)?;
             if n == 0 || (n == 512 && h.iter().all(|&b| b == 0)) {
-                return Ok(());
+                return x.copy_links(links);
             }
             return Err(archive_malformed());
         }
@@ -1383,7 +1451,7 @@ fn extract_tar(
         let mtime_sec = tar_number(&h[136..148]).unwrap_or(0) as i64;
         let kind = h[156];
 
-        if kind == b'x' || kind == b'L' {
+        if matches!(kind, b'x' | b'L' | b'K') {
             let meta_pad = (512 - (raw_size % 512)) % 512;
             let max_hdr = if kind == b'x' {
                 XP_MAX_PAX_BYTES as u64
@@ -1403,26 +1471,34 @@ fn extract_tar(
             }
             r.skip_exact(meta_pad)?;
             if kind == b'x' {
-                tar_parse_pax(&data, &mut override_path, &mut override_size)?;
+                tar_parse_pax(
+                    &data,
+                    &mut override_path,
+                    &mut override_link,
+                    &mut override_size,
+                )?;
             } else {
-                let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
-                override_path = Some(data[..end].to_vec());
+                let name = Some(cstr_prefix(&data).to_vec());
+                if kind == b'L' {
+                    override_path = name;
+                } else {
+                    override_link = name;
+                }
             }
             continue;
         }
-        if kind == b'g' || kind == b'K' {
+        if kind == b'g' {
             let meta_pad = (512 - (raw_size % 512)) % 512;
             r.skip_exact(raw_size + meta_pad)?;
             continue;
         }
         let size = override_size.take().unwrap_or(raw_size);
         let pad = (512 - (size % 512)) % 512;
-        if kind == b'1' || kind == b'2' {
-            return Err(HelperError::new(
-                ErrorCode::Forbidden,
-                libc::ELOOP,
-                "archive contains a link; links are not extracted",
-            ));
+        let target = override_link
+            .take()
+            .unwrap_or_else(|| cstr_prefix(&h[157..257]).to_vec());
+        if kind == b'1' || (kind == b'2' && !names_a_neighbour(&target)) {
+            return Err(link_refused());
         }
         if kind == b'3' || kind == b'4' || kind == b'6' {
             return Err(HelperError::new(
@@ -1431,7 +1507,7 @@ fn extract_tar(
                 "archive contains a device or FIFO entry",
             ));
         }
-        if !matches!(kind, b'0' | 0 | b'7' | b'5') {
+        if !matches!(kind, b'0' | 0 | b'7' | b'5' | b'2') {
             return Err(HelperError::new(
                 ErrorCode::Validation,
                 libc::EINVAL,
@@ -1462,6 +1538,20 @@ fn extract_tar(
             continue;
         };
         progress.entry(&path)?;
+        if kind == b'2' {
+            let (folder, _) = split_rel_path(&path)?;
+            let target = text(&target);
+            let target = if folder.is_empty() {
+                target
+            } else {
+                format!("{folder}/{target}")
+            };
+            x.count(0)?;
+            links.push((path, target));
+            r.skip_exact(size + pad)?;
+            progress.entry_done();
+            continue;
+        }
         if kind == b'5' || trailing_slash {
             x.extract_dir(&path, mode_u64 as u32)?;
             r.skip_exact(size + pad)?;
@@ -1568,11 +1658,7 @@ fn extract_zip(
             let fmt = umode & libc::S_IFMT;
             if fmt != 0 {
                 if fmt == libc::S_IFLNK {
-                    return Err(HelperError::new(
-                        ErrorCode::Forbidden,
-                        libc::ELOOP,
-                        "archive contains a link; links are not extracted",
-                    ));
+                    return Err(link_refused());
                 }
                 if fmt == libc::S_IFDIR {
                     is_dir = true;
@@ -1799,7 +1885,7 @@ pub fn op_extract(
     home_dirfd: BorrowedFd<'_>,
     uid: u32,
     req: &Value,
-    max_list_entries: usize,
+    max_entries: usize,
     archive_quota_bytes: u64,
     progress: &mut ArchiveProgress<'_>,
 ) -> HelperResult<Value> {
@@ -1917,7 +2003,7 @@ pub fn op_extract(
 
     let mut state = ExtractState::new(
         root,
-        max_list_entries as u64,
+        max_entries as u64,
         archive_byte_ceiling(archive_quota_bytes),
     );
 
@@ -2027,7 +2113,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
     use std::path::PathBuf;
-    use xpanel_core::protocol::{MAX_FILE_MODE, MAX_LIST_ENTRIES_CEILING};
+    use xpanel_core::protocol::{MAX_ARCHIVE_ENTRIES, MAX_FILE_MODE};
 
     /// A temporary account home owned by the test user.
     struct Home {
@@ -2059,7 +2145,7 @@ mod tests {
                 self.uid,
                 &serde_json::json!({ "paths": ["site"], "destination": destination }),
                 i64::from(MAX_FILE_MODE),
-                MAX_LIST_ENTRIES_CEILING,
+                MAX_ARCHIVE_ENTRIES,
                 0,
                 &mut ArchiveProgress::new(&mut out, &stop),
             );
@@ -2078,7 +2164,7 @@ mod tests {
                 self.fd.as_fd(),
                 self.uid,
                 &serde_json::json!({ "path": path, "destination": destination }),
-                MAX_LIST_ENTRIES_CEILING,
+                MAX_ARCHIVE_ENTRIES,
                 0,
                 &mut ArchiveProgress::new(&mut out, &stop),
             );
@@ -2151,6 +2237,58 @@ mod tests {
     }
 
     #[test]
+    fn a_link_to_a_file_beside_it_becomes_a_file_and_any_other_is_refused() {
+        let long = "n".repeat(120);
+        let pack = |home: &Home, format: &str, links: &str| {
+            let script = format!(
+                "cd \"$0/site/assets\" && {links} && cd ../.. && tar -czf site.tar.gz --format={format} site && rm -r site"
+            );
+            let out = std::process::Command::new("/bin/bash")
+                .args(["-ec", &script])
+                .arg(&home.root)
+                .output()
+                .expect("tar");
+            assert!(out.status.success(), "{out:?}");
+        };
+        for format in ["gnu", "pax"] {
+            let home = Home::new();
+            // The first one is packed before the file it leads to, by way of the last.
+            pack(
+                &home,
+                format,
+                &format!("echo long > {long}.js && ln -s z.js 0.js && ln -s {long}.js z.js"),
+            );
+            home.extract("site.tar.gz", "out", false)
+                .0
+                .expect("extract");
+            for name in ["0.js", "z.js"] {
+                let path = home.root.join("out/site/assets").join(name);
+                assert!(std::fs::symlink_metadata(&path).expect("there").is_file());
+                assert_eq!(std::fs::read(path).expect("read"), b"long\n");
+            }
+        }
+        for links in [
+            "ln -s ../index.html up",
+            "ln -s /etc/hostname out",
+            "ln -s .. folder",
+            "ln -s missing nothing",
+            "ln -s b a && ln -s a b",
+            "mkdir deep && ln -s deep beside",
+            "ln app.js hard",
+        ] {
+            let home = Home::new();
+            pack(&home, "gnu", links);
+            let refused = home.extract("site.tar.gz", "out", false).0;
+            let message = refused.expect_err(links).into_payload().message;
+            assert!(
+                message.contains("links are not extracted"),
+                "{links}: {message}"
+            );
+            assert_eq!(home.names(), ["site.tar.gz"], "{links}");
+        }
+    }
+
+    #[test]
     fn extract_reports_a_zip_by_entries_and_a_tar_by_the_archive_read() {
         let home = Home::new();
         home.compress("site.zip", false).0.expect("zip");
@@ -2184,6 +2322,24 @@ mod tests {
             std::fs::read(home.root.join("from-tar/site/assets/app.js")).expect("extracted"),
             vec![b'y'; 70_000]
         );
+    }
+
+    #[test]
+    fn the_files_of_a_large_application_are_extracted() {
+        let home = Home::new();
+        let mut zip = zip::ZipWriter::new(File::create(home.root.join("app.zip")).unwrap());
+        for at in 0..11_000 {
+            zip.add_directory(
+                format!("app/{at}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        }
+        zip.finish().unwrap();
+        let (res, progress) = home.extract("app.zip", "out", false);
+        res.expect("extract");
+        assert_eq!(progress.last().expect("a last line").entries, 11_000);
+        assert!(home.root.join("out/app/10999").is_dir());
     }
 
     #[test]

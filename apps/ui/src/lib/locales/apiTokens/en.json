@@ -1,0 +1,66 @@
+{
+  "roleNote": "A new token inherits your role ({role}). You can limit what it can do, where it works and when it expires.",
+  "create": "Create API token",
+  "createButton": "Create token",
+  "created": "API token created",
+  "createFailed": "The token could not be created",
+  "revoke": "Revoke",
+  "revoked": "API token revoked",
+  "revokeTitle": "Revoke API token",
+  "revokeBody": "Revoke the token \"{name}\" now? Anything that uses it stops working.",
+  "emptyTitle": "No API tokens yet",
+  "emptyBody": "Create a token for a script, a billing system or an AI agent. It never reaches more than you do.",
+  "secretTitle": "Your new API token",
+  "secretBody": "Copy the token now and keep it in a secret store. It is shown only once.",
+  "connectTitle": "Connect",
+  "connectBody": "Send the token as a bearer header. The OpenAPI document lists every function your role can call.",
+  "openapi": "OpenAPI document",
+  "role": {
+    "root": "root",
+    "reseller": "reseller",
+    "user": "account owner",
+    "team": "team member",
+    "mailbox": "mailbox"
+  },
+  "state": {
+    "active": "Active",
+    "expired": "Expired",
+    "revoked": "Revoked"
+  },
+  "column": {
+    "name": "Token",
+    "state": "State",
+    "reach": "Reach",
+    "lastUsed": "Last used",
+    "expires": "Expires"
+  },
+  "reach": {
+    "accounts": "{count, plural, one {# account} other {# accounts}}",
+    "domains": "Domains: {count}"
+  },
+  "field": {
+    "name": "Name",
+    "nameHint": "Up to 50 letters, digits, - or _.",
+    "expiry": "Expires after (days)",
+    "expiryHint": "From 1 to 365 days.",
+    "ips": "Allowed addresses",
+    "ipsHint": "Optional. IP addresses or CIDR ranges, separated by commas.",
+    "accounts": "Limit to accounts",
+    "accountsHint": "Optional. Account usernames, separated by commas. Empty reaches every account you manage.",
+    "scopes": "Scopes",
+    "everything": "Everything my role ({role}) can do",
+    "domains": "Limit to domains",
+    "domainsHint": "Optional. Separate names with commas. Only operations targeting one of these domains remain available. Account-wide lists are blocked."
+  },
+  "grant": {
+    "none": "No access",
+    "read": "Read",
+    "write": "Read and change"
+  },
+  "snippet": {
+    "curl": "Check the token",
+    "sdk": "Create the client",
+    "mcp": "MCP client over HTTP",
+    "stdio": "MCP on this server (stdio)"
+  }
+}

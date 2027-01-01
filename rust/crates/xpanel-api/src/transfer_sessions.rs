@@ -1755,8 +1755,8 @@ pub(crate) fn source_available(account: &xpanel_state::StoredAccount) -> bool {
 }
 
 /// The kinds of settings `a` has here that a transfer does not carry, so the review can name
-/// them before the move.
-fn left_behind(
+/// them before the move, and the check of a standby server before the switch.
+pub(crate) fn left_behind(
     store: &StateStore,
     snap: &xpanel_state::StateSnapshot,
     a: &xpanel_state::StoredAccount,
@@ -1784,6 +1784,7 @@ fn left_behind(
         ("team", AccountSetting::Team),
         ("staging", AccountSetting::Staging),
         ("mail-archive", AccountSetting::MailArchive),
+        ("mail-domains", AccountSetting::MailDomains),
     ] {
         if store
             .read_account_setting::<Value>(&a.id, setting)?
@@ -1794,7 +1795,13 @@ fn left_behind(
     }
     if store
         .read_json_value(&paths::account_runtime(&a.username))?
-        .is_some_and(|saved| says(&saved))
+        .is_some_and(|mut saved| {
+            // Its Redis and Memcached come along.
+            if let Some(kept) = saved.as_object_mut() {
+                kept.remove("cache");
+            }
+            says(&saved)
+        })
     {
         kinds.push("applications");
     }

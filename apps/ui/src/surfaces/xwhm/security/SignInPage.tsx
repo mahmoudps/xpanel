@@ -25,6 +25,7 @@ import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { EveryPasskey } from './EveryPasskey.tsx'
 import { describeApiError, useSecurityText } from './i18n.ts'
 import { FactGrid, joinLineList, ListTextareaField, parseLineList, SecurityPageShell } from './shared.tsx'
 import type { WorkspacePageProps } from './types.ts'
@@ -115,7 +116,7 @@ export function SignInPage(props: WorkspacePageProps) {
   const { me, refreshSession } = useAuth()
   const { pushToast } = useToast()
 
-  const [tab, setTab] = useState<'policy' | 'lockouts' | 'oidc'>('policy')
+  const [tab, setTab] = useState<'policy' | 'lockouts' | 'passkeys' | 'oidc'>('policy')
   const [saving, setSaving] = useState(false)
 
   const { data, loading, error, reload: loadData } = useLiveResource(async (signal) => {
@@ -595,7 +596,7 @@ export function SignInPage(props: WorkspacePageProps) {
     >
       <Tabs
         value={tab}
-        onValueChange={(next) => setTab(next as 'policy' | 'lockouts' | 'oidc')}
+        onValueChange={(next) => setTab(next as 'policy' | 'lockouts' | 'passkeys' | 'oidc')}
         items={[
           {
             value: 'policy',
@@ -830,6 +831,11 @@ export function SignInPage(props: WorkspacePageProps) {
                 emptyDescription={t('xwhmSecurity.signIn.lockedUsernamesIpAddressesAppear')}
               />
             ),
+          },
+          {
+            value: 'passkeys',
+            label: t('xwhmSecurity.signIn.passkeys'),
+            content: <EveryPasskey />,
           },
           {
             value: 'oidc',

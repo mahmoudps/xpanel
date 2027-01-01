@@ -337,8 +337,13 @@ impl DatabaseEngine {
     }
 }
 
+/// The folder of an engine's records inside an account's folder.
+pub(crate) fn databases_dir(engine: DatabaseEngine) -> String {
+    format!("databases/{}", engine.dir())
+}
+
 pub fn account_databases_dir(username: &str, engine: DatabaseEngine) -> String {
-    format!("{ACCOUNTS_DIR}/{username}/databases/{}", engine.dir())
+    format!("{}/{}", account_dir(username), databases_dir(engine))
 }
 
 pub fn account_database(username: &str, engine: DatabaseEngine, name: &str) -> String {
@@ -466,12 +471,14 @@ pub enum AccountSetting {
     AnnouncementDismissals,
     /// The mail archive policy of the account's domains.
     MailArchive,
+    /// Transport security, reports and footer of the account's mail domains.
+    MailDomains,
     /// There while the account, back from a snapshot of the panel, waits for its files.
     AwaitsFiles,
 }
 
 impl AccountSetting {
-    pub const ALL: [AccountSetting; 14] = [
+    pub const ALL: [AccountSetting; 15] = [
         Self::WebExtras,
         Self::WebApps,
         Self::EdgeCache,
@@ -485,6 +492,7 @@ impl AccountSetting {
         Self::Staging,
         Self::AnnouncementDismissals,
         Self::MailArchive,
+        Self::MailDomains,
         Self::AwaitsFiles,
     ];
 
@@ -504,6 +512,7 @@ impl AccountSetting {
             Self::Staging => "staging.json",
             Self::AnnouncementDismissals => "announcement-dismissals.json",
             Self::MailArchive => "mail/archive.json",
+            Self::MailDomains => "mail/domains.json",
             Self::AwaitsFiles => "awaits-files.json",
         }
     }
@@ -528,6 +537,8 @@ pub enum AlertingFile {
     Channels,
     /// Channel secrets, readable by root only.
     Secrets,
+    /// The key pair that signs browser notifications, readable by root only (server scope).
+    PushKey,
     /// Every alert and its state (server scope, written by the agent).
     Alerts,
     /// The outbox, the delivery log and the rate-limit windows (server scope).
@@ -543,6 +554,7 @@ impl AlertingFile {
             Self::Policy => "policy.json",
             Self::Channels => "channels.json",
             Self::Secrets => "secrets.json",
+            Self::PushKey => "push-key.json",
             Self::Alerts => "alerts.json",
             Self::Deliveries => "deliveries.json",
             Self::Cursors => "cursors.json",

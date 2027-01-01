@@ -4,7 +4,7 @@ import { Button } from '../../components/Button.tsx'
 import { Card } from '../../components/Card.tsx'
 import { PageHeader } from '../../components/PageHeader.tsx'
 import { useToast } from '../../components/Toast.tsx'
-import { ApiError, apiPost } from '../../lib/api-client.ts'
+import { apiPost } from '../../lib/api-client.ts'
 import { useAuth } from '../../lib/auth-context.tsx'
 import { useI18n } from '../../lib/i18n.tsx'
 import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
@@ -20,7 +20,7 @@ export function PasswordChangeForm() {
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [error, setError] = useState<unknown>(null)
 
   const fields = useAuthFields({
     currentPassword: currentPassword ? null : t('auth.passwordPlaceholder'),
@@ -49,11 +49,7 @@ export function PasswordChangeForm() {
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
-      if (err instanceof ApiError) {
-        setError({ message: err.message, unknownOutcome: err.unknownOutcome })
-      } else {
-        setError({ message: t('states.errorDefaultBody'), unknownOutcome: false })
-      }
+      setError(err)
     } finally {
       setSubmitting(false)
     }

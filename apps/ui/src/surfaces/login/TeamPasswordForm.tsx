@@ -4,7 +4,7 @@ import { IsolatedText } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
 import { ErrorState } from '../../components/ErrorState.tsx'
 import { StatusBadge } from '../../components/StatusBadge.tsx'
-import { ApiError, apiPost } from '../../lib/api-client.ts'
+import { apiPost } from '../../lib/api-client.ts'
 import { useI18n } from '../../lib/i18n.tsx'
 import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
 import { AuthLayout } from './AuthLayout.tsx'
@@ -18,7 +18,7 @@ export function TeamPasswordForm() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [doneLogin, setDoneLogin] = useState<string | null>(null)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [error, setError] = useState<unknown>(null)
 
   const fields = useAuthFields({
     password: password.length < 8 ? t('auth.passwordMinLength') : null,
@@ -42,11 +42,7 @@ export function TeamPasswordForm() {
     } catch (err) {
       setPassword('')
       setConfirmPassword('')
-      if (err instanceof ApiError) {
-        setError({ message: err.message, unknownOutcome: err.unknownOutcome })
-      } else {
-        setError({ message: t('states.errorDefaultBody'), unknownOutcome: false })
-      }
+      setError(err)
     } finally {
       setSubmitting(false)
     }

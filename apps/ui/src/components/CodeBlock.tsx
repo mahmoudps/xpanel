@@ -26,14 +26,13 @@ export interface CodeBlockProps {
   }
 }
 
-const SHELL = /^(bash|sh)$/
 const languageOf = (code: string) => (isCommand(code) ? 'bash' : /^SET /.test(code) ? 'SQL' : '')
 
 export function CodeBlock({ title, code, language = languageOf(code), copyable = true, wrap, empty, follow = false, part }: CodeBlockProps) {
   const { dir, t } = useI18n()
   const heading = useId()
   const [state, setState] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle')
-  const shell = SHELL.test(language)
+  const shell = language === 'bash'
   const wraps = wrap ?? shell
   const Icon = shell ? SquareTerminal : FileCode2
   // Each line keeps its line break; the one that ends a file starts no line of its own.

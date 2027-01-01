@@ -2,6 +2,8 @@ use crate::migrate::checksum_of;
 use crate::{OPERATIONAL_SCHEMA_VERSION, OperationalMigrationMode};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
+/// Closed since the first public release: the release that runs carries out an update, and refuses one
+/// with another list. A new table is made where the database is opened, as `passkeys` is.
 pub const EMBEDDED_MIGRATION_SQLS: &[(&str, &str)] = &[
     ("0001_init.sql", include_str!("migrations/0001_init.sql")),
     (

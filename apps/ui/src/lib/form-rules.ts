@@ -54,14 +54,24 @@ export function isPhpSizeAbove(value: string, mb: number): boolean {
 
 type PhpIni = Readonly<Record<string, string>>
 
-/** What a php.ini form shows: the saved values, and what PHP runs with where none is saved. */
-export function shownPhpIni(ini: PhpIni, defaults: PhpIni | undefined): Record<string, string> {
-  return { ...defaults, ...ini }
+/** A php.ini form: the values it shows, and the saved and PHP's own values it was opened with. */
+export interface PhpIniForm {
+  readonly ini: Record<string, string>
+  readonly own: PhpIni
+  readonly defaults: PhpIni
 }
 
-/** What such a form sends: a value nobody changed from PHP's own is not saved as one of the reader's. */
-export function changedPhpIni(values: PhpIni, ini: PhpIni, defaults: PhpIni | undefined): Record<string, string> {
-  return Object.fromEntries(Object.entries(values).filter(([key, value]) => key in ini || value.trim() !== defaults?.[key]))
+/** Shows the saved values, and what PHP runs with where none is saved. */
+export function phpIniForm(own: PhpIni, defaults: PhpIni = {}): PhpIniForm {
+  return { ini: { ...defaults, ...own }, own, defaults }
+}
+
+/**
+ * What such a form sends: a value nobody changed from PHP's own is not saved as one of the reader's.
+ * It compares with what the form was opened with: PHP's own values can change while it is edited.
+ */
+export function changedPhpIni({ ini, own, defaults }: PhpIniForm): Record<string, string> {
+  return Object.fromEntries(Object.entries(ini).filter(([key, value]) => key in own || value.trim() !== defaults[key]))
 }
 
 /** A capacity as the API takes it: a whole number or `unlimited`; null for anything else. */

@@ -30,7 +30,15 @@ export interface Day {
 
 export interface CleanerView {
   readonly revision: string
-  readonly policy: { readonly nightly: boolean; readonly clean: boolean }
+  readonly policy: { readonly nightly: boolean; readonly clean: boolean; readonly arrival: boolean }
+  /** The watch that reads files as they arrive. */
+  readonly arrival: {
+    readonly state: 'off' | 'watching' | 'unavailable'
+    readonly reason: 'kernel' | 'refused' | null
+    readonly since: string | null
+    readonly files: number
+    readonly missedAt: string | null
+  }
   readonly work: Work | null
   readonly checkedAt: string | null
   readonly nextAt: string | null
@@ -52,6 +60,9 @@ export interface FoundFile {
   readonly changedAt: string | null
   readonly foundAt: string
   readonly way: Way
+  /** The administrator's own rules that name the file, and what the first says of itself. */
+  readonly rules: readonly string[]
+  readonly note: string | null
 }
 
 export interface HonestFile {

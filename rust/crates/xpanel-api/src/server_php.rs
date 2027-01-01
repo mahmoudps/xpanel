@@ -993,6 +993,42 @@ pub fn account_ini_apply(
     Ok(applied(account_ini_view(store, &saved, &shared)?))
 }
 
+/// The limit after which a page of the site is named in its slow log; no `seconds` is off. The
+/// sites that share its PHP-FPM pool take it too.
+pub fn account_slow_log_set(
+    store: &StateStore,
+    account_id: &str,
+    body: &Value,
+    opts: &MutationOptions,
+) -> Result<Value> {
+    let obj = only(body, &["domainId", "seconds"])?;
+    let seconds: Option<u32> = serde_json::from_value(body["seconds"].clone()).map_err(|_| {
+        err(
+            ErrorCode::Validation,
+            "the slow log limit is a number of seconds, or empty for off",
+        )
+    })?;
+    let id = obj
+        .get("domainId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| err(ErrorCode::Validation, "domainId is required"))?;
+    let domain = account_php_domain(store, account_id, Some(id))?;
+    let siblings = pool_siblings(store, &domain)?;
+    for sibling in &siblings {
+        let mut php = sibling.php.clone();
+        php.slow_log_seconds = seconds;
+        let patch = DomainPatch {
+            php: Some(php),
+            ..Default::default()
+        };
+        store.update_domain(&sibling.id, &patch, opts)?;
+    }
+    Ok(applied(json!({
+        "domainId": domain.id, "seconds": seconds,
+        "sharedWith": siblings.iter().filter(|d| d.id != domain.id).map(|d| &d.name).collect::<Vec<_>>(),
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1037,6 +1073,7 @@ mod tests {
             fpm: built_in_pool(),
             ini: BTreeMap::from([("memory_limit".to_owned(), "256M".to_owned())]),
             disabled_functions: Vec::new(),
+            slow_log_seconds: None,
         };
         let settled = settle_version(given.clone(), &host(), "5.6");
         assert_eq!(settled.version, "7.4");

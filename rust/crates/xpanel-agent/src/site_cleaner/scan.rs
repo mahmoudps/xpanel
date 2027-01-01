@@ -9,7 +9,10 @@ use xpanel_core::{ErrorCode, Result};
 
 use super::originals::{Software, Sums, is_plain};
 use super::programs::{self, Install};
-use super::{FULL_AFTER, Found, Origin, Record, database, helper, iso, joined, roots_of, snapshot};
+use super::{
+    FULL_AFTER, Found, Origin, Record, WRITES, database, helper, iso, joined, roots_of, rules,
+    snapshot,
+};
 use crate::crypto_util::sha256_hex;
 use crate::ports::AccountRecord;
 use crate::routes::AgentAppState;
@@ -39,7 +42,13 @@ fn installs_of(slice: &Value) -> Vec<Install> {
 
 /// One finding as the helper reports it. The id names the place and the content, so that a
 /// changed file is a new finding.
-fn found_of(root: &str, folder: &str, raw: &Value, reason: &str, now: &str) -> (Found, String) {
+pub(super) fn found_of(
+    root: &str,
+    folder: &str,
+    raw: &Value,
+    reason: &str,
+    now: &str,
+) -> (Found, String) {
     let text = |key: &str| raw[key].as_str().unwrap_or_default().to_owned();
     let number = |key: &str| raw[key].as_i64().unwrap_or(0);
     let path = joined(folder, &text("path"));
@@ -60,6 +69,8 @@ fn found_of(root: &str, folder: &str, raw: &Value, reason: &str, now: &str) -> (
         found_at: now.to_owned(),
         origin: None,
         script: None,
+        rules: Vec::new(),
+        note: None,
     };
     (found, text("md5"))
 }
@@ -77,13 +88,34 @@ fn plugin_of(path: &str) -> Option<(String, &str, &str)> {
 
 /// Asks the publishers about the files found inside their plugins: a file that is exactly as
 /// published is no finding.
-struct Plugins<'a> {
+pub(super) struct Plugins<'a> {
     state: &'a AgentAppState,
     acc: &'a AccountRecord,
     known: BTreeMap<String, Option<(Software, Sums)>>,
 }
 
-impl Plugins<'_> {
+impl<'a> Plugins<'a> {
+    pub(super) fn new(state: &'a AgentAppState, acc: &'a AccountRecord) -> Self {
+        Self {
+            state,
+            acc,
+            known: BTreeMap::new(),
+        }
+    }
+
+    /// The findings of one answer of the helper that stay.
+    pub(super) async fn of(&mut self, root: &str, answer: &Value, now: &str) -> Vec<Found> {
+        let mut out = Vec::new();
+        for raw in answer["found"].as_array().into_iter().flatten() {
+            let reason = raw["reason"].as_str().unwrap_or_default();
+            let (mut found, md5) = found_of(root, "", raw, reason, now);
+            if self.judge(&mut found, &md5).await {
+                out.push(found);
+            }
+        }
+        out
+    }
+
     /// Whether the finding stays; it then names its plugin.
     async fn judge(&mut self, found: &mut Found, md5: &str) -> bool {
         let Some((folder, slug, file)) = plugin_of(&found.path) else {
@@ -209,11 +241,7 @@ async fn website(
     wanted: &Wanted,
     now: &str,
 ) -> Result<(Vec<Found>, Vec<Install>, u64)> {
-    let mut plugins = Plugins {
-        state,
-        acc,
-        known: BTreeMap::new(),
-    };
+    let mut plugins = Plugins::new(state, acc);
     let mut all: BTreeMap<String, Found> = BTreeMap::new();
     let (mut installs, mut files) = (Vec::new(), 0u64);
     let mut after = String::new();
@@ -231,12 +259,8 @@ async fn website(
         };
         files += slice["files"].as_u64().unwrap_or(0);
         installs.extend(installs_of(&slice));
-        for raw in slice["found"].as_array().into_iter().flatten() {
-            let reason = raw["reason"].as_str().unwrap_or_default();
-            let (mut found, md5) = found_of(root, "", raw, reason, now);
-            if plugins.judge(&mut found, &md5).await {
-                all.insert(found.path.clone(), found);
-            }
+        for found in plugins.of(root, &slice, now).await {
+            all.insert(found.path.clone(), found);
         }
         match slice["next"].as_str() {
             Some(next) if all.len() < MOST_FOUND => next.clone_into(&mut after),
@@ -259,8 +283,9 @@ async fn website(
 }
 
 /// What an account's record says after a look: a finding keeps the day it was first seen, what
-/// the operator called harmless stays out while it is the same, and new ones are counted.
-fn settle(record: &mut Record, mut found: Vec<Found>) {
+/// the operator called harmless stays out while it is the same, and new ones are counted. Answers
+/// whether something certain is new.
+fn settle(record: &mut Record, mut found: Vec<Found>) -> bool {
     let honest: BTreeSet<&str> = record.honest.iter().map(|h| h.found.id.as_str()).collect();
     found.retain(|f| !honest.contains(f.id.as_str()));
     let before: BTreeMap<String, String> = record
@@ -282,6 +307,52 @@ fn settle(record: &mut Record, mut found: Vec<Found>) {
     }
     record.today().found += new;
     record.found = found;
+    certain
+}
+
+/// Writes down what new files of a website hold: for those files it is all that is known now, but
+/// a difference from the publisher's original stays until the next comparison. Answers whether
+/// something certain is new.
+pub(super) fn arrived(
+    record: &mut Record,
+    root: &str,
+    files: &[String],
+    found: Vec<Found>,
+) -> bool {
+    let read: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    let mut all = record.found.clone();
+    all.retain(|f| {
+        f.root != root
+            || f.script.is_some()
+            || f.reason.starts_with("core-")
+            || !read.contains(f.path.as_str())
+    });
+    let known: BTreeSet<(String, String)> = all
+        .iter()
+        .map(|f| (f.root.clone(), f.path.clone()))
+        .collect();
+    all.extend(
+        found
+            .into_iter()
+            .filter(|f| !known.contains(&(f.root.clone(), f.path.clone()))),
+    );
+    all.truncate(MOST_FOUND);
+    settle(record, all)
+}
+
+/// Adds what new files were found to hold since a look began: it may have passed their folder.
+fn keep_arrived(found: &mut Vec<Found>, recorded: &[Found], begun: &str) {
+    let arrived: Vec<Found> = recorded
+        .iter()
+        .filter(|f| f.found_at.as_str() >= begun)
+        .filter(|f| {
+            !found
+                .iter()
+                .any(|k| (&k.root, &k.path) == (&f.root, &f.path))
+        })
+        .cloned()
+        .collect();
+    found.extend(arrived);
 }
 
 /// Looks into every website of the account; `everything` reads all files, not only changed ones.
@@ -301,7 +372,8 @@ pub(super) async fn account(
     let snapshot = snapshot(state)?;
     let (mut found, mut programs, mut files) = (Vec::new(), Vec::new(), 0);
     let (mut failed, mut whole) = (None, true);
-    for root in roots_of(&snapshot, acc) {
+    let roots = roots_of(&snapshot, acc);
+    for root in roots.iter().cloned() {
         let here = |f: &&Found| f.root == root;
         let honest = before.honest.iter().map(|h| &h.found);
         let known = before.found.iter().chain(honest).filter(here);
@@ -344,10 +416,27 @@ pub(super) async fn account(
             scripts
         }));
     }
+    let since = if full { 0 } else { before.since - OVERLAP };
+    let read_with = match rules::look(state, acc, &roots, &before, since, &now).await {
+        Ok((by_rule, reading)) => {
+            rules::join(&mut found, by_rule);
+            reading
+        }
+        Err(e) => {
+            tracing::warn!(account = %acc.account.username, error = %e.message, "files not read with the rules");
+            let earlier = before.found.iter().filter(|f| f.reason == rules::REASON);
+            rules::join(&mut found, earlier.cloned().collect());
+            failed = failed.or(Some(e));
+            before.rules.clone()
+        }
+    };
     // The operator may have decided something about a file while the look was at work.
+    let _one = WRITES.lock().await;
     let mut record = Record::read(id)?;
+    keep_arrived(&mut found, &record.found, &now);
     settle(&mut record, found);
     record.files = files;
+    record.rules = read_with;
     record.checked_at = Some(now.clone());
     record.programs = match full {
         true => programs,
@@ -420,6 +509,60 @@ mod tests {
             ("core-changed", true, 1)
         );
         assert!(!b.certain);
+    }
+
+    #[test]
+    fn a_file_that_arrives_during_a_look_stays_known() {
+        let recorded = [
+            found("old.php", "1", "2026-12-30T02:00:00Z"),
+            found("new.php", "1", "2026-12-31T02:10:00Z"),
+            found("both.php", "1", "2026-12-31T02:11:00Z"),
+        ];
+        let mut seen = vec![found("both.php", "2", "2026-12-31T02:00:00Z")];
+        keep_arrived(&mut seen, &recorded, "2026-12-31T02:00:00Z");
+        let paths: Vec<&str> = seen.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["both.php", "new.php"]);
+    }
+
+    #[test]
+    fn a_new_file_replaces_what_was_known_of_it_and_nothing_else() {
+        let mut record = Record::default();
+        let mut original = found("wp-login.php", "1", "day 1");
+        original.reason = "core-changed".to_owned();
+        settle(
+            &mut record,
+            vec![
+                found("a.php", "1", "day 1"),
+                found("b.php", "1", "day 1"),
+                original,
+            ],
+        );
+        let files = ["a.php", "c.php", "wp-login.php"].map(str::to_owned);
+        assert!(arrived(
+            &mut record,
+            "www",
+            &files,
+            vec![found("c.php", "1", "day 2")]
+        ));
+        let paths: Vec<&str> = record.found.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["b.php", "wp-login.php", "c.php"]);
+        assert!(!arrived(
+            &mut record,
+            "www",
+            &files[1..2],
+            vec![found("c.php", "1", "day 3")]
+        ));
+        assert!(!arrived(
+            &mut record,
+            "shop",
+            &["b.php".to_owned()],
+            Vec::new()
+        ));
+        assert_eq!(
+            record.found.len(),
+            3,
+            "a file of another website is another file"
+        );
     }
 
     #[test]

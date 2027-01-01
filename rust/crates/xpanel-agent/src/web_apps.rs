@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::{ErrorCode, Result};
 
-use crate::account_runtime::{PY_DEPS, RuntimeApp, RuntimeKind, is_home_relative};
+use crate::account_runtime::{
+    PY_DEPS, RuntimeApp, RuntimeKind, app_path, is_home_relative, venv_python,
+};
 use crate::error::xpanel_err;
 use crate::ports::AccountRecord;
 
@@ -44,8 +46,6 @@ const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 const GIT: &str = "/usr/bin/git";
 const UNZIP: &str = "/usr/bin/unzip";
 const SH: &str = "/bin/sh";
-const NPM: &str = "/usr/bin/npm";
-const PYTHON: &str = "/usr/bin/python3";
 const BUNDLE: &str = "/usr/bin/bundle";
 /// tar needs its target first; unzip and git create theirs. Both paths travel as `$1` and `$2`,
 /// never as shell text.
@@ -517,11 +517,12 @@ pub fn stage_argv(
     )
 }
 
-fn deps_line(runtime: RuntimeKind) -> String {
-    match runtime {
-        RuntimeKind::Node => format!("[ ! -f package.json ] || {NPM} install --no-audit --no-fund"),
+fn deps_line(app: &RuntimeApp) -> String {
+    match app.runtime {
+        RuntimeKind::Node => "[ ! -f package.json ] || npm install --no-audit --no-fund".to_owned(),
         RuntimeKind::Python => {
-            format!("[ ! -f requirements.txt ] || {PYTHON} -c \"{PY_DEPS}\"")
+            let python = venv_python(app);
+            format!("[ ! -f requirements.txt ] || {python} -c \"{PY_DEPS}\"")
         }
         _ => format!(
             "[ ! -f Gemfile ] || BUNDLE_GEMFILE=\"$PWD/Gemfile\" BUNDLE_PATH=\"$PWD/vendor/bundle\" {BUNDLE} install"
@@ -548,7 +549,7 @@ pub fn deploy_script(
         lines.push(words.join(" "));
     }
     if w.category == WebAppCategory::Server || w.build_command.is_some() {
-        lines.push(deps_line(app.runtime));
+        lines.push(deps_line(app));
     }
     lines.extend(w.build_command.clone());
     lines.push(format!(": > {DEPLOYED_STAMP}"));
@@ -576,7 +577,7 @@ pub fn deploy_argv(
             format!("EnvironmentFile={env_file}"),
             format!("OnSuccess={}", restart_unit(service)),
         ],
-        &[],
+        &[("PATH", &app_path(app))],
         vec![SH.to_owned(), "-c".to_owned(), script],
     )
 }
@@ -924,7 +925,7 @@ mod tests {
         let script = deploy_script(&app, &w, true, None);
         assert_eq!(
             script,
-            "set -e\nrm -f .xpanel-deployed\n'/usr/bin/git' '-c' 'core.hooksPath=/dev/null' '-c' 'core.fsmonitor=false' '-c' 'core.attributesFile=/dev/null' '-c' 'credential.helper=' '-c' 'credential.interactive=false' '-c' 'http.followRedirects=false' '-c' 'submodule.recurse=false' 'pull' '--ff-only'\n[ ! -f package.json ] || /usr/bin/npm install --no-audit --no-fund\nnpm run build\n: > .xpanel-deployed"
+            "set -e\nrm -f .xpanel-deployed\n'/usr/bin/git' '-c' 'core.hooksPath=/dev/null' '-c' 'core.fsmonitor=false' '-c' 'core.attributesFile=/dev/null' '-c' 'credential.helper=' '-c' 'credential.interactive=false' '-c' 'http.followRedirects=false' '-c' 'submodule.recurse=false' 'pull' '--ff-only'\n[ ! -f package.json ] || npm install --no-audit --no-fund\nnpm run build\n: > .xpanel-deployed"
         );
         let argv = deploy_argv(
             &acc,

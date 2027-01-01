@@ -52,4 +52,5 @@ exceptions = [
   { allow = ["AGPL-3.0-only"], crate = "xpanel-assistant" },
   { allow = ["AGPL-3.0-only"], crate = "xpanel-setup" },
   { allow = ["AGPL-3.0-only"], crate = "xpanel-acme" },
+  { allow = ["AGPL-3.0-only"], crate = "xpanel-file-rules" },
 ]

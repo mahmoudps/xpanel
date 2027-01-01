@@ -1,0 +1,81 @@
+name: Check the applications
+
+# A pull request checks what it changes. Once a week, and on demand, everything is checked and the unsigned index is
+# built. Signing is never done here: the key stays with the maintainer, who signs the built file with sign.mjs.
+on:
+  pull_request:
+    paths: [applications/**, .github/workflows/applications.yml]
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    outputs:
+      ids: ${{ steps.ids.outputs.ids }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: ids
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE" ] && git diff --quiet "$BASE" HEAD -- applications/tools; then
+            ids=$(git diff --name-only --diff-filter=d "$BASE" HEAD -- applications | cut -d/ -f2 | grep -vx -e tools -e README.md | sort -u || true)
+          else
+            ids=$(cd applications && ls -d -- */application.json | cut -d/ -f1)
+          fi
+          echo "ids=$(printf '%s' "$ids" | jq -Rnc '[inputs | select(length > 0)]')" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: list
+    if: needs.list.outputs.ids != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.list.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26 }
+      - run: docker build -t xpanel-app-check applications/tools
+      - env:
+          ID: ${{ matrix.id }}
+        run: node applications/tools/check.mjs "$ID"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-${{ matrix.id }}
+          path: applications/${{ matrix.id }}/result.json
+
+  index:
+    needs: check
+    # One that failed is left out of the index; it does not hold the others back.
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26 }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+        run: |
+          rm -f applications/*/result.json
+          for id in $(cd applications && ls -d -- */application.json | cut -d/ -f1); do
+            gh run download "$RUN" --name "result-$id" --dir "applications/$id" || echo "no result: $id"
+          done
+      - run: node applications/tools/build.mjs --sequence "$GITHUB_RUN_NUMBER"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: index
+          path: applications/dist/index.payload.json

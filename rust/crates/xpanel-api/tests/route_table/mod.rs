@@ -59,7 +59,11 @@ pub fn routes(crate_name: &str) -> Vec<Route> {
                 !handlers[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
             })
         };
-        let handled = |m: &&str| called(&m.to_ascii_lowercase()) || called("any");
+        let handled = |m: &&str| {
+            called(&m.to_ascii_lowercase())
+                || called("any")
+                || handlers.contains(&format!("MethodFilter::{m}"))
+        };
         routes.push(Route {
             methods: METHODS.into_iter().filter(handled).collect(),
             path: path.to_owned(),

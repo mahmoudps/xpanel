@@ -1,0 +1,21 @@
+services:
+  db:
+    image: ${IMAGE_DB}
+    restart: always
+    environment:
+      POSTGRES_DB: umami
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - ./database:/var/lib/postgresql/18/docker
+  app:
+    image: ${IMAGE}
+    restart: always
+    depends_on: [db]
+    environment:
+      DATABASE_URL: postgresql://umami:${DB_PASSWORD}@127.0.0.1:5432/umami
+      APP_SECRET: ${APP_SECRET}
+      # It must be 64 hex digits; a secret has 36.
+      TWO_FACTOR_ENCRYPTION_KEY: ${TWO_FACTOR_SECRET}0000000000000000000000000000
+    ports:
+      - "${BIND}:${HOST_PORT}:3000"

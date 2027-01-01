@@ -527,11 +527,21 @@ fn route_timeout(path: &str) -> Option<Duration> {
         // and so does a repair that renders the accounts anew.
         || (clean.starts_with("/accounts/") && clean.ends_with("/runtime"))
         || clean == "/host/application-projects"
+        // An application is checked against the PHP and the folder of its site before its job.
+        || (clean.starts_with("/accounts/") && clean.contains("/applications"))
+        || clean.starts_with("/host/applications")
+        // WordPress answers after it loaded, and may ask its makers first.
+        || (clean.starts_with("/accounts/") && clean.contains("/wordpress"))
         // A saved database service setting restarts the service, which ends its open work first.
         || clean.starts_with("/host/databases/")
         || clean == "/host/accounts/repair/run"
         // The messages of a deleted mailbox are removed one by one.
         || clean == "/mail/op/mailbox.forget"
+        // A look into a mailbox on another server waits for that server.
+        || clean.starts_with("/mail/op/webmail.pull.")
+        // So does a look at the mail servers of a domain, and the reports are read one by one.
+        || clean.ends_with("/mail-domains/check")
+        || clean.ends_with("/mail-domains/read-reports")
         // A cleanup dry run checks every path the cleanup would remove.
         || clean.starts_with("/host/inplace/")
         // An alert evaluation or a channel test waits for each provider's answer.
@@ -557,20 +567,16 @@ fn route_timeout(path: &str) -> Option<Duration> {
     if clean == "/host/mail/queue/drain" {
         return Some(Duration::from_secs(90));
     }
-    // A site application recovery waits for a running change, then restores each interrupted
-    // transaction (110 s each) and reads the target back.
-    if clean.starts_with("/accounts/") && clean.ends_with("/applications/recover") {
-        return Some(Duration::from_secs(300));
-    }
     // A Git clone (120 s) or a deployment with its 240 s task limit, each with its read-backs.
     if clean.starts_with("/accounts/") && clean.ends_with("/git") {
         return Some(Duration::from_secs(300));
     }
-    // Database renames and repairs, and announcement mail, may run up to the agent's 280-290 s
+    // Database renames and repairs, the plan of a new user name and announcement mail may run up to the agent's 280-290 s
     // budgets.
     if clean == "/host/announcements/email"
         || clean.ends_with("/databases/rename")
         || clean.ends_with("/databases/maintenance")
+        || (clean.starts_with("/host/accounts/") && clean.ends_with("/rename/plan"))
     {
         return Some(Duration::from_secs(295));
     }

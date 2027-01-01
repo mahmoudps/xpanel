@@ -11,7 +11,7 @@ use crate::firewall_services::{NFT_TABLE, nft_binary};
 use crate::protection_history::{GATES, Hour, Refusal, SEEN};
 
 /// Refusals a gate writes down by address in one second; its counter counts every one.
-const NAMED_PER_SECOND: u32 = 200;
+pub(crate) const NAMED_PER_SECOND: u32 = 200;
 
 fn list_name(gate: &str, version: u8) -> String {
     format!("xpn_{gate}_v{version}")
@@ -56,20 +56,20 @@ pub(crate) fn refuse_chains() -> String {
     out
 }
 
-fn items(stdout: &str) -> Vec<Value> {
+pub(crate) fn items(stdout: &str) -> Vec<Value> {
     serde_json::from_str::<Value>(stdout)
         .ok()
         .and_then(|mut v| v["nftables"].as_array_mut().map(std::mem::take))
         .unwrap_or_default()
 }
 
-/// `nft -j reset counters`: what each gate counted since the last time.
-fn counters(stdout: &str) -> Vec<(String, u64)> {
+/// `nft -j reset counters`: what the counters named `<prefix><name>` counted since the last time.
+fn counters(stdout: &str, prefix: &str) -> Vec<(String, u64)> {
     items(stdout)
         .iter()
         .filter_map(|item| {
             let counter = item.get("counter")?;
-            let gate = counter["name"].as_str()?.strip_prefix("xpc_")?;
+            let gate = counter["name"].as_str()?.strip_prefix(prefix)?;
             Some((gate.to_owned(), counter["packets"].as_u64()?))
         })
         .collect()
@@ -109,7 +109,7 @@ fn refusals(gate: &str, stdout: &str) -> Vec<Refusal> {
         .collect()
 }
 
-async fn nft(executor: &LinuxHostExecutor, args: &[&str]) -> Option<String> {
+pub(crate) async fn nft(executor: &LinuxHostExecutor, args: &[&str]) -> Option<String> {
     let argv: Vec<String> = std::iter::once(nft_binary())
         .chain(args.iter().copied())
         .map(str::to_owned)
@@ -124,8 +124,17 @@ pub(crate) fn loads_table(argv: &[String]) -> bool {
         if nft.ends_with("/nft") && flag == "-f" && file.ends_with("nftables.conf"))
 }
 
-/// What the firewall refused since the last call. Empty while its table is not loaded.
-pub async fn collect(executor: &LinuxHostExecutor) -> Hour {
+/// What the firewall counted since the last call. Empty while its table is not loaded.
+#[derive(Default)]
+pub(crate) struct Collected {
+    pub hour: Hour,
+    /// The counters of [`crate::outgoing`].
+    pub outgoing: Vec<(String, u64)>,
+    /// Those of [`crate::bad_addresses`].
+    pub known: Vec<(String, u64)>,
+}
+
+pub(crate) async fn collect(executor: &LinuxHostExecutor) -> Collected {
     let mut hour = Hour::default();
     let Some(stdout) = nft(
         executor,
@@ -133,9 +142,11 @@ pub async fn collect(executor: &LinuxHostExecutor) -> Hour {
     )
     .await
     else {
-        return hour;
+        return Collected::default();
     };
-    hour.gates = counters(&stdout).into_iter().collect();
+    hour.gates = counters(&stdout, "xpc_").into_iter().collect();
+    let outgoing = counters(&stdout, "xpo_");
+    let known = counters(&stdout, "xpb_");
     for gate in GATES {
         if hour.gates.get(gate).is_none_or(|n| *n == 0) {
             continue;
@@ -157,7 +168,11 @@ pub async fn collect(executor: &LinuxHostExecutor) -> Hour {
             }
         }
     }
-    hour
+    Collected {
+        hour,
+        outgoing,
+        known,
+    }
 }
 
 #[cfg(test)]
@@ -171,6 +186,7 @@ mod tests {
               {"counter":{"family":"inet","name":"xpc_seen","table":"xpanel","handle":1,"packets":90,"bytes":5400}},
               {"counter":{"family":"inet","name":"other","table":"xpanel","handle":3,"packets":7,"bytes":5}},
               {"counter":{"family":"inet","name":"xpc_closed","table":"xpanel","handle":2,"packets":12,"bytes":700}}]}"#,
+            "xpc_",
         );
         assert_eq!(
             counted,
@@ -193,7 +209,7 @@ mod tests {
             seen,
             [("192.0.2.7", "tcp", 23, 9), ("192.0.2.9", "udp", 53, 2)]
         );
-        assert!(refusals("closed", "").is_empty() && counters("not json").is_empty());
+        assert!(refusals("closed", "").is_empty() && counters("not json", "xpc_").is_empty());
     }
 
     #[test]

@@ -11,6 +11,11 @@ from xpanel_sdk import Client, XpanelApiError
 class Answer(io.BytesIO):
     """A successful reply; urllib returns it as a context manager."""
 
+    def __init__(self, body, content_type="application/json"):
+        super().__init__(body)
+        self.headers = Message()
+        self.headers["Content-Type"] = content_type
+
 
 def refuse(status, body, headers=None):
     message = Message()
@@ -66,6 +71,11 @@ class ClientTest(unittest.TestCase):
         client = self.client(Answer(b'{"nextCursor": "b"}'), Answer(b'{"nextCursor": null}'))
         self.assertEqual(len(list(client.pages("audit.get", query={"limit": 1}))), 2)
         self.assertIn("cursor=b", client._open.call_args.args[0].full_url)
+
+    def test_the_metrics_come_as_text(self):
+        text = "# TYPE xpanel_cpus gauge\nxpanel_cpus 2\n# EOF\n"
+        client = self.client(Answer(text.encode(), "application/openmetrics-text; version=1.0.0; charset=utf-8"))
+        self.assertEqual(client.call("server.metrics"), text)
 
     def test_a_token_never_travels_in_the_clear(self):
         with self.assertRaises(ValueError):

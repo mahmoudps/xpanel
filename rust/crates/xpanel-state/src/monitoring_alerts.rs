@@ -14,6 +14,8 @@ pub const PIPELINE_EVERY_SECS: u64 = 60;
 pub const CONDITION_EVERY_MINUTES: u64 = 5;
 /// At most this many channels per owner.
 pub const MAX_CHANNELS: usize = 10;
+/// Browsers one channel notifies.
+pub const MAX_BROWSERS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -148,7 +150,7 @@ pub const HEALTH_RULE_IDS: [&str; 10] = [
     "bandwidth",
 ];
 
-pub const RULES: [RuleSpec; 30] = [
+pub const RULES: [RuleSpec; 31] = [
     rule(
         "load",
         Monitoring,
@@ -337,6 +339,15 @@ pub const RULES: [RuleSpec; 30] = [
     ),
     rule(
         "address-listed",
+        Monitoring,
+        Condition,
+        Some(Warning),
+        None,
+        0,
+        false,
+    ),
+    rule(
+        "mail-tls-policy",
         Monitoring,
         Condition,
         Some(Warning),
@@ -727,6 +738,37 @@ pub enum ChannelKind {
     Slack {},
     /// A Discord channel webhook; its URL is the secret.
     Discord {},
+    /// A topic of an ntfy server; the access token is needed only where the topic asks for one.
+    Ntfy {
+        server: String,
+        topic: String,
+    },
+    /// Notifications of the browsers people added; how each is reached is kept with the secrets,
+    /// under the browser's id.
+    Browser {
+        browsers: Vec<Browser>,
+    },
+}
+
+/// A browser that asked for a channel's alerts, as the lists show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Browser {
+    pub id: String,
+    /// The browser and its system, as the browser named itself.
+    pub label: String,
+    /// Who added it.
+    pub added_by: String,
+    pub added_at: String,
+}
+
+/// Where one browser receives pushes and the keys that encrypt them (RFC 8291), as its
+/// `PushSubscription` states them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushSubscription {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
 }
 
 /// SMS providers: Twilio's Messages API, or any HTTPS gateway that takes `{ "to", "text" }`
@@ -753,13 +795,15 @@ impl ChannelKind {
             Self::Webhook { .. } => "webhook",
             Self::Slack {} => "slack",
             Self::Discord {} => "discord",
+            Self::Ntfy { .. } => "ntfy",
+            Self::Browser { .. } => "browser",
         }
     }
 
-    /// The secret field this channel needs, `None` when it needs none.
+    /// The secret field this channel takes, `None` when it takes none.
     pub fn secret_field(&self) -> Option<&'static str> {
         match self {
-            Self::Email { .. } => None,
+            Self::Email { .. } | Self::Browser { .. } => None,
             Self::Telegram { .. } => Some("botToken"),
             Self::Sms {
                 provider: SmsProvider::Twilio { .. },
@@ -771,6 +815,16 @@ impl ChannelKind {
             } => Some("token"),
             Self::Webhook { .. } => Some("signingKey"),
             Self::Slack {} | Self::Discord {} => Some("webhookUrl"),
+            Self::Ntfy { .. } => Some("accessToken"),
+        }
+    }
+
+    /// Whether the channel can send, given whether its secret is saved.
+    pub fn configured(&self, secret_set: bool) -> bool {
+        match self {
+            Self::Ntfy { .. } => true,
+            Self::Browser { browsers } => !browsers.is_empty(),
+            _ => secret_set || self.secret_field().is_none(),
         }
     }
 
@@ -789,7 +843,8 @@ impl ChannelKind {
                 provider: SmsProvider::Http { url },
                 ..
             }
-            | Self::Webhook { url } => host(url),
+            | Self::Webhook { url }
+            | Self::Ntfy { server: url, .. } => host(url),
             _ => None,
         };
         Some(match receiver {
@@ -798,7 +853,7 @@ impl ChannelKind {
         })
     }
 
-    /// Notices an hour before the rest are held for a digest.
+    /// Messages an hour, one for each recipient, before the rest are held for a digest.
     pub fn hourly_limit(&self) -> usize {
         if matches!(self, Self::Sms { .. }) {
             5
@@ -913,6 +968,51 @@ pub fn is_discord_webhook(url: &str) -> bool {
             "https://discordapp.com/api/webhooks/",
         ],
     )
+}
+
+/// An ntfy topic name.
+pub fn is_ntfy_topic(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// `{ endpoint, p256dh, auth, label }` as a browser sends it: the push service's address, the
+/// browser's public key and secret in URL-safe base64, and a name for the lists.
+pub fn parse_subscription(body: &Value) -> Result<(PushSubscription, String)> {
+    let fields = ["auth", "endpoint", "label", "p256dh"];
+    let o = body
+        .as_object()
+        .filter(|o| keys_within(o, &fields, &[]))
+        .ok_or_else(|| invalid("a browser needs endpoint, p256dh, auth and label"))?;
+    let key = |name: &str, length: usize| {
+        o[name].as_str().filter(|k| {
+            k.len() == length
+                && k.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+    };
+    let endpoint = o["endpoint"]
+        .as_str()
+        .filter(|u| is_webhook_url(u))
+        .ok_or_else(|| {
+            invalid("the browser's push address must be an https URL on a public host")
+        })?;
+    // 65 bytes of an uncompressed P-256 point and 16 random bytes, without padding.
+    let (Some(p256dh), Some(auth)) = (key("p256dh", 87), key("auth", 22)) else {
+        return Err(invalid("the browser's push keys are not valid"));
+    };
+    let label = o["label"]
+        .as_str()
+        .map(str::trim)
+        .filter(|l| text_ok(l, 64))
+        .ok_or_else(|| invalid("label must be 1 to 64 characters"))?;
+    let subscription = PushSubscription {
+        endpoint: endpoint.to_owned(),
+        p256dh: p256dh.to_owned(),
+        auth: auth.to_owned(),
+    };
+    Ok((subscription, label.to_owned()))
 }
 
 /// A provider credential: printable ASCII without spaces.
@@ -1043,8 +1143,37 @@ fn kind_of(type_name: &str, settings: &Value) -> Result<ChannelKind> {
                     .to_owned(),
             })
         }
+        "ntfy" => {
+            shape(&["server", "topic"])?;
+            let server = o["server"]
+                .as_str()
+                .map(|u| u.strip_suffix('/').unwrap_or(u))
+                .filter(|u| is_webhook_url(u))
+                .filter(|u| {
+                    u.strip_prefix("https://")
+                        .is_some_and(|host| !host.contains(['/', '?']))
+                })
+                .ok_or_else(|| {
+                    invalid("the ntfy server needs an https address on a public host without a path, such as https://ntfy.sh")
+                })?;
+            let topic = o["topic"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| is_ntfy_topic(t))
+                .ok_or_else(|| {
+                    invalid("topic must be 1 to 64 letters, digits, hyphens or underscores")
+                })?;
+            Ok(ChannelKind::Ntfy {
+                server: server.to_owned(),
+                topic: topic.to_owned(),
+            })
+        }
+        "browser" => {
+            shape(&[])?;
+            Ok(ChannelKind::Browser { browsers: vec![] })
+        }
         _ => Err(invalid(
-            "type must be email, telegram, sms, webhook, slack or discord",
+            "type must be email, telegram, sms, webhook, slack, discord, ntfy or browser",
         )),
     }
 }
@@ -1089,7 +1218,8 @@ fn secret_of(kind: &ChannelKind, value: Option<&Value>) -> Result<SecretInput> {
     Ok(Some(Some(raw.to_owned())))
 }
 
-/// A channel create (`existing` is `None`) or update, and its secret. The type cannot change.
+/// A channel create (`existing` is `None`) or update, and its secret. The type cannot change, and
+/// a browser channel keeps its browsers.
 pub fn parse_channel(
     body: &Value,
     existing: Option<&Channel>,
@@ -1118,7 +1248,10 @@ pub fn parse_channel(
     {
         return Err(invalid("a channel's type cannot change; add a new channel"));
     }
-    let kind = kind_of(type_name, &o["settings"])?;
+    let mut kind = kind_of(type_name, &o["settings"])?;
+    if let (ChannelKind::Browser { .. }, Some(e)) = (&kind, existing) {
+        kind = e.kind.clone();
+    }
     let name = o["name"]
         .as_str()
         .map(str::trim)
@@ -1449,6 +1582,88 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn ntfy_takes_a_public_server_a_topic_and_an_optional_token() {
+        let ntfy =
+            |server: &str, topic: &str| base("ntfy", json!({ "server": server, "topic": topic }));
+        let (c, secret) = channel(ntfy("https://ntfy.sh/", "ops-7Kd"), true).unwrap();
+        assert_eq!(
+            c.kind,
+            ChannelKind::Ntfy {
+                server: "https://ntfy.sh".into(),
+                topic: "ops-7Kd".into()
+            }
+        );
+        assert!(secret.is_none() && c.kind.configured(false));
+        let mut keyed = ntfy("https://ntfy.example.com:8443", "ops");
+        keyed["secret"] = json!({ "accessToken": "tk_0123456789" });
+        let (keyed, secret) = channel(keyed, false).unwrap();
+        assert_eq!(secret, Some(Some("tk_0123456789".into())));
+        assert_ne!(
+            keyed.kind.secret_binding(),
+            c.kind.secret_binding(),
+            "a token never goes to another server"
+        );
+        for (server, topic) in [
+            ("http://ntfy.sh", "ops"),
+            ("https://10.0.0.1", "ops"),
+            ("https://ntfy.sh/ops", "ops"),
+            ("https://ntfy.sh?x=1", "ops"),
+            ("https://ntfy.sh", ""),
+            ("https://ntfy.sh", "a/b"),
+            ("https://ntfy.sh", "a b"),
+        ] {
+            assert!(
+                channel(ntfy(server, topic), false).is_err(),
+                "{server} {topic}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_browser_channel_keeps_its_browsers_through_an_update() {
+        let (mut c, _) = channel(base("browser", json!({})), true).unwrap();
+        assert!(!c.kind.configured(false) && c.kind.secret_field().is_none());
+        let browser = Browser {
+            id: "br_1".into(),
+            label: "Firefox on Linux".into(),
+            added_by: "root".into(),
+            added_at: "t".into(),
+        };
+        c.kind = ChannelKind::Browser {
+            browsers: vec![browser],
+        };
+        assert!(c.kind.configured(false));
+        let update = base("browser", json!({}));
+        let (kept, _) = parse_channel(&update, Some(&c), true, "chn_1", "root", "t").unwrap();
+        assert_eq!(kept.kind, c.kind);
+        let forged = base("browser", json!({ "browsers": [] }));
+        assert!(parse_channel(&forged, Some(&c), true, "chn_1", "root", "t").is_err());
+    }
+
+    #[test]
+    fn a_push_subscription_is_a_public_https_address_and_two_keys() {
+        let sent = |endpoint: &str, p256dh: &str, auth: &str, label: &str| json!({ "endpoint": endpoint, "p256dh": p256dh, "auth": auth, "label": label });
+        let (key, auth) = (format!("B{}", "a".repeat(86)), "a".repeat(22));
+        let at = "https://push.example.net/w/1";
+        let (s, label) = parse_subscription(&sent(at, &key, &auth, " Safari on iPhone ")).unwrap();
+        assert_eq!(
+            (s.endpoint.as_str(), label.as_str()),
+            (at, "Safari on iPhone")
+        );
+        for bad in [
+            sent("http://push.example.net/w/1", &key, &auth, "x"),
+            sent("https://192.168.1.4/w/1", &key, &auth, "x"),
+            sent("https://localhost/w/1", &key, &auth, "x"),
+            sent(at, "short", &auth, "x"),
+            sent(at, &key, &format!("{}=", "a".repeat(21)), "x"),
+            sent(at, &key, &auth, ""),
+            json!({ "endpoint": at }),
+        ] {
+            assert!(parse_subscription(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

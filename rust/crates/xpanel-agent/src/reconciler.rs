@@ -59,6 +59,16 @@ pub struct OwnedFileEntry {
     pub dependent_units: Vec<String>,
 }
 
+fn rename_owner_in(manifest: &mut GenerationManifest, from: &str, to: &str) {
+    for file in &mut manifest.files {
+        for name in [&mut file.owner, &mut file.group] {
+            if name == from {
+                *name = to.to_owned();
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordedConfigTestResult {
@@ -1451,6 +1461,32 @@ impl HostReconciler {
         self.lock.lock().await
     }
 
+    /// [`Self::recover_interrupted`] for a caller that holds the applies.
+    pub(crate) async fn recover_held(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<Option<ReconcileJournalRecord>> {
+        self.recover_interrupted_locked().await
+    }
+
+    /// Records the files of the active generation under the new name of their owner, whose ids
+    /// stay: an apply that is taken back writes them again by name.
+    pub(crate) async fn rename_owner(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+        from: &str,
+        to: &str,
+    ) -> Result<()> {
+        let Some(active) = self.db.latest_active_generation().await? else {
+            return Ok(());
+        };
+        let Some(mut manifest) = self.journal.read_manifest(active.id)? else {
+            return Ok(());
+        };
+        rename_owner_in(&mut manifest, from, to);
+        self.journal.write_manifest(&manifest)
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.events_tx.subscribe()
     }
@@ -2091,6 +2127,10 @@ impl HostReconciler {
             } else {
                 self.unit_states(&units).await
             };
+            // The rules an earlier release loaded may not let systemd make them.
+            if (compiled.post_actions.iter()).any(crate::compiler::starts_mail_socket) {
+                crate::selinux::allow_mail_sockets(&self.executor.for_unit_job()).await?;
+            }
             // A step ran that can end units other than its own.
             let mut others_ended = false;
             let patient = self.executor.for_unit_job();
@@ -2997,7 +3037,35 @@ impl HostReconciler {
         actor: &str,
         attest_pre_actions: bool,
     ) -> Result<serde_json::Value> {
-        let _guard = self.lock.lock().await;
+        let held = self.lock.lock().await;
+        self.resolve_failed_held(&held, gen_id, actor, attest_pre_actions, "operator")
+            .await
+    }
+
+    /// Clears what a change that holds the applies left in `needs_attention` itself: its next
+    /// apply runs the same prerequisites again. Files that are neither the previous generation's
+    /// nor the candidate's still wait for an operator.
+    pub(crate) async fn go_on_held(
+        &self,
+        held: &tokio::sync::MutexGuard<'_, ()>,
+        actor: &str,
+    ) -> Result<()> {
+        let record = self.recover_interrupted_locked().await?;
+        if let Some(r) = record.filter(|r| r.phase == "needs_attention") {
+            self.resolve_failed_held(held, r.generation_id, actor, true, "change")
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn resolve_failed_held(
+        &self,
+        _held: &tokio::sync::MutexGuard<'_, ()>,
+        gen_id: u64,
+        actor: &str,
+        attest_pre_actions: bool,
+        by: &str,
+    ) -> Result<serde_json::Value> {
         let refuse = |message: String, detail: &[(&str, serde_json::Value)]| {
             let mut fields = vec![("stateChanged", serde_json::json!(false))];
             fields.extend(detail.iter().cloned());
@@ -3045,7 +3113,9 @@ impl HostReconciler {
         let attestation_needed = record.pre_actions_need_verification;
         if attestation_needed && !attest_pre_actions {
             return refuse(
-                "host prerequisites new to this host were running when the reconciliation stopped; verify their users, directories and quotas, then attest it with attestPreActions".to_string(),
+                format!(
+                    "host prerequisites new to this host were running when the reconciliation stopped; verify their users, directories and quotas, then attest it: xwhmapi generations resolve_failed id={gen_id} attestPreActions:=true"
+                ),
                 &[("verificationRequired", serde_json::json!(true))],
             );
         }
@@ -3097,7 +3167,7 @@ impl HostReconciler {
             );
         }
         let reason = format!(
-            "operator resolved needs_attention after on-disk verification: {}",
+            "{by} resolved needs_attention after on-disk verification: {}",
             record.error.as_deref().unwrap_or("rollback failed")
         );
         if let Some(GenerationStatus::Pending | GenerationStatus::Tested) = candidate {
@@ -3119,7 +3189,7 @@ impl HostReconciler {
         if attestation_needed {
             detail.insert(
                 "preActionsAttestedByOperator".into(),
-                serde_json::json!(true),
+                serde_json::json!(by == "operator"),
             );
         }
         self.db
@@ -3243,7 +3313,7 @@ mod tests {
         GenerationManifest, HOST_TASK_PROGRAM, OwnedFileEntry, PreviousFileBackup,
         RenderedConfigFile, build_generation_manifest, compile_desired_generation_for_root,
         diff_manifests, emptied_account_dirs, generation_units, is_unit_file, refused_change,
-        select_service_reloads, stops_when_obsolete,
+        rename_owner_in, select_service_reloads, stops_when_obsolete,
     };
     use crate::executor::HostAction;
     use crate::ports::{AccountRecord, CronJobRecord, ExtendedAccountFields, StateSnapshot};
@@ -3518,6 +3588,41 @@ mod tests {
         let own = "/etc/sysctl.d/90-xpanel-forward.conf";
         let template = "/etc/cloud/templates/hosts.debian.tmpl";
         assert_eq!(removed_of(&["/etc/hosts", template, own]), [own]);
+    }
+
+    #[test]
+    fn the_files_of_a_renamed_account_keep_their_owner_and_no_other_name_changes() {
+        let file = |owner: &str, group: &str| OwnedFileEntry {
+            path: "/etc/xpanel/accounts/x".to_string(),
+            sha256: String::new(),
+            mode: 0o640,
+            owner: owner.to_string(),
+            group: group.to_string(),
+            size_bytes: 0,
+            logical_owner: "server".to_string(),
+            service: "nginx".to_string(),
+            dependent_units: Vec::new(),
+        };
+        let manifest = |files: Vec<OwnedFileEntry>| GenerationManifest {
+            schema_version: 1,
+            generation_id: 7,
+            state_checksum: String::new(),
+            files_checksum: String::new(),
+            created_at: String::new(),
+            actor: String::new(),
+            files,
+            managed_units: Vec::new(),
+            test_results: Vec::new(),
+            effects_checksum: None,
+            pre_action_hashes: None,
+        };
+        let before = manifest(vec![file("root", "alice"), file("alice", "alicebob")]);
+        let mut changed = before.clone();
+        rename_owner_in(&mut changed, "alice", "zoe");
+        let after = manifest(vec![file("root", "zoe"), file("zoe", "alicebob")]);
+        assert_eq!(changed, after);
+        rename_owner_in(&mut changed, "zoe", "alice");
+        assert_eq!(changed, before);
     }
 
     #[test]
@@ -4185,6 +4290,7 @@ mod tests {
                             "32M".to_string(),
                         )]),
                         disabled_functions: Vec::new(),
+                        slow_log_seconds: None,
                     }),
                     wildcard: false,
                     wildcard_doc_root: None,
@@ -4218,6 +4324,7 @@ mod tests {
                             "512M".to_string(),
                         )]),
                         disabled_functions: Vec::new(),
+                        slow_log_seconds: None,
                     }),
                     wildcard: false,
                     wildcard_doc_root: None,
@@ -4246,6 +4353,7 @@ mod tests {
                 fingerprint_sha256: None,
             }],
             service_users: vec![ServiceUserRecord {
+                mail_access: Default::default(),
                 id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
                 account_id: acc_a_id.clone(),
                 login: "info@alice.example.test".to_string(),
@@ -4473,9 +4581,13 @@ mod tests {
         );
         assert!(main.content.contains("198.51.100.0/24 1;"));
         assert!(main.content.contains("sqlmap"));
+        // The place that takes a sign-in form has a limit of its own, which is no upload limit.
+        let limits_uploads = |text: &str| {
+            (text.replace("client_max_body_size 1k;", "")).contains("client_max_body_size")
+        };
         for user in ["alice", "bob"] {
             assert!(site(user).contains("if ($xpanel_waf_deny_ip) { return 444; }"));
-            assert!(!site(user).contains("client_max_body_size"));
+            assert!(!limits_uploads(&site(user)));
             assert!(site(user).contains("burst=40 nodelay;"));
         }
         assert!(
@@ -4488,9 +4600,7 @@ mod tests {
         assert_eq!(main.content.matches("client_max_body_size").count(), 1);
         assert!(main.content.contains("client_max_body_size 64m;"));
         let elsewhere = compiled.files.iter().filter(|f| {
-            f.path != main.path
-                && f.path.contains("nginx")
-                && f.content.contains("client_max_body_size")
+            f.path != main.path && f.path.contains("nginx") && limits_uploads(&f.content)
         });
         assert_eq!(
             elsewhere.map(|f| &f.path).collect::<Vec<_>>(),
@@ -5125,9 +5235,21 @@ mod tests {
                 .ends_with(&format!("Restart=on-failure\nRestartSec={after}\n"))
             );
         }
+        for unit in [
+            "systemd-quotacheck",
+            "systemd-quotacheck-root",
+            "systemd-quotacheck@",
+        ] {
+            assert!(
+                content(&format!(
+                    "/etc/systemd/system/{unit}.service.d/90-xpanel.conf"
+                ))
+                .contains("ExecCondition=/bin/sh -c \"! grep -Eq ^[^#].*usrjquota= /etc/fstab\"")
+            );
+        }
         assert!(
             content("/etc/systemd/system/nftables.service.d/90-xpanel.conf").ends_with(
-                "\nExecStop=\nExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n"
+                "/usr/sbin/nft -f \"$$f\"; done'\nExecStop=\nExecStop=/usr/sbin/nft \"add table inet xpanel; delete table inet xpanel\"\n"
             )
         );
         let apache_include = content("/etc/apache2/sites-enabled/xpanel-accounts.conf");
@@ -5543,6 +5665,7 @@ mod tests {
                 domain("66666666-6666-4666-8666-666666666666", "shop.example.test"),
             ],
             service_users: vec![ServiceUserRecord {
+                mail_access: Default::default(),
                 id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
                 account_id: acc_id.to_string(),
                 login: "info@alice.example.test".to_string(),
@@ -5717,6 +5840,7 @@ mod tests {
                 ),
             ],
             service_users: vec![ServiceUserRecord {
+                mail_access: Default::default(),
                 id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
                 account_id: acc_id.clone(),
                 login: "info@alice.example.test".to_string(),
@@ -6026,7 +6150,9 @@ mod tests {
             &ports,
             &Default::default(),
             &[],
-            false,
+            Default::default(),
+            &Default::default(),
+            &Default::default(),
         )
         .unwrap();
         let c = &nft.content;
@@ -6051,7 +6177,9 @@ mod tests {
             &ports,
             &Default::default(),
             &[],
-            false,
+            Default::default(),
+            &Default::default(),
+            &Default::default(),
         )
         .unwrap();
         assert!(
@@ -6126,6 +6254,44 @@ mod tests {
     }
 
     #[test]
+    fn accounts_and_the_web_servers_never_reach_the_metadata_of_the_cloud() {
+        let dir = crate::test_dir::TestDir::new("xpanel-metadata");
+        let nft = || {
+            let snapshot = firewall_snapshot(
+                serde_json::json!({ "enabled": false, "rules": [], "prefixLists": [] }),
+            );
+            compile_desired_generation_for_root(&snapshot, &test_os(), Some(&dir), None).map(|g| {
+                let file = g.files.into_iter();
+                file.filter(|f| f.path.ends_with("nftables.conf"))
+                    .map(|f| f.content)
+                    .collect::<String>()
+            })
+        };
+        // On without a saved choice; root and the services of the server are not named in it.
+        let text = nft().unwrap();
+        for (family, address) in [("ip", "169.254.169.254"), ("ip6", "fd00:ec2::254")] {
+            let rule = text
+                .lines()
+                .find(|l| l.trim().starts_with(&format!("{family} daddr")) && l.contains(address))
+                .unwrap_or_else(|| panic!("{family}: {text}"));
+            assert!(
+                rule.contains("20000-60000, 100000-4294967294, \"nginx\"")
+                    && rule.contains("tcp dport != 53 reject with tcp reset")
+                    && !rule.contains("root"),
+                "{rule}"
+            );
+        }
+        let file = dir.join(xpanel_state::paths::server_file(
+            "security-tools/cloud-metadata.json",
+        ));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"enabled":false}"#).unwrap();
+        assert!(!nft().unwrap().contains("169.254.169.254"));
+        std::fs::write(&file, "{").unwrap();
+        assert!(nft().is_err());
+    }
+
+    #[test]
     fn an_ssh_port_move_listens_and_opens_both_ports_until_the_old_one_closes() {
         let snapshot = firewall_snapshot(
             serde_json::json!({ "enabled": true, "rules": [], "prefixLists": [] }),
@@ -6157,7 +6323,9 @@ mod tests {
             &ports,
             &Default::default(),
             &[],
-            false,
+            Default::default(),
+            &Default::default(),
+            &Default::default(),
         )
         .unwrap();
         assert!(
@@ -6185,7 +6353,9 @@ mod tests {
             &ports,
             &Default::default(),
             &[],
-            false,
+            Default::default(),
+            &Default::default(),
+            &Default::default(),
         )
         .unwrap();
         assert!(
@@ -6601,6 +6771,7 @@ mod tests {
             }),
         }];
         snap.service_users = vec![ServiceUserRecord {
+            mail_access: Default::default(),
             id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
             account_id: account_id.clone(),
             login: "info@bob.example.test".to_string(),
@@ -7086,6 +7257,30 @@ mod recovery_tests {
             fx.rec.journal.read_active_journal().unwrap().unwrap().phase,
             "needs_attention"
         );
+    }
+
+    #[tokio::test]
+    async fn a_change_goes_on_after_its_own_failure_and_not_over_foreign_files() {
+        let fx = Fixture::new(true).await;
+        fx.write("a.conf", "new");
+        fx.journal(fx.candidate, "activate", true);
+        let held = fx.rec.hold_applies().await;
+        fx.rec.go_on_held(&held, "root").await.unwrap();
+        assert_eq!(fx.read("a.conf").as_deref(), Some("old"));
+        let audit = fx.audit_detail("reconcile.attention_resolved");
+        assert_eq!(audit["preActionsAttestedByOperator"], false);
+        fx.rec.admit_reconcile().await.unwrap();
+        // Nothing to clear is fine too.
+        fx.rec.go_on_held(&held, "root").await.unwrap();
+        drop(held);
+
+        let fx = Fixture::new(true).await;
+        fx.journal(fx.candidate, "needs_attention", false);
+        fx.write("a.conf", "edited");
+        let held = fx.rec.hold_applies().await;
+        assert!(fx.rec.go_on_held(&held, "root").await.is_err());
+        drop(held);
+        assert!(fx.rec.admit_reconcile().await.is_err());
     }
 
     #[tokio::test]

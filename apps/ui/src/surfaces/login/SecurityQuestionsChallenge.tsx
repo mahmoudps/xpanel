@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Button } from '../../components/Button.tsx'
-import { ApiError, apiPost, type SecurityQuestionPrompt } from '../../lib/api-client.ts'
+import { apiPost, type SecurityQuestionPrompt } from '../../lib/api-client.ts'
 import { useI18n } from '../../lib/i18n.tsx'
 import type { LoginSuccessResponse } from '../../lib/types.ts'
 import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
@@ -29,7 +29,7 @@ export function SecurityQuestionsChallenge({
   const { t } = useI18n()
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [error, setError] = useState<unknown>(null)
   const answerOf = (question: SecurityQuestionPrompt) => answers[fieldName(question)] ?? ''
   const fields = useAuthFields(
     Object.fromEntries(questions.map(q => [fieldName(q), answerOf(q).trim() ? null : t('auth.answerRequired')])),
@@ -53,11 +53,7 @@ export function SecurityQuestionsChallenge({
       )
     } catch (err) {
       setAnswers({})
-      setError(
-        err instanceof ApiError
-          ? { message: err.message, unknownOutcome: err.unknownOutcome }
-          : { message: t('states.errorDefaultBody'), unknownOutcome: false },
-      )
+      setError(err)
     } finally {
       setSubmitting(false)
     }

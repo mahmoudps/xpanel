@@ -1,8 +1,9 @@
 //! Alerts: the rule catalog applied to what the server records (`alerts::sources`), one alert per
 //! fingerprint with its lifecycle (`alerts::engine`), and delivery to each recipient's channels by
-//! local mail, Telegram, SMS, Slack, Discord or a signed webhook, with quiet hours, an hourly
-//! limit, digests and retries (`alerts::delivery`). The pass runs every minute
-//! (`alerts::pipeline`); the routes are in `alerts::service`.
+//! local mail, Telegram, SMS, Slack, Discord, ntfy, a signed webhook or the notifications of a
+//! browser (`alerts::web_push`), with quiet hours, an hourly limit, digests and retries
+//! (`alerts::delivery`). The pass runs every minute (`alerts::pipeline`); the routes are in
+//! `alerts::service`.
 //!
 //! HTTPS goes through curl with a fixed argv; the URL, headers and body travel in a config on its
 //! standard input, so a bot token or signature never shows in the process list. Every address the
@@ -15,6 +16,7 @@ pub mod model;
 pub mod pipeline;
 pub mod service;
 pub mod sources;
+pub mod web_push;
 
 use std::path::Path;
 
@@ -65,7 +67,7 @@ pub trait AlertTransport {
     fn post(
         &self,
         url: &str,
-        body: &str,
+        body: &[u8],
         headers: &[(String, String)],
     ) -> impl Future<Output = std::result::Result<(u16, String), SendError>> + Send;
 }
@@ -178,6 +180,33 @@ pub fn curl_config_bounded(
     lines.join("\n") + "\n"
 }
 
+/// The curl config of a GET whose address the administrator chose, inside a private network or on
+/// this server itself.
+pub(crate) fn plain_curl_config(
+    url: &str,
+    headers: &[(String, String)],
+    max_secs: u32,
+    max_bytes: u64,
+) -> String {
+    let mut lines = vec![
+        format!("url = {}", quoted(url)),
+        "proto = \"=http,https\"".to_owned(),
+        "noproxy = \"*\"".to_owned(),
+        format!("max-time = {max_secs}"),
+        "max-redirs = 0".to_owned(),
+        format!("max-filesize = {max_bytes}"),
+        "silent".to_owned(),
+        "user-agent = \"xPanel\"".to_owned(),
+        "write-out = \"%{stderr}xpanel-status=%{http_code}\\n\"".to_owned(),
+    ];
+    lines.extend(
+        headers
+            .iter()
+            .map(|(k, v)| format!("header = {}", quoted(&format!("{k}: {v}")))),
+    );
+    lines.join("\n") + "\n"
+}
+
 /// Checks that every address of `host` is public and returns the one to pin.
 pub async fn public_address(
     host: &str,
@@ -194,7 +223,7 @@ pub async fn public_address(
     let first = *found.first().ok_or(("unreachable", None))?;
     if !found
         .iter()
-        .all(|ip| xpanel_core::validation::is_public_ip(&ip.to_string()))
+        .all(|ip| xpanel_core::validation::is_public(*ip))
     {
         return Err(("address_not_public", None));
     }
@@ -275,9 +304,23 @@ impl AlertTransport for HostTransport<'_> {
     async fn post(
         &self,
         url: &str,
-        body: &str,
+        body: &[u8],
         headers: &[(String, String)],
     ) -> std::result::Result<(u16, String), SendError> {
+        // curl reads its config as text, so a body that is not text comes to it in a file.
+        let folder;
+        let file;
+        let body = match std::str::from_utf8(body) {
+            Ok(text) if !text.contains('\0') => text,
+            _ => {
+                folder =
+                    crate::host_call::scratch("alert-push").map_err(|_| ("unreachable", None))?;
+                let path = folder.0.join("body");
+                std::fs::write(&path, body).map_err(|_| ("unreachable", None))?;
+                file = format!("@{}", path.display());
+                &file
+            }
+        };
         let req = HttpsRequest {
             method: "POST",
             url,
@@ -302,6 +345,42 @@ pub(crate) fn server_name(st: &crate::routes::AgentAppState) -> String {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
         })
         .unwrap_or_else(|| "localhost".to_owned())
+}
+
+/// The panel as its alert messages name it: its server, its language, where it opens and the key
+/// that signs browser notifications.
+pub struct Panel {
+    pub server: String,
+    pub locale: Locale,
+    /// `https://<name>:<port>` of xWHM and of xPanel, `None` without a name.
+    pub xwhm: Option<String>,
+    pub xpanel: Option<String>,
+    pub push_key: Option<web_push::PushKey>,
+}
+
+impl Panel {
+    pub(crate) fn of_host(root: &Path, server: String) -> Self {
+        let (xwhm, xpanel) = crate::panel_binding::panel_links();
+        Self {
+            server,
+            locale: panel_locale(&root.join(xpanel_state::paths::SERVER_DIR)),
+            xwhm,
+            xpanel,
+            push_key: web_push::PushKey::read(root).unwrap_or_else(|e| {
+                tracing::warn!(error = %e.message, "browser notifications have no key");
+                None
+            }),
+        }
+    }
+
+    /// The panel an owner signs in to and its page of alerts there.
+    pub(crate) fn alerts_page(&self, owner: &model::Owner) -> (Option<&str>, &'static str) {
+        if owner.is_account() {
+            (self.xpanel.as_deref(), "/alerts")
+        } else {
+            (self.xwhm.as_deref(), "/whm/monitoring/alerts")
+        }
+    }
 }
 
 pub(crate) fn host_transport(st: &crate::routes::AgentAppState) -> (HostTransport<'_>, String) {
@@ -363,7 +442,7 @@ pub async fn tick(st: &crate::routes::AgentAppState, force_conditions: bool) -> 
     pipeline::run(
         st,
         &transport,
-        &server,
+        &Panel::of_host(st.store.root_dir(), server),
         // The room given back is there for this alert, so its check does not wait for its turn.
         force_conditions || full,
         OffsetDateTime::now_utc(),

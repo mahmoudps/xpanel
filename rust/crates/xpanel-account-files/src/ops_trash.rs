@@ -560,6 +560,12 @@ fn remove_tree_at(
         0,
     )
     .map_err(|e| HelperError::from_nix(e, "openat2 trash subdirectory failed"))?;
+    // Nothing leaves a folder its owner may not write in; some site programs close theirs.
+    if st.st_mode & 0o200 == 0 {
+        fchmod(sub_fd.as_fd(), Mode::S_IRWXU).map_err(|e| {
+            HelperError::from_nix(e, "a read-only trash folder could not be opened")
+        })?;
+    }
     let scan_fd = sub_fd
         .as_fd()
         .try_clone_to_owned()

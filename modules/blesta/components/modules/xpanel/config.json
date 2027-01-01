@@ -1,0 +1,20 @@
+{
+    "version": "1.0.0",
+    "name": "Xpanel.name",
+    "description": "Xpanel.description",
+    "authors": [{ "name": "xPanel", "url": "https://github.com/mahmoudps/xpanel" }],
+    "service": { "name_key": "xpanel_domain" },
+    "package": { "name_key": "xpanel_domain" },
+    "module": {
+        "row": "Xpanel.server",
+        "rows": "Xpanel.servers",
+        "group": "Xpanel.serverGroup",
+        "row_key": "server_name"
+    },
+    "email_tags": {
+        "module": ["host_name"],
+        "package": ["package"],
+        "service": ["xpanel_domain", "xpanel_username", "xpanel_password"]
+    },
+    "icon": "bi-server"
+}

@@ -710,16 +710,19 @@ pub fn db_grant_pattern(name: &str) -> Result<String> {
 }
 
 /// A MariaDB user name the panel can hold: a database name's letters within the user length,
-/// and none of the accounts MariaDB and the panel make for themselves.
+/// and none of the accounts MariaDB and the panel make for themselves. Some panels name a user
+/// `shop@example.com`: both sides of the `@` follow the same rule.
 pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
-    db_grant_pattern(name)?;
+    for part in name.splitn(2, '@') {
+        db_grant_pattern(part)?;
+    }
     if name.len() > DB_USER_MAX {
         return Err(invalid(format!(
             "database user name exceeds {DB_USER_MAX} characters"
         )));
     }
     let low = name.to_ascii_lowercase();
-    if MARIADB_ACCOUNTS.contains(&low.as_str())
+    if MARIADB_ACCOUNTS.contains(&low.split('@').next().unwrap_or_default())
         || MARIADB_ACCOUNT_HEADS.iter().any(|h| low.starts_with(h))
         || low.ends_with(".definer")
     {
@@ -1373,46 +1376,93 @@ pub fn assert_db_privileges(privs: &[String]) -> Result<Vec<String>> {
     })
 }
 
-/// A literal IP address that routes on the public internet: no private, shared (100.64/10),
-/// loopback, link-local, multicast or reserved range, and no IPv6 zone or IPv4-mapped form.
+/// The loopback, private, link-local, shared, multicast and reserved networks (RFC 6890
+/// special-purpose registries), and IPv6 forms that carry an IPv4 address. The documentation
+/// networks are left out: nothing real is there, and trial servers use them as their address.
+const NOT_PUBLIC_V4: [([u8; 4], u8); 12] = [
+    ([0, 0, 0, 0], 8),
+    ([10, 0, 0, 0], 8),
+    ([100, 64, 0, 0], 10),
+    ([127, 0, 0, 0], 8),
+    ([169, 254, 0, 0], 16),
+    ([172, 16, 0, 0], 12),
+    ([192, 0, 0, 0], 24),
+    ([192, 88, 99, 0], 24),
+    ([192, 168, 0, 0], 16),
+    ([198, 18, 0, 0], 15),
+    ([224, 0, 0, 0], 4),
+    ([240, 0, 0, 0], 4),
+];
+const NOT_PUBLIC_V6: [([u16; 8], u8); 12] = [
+    ([0, 0, 0, 0, 0, 0, 0, 0], 96),
+    ([0, 0, 0, 0, 0, 0xffff, 0, 0], 96),
+    ([0x0064, 0xff9b, 0, 0, 0, 0, 0, 0], 96),
+    ([0x0064, 0xff9b, 1, 0, 0, 0, 0, 0], 48),
+    ([0x0100, 0, 0, 0, 0, 0, 0, 0], 64),
+    ([0x2001, 0, 0, 0, 0, 0, 0, 0], 23),
+    ([0x2002, 0, 0, 0, 0, 0, 0, 0], 16),
+    ([0x5f00, 0, 0, 0, 0, 0, 0, 0], 16),
+    ([0xfc00, 0, 0, 0, 0, 0, 0, 0], 7),
+    ([0xfe80, 0, 0, 0, 0, 0, 0, 0], 10),
+    ([0xfec0, 0, 0, 0, 0, 0, 0, 0], 10),
+    ([0xff00, 0, 0, 0, 0, 0, 0, 0], 8),
+];
+
+/// Every network that is not public, IPv4 first.
+pub fn networks_not_public() -> impl Iterator<Item = IpNet> {
+    let v4 = NOT_PUBLIC_V4.iter().map(|(n, p)| (IpAddr::from(*n), *p));
+    let v6 = NOT_PUBLIC_V6.iter().map(|(n, p)| (IpAddr::from(*n), *p));
+    v4.chain(v6).map(|(n, p)| IpNet::new_assert(n, p))
+}
+
+/// Whether an address routes on the public internet: the one rule for where the server may connect.
+pub fn is_public(ip: IpAddr) -> bool {
+    !networks_not_public().any(|net| net.contains(&ip))
+}
+
+/// [`is_public`] for an address as it is written; an IPv6 zone is refused.
 pub fn is_public_ip(raw: &str) -> bool {
-    if raw.contains('%') {
-        return false;
-    }
-    let Ok(ip) = raw.parse::<std::net::IpAddr>() else {
-        return false;
-    };
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            let o = v4.octets();
-            if o[0] == 0
-                || o[0] == 10
-                || o[0] == 127
-                || (o[0] == 100 && (64..=127).contains(&o[1]))
-                || (o[0] == 169 && o[1] == 254)
-                || (o[0] == 172 && (16..=31).contains(&o[1]))
-                || (o[0] == 192 && o[1] == 168)
-                || (224..=255).contains(&o[0])
-            {
-                return false;
-            }
-            raw == v4.to_string()
-        }
-        std::net::IpAddr::V6(v6) => {
-            if v6.is_unspecified() || v6.is_loopback() || v6.to_ipv4_mapped().is_some() {
-                return false;
-            }
-            let seg = v6.segments();
-            !((seg[0] & 0xfe00) == 0xfc00
-                || (seg[0] & 0xffc0) == 0xfe80
-                || (seg[0] & 0xff00) == 0xff00)
-        }
-    }
+    raw.parse().is_ok_and(is_public)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_addresses_of_the_internet_are_public() {
+        for inside in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.31.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "192.0.0.8",
+            "198.19.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "::7f00:1",
+            "fe80::1",
+            "fe80::1%eth0",
+            "fec0::1",
+            "fd00::1",
+            "::ffff:8.8.8.8",
+            "64:ff9b::808:808",
+            "2002::1",
+            "ff02::1",
+            "08.8.8.8",
+            "8.8.8",
+        ] {
+            assert!(!is_public_ip(inside), "{inside}");
+        }
+        for public in ["8.8.8.8", "172.32.0.1", "203.0.113.9", "2001:db8::1"] {
+            assert!(is_public_ip(public), "{public}");
+        }
+    }
 
     #[test]
     fn a_punycode_label_may_hold_a_hyphen() {
@@ -1500,6 +1550,7 @@ mod tests {
         assert!(db_grant_pattern(&format!("a_{}", "b".repeat(61))).is_ok());
         assert!(db_grant_pattern(&format!("a_{}", "b".repeat(62))).is_err());
         assert!(assert_mariadb_user_name(&"a".repeat(32)).is_ok());
+        assert!(assert_mariadb_user_name("shopdata@example.com").is_ok());
         for bad in [
             "root",
             "Mysql",
@@ -1509,6 +1560,10 @@ mod tests {
             "mysql.session",
             "xpsso-1-ab",
             "my-shop.definer",
+            "root@example.com",
+            "shop@",
+            "@example.com",
+            "a@b@c",
             &"a".repeat(33),
             &"a".repeat(40),
         ] {

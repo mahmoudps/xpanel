@@ -21,6 +21,7 @@ import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import { useAuth } from '../../../lib/auth-context.tsx'
 import { useAdoptUiTheme } from '../../../themes/UiThemeShell.tsx'
 import { DEFAULT_UI_THEME } from '../../../themes/registry.ts'
+import { PasskeysPanel } from '../../Passkeys.tsx'
 import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from '../../SignInSecurity.tsx'
 import { StatisticsLocksCard } from './StatisticsLocksCard.tsx'
 import {
@@ -302,6 +303,7 @@ export default function MyPreferencesPage(props: WorkspacePageProps) {
       {me?.principal.kind === 'reseller' && <StatisticsLocksCard />}
       {me && !me.impersonation && (
         <>
+          <PasskeysPanel />
           <TwoFactorPanel />
           <ExternalIdentitiesPanel hideWhenUnavailable />
           <SecurityQuestionsPanel totpEnabled={me.totpEnabled} />

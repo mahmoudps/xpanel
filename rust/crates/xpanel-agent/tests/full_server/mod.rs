@@ -8,6 +8,7 @@ use xpanel_agent::compiler::compile_full_generation;
 use xpanel_agent::reconciler::CompiledGeneration;
 use xpanel_agent::state_store::FileDesiredStateStore;
 use xpanel_os::SupportedOs;
+use xpanel_state::paths::AccountSetting;
 use xpanel_state::{DomainPatch, MutationOptions, StateStore};
 
 /// As many names of one site as nginx has to read in one block.
@@ -15,6 +16,13 @@ pub const ALIASES: usize = 200;
 
 /// The certificate of `secure.example.com`, the site that answers on HTTPS only.
 pub const SECURE_CERTIFICATE: &str = "22222222-2222-4222-8222-222222222222";
+
+/// `main-of-alice`, the password of each of her mailboxes, in the form the panel writes: the Dovecot of
+/// Enterprise Linux reads no Argon2.
+const MAIN_PASSWORD: &str = "{SHA512-CRYPT}$6$mainofalice$M34/ojFmq8BaDi8qqieHVd4.TCv.w54CbYHaKck/1y9Uipd6NWh09oPE1z.35xO4ypElQLtlBWREfkBtUbBYY1";
+/// The digests of `phone-of-info` and `phone-of-team`.
+const PHONE_OF_INFO: &str = "f62dc90f78cd72dd85e2271c36d2036ef9c0df9b490d0770d06bac524ae95511";
+const PHONE_OF_TEAM: &str = "68cc43e8b29eb576a67ed189e183703eb191e78b0137efca4d30c1ae4b44954f";
 
 pub struct Server {
     root: PathBuf,
@@ -257,18 +265,21 @@ impl Server {
         let alice = &site.account_id;
         for (name, service, folder) in [
             ("info", "email", ""),
+            ("team", "email", ""),
+            ("boss", "email", ""),
             ("files", "ftp", "public_html"),
             ("disk", "webdisk", "public_html"),
         ] {
             let on = |one: &str| one == service;
             let login = json!({
                 "accountId": alice, "login": format!("{name}@{}", site.name),
-                "passwordHash": "{ARGON2ID}$argon2id$v=19$m=65536,t=3,p=1$c2FsdHNhbHQ$hashvalue",
+                "passwordHash": MAIN_PASSWORD,
                 "services": { "email": on("email"), "ftp": on("ftp"), "webdisk": on("webdisk") },
                 "mailboxQuotaMb": 256, "ftpDir": folder,
             });
             store.create_service_user(&typed(login), &opts).unwrap();
         }
+        self.add_the_mail_tools_of_alice(store);
         let schedule = "*/5 0-6 1,15 * 1-5";
         let command = "/usr/bin/php /home/alice/job.php '100%' > /dev/null";
         store
@@ -327,6 +338,55 @@ impl Server {
             "enabled": true, "blockPing": true,
         });
         store.save_firewall_state(&typed(firewall), &opts).unwrap();
+    }
+
+    /// A password for one device of each mailbox, a mailbox that is shared whole, one that shares a
+    /// folder for reading, and a domain with a footer, reports and a policy for incoming mail.
+    fn add_the_mail_tools_of_alice(&self, store: &StateStore) {
+        let opts = MutationOptions::default();
+        let of = |name: &str| format!("{name}@alice.example.com");
+        let device = |digest: &str| {
+            json!([{ "id": uuid::Uuid::new_v4().to_string(), "label": "Phone",
+                "digest": digest, "createdAt": "2026-01-01T00:00:00Z" }])
+        };
+        let share = |folder: Option<&str>, rights: &str, send_as: bool| {
+            json!([{ "id": uuid::Uuid::new_v4().to_string(), "with": of("info"),
+                "folder": folder, "rights": rights, "sendAs": send_as }])
+        };
+        for (name, access) in [
+            (
+                "info",
+                json!({ "appPasswords": device(PHONE_OF_INFO), "appPasswordsOnly": true }),
+            ),
+            (
+                "team",
+                json!({ "appPasswords": device(PHONE_OF_TEAM), "shares": share(None, "write", true) }),
+            ),
+            (
+                "boss",
+                json!({ "shares": share(Some("Contracts"), "read", false) }),
+            ),
+        ] {
+            let users = store.list_stored_service_users(None).unwrap();
+            let user = users.iter().find(|u| u.login == of(name)).unwrap();
+            store
+                .change_mail_access(&user.id, &opts, |saved| {
+                    *saved = typed(access);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let domains = json!({ "domains": { "alice.example.com": {
+            "tls": { "mode": "testing", "mx": [], "maxAge": 86_400 },
+            "reports": true,
+            "footer": { "enabled": true, "text": "Alice <Ltd> & Sons\nشركة أليس" },
+        } } });
+        let path = xpanel_state::paths::account_setting("alice", AccountSetting::MailDomains);
+        store.write_setting_json(&path, &domains, 0o600).unwrap();
+        let ask = json!({ "policy": { "mtaSts": true } });
+        let path = xpanel_os::mail_policy::section_path("delivery");
+        let path = xpanel_state::paths::server_file(&path);
+        store.write_setting_json(&path, &ask, 0o600).unwrap();
     }
 
     /// Puts a message no save accepts into the record of the stopped site.

@@ -101,7 +101,8 @@
       "noServerAddress": "Ask your host to verify the public sending addresses.",
       "lookupTimeout": "The DNS lookup timed out. Check again later.",
       "lookupFailed": "The DNS lookup failed. Check again or contact your DNS provider."
-    }
+    },
+    "dnsTab": "DNS checks"
   },
   "common": {
     "domain": "Domain",
@@ -570,5 +571,110 @@
     "deleteFilterRule": "Delete filter rule",
     "newMailNoLongerSorted": "New mail is no longer sorted by this rule. Delivered messages stay where they are.",
     "filterRuleDeleted": "Filter rule deleted"
+  },
+  "mailProtection": {
+    "title": "Mail protection",
+    "settings": "Settings",
+    "settingsOf": "Settings of {domain}",
+    "encryptedDelivery": "Encrypted delivery to you",
+    "encryptedDeliveryNote": "Tells other mail servers that your domain receives mail over encrypted connections only, so nobody on the way can read it (MTA-STS).",
+    "whenEncryptionFails": "When a server cannot connect securely",
+    "mode": {
+      "none": "Off",
+      "testing": "Testing",
+      "enforce": "Enforced"
+    },
+    "modeNote": {
+      "none": "Nothing is published. Mail arrives as before.",
+      "testing": "Mail still arrives, and the reports show what would have failed. Start here.",
+      "enforce": "The sending server keeps the mail and tries again until the connection is secure. The check must pass first."
+    },
+    "endsAt": "Other servers may remember the former policy until",
+    "holdsFor": "Other servers remember it for",
+    "holdsForNote": "Keep it short until the policy has worked for a while.",
+    "days": "{count, plural, one {# day} other {# days}}",
+    "mailServers": "Mail servers",
+    "mailServersNote": "The names in the MX records of the domain, one in each line. The DNS of this domain is not on this server.",
+    "certificate": "Certificate",
+    "certificateReady": "A valid certificate covers the name the policy is served at.",
+    "certificateMissing": "No certificate covers the name the policy is served at yet. Automatic SSL asks for one on its next run.",
+    "dnsRecord": "DNS record",
+    "record": {
+      "ok": "The record is published.",
+      "older": "DNS still answers with the former record. Wait until it has spread, then check again.",
+      "missing": "The record is not visible from outside.",
+      "unknown": "DNS did not answer. Check again."
+    },
+    "policyFile": "Policy file",
+    "file": {
+      "ok": "The file is served and says what is saved here.",
+      "differs": "The file that is served says something else.",
+      "no_address": "The name of the policy has no public address.",
+      "missing": "The file is not served at its address.",
+      "unreachable": "The address of the file could not be reached securely."
+    },
+    "server": {
+      "trusted": "Encrypted, with a valid certificate.",
+      "untrusted": "Encrypted, but the certificate is not valid for this name.",
+      "no_tls": "The server does not offer encryption.",
+      "unreachable": "The server did not answer on port 25.",
+      "unnamed": "The policy does not name this server, so mail to it would be held back."
+    },
+    "noServers": "The domain has no MX record that can be seen from outside.",
+    "needsAttention": "Needs attention",
+    "notChecked": "Not checked from outside yet",
+    "checkNow": "Check now",
+    "reports": "Reports",
+    "reportsNote": "Other mail servers send a daily summary of the mail that came in the name of your domain and of failed secure connections.",
+    "collectReports": "Collect reports",
+    "reportsNeedMailbox": "Reports arrive by mail, so the domain needs a mailbox on this server.",
+    "reportsArriveAt": "They arrive at",
+    "footer": "Message footer",
+    "footerNote": "A text such as company details or a legal notice under every message sent from this domain. Signed and encrypted messages stay as they are.",
+    "addFooter": "Add a footer to outgoing messages",
+    "footerText": "Footer text",
+    "footerLimit": "{count, plural, one {Up to # character.} other {Up to # characters.}}",
+    "recordsToAdd": "Records to add",
+    "recordsToAddNote": "The DNS of this domain is not on this server. Add these records where it is managed.",
+    "saved": "Mail protection saved"
+  },
+  "mailReports": {
+    "offTitle": "No domain collects reports",
+    "offNote": "Turn on reports for a domain to see who sends mail in its name.",
+    "openSettings": "Open mail protection",
+    "period": "Period",
+    "lastDays": "{count, plural, one {Last day} other {Last # days}}",
+    "readNow": "Read new reports",
+    "readDone": "New reports read",
+    "lastRead": "Last read",
+    "neverRead": "Reports are read every night",
+    "sender": "Sender",
+    "senders": "Senders",
+    "otherSenders": "Other senders together",
+    "thisServer": "This server",
+    "messages": "Messages",
+    "proven": "Proven yours",
+    "provenNote": "SPF or DKIM matched your domain",
+    "notProven": "Not proven",
+    "notProvenNote": "A forgery, or a service you have not set up yet",
+    "stopped": "Stopped",
+    "noneTitle": "No reports in this period",
+    "noneNote": "The first reports usually arrive a day or two after they are turned on.",
+    "connections": "Secure connections",
+    "connectionsNote": "Connections of other mail servers to yours",
+    "encrypted": "Encrypted",
+    "trustNote": "These numbers are what other mail servers report. Anybody can send such a report, so take one unknown reporter with care.",
+    "reporters": "Reported by:",
+    "unreadable": "{count, plural, one {# message was not a readable report.} other {# messages were not readable reports.}}",
+    "reason": {
+      "starttls-not-supported": "No encryption offered",
+      "certificate-host-mismatch": "Certificate for another name",
+      "certificate-expired": "Expired certificate",
+      "certificate-not-trusted": "Untrusted certificate",
+      "validation-failure": "Connection not verified",
+      "sts-policy-fetch-error": "Policy not readable",
+      "sts-policy-invalid": "Invalid policy",
+      "sts-webpki-invalid": "Invalid policy certificate"
+    }
   }
 }

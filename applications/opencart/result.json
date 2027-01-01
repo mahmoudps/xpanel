@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "baf09bd012594a6e7f791b4ded17315aa08c712af0874a8bed8fb508d3a03e07",
+  "at": "2027-01-01T04:19:58.995Z",
+  "seconds": 47,
+  "versions": [
+    "4.1.0.4",
+    "4.1.0.3"
+  ],
+  "stages": [
+    {
+      "stage": "start",
+      "seconds": 8
+    },
+    {
+      "stage": "install 4.1.0.3",
+      "seconds": 5
+    },
+    {
+      "stage": "sign in and write",
+      "seconds": 1
+    },
+    {
+      "stage": "back up",
+      "seconds": 1
+    },
+    {
+      "stage": "update to 4.1.0.4",
+      "seconds": 16
+    },
+    {
+      "stage": "restore",
+      "seconds": 6
+    },
+    {
+      "stage": "remove",
+      "seconds": 1
+    }
+  ],
+  "failure": null
+}

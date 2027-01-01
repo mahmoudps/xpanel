@@ -22,7 +22,7 @@ import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { FREEABLE_PHP_FUNCTIONS, phpFunctionMeaning } from '../../../lib/php-functions.ts'
 import { apiDelete, apiGet, apiPost, apiPut } from '../../../lib/api-client.ts'
-import { changedPhpIni, shownPhpIni } from '../../../lib/form-rules.ts'
+import { changedPhpIni, phpIniForm, type PhpIniForm } from '../../../lib/form-rules.ts'
 import { formatNumber } from '../../../lib/formatters.ts'
 import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
 import type { CapabilityState } from '../../../lib/types.ts'
@@ -198,10 +198,10 @@ export function PhpPage(props: WorkspacePageProps) {
   const isFromSource = (version: string) => manage?.buildable?.some(b => b.version === version && b.fromSource) === true
 
   // INI form
-  const savedIni = useMemo(() => (iniData ? { ini: shownPhpIni(iniData.ini, iniData.defaults), revision: iniData.revision } : null), [iniData])
-  const iniForm = useLiveForm<{ ini: Record<string, string>; revision: string }>(savedIni, { ini: {}, revision: '' })
+  const savedIni = useMemo(() => (iniData ? { ...phpIniForm(iniData.ini, iniData.defaults), revision: iniData.revision } : null), [iniData])
+  const iniForm = useLiveForm<PhpIniForm & { readonly revision: string }>(savedIni, { ...phpIniForm({}), revision: '' })
   const iniValues = iniForm.values.ini
-  const iniToSave = changedPhpIni(iniValues, iniData?.ini ?? {}, iniData?.defaults)
+  const iniToSave = changedPhpIni(iniForm.values)
   // The values of the version chosen before stand in the form until the next ones are read.
   const iniReady = iniData !== null && (!chosenVersion || iniData.version === chosenVersion)
   const setIniValues = (update: (prev: Record<string, string>) => Record<string, string>) =>

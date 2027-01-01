@@ -1,0 +1,33 @@
+{
+  "id": "prestashop",
+  "name": "PrestaShop",
+  "category": "shop",
+  "website": "https://prestashop.com",
+  "license": "OSL-3.0",
+  "summary": {
+    "en": "Online shop with products, stock, orders, customers, payment and delivery modules.",
+    "ar": "متجر إلكتروني لإدارة المنتجات والمخزون والطلبات والعملاء، مع وحدات للدفع والشحن."
+  },
+  "kind": "site",
+  "php": { "minimum": "8.1", "maximum": "8.5", "extensions": ["curl", "dom", "fileinfo", "gd", "iconv", "intl", "mbstring", "openssl", "pdo_mysql", "simplexml", "xmlwriter", "zip"] },
+  "database": true,
+  "version": { "file": "src/Core/Version.php", "pattern": "VERSION = '([0-9.]+)'" },
+  "adminPath": "admin{secretShort}/",
+  "signInWith": "email",
+  "check": { "path": "/index.php?controller=authentication", "contains": "login-form" },
+  "releases": [
+    { "version": "9.2.2", "archives": [
+      { "url": "https://api.prestashop-project.org/assets/prestashop-classic/9.2.2-7.0/prestashop.zip", "sha256": "05bc1506ff79b280ee25c4f30e995521354d865042054ebb64235b916fc9ba6b", "bytes": 135724931, "inner": "prestashop.zip" },
+      { "url": "https://github.com/PrestaShop/autoupgrade/releases/download/v7.6.7/autoupgrade-v7.6.7.zip", "sha256": "ed0ced4fac2e764fdf7fd12ce598893a0e708240c9b3b0be2fdd1b2bcb629641", "bytes": 2633109, "folder": "autoupgrade", "to": "modules/autoupgrade" }
+    ] },
+    { "version": "9.1.5", "archives": [
+      { "url": "https://api.prestashop-project.org/assets/prestashop-classic/9.1.5-5.0/prestashop.zip", "sha256": "37140cb77c03acf61b832f76893cd8fe1e304b0fc14fa5485cfea4a7bfaf3a72", "bytes": 121756566, "inner": "prestashop.zip" }
+    ] }
+  ],
+  "install": [
+    { "code": "xpanel_remove('modules/autoupgrade'); // the installer installs every module it finds, and this one is only for updates" },
+    { "script": "install/index_cli.php", "arguments": ["--domain={domain}", "--base_uri={path}/", "--db_server={database.host}", "--db_name={database.name}", "--db_user={database.user}", "--db_password={database.password}", "--name=PrestaShop", "--firstname=Shop", "--lastname=Administrator", "--email={adminEmail}", "--password={secret}", "--language=en", "--country=us", "--timezone=UTC", "--fixtures=0"] },
+    { "code": "@settings.php" }
+  ],
+  "update": [{ "code": "@update.php" }]
+}

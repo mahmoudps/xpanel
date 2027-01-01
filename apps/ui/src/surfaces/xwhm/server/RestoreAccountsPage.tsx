@@ -1,12 +1,15 @@
-import { RefreshCw } from 'lucide-react'
+import { Download, FileInput, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import {
   Bdi,
   Button,
   Combobox,
   CutNotice,
+  Dialog,
   ErrorState,
   Field,
+  Input,
   LiveReadState,
   PageHeader,
   ScrollRegion,
@@ -29,9 +32,12 @@ import { isJobStarted, useJobRun, type JobStarted } from '../../../lib/jobs.ts'
 import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { formatBytes, formatDateTime } from '../../../lib/formatters.ts'
 import {
+  RECOVERY_KEY_PATH,
+  encryptedArchive,
   extractErrorInfo,
   formatCount,
   usePageIdentity,
+  type RecoveryKeyState,
   type WorkspacePageProps,
 } from './shared.tsx'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
@@ -135,6 +141,10 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
     () => (archivesResource.data?.user === selectedUser ? archivesResource.data.archives : []),
     [archivesResource.data, selectedUser],
   )
+  const keyResource = useLiveResource(signal => apiGet<RecoveryKeyState>(RECOVERY_KEY_PATH, { signal }))
+  const keySaved = Boolean(keyResource.data?.savedAt)
+  const openJob = useJobRun()
+  const [openPath, setOpenPath] = useState<string | null>(null)
   const removedResource = useLiveResource((signal) =>
     apiGet<{ removed: readonly RemovedBackups[] }>('/api/backups/workspace/removed', { signal }),
   )
@@ -284,6 +294,18 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
     }
   }
 
+  const openArchive = async (path: string) => {
+    setOpenPath(null)
+    try {
+      await openJob.follow(apiPost<JobStarted>('/api/backups/archives', { path }))
+      pushToast({ title: translate(locale, 'xwhmServer.restoreAccounts.archiveOpened'), tone: 'ok' })
+      archivesResource.reload()
+    } catch (err) {
+      const info = extractErrorInfo(err, locale)
+      pushToast({ title: translate(locale, 'xwhmServer.restoreAccounts.archiveNotOpened'), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
+    }
+  }
+
   const steps = useMemo<WizardStep[]>(() => [
     {
       id: 'source',
@@ -351,6 +373,16 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
             >
               {translate(locale, 'xwhmServer.restoreAccounts.inspectArchiveContents')}
             </Button>
+            {selectedArchive && (keySaved ? (
+              <a className="ds-btn ds-btn--ghost" href={encryptedArchive(selectedUser, selectedArchive)} download>
+                <Download className="size-4" aria-hidden="true" />
+                <span>{translate(locale, 'xwhmServer.restoreAccounts.downloadEncrypted')}</span>
+              </a>
+            ) : keyResource.data && (
+              <Link className="text-accent underline underline-offset-2" to="/whm/backups/recovery">
+                {translate(locale, 'xwhmServer.restoreAccounts.downloadNeedsSheet')}
+              </Link>
+            ))}
             {inventory && (
               <StatusBadge tone={inventory.archive.integrity === 'verified' ? 'ok' : 'info'}
                 label={inventory.archive.integrity === 'verified'
@@ -484,7 +516,7 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
         </div>
       ),
     },
-  ], [locale, t, accounts, selectedUser, archives, selectedArchive, submitting, inventory, selectedMailboxes, selectedDbs, selectedZones, preview, refresh, canRestore, hasSelection, removedResource.data, giving])
+  ], [locale, t, accounts, selectedUser, archives, selectedArchive, submitting, inventory, selectedMailboxes, selectedDbs, selectedZones, preview, refresh, canRestore, hasSelection, removedResource.data, giving, keySaved, keyResource.data])
 
   return (
     <div className="space-y-6">
@@ -493,6 +525,12 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
         breadcrumbs={breadcrumbs}
         statusPill={<LiveReadState state={capabilityState} />}
         secondaryActions={[
+          {
+            id: 'open-archive',
+            label: translate(locale, 'xwhmServer.restoreAccounts.openArchive'),
+            icon: <FileInput className="size-4" />,
+            onSelect: () => setOpenPath(''),
+          },
           {
             id: 'refresh',
             label: t('common.refresh'),
@@ -505,6 +543,27 @@ export default function RestoreAccountsPage(props: WorkspacePageProps) {
       />
       {restoreJob.job && <JobProgress job={restoreJob.job} />}
       <RunningJobs kindPrefix="restore." except={restoreJob.job?.id} />
+      {openJob.job && <JobProgress job={openJob.job} />}
+      <Dialog
+        open={openPath !== null}
+        onOpenChange={open => setOpenPath(open ? '' : null)}
+        title={translate(locale, 'xwhmServer.restoreAccounts.openArchive')}
+        description={translate(locale, 'xwhmServer.restoreAccounts.openArchiveText')}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setOpenPath(null)}>{t('common.cancel')}</Button>
+            <Button variant="primary" disabled={!openPath?.trim().startsWith('/')} onClick={() => void openArchive(openPath?.trim() ?? '')}>
+              {translate(locale, 'xwhmServer.restoreAccounts.openArchive')}
+            </Button>
+          </>
+        )}
+      >
+        <Field label={translate(locale, 'xwhmServer.restoreAccounts.archivePath')} hint={translate(locale, 'xwhmServer.restoreAccounts.archivePathHint')} required>
+          {({ id, describedBy }) => (
+            <Input id={id} aria-describedby={describedBy} dir="ltr" spellCheck={false} placeholder="/root/xpanel-backup-user-20261231T020000Z.tar.gz.age" value={openPath ?? ''} onChange={e => setOpenPath(e.target.value)} />
+          )}
+        </Field>
+      </Dialog>
 
       {error ? (
         <ErrorState message={error.message} unknownOutcome={error.unknownOutcome} onRetry={() => void loadAccounts()} />

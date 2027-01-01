@@ -4,6 +4,7 @@
 //! caller names; a log that does not exist is reported as such, never as a clean site.
 
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -311,7 +312,18 @@ pub fn read_tail(path: &Path, site: &str, max: u64) -> Result<LogTail> {
             format!("the log of {site} could not be read: {e}"),
         )
     };
-    let m = match std::fs::symlink_metadata(path) {
+    let not_regular = || {
+        xpanel_err(
+            ErrorCode::PreconditionFailed,
+            format!("the log of {site} is not a regular file"),
+        )
+    };
+    // The account can write in the folder of its PHP logs: a link there is never followed.
+    let mut file = match std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(LogTail {
                 exists: false,
@@ -321,17 +333,15 @@ pub fn read_tail(path: &Path, site: &str, max: u64) -> Result<LogTail> {
                 complete: true,
             });
         }
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(not_regular()),
         Err(e) => return Err(unreadable(e)),
-        Ok(m) if !m.file_type().is_file() => {
-            return Err(xpanel_err(
-                ErrorCode::PreconditionFailed,
-                format!("the log of {site} is not a regular file"),
-            ));
-        }
-        Ok(m) => m,
+        Ok(file) => file,
     };
+    let m = file.metadata().map_err(unreadable)?;
+    if !m.is_file() {
+        return Err(not_regular());
+    }
     let start = m.len().saturating_sub(max);
-    let mut file = std::fs::File::open(path).map_err(unreadable)?;
     file.seek(SeekFrom::Start(start)).map_err(unreadable)?;
     let mut bytes = Vec::new();
     file.take(max).read_to_end(&mut bytes).map_err(unreadable)?;

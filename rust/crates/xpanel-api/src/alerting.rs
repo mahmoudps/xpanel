@@ -78,6 +78,17 @@ fn route_of(method: &Method, rest: &str) -> Option<Route> {
             false,
             format!("alert-channel:{id}"),
         ),
+        ("GET", ["push-key"]) => read("alerting:push-key"),
+        ("POST", ["channels", id, "browsers"]) if is_id(id) => change(
+            "alerting.browser_added",
+            true,
+            format!("alert-channel:{id}"),
+        ),
+        ("DELETE", ["browsers", id]) if is_id(id) => change(
+            "alerting.browser_removed",
+            false,
+            format!("alert-browser:{id}"),
+        ),
         ("GET", ["deliveries"]) => read("alerting:deliveries"),
         ("POST", ["evaluate"]) => change("alerting.evaluated", false, "alerting:server".into()),
         _ => return None,
@@ -111,6 +122,14 @@ fn audit_detail(action: &str, body: &Value, reply: &Value) -> (Map<String, Value
                 .unwrap_or_default();
             ok = !results.is_empty() && results.iter().all(|r| r["result"] == "sent");
             detail.insert("results".into(), Value::Array(results));
+        }
+        // The body carries where the browser receives and its keys; only its id and name are kept.
+        "alerting.browser_added" => {
+            detail.insert("browser".into(), reply["browser"].clone());
+            detail.insert("label".into(), body["label"].clone());
+        }
+        "alerting.browser_removed" => {
+            detail.insert("channel".into(), reply["channel"]["id"].clone());
         }
         "alerting.signing_key_rotated" => {
             detail.insert("fingerprint".into(), reply["fingerprint"].clone());
@@ -221,6 +240,9 @@ mod tests {
             (Method::DELETE, "channels/ch_1"),
             (Method::POST, "channels/ch_1/test"),
             (Method::POST, "channels/ch_1/signing-key"),
+            (Method::GET, "push-key"),
+            (Method::POST, "channels/ch_1/browsers"),
+            (Method::DELETE, "browsers/br_1"),
             (Method::GET, "deliveries"),
             (Method::POST, "evaluate"),
         ];
@@ -229,6 +251,8 @@ mod tests {
         }
         for (m, p) in [
             (Method::GET, "channels/ch_1/secret"),
+            (Method::GET, "browsers/br_1"),
+            (Method::DELETE, "browsers/../rules"),
             (Method::POST, "alerts/../rules"),
             (Method::DELETE, "rules"),
             (Method::POST, "alerts/al 1/resolve"),
@@ -266,5 +290,13 @@ mod tests {
         assert_eq!(detail["secretChanged"], true);
         assert_eq!(detail["configured"], false);
         assert!(!Value::Object(detail).to_string().contains("whsec_x"));
+        let body = json!({ "endpoint": "https://push.example.net/w/1", "p256dh": "BKEY",
+            "auth": "SECRET", "label": "Firefox on Linux" });
+        let reply = json!({ "channel": { "id": "ch_1" }, "browser": "br_1" });
+        let (detail, _) = audit_detail("alerting.browser_added", &body, &reply);
+        assert_eq!(
+            Value::Object(detail),
+            json!({ "browser": "br_1", "label": "Firefox on Linux" })
+        );
     }
 }

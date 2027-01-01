@@ -35,7 +35,11 @@ use crate::validate::{
 /// One state file of a file set: its path under the state root, its JSON and its mode.
 pub type FileWrite = (String, Value, u32);
 
-fn refused(code: ErrorCode, message: impl Into<String>, reason: Option<&str>) -> XpanelError {
+pub(crate) fn refused(
+    code: ErrorCode,
+    message: impl Into<String>,
+    reason: Option<&str>,
+) -> XpanelError {
     let mut err = XpanelError::new(code, message);
     err.detail.insert("stateChanged".to_owned(), json!(false));
     if let Some(reason) = reason {
@@ -44,7 +48,7 @@ fn refused(code: ErrorCode, message: impl Into<String>, reason: Option<&str>) ->
     err
 }
 
-fn to_json<T: Serialize>(value: &T) -> Result<Value> {
+pub(crate) fn to_json<T: Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| XpanelError::new(ErrorCode::Validation, e.to_string()))
 }
 
@@ -904,7 +908,7 @@ impl StateStore {
 
     /// The current revision is the CAS base when the caller set none: the change is planned on
     /// state read outside the writer lock, so it must land on that same revision.
-    fn pinned(&self, opts: &MutationOptions) -> Result<MutationOptions> {
+    pub(crate) fn pinned(&self, opts: &MutationOptions) -> Result<MutationOptions> {
         Ok(MutationOptions {
             expected_revision: match opts.expected_revision {
                 Some(rev) => Some(rev),
@@ -1051,6 +1055,18 @@ impl StateStore {
 
     /// Stops an account, whose mail then waits, for the time its home directory moves to `to`.
     pub fn begin_home_move(&self, id: &str, to: &str) -> Result<StoredAccount> {
+        self.begin_move(id, to, None, "Moving to another home directory")
+    }
+
+    /// The stop of [`Self::begin_home_move`]; `username` is the name the account takes with the
+    /// home, when it takes one.
+    pub(crate) fn begin_move(
+        &self,
+        id: &str,
+        to: &str,
+        username: Option<&str>,
+        reason: &str,
+    ) -> Result<StoredAccount> {
         let opts = self.pinned(&MutationOptions::default())?;
         let mut account = self
             .get_account_by_id(id)?
@@ -1067,6 +1083,7 @@ impl StateStore {
         }
         account.home_move = Some(HomeMove {
             to: to.to_owned(),
+            username: username.map(str::to_owned),
             resume_status: account.status,
             resume_reason: account.suspend_reason.clone(),
             resume_suspended_at: account.suspended_at.clone(),
@@ -1074,7 +1091,7 @@ impl StateStore {
         account.status = AccountStatus::Suspended;
         account
             .suspend_reason
-            .get_or_insert_with(|| "Moving to another home directory".to_owned());
+            .get_or_insert_with(|| reason.to_owned());
         account.suspended_at.get_or_insert_with(now_iso_utc);
         let account = validate_account_file(&account)?;
         let file = (
@@ -1100,6 +1117,7 @@ impl StateStore {
         account.status = home_move.resume_status;
         account.suspend_reason = home_move.resume_reason;
         account.suspended_at = home_move.resume_suspended_at;
+        account.held_username = home_move.username;
         let mut files = BTreeMap::new();
         if arrived {
             account.home = home_move.to;
@@ -1124,6 +1142,24 @@ impl StateStore {
         files.insert(rel, (to_json(&account)?, 0o600));
         self.apply_file_set("end-home-move", &file_list(files), &[], &[], &opts)?;
         Ok(account)
+    }
+
+    /// Gives the earlier user name of an account free, once the change of it stands or is back.
+    pub fn release_username(&self, id: &str) -> Result<()> {
+        let opts = self.pinned(&MutationOptions::default())?;
+        let Some(mut account) = self.get_account_by_id(id)? else {
+            return Ok(());
+        };
+        if account.held_username.take().is_none() {
+            return Ok(());
+        }
+        let file = (
+            crate::paths::account_file(&account.username),
+            to_json(&account)?,
+            0o600,
+        );
+        self.apply_file_set("release-username", &[file], &[], &[], &opts)?;
+        Ok(())
     }
 
     /// Gives an account the next free address of an IPv6 range its owner may use: the address joins
@@ -1579,6 +1615,7 @@ impl StateStore {
             trash: None,
             suspend_locked: None,
             home_move: None,
+            held_username: None,
         })?;
         let mut next_domains = Vec::with_capacity(moved.len());
         let rebased = |root: &str| {

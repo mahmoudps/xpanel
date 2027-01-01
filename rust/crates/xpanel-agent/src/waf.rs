@@ -281,6 +281,7 @@ pub fn read_edge_waf(
                 holds_visitors: sensor.is_some(),
                 guard_cookies: cookies_guarded
                     && own.and_then(|s| s.cookies).unwrap_or(chosen.cookies),
+                blocks_ai_crawlers: chosen.blocks_ai_crawlers(name, account_id),
                 only_through_front: fronts.only_through(name),
                 open_to_programs: attack
                     .as_ref()
@@ -444,8 +445,8 @@ mod tests {
         let dir = crate::test_dir::TestDir::new("xpanel-edge-waf");
         std::fs::create_dir_all(dir.join("server")).unwrap();
         let exception = json!({ "rule": 942100, "path": "/cart", "field": "ARGS:note" });
-        let policy = json!({ "adaptive": true, "cookies": true, "sites": {
-            "own.example": { "accountId": "a", "modsecurity": true, "level": "strict", "cookies": false, "exceptions": [exception] },
+        let policy = json!({ "adaptive": true, "cookies": true, "blockAiCrawlers": true, "sites": {
+            "own.example": { "accountId": "a", "modsecurity": true, "level": "strict", "cookies": false, "blockAiCrawlers": false, "exceptions": [exception] },
             "off.example": { "accountId": "a", "modsecurity": false },
             "moved.example": { "accountId": "before", "modsecurity": false, "exceptions": [exception] },
         } });
@@ -473,6 +474,8 @@ mod tests {
         };
         assert_eq!(of("own.example"), (Some(SiteRules::Strict), false, false));
         assert_eq!(of("off.example"), (None, false, true));
+        assert!(!edge.sites["own.example"].blocks_ai_crawlers);
+        assert!(edge.sites["off.example"].blocks_ai_crawlers);
         // A sensor that measured nothing yet writes attacks down and stops none.
         for name in ["moved.example", "new.example"] {
             assert_eq!(of(name), (Some(SiteRules::Watch), true, true), "{name}");

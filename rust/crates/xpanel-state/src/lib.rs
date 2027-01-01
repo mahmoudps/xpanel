@@ -107,6 +107,7 @@ pub trait DesiredStateStore {
 
 pub mod account_mail;
 pub mod account_moves;
+pub mod account_rename;
 pub mod atomic;
 pub mod autossl;
 pub mod backup_cron;
@@ -120,12 +121,14 @@ pub mod layout_move;
 pub mod lifecycle_admission;
 pub mod lifecycle_hooks;
 pub mod lock;
+pub mod mail_access;
 pub mod mail_marketing;
 pub mod mail_outbound;
 pub mod monitoring_alerts;
 pub mod notification_templates;
 pub mod paths;
 pub mod server_settings;
+pub mod site_applications;
 mod state_copy;
 pub mod state_keys;
 pub mod store;
@@ -150,6 +153,7 @@ pub use generation::{
 pub use lock::{
     FileWriterLease, WriteIntentBackup, WriteIntentRecord, WriterLock, WriterLockOptions,
 };
+pub use mail_access::MailAccess;
 pub use server_settings::ServerSettingsStore;
 pub use state_copy::{StateFile, read_copy};
 pub use store::StateStore;

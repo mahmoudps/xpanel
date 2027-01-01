@@ -340,6 +340,7 @@ fn valid_cpu_max(value: &str, worker_budget: bool) -> bool {
 fn verify_controller_contract(
     parent_fd: BorrowedFd<'_>,
     leaf_fd: BorrowedFd<'_>,
+    memory: u64,
 ) -> HelperResult<()> {
     let val = read_cgroup_text_at(parent_fd, "cgroup.type")?;
     if val != "domain" {
@@ -392,7 +393,7 @@ fn verify_controller_contract(
         ));
     }
     let val = read_cgroup_text_at(leaf_fd, "memory.max")?;
-    if val != "67108864" {
+    if val != memory.to_string() {
         return Err(HelperError::new(
             ErrorCode::PreconditionFailed,
             libc::EINVAL,
@@ -474,6 +475,7 @@ pub fn verify_account_cgroup(
     cgroup_path: &str,
     worker_unit: &str,
     account_uid: u32,
+    memory: u64,
 ) -> HelperResult<String> {
     let account_name = format!("xpanel-{account_uid}.slice");
     let expected_parent = format!("/sys/fs/cgroup/xpanel.slice/{account_name}");
@@ -605,7 +607,7 @@ pub fn verify_account_cgroup(
     let xpanel_fd = open_confined_cgroup_dir(mount_fd.as_fd(), "xpanel.slice")?;
     let parent_fd = open_confined_cgroup_dir(xpanel_fd.as_fd(), &account_name)?;
     let leaf_fd = open_confined_cgroup_dir(parent_fd.as_fd(), worker_unit)?;
-    verify_controller_contract(parent_fd.as_fd(), leaf_fd.as_fd())?;
+    verify_controller_contract(parent_fd.as_fd(), leaf_fd.as_fd(), memory)?;
 
     let expected_membership = format!("/xpanel.slice/{account_name}/{worker_unit}");
     let actual_membership = read_self_cgroup().ok_or_else(|| {

@@ -39,6 +39,7 @@ import {
 import { isolate } from '../../../lib/formatters.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { MonitorConnection } from './MonitorConnection.tsx'
 import './messages.ts'
 
 interface IntegrationEndpoint {
@@ -491,9 +492,10 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
               value: 'metrics',
               label: translate(locale, 'xwhmServer.integrations.metricsExport'),
               content: (
+                <div className="space-y-6">
                 <Card>
                   <CardHeader
-                    title={translate(locale, 'xwhmServer.integrations.serverMetricsAsJson')}
+                    title={translate(locale, 'xwhmServer.integrations.serverMetrics')}
                     subtitle={translate(locale, 'xwhmServer.integrations.servedPathScopeScope', { path: isolate(metricsData?.path ?? '/api/metrics', locale), scope: isolate(metricsData?.scope ?? 'metrics:read', locale) })}
                     actions={<Activity className="size-4 text-text-2" />}
                   />
@@ -542,6 +544,8 @@ export default function IntegrationsPage(props: WorkspacePageProps) {
                     </Button>
                   </CardFooter>
                 </Card>
+                {metricsData && <MonitorConnection path={metricsData.path} scope={metricsData.scope} />}
+                </div>
               ),
             },
             {

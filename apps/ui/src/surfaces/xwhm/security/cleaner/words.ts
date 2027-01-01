@@ -18,6 +18,7 @@ export function useCleanerWords() {
     'core-changed': t('xwhmSecurity.cleaner.coreChanged'),
     'core-unknown': t('xwhmSecurity.cleaner.coreUnknown'),
     'database-script': t('xwhmSecurity.cleaner.databaseScript'),
+    'own-rule': t('xwhmSecurity.cleaner.ownRule'),
     'old-version': t('xwhmSecurity.cleaner.oldVersion'),
   }
   const ways: Readonly<Record<Way, string>> = {

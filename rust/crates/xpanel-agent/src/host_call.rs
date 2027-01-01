@@ -20,11 +20,13 @@ use xpanel_state::paths::server_file;
 
 use crate::crypto_util::sha256_hex;
 use crate::error::{json_no_store, xpanel_err_detail};
-use crate::peer_auth::{AgentCallerIdentity, CallerRole, VerifiedRequestPeer};
-use crate::ports::LiveEventScope;
+use crate::peer_auth::{
+    AgentCallerIdentity, CallerRole, VerifiedRequestPeer, assert_account_caller,
+};
+use crate::ports::{LiveEventScope, StateSnapshot};
 use crate::routes::{
     AgentAppState, RECONCILE_ROUTE_TIMEOUT_MS, RouteError, acquire_inflight, long_work_permit,
-    parse_json_value, require_root, with_route_timeout,
+    parse_json_value, require_caller, require_root, require_root_or_api, with_route_timeout,
 };
 use crate::state_store::{read_json_if_exists, write_state_setting};
 
@@ -36,22 +38,37 @@ pub(crate) struct HostCall {
     pub body: Value,
 }
 
+/// Whose work it is when no user asked for it.
+fn the_panel_itself() -> AgentCallerIdentity {
+    AgentCallerIdentity {
+        principal_id: "system".into(),
+        actor: "system".to_owned(),
+        role: CallerRole::Root,
+        account_id: None,
+        reseller_id: None,
+    }
+}
+
 impl HostCall {
     /// Work the agent starts by itself, with no request behind it.
     pub fn internal(state: Arc<AgentAppState>) -> Self {
         Self {
             state,
-            caller: AgentCallerIdentity {
-                principal_id: "system".into(),
-                actor: "system".to_owned(),
-                role: CallerRole::Root,
-                account_id: None,
-                reseller_id: None,
-            },
+            caller: the_panel_itself(),
             params: HashMap::new(),
             query: HashMap::new(),
             body: Value::Null,
         }
+    }
+
+    /// The account with this id, where the caller is its owner, their reseller or root.
+    pub async fn assert_account(&self, id: &str, op_name: &str) -> Result<StateSnapshot> {
+        let snapshot = self.state.store.read_snapshot()?;
+        let account = snapshot.accounts.iter().find(|a| a.account.id == id);
+        let account = account
+            .ok_or_else(|| refused(ErrorCode::NotFound, "unknown_account", "account not found"))?;
+        assert_account_caller(&self.caller, account, self.state.db.as_ref(), op_name).await?;
+        Ok(snapshot)
     }
 
     /// A path parameter; the router only matches when it is there.
@@ -190,7 +207,21 @@ impl From<Response> for HostReply {
     }
 }
 
-fn operation<F, Fut, R>(method: MethodFilter, run: F) -> MethodRouter<Arc<AgentAppState>>
+/// Whom an operation admits.
+#[derive(Clone, Copy)]
+enum Admits {
+    Root,
+    /// Root, or the API itself in a call that names no caller.
+    Panel,
+    /// Every signed-in caller: the operation asks itself whose account it is.
+    Caller,
+}
+
+fn operation<F, Fut, R>(
+    method: MethodFilter,
+    admits: Admits,
+    run: F,
+) -> MethodRouter<Arc<AgentAppState>>
 where
     F: Fn(HostCall) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Result<R>> + Send + 'static,
@@ -207,7 +238,14 @@ where
               Query(query): Query<HashMap<String, String>>,
               body: Bytes| async move {
             let mut permit = acquire_inflight(&state, &uri).await?;
-            let caller = require_root(&state, peer.as_deref(), &headers, &uri).await?;
+            let peer = peer.as_deref();
+            let caller = match admits {
+                Admits::Root => require_root(&state, peer, &headers, &uri).await?,
+                Admits::Panel => require_root_or_api(&state, peer, &headers, &uri)
+                    .await?
+                    .unwrap_or_else(the_panel_itself),
+                Admits::Caller => require_caller(&state, peer, &headers, &uri).await?,
+            };
             let call = HostCall {
                 caller,
                 params: params
@@ -245,30 +283,64 @@ macro_rules! methods {
             Fut: Future<Output = Result<R>> + Send + 'static,
             R: Into<HostReply>,
         {
-            operation(MethodFilter::$filter, run)
+            operation(MethodFilter::$filter, Admits::Root, run)
         }
     )+};
 }
 methods!(get => GET, post => POST, put => PUT, delete => DELETE);
 
+/// An operation that the API also asks for by itself, with no user behind it.
+pub(crate) fn of_panel<F, Fut, R>(method: MethodFilter, run: F) -> MethodRouter<Arc<AgentAppState>>
+where
+    F: Fn(HostCall) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<R>> + Send + 'static,
+    R: Into<HostReply>,
+{
+    operation(method, Admits::Panel, run)
+}
+
+/// An operation for an account and those who manage it. It has to call
+/// [`HostCall::assert_account`] before it does anything.
+pub(crate) fn of_account<F, Fut, R>(
+    method: MethodFilter,
+    run: F,
+) -> MethodRouter<Arc<AgentAppState>>
+where
+    F: Fn(HostCall) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<R>> + Send + 'static,
+    R: Into<HostReply>,
+{
+    operation(method, Admits::Caller, run)
+}
+
 /// Every host operation that has its own module.
 pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
     Router::new()
+        .merge(crate::bad_addresses::routes())
         .merge(crate::dns_providers::routes())
+        .merge(crate::domain_proof::routes())
         .merge(crate::frp::routes())
         .merge(crate::host_access::routes())
         .merge(crate::host_daemons::routes())
         .merge(crate::host_directories::routes())
         .merge(crate::host_scheduler::routes())
         .merge(crate::inplace_migration::routes())
+        .merge(crate::language_runtimes::routes())
         .merge(crate::lifecycle_hooks::routes())
         .merge(crate::linux_tools::routes())
         .merge(crate::log_cleanup::routes())
+        .merge(crate::mta_sts::routes())
         .merge(crate::nightly::routes())
+        .merge(crate::outgoing::routes())
         .merge(crate::pear::routes())
+        .merge(crate::portable_archive::routes())
+        .merge(crate::server_restore::routes())
         .merge(crate::process_killer::routes())
         .merge(crate::process_log::routes())
+        .merge(crate::recovery_key::routes())
         .merge(crate::secondary_dns::routes())
+        .merge(crate::security_updates::routes())
+        .merge(crate::system_files::routes())
         .merge(crate::server_logs::routes())
         .merge(crate::source_builds::routes())
         .merge(crate::cloudflare_waf::routes())
@@ -415,6 +487,7 @@ mod tests {
             || rest.starts_with("services/")
             || body("async fn server_sec_post(").contains(&literal)
             || body("async fn server_software_post(").contains(&literal)
+            || rest.starts_with("passkeys/")
             || rest == "flood"
             || rest == "flood/reset"
     }

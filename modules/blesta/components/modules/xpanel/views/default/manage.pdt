@@ -1,0 +1,35 @@
+<?php $settings = $this->base_uri . 'settings/company/modules/'; ?>
+<?php $this->Widget->create($this->_('Xpanel.servers', true)); ?>
+    <p><a class="btn btn-primary btn-sm" href="<?php echo $this->Html->safe($settings . 'addrow/' . $module->id . '/');?>"><?php $this->_('Xpanel.addServer');?></a></p>
+    <?php if (empty($module->rows)) { ?>
+        <p class="text-body-secondary mb-0"><?php $this->_('Xpanel.noServers');?></p>
+    <?php } else { ?>
+        <div class="table-responsive">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th scope="col"><?php $this->_('Xpanel.serverName');?></th>
+                        <th scope="col"><?php $this->_('Xpanel.hostname');?></th>
+                        <th scope="col"><?php $this->_('Xpanel.options');?></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($module->rows as $row) { ?>
+                        <tr>
+                            <td><?php echo $this->Html->safe($row->meta->server_name ?? '');?></td>
+                            <td><bdi dir="ltr"><?php echo $this->Html->safe(($row->meta->host_name ?? '') . ':' . ($row->meta->port ?? ''));?></bdi></td>
+                            <td>
+                                <a class="btn btn-sm btn-outline-secondary" href="<?php echo $this->Html->safe($settings . 'editrow/' . $module->id . '/' . $row->id . '/');?>"><?php $this->_('Xpanel.edit');?></a>
+                                <?php $this->Form->create($settings . 'deleterow/', ['class' => 'd-inline']); ?>
+                                    <?php $this->Form->fieldHidden('id', $module->id); ?>
+                                    <?php $this->Form->fieldHidden('row_id', $row->id); ?>
+                                    <button type="submit" class="btn btn-sm btn-outline-danger modal-confirm-delete" data-confirm-message="<?php echo $this->Html->safe($this->_('Xpanel.deleteServer', true));?>"><?php $this->_('Xpanel.delete');?></button>
+                                <?php $this->Form->end(); ?>
+                            </td>
+                        </tr>
+                    <?php } ?>
+                </tbody>
+            </table>
+        </div>
+    <?php } ?>
+<?php $this->Widget->end(); ?>

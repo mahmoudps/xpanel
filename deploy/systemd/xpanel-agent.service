@@ -29,6 +29,13 @@ OOMPolicy=continue
 # `nginx -t` runs in this unit and opens the two logs of every site.
 LimitNOFILE=65536:524288
 UMask=0007
+# The agent works on the host itself, so its files, mounts and devices stay open. What neither it
+# nor a program it starts needs is closed: kernel modules, the clock, a restart past systemd, raw
+# access to the hardware, the kernel's log, realtime scheduling and programs of another system.
+CapabilityBoundingSet=~CAP_SYS_MODULE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_TIME CAP_WAKE_ALARM CAP_SYS_PACCT CAP_SYSLOG
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

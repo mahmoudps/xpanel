@@ -10,7 +10,17 @@ use sha2::{Digest, Sha256};
 use crate::types::BackupDestination;
 
 /// Kinds an archive can be sent to.
-pub const TRANSFER_KINDS: [&str; 6] = ["s3", "backblaze", "sftp", "rsync", "ftp", "local"];
+pub const TRANSFER_KINDS: [&str; 9] = [
+    "s3",
+    "backblaze",
+    "azure",
+    "google",
+    "rest",
+    "sftp",
+    "rsync",
+    "ftp",
+    "local",
+];
 /// The built-in credential of a `local` destination: a separate disk on this server, no secret.
 pub const LOCAL_DISK_REF: &str = "local-disk";
 /// System and panel trees a `local` destination may never be inside.
@@ -70,6 +80,21 @@ pub enum Transport {
         /// Remote directory, absolute or relative to the login directory.
         base: String,
     },
+    /// A container of an Azure storage account.
+    Azure {
+        account: String,
+        container: String,
+        prefix: String,
+    },
+    /// A Google Cloud Storage bucket.
+    Google { bucket: String, prefix: String },
+    /// A restic REST server, reached over TLS.
+    Rest {
+        /// `host` or `host:port`.
+        authority: String,
+        user: String,
+        prefix: String,
+    },
     /// An existing directory on a separate disk of this server.
     Local { directory: String },
 }
@@ -85,6 +110,10 @@ pub struct DestinationProof {
     /// SHA-256 fingerprints of the pinned SSH host keys; empty for S3.
     #[serde(default)]
     pub host_keys: Vec<String>,
+    /// The fingerprint of the recovery key the trial restore used. `None` for a destination that was
+    /// tested before servers had one: it takes plain archives until it is tested again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
 }
 
 pub fn is_credential_ref(s: &str) -> bool {
@@ -148,6 +177,36 @@ fn ssh_user(dest: &BackupDestination) -> Result<String, &'static str> {
         .ok_or("the SSH user name is invalid")
 }
 
+/// `host` or `host:port` of an `https://` endpoint without a path.
+fn https_authority(dest: &BackupDestination) -> Result<String, &'static str> {
+    let rest = dest
+        .host
+        .strip_prefix("https://")
+        .map(|r| r.strip_suffix('/').unwrap_or(r))
+        .ok_or("the endpoint must be an https:// address")?;
+    let (host, port) = split_port(rest, 443).ok_or("the endpoint port is invalid")?;
+    if !is_host(&host) {
+        return Err("the endpoint must be https://host[:port] without a path");
+    }
+    Ok(if port == 443 {
+        host
+    } else {
+        format!("{host}:{port}")
+    })
+}
+
+/// A login name of an FTP or REST server.
+fn login_user(dest: &BackupDestination) -> Option<String> {
+    let user = dest.username.as_deref().filter(|u| {
+        let b = u.as_bytes();
+        (1..=128).contains(&b.len())
+            && b[0].is_ascii_alphanumeric()
+            && b.iter()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b'@' | b'+'))
+    });
+    user.map(str::to_owned)
+}
+
 /// The remote base folder: absolute when the saved prefix starts with `/`.
 fn remote_base(dest: &BackupDestination, prefix: &[&str]) -> String {
     let lead = if dest.path_prefix.starts_with('/') {
@@ -172,15 +231,7 @@ pub fn transport(dest: &BackupDestination) -> Result<Transport, &'static str> {
     )?;
     match dest.protocol.as_str() {
         "s3" | "backblaze" => {
-            let rest = dest
-                .host
-                .strip_prefix("https://")
-                .map(|r| r.strip_suffix('/').unwrap_or(r))
-                .ok_or("the endpoint must be an https:// address")?;
-            let (host, port) = split_port(rest, 443).ok_or("the endpoint port is invalid")?;
-            if !is_host(&host) {
-                return Err("the endpoint must be https://host[:port] without a path");
-            }
+            let authority = https_authority(dest)?;
             let bucket = dest.bucket_or_path.as_str();
             let b = bucket.as_bytes();
             if !(3..=63).contains(&b.len())
@@ -203,11 +254,7 @@ pub fn transport(dest: &BackupDestination) -> Result<Transport, &'static str> {
                 })
                 .ok_or("the region is invalid")?;
             Ok(Transport::S3 {
-                authority: if port == 443 {
-                    host
-                } else {
-                    format!("{host}:{port}")
-                },
+                authority,
                 bucket: bucket.to_owned(),
                 region: region.to_owned(),
                 prefix: prefix.join("/"),
@@ -258,27 +305,70 @@ pub fn transport(dest: &BackupDestination) -> Result<Transport, &'static str> {
             if !is_host(&host) {
                 return Err("the endpoint must be ftps://host[:port] or ftp://host[:port]");
             }
-            let user = dest
-                .username
-                .as_deref()
-                .filter(|u| {
-                    let b = u.as_bytes();
-                    (1..=128).contains(&b.len())
-                        && b[0].is_ascii_alphanumeric()
-                        && b.iter().all(|c| {
-                            c.is_ascii_alphanumeric()
-                                || matches!(c, b'_' | b'.' | b'-' | b'@' | b'+')
-                        })
-                })
-                .ok_or("the FTP user name is invalid")?;
+            let user = login_user(dest).ok_or("the FTP user name is invalid")?;
             Ok(Transport::Ftp {
                 implicit_tls,
                 host,
                 port,
-                user: user.to_owned(),
+                user,
                 base: remote_base(dest, &prefix),
             })
         }
+        "azure" => {
+            if !dest.host.is_empty() {
+                return Err("an Azure destination has no endpoint, only its storage account");
+            }
+            let account = dest.username.as_deref().filter(|a| {
+                (3..=24).contains(&a.len())
+                    && a.bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            });
+            let container = dest.bucket_or_path.as_str();
+            let b = container.as_bytes();
+            if !(3..=63).contains(&b.len())
+                || b[0] == b'-'
+                || b[b.len() - 1] == b'-'
+                || container.contains("--")
+                || !b
+                    .iter()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+            {
+                return Err("the container name is invalid");
+            }
+            Ok(Transport::Azure {
+                account: account
+                    .ok_or("the storage account name is invalid")?
+                    .to_owned(),
+                container: container.to_owned(),
+                prefix: prefix.join("/"),
+            })
+        }
+        "google" => {
+            if !dest.host.is_empty() {
+                return Err("a Google Cloud destination has no endpoint, only its bucket");
+            }
+            let bucket = dest.bucket_or_path.as_str();
+            let b = bucket.as_bytes();
+            if !(3..=222).contains(&b.len())
+                || !b[0].is_ascii_alphanumeric()
+                || !b[b.len() - 1].is_ascii_alphanumeric()
+                || bucket.contains("..")
+                || !b.iter().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_')
+                })
+            {
+                return Err("the bucket name is invalid");
+            }
+            Ok(Transport::Google {
+                bucket: bucket.to_owned(),
+                prefix: prefix.join("/"),
+            })
+        }
+        "rest" => Ok(Transport::Rest {
+            authority: https_authority(dest)?,
+            user: login_user(dest).ok_or("the REST server user name is invalid")?,
+            prefix: prefix.join("/"),
+        }),
         "local" => {
             if dest.credential_ref.as_deref() != Some(LOCAL_DISK_REF) || !dest.host.is_empty() {
                 return Err(
@@ -297,7 +387,9 @@ pub fn transport(dest: &BackupDestination) -> Result<Transport, &'static str> {
             }
             Ok(Transport::Local { directory })
         }
-        _ => Err("the destination kind must be s3, backblaze, sftp, rsync, ftp or local"),
+        _ => Err(
+            "the destination kind must be s3, backblaze, azure, google, rest, sftp, rsync, ftp or local",
+        ),
     }
 }
 
@@ -379,6 +471,36 @@ mod tests {
                 "{protocol} {host}"
             );
         }
+        let mut azure = dest("azure", "");
+        assert_eq!(
+            transport(&azure).unwrap(),
+            Transport::Azure {
+                account: "backup".into(),
+                container: "my-bucket".into(),
+                prefix: "backups/daily".into(),
+            }
+        );
+        azure.username = Some("Not-An-Account".into());
+        assert!(transport(&azure).is_err());
+        azure.host = "https://example.test".into();
+        assert!(transport(&azure).is_err());
+        assert_eq!(
+            transport(&dest("google", "")).unwrap(),
+            Transport::Google {
+                bucket: "my-bucket".into(),
+                prefix: "backups/daily".into(),
+            }
+        );
+        assert_eq!(
+            transport(&dest("rest", "https://Backup.example.test:8000/")).unwrap(),
+            Transport::Rest {
+                authority: "backup.example.test:8000".into(),
+                user: "backup".into(),
+                prefix: "backups/daily".into(),
+            }
+        );
+        // A login never travels without TLS.
+        assert!(transport(&dest("rest", "http://backup.example.test:8000")).is_err());
         let mut bad = dest("sftp", "backup.example.test");
         bad.path_prefix = "/backups/../etc".into();
         assert!(transport(&bad).is_err());
@@ -497,6 +619,7 @@ mod tests {
             credential_revision: "r".into(),
             verified_at: String::new(),
             host_keys: vec![],
+            recovery_key: None,
         };
         assert!(proof_current(&d, Some(&proof)));
         let mut edited = d.clone();

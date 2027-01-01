@@ -585,6 +585,14 @@ impl XpanelOsProfile {
         !(self.family == OsFamily::Rhel && self.major == 8)
     }
 
+    /// The file of the certificate authorities this system trusts.
+    pub fn trusted_authorities(&self) -> &'static str {
+        match self.family {
+            OsFamily::Debian => "/etc/ssl/certs/ca-certificates.crt",
+            OsFamily::Rhel => "/etc/pki/tls/certs/ca-bundle.crt",
+        }
+    }
+
     /// Whether crypt(3), with which Dovecot and Pure-FTPd check a password, knows yescrypt
     /// (libxcrypt 4.3): Enterprise Linux 8 ships 4.1.
     pub fn crypt_reads_yescrypt(&self) -> bool {

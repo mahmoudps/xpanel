@@ -77,6 +77,7 @@ fn concrete(path: &str) -> String {
 /// refuses bearer credentials, the public hooks (health, branding, webhooks, DDNS, handoffs,
 /// shares) authenticate with their own secrets or none, and `/api/mcp` is the MCP endpoint
 /// that serves this contract. Assistant management requires an interactive root session.
+/// A sign-in to WordPress is a link bound to the browser session that asked for it.
 /// Account retention accepts direct root sessions and the local root CLI only, and an in-place
 /// run's account state only the local root CLI its engine runs.
 fn excluded(file: &str, path: &str) -> bool {
@@ -86,7 +87,8 @@ fn excluded(file: &str, path: &str) -> bool {
         || path == "/api/mcp"
         || matches!(
             path,
-            "/api/server/account-trash"
+            "/api/account/wordpress/{site}/sign-in"
+                | "/api/server/account-trash"
                 | "/api/server/inplace/runs/{id}/accounts"
                 | "/api/server/inplace/runs/{id}/accounts/{user}"
                 | "/api/server/assistant"

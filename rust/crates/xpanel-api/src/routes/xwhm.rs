@@ -163,6 +163,18 @@ pub fn router() -> Router<AppState> {
             patch(accounts_limits_patch),
         )
         .route(
+            "/api/accounts/{account}/rename",
+            get(accounts_rename_status).post(accounts_rename),
+        )
+        .route(
+            "/api/accounts/{account}/rename/plan",
+            post(accounts_rename_plan),
+        )
+        .route(
+            "/api/accounts/{account}/rename/undo",
+            post(accounts_rename_undo),
+        )
+        .route(
             "/api/accounts/{account}/rearrange",
             get(accounts_rearrange)
                 .post(accounts_rearrange)
@@ -224,6 +236,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/dns/zones/{zone_name}/zone-file",
             get(dns_zone_file_get).post(dns_zone_file_preview),
+        )
+        .route(
+            "/api/dns/zones/{zone_name}/mail-provider",
+            put(dns_mail_provider_apply).post(dns_mail_provider_preview),
         )
         .route(
             "/api/dns/templates",
@@ -369,6 +385,11 @@ pub fn router() -> Router<AppState> {
             get(server_mail_reports_send_limits_get).put(server_mail_reports_send_limits_put),
         )
         .route("/api/server/mail-trace", post(server_mail_trace))
+        .route("/api/server/mail-tls-policies", get(server_mail_tls_get))
+        .route(
+            "/api/server/mail-tls-policies/check",
+            post(server_mail_tls_check),
+        )
         .route(
             "/api/server/mail-server/{page}",
             get(server_mail_server_page),
@@ -453,6 +474,11 @@ pub fn router() -> Router<AppState> {
             "/api/backups/components/{username}/{action}",
             post(backups_components_action),
         )
+        .route("/api/backups/archives", post(backup_archives_open))
+        .route(
+            "/api/backups/archives/{folder}/{file}",
+            get(backup_archives_download),
+        )
         .route(
             "/api/backups/accounts/{username}",
             get(backups_account_get).post(backups_account_post),
@@ -479,7 +505,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/transfers/source/accounts/{username}/package/{id}/{artifact}",
-            get(transfers_source_package_artifact),
+            get(transfers_source_package_artifact).delete(transfers_source_package_archive_delete),
         )
         .route(
             "/api/transfers/convert-addon",
@@ -752,6 +778,19 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/server/nodes/{id}/migration-grant",
             post(server_nodes_grant_post).delete(server_nodes_grant_delete),
+        )
+        .route(
+            "/api/server/standby",
+            get(standby_get).put(standby_put).delete(standby_delete),
+        )
+        .route("/api/server/standby/sync", post(standby_sync))
+        .route(
+            "/api/server/standby/switch",
+            get(standby_switch_plan).post(standby_switch),
+        )
+        .route(
+            "/api/server/standby/return",
+            get(standby_return_plan).post(standby_return),
         )
         .route(
             "/api/server/nodes/peer/{*rest}",
@@ -1050,12 +1089,20 @@ pub fn router() -> Router<AppState> {
             delete(server_registered_apps_delete),
         )
         .route(
-            "/api/server/site-software",
-            get(server_site_software_get).put(server_site_software_put),
+            "/api/server/applications",
+            get(server_applications_get).put(server_applications_put),
         )
         .route(
-            "/api/server/site-software/{*rest}",
-            get(server_site_software_sub_get).post(server_site_software_sub_post),
+            "/api/server/applications/check",
+            post(server_applications_check),
+        )
+        .route(
+            "/api/server/applications/index",
+            post(server_applications_index),
+        )
+        .route(
+            "/api/server/applications/accounts/{username}",
+            get(server_account_applications).post(server_account_applications_change),
         )
         .route(
             "/api/server/plugins",
@@ -1885,7 +1932,9 @@ async fn metrics_export_read(
     }
     let source =
         state.extract_client_ip_with_meta(&headers, meta.as_deref().and_then(|m| m.remote_addr));
+    // The shell of this server is not an address.
     if !allow.is_empty()
+        && !caller.cli_peer
         && !source
             .and_then(|ip| ip.parse::<std::net::IpAddr>().ok())
             .is_some_and(|ip| allow.contains(&ip.to_string()))
@@ -1898,7 +1947,16 @@ async fn metrics_export_read(
     let res = state
         .forward_agent_json(Some(&caller), Method::GET, "/host/monitoring/metrics", None)
         .await?;
-    Ok(json_response(res))
+    let text = res["text"].as_str().unwrap_or_default().to_owned();
+    let kind = "application/openmetrics-text; version=1.0.0; charset=utf-8";
+    Ok((
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        text,
+    )
+        .into_response())
 }
 
 async fn setup_wizard_get(
@@ -2252,7 +2310,7 @@ async fn server_services_sub_get(
             None,
         )
         .await?;
-    translate_texts(&mut res, &["mailClosed"], reader_locale(&headers));
+    translate_texts(&mut res, &["mailClosed", "reason"], reader_locale(&headers));
     Ok(json_response(res))
 }
 
@@ -2594,8 +2652,10 @@ async fn jobs_cancel(
         "jobs.cancel",
     )
     .await?;
-    // A server transfer runs in this process and stops after its current account.
-    let res = if crate::transfer_runs::stop_job(&state, &caller, &id).await? {
+    // A server transfer or a standby run is of this process and stops after its current account.
+    let res = if crate::transfer_runs::stop_job(&state, &caller, &id).await?
+        || crate::standby::stop_job(&state, &id)?
+    {
         json!({ "job": { "id": id } })
     } else {
         state
@@ -3962,6 +4022,93 @@ async fn accounts_rearrange(
     agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
+/// The caller of a change of an account's user name, who is root or the reseller that owns the
+/// account, and the agent's address for it.
+async fn rename_target(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<&RequestMeta>,
+    account: &str,
+) -> Result<(CallerContext, String, String), ApiError> {
+    require_entry_point(state, EntryPoint::Xwhm)?;
+    let caller = state.authenticate_request(headers, meta).await?;
+    let target = state
+        .assert_can_access_account(&caller, account, "account.rename", false)
+        .await?;
+    let path = format!("/host/accounts/{}/rename", target.username);
+    Ok((caller, path, format!("account:{}", target.username)))
+}
+
+async fn accounts_rename_status(
+    State(state): State<AppState>,
+    Path(account): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let (caller, path, _) = rename_target(&state, &headers, meta.as_deref(), &account).await?;
+    let view = state
+        .forward_agent_json(Some(&caller), Method::GET, &path, None)
+        .await?;
+    Ok(json_response(view))
+}
+
+/// What a new user name would change; nothing is written.
+async fn accounts_rename_plan(
+    State(state): State<AppState>,
+    Path(account): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, path, _) = rename_target(&state, &headers, meta.as_deref(), &account).await?;
+    let asked = Value::Object(parse_json_object(&body)?);
+    let plan = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            &format!("{path}/plan"),
+            Some(asked),
+        )
+        .await?;
+    Ok(json_response(plan))
+}
+
+async fn accounts_rename(
+    State(state): State<AppState>,
+    Path(account): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, path, target) = rename_target(&state, &headers, meta.as_deref(), &account).await?;
+    let asked = Value::Object(parse_json_object(&body)?);
+    let action = "account.rename.started";
+    let res = host_change_of(&state, &caller, Method::POST, &path, asked, action, &target).await?;
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
+}
+
+/// Gives the account its earlier user name back, or ends a way back that did not end.
+async fn accounts_rename_undo(
+    State(state): State<AppState>,
+    Path(account): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let (caller, path, target) = rename_target(&state, &headers, meta.as_deref(), &account).await?;
+    let (action, body) = ("account.rename.undone", json!({}));
+    let res = host_change_of(
+        &state,
+        &caller,
+        Method::DELETE,
+        &path,
+        body,
+        action,
+        &target,
+    )
+    .await?;
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
+}
+
 async fn accounts_enhancements_set(
     State(state): State<AppState>,
     Path(account): Path<String>,
@@ -5192,6 +5339,72 @@ async fn dns_zone_file_preview(
         )
         .await?;
     Ok(json_response(res))
+}
+
+/// What the records of Google Workspace or Microsoft 365 would change in a zone.
+async fn dns_mail_provider_preview(
+    State(state): State<AppState>,
+    Path(zone_name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (_, _, params) = mail_provider_request(&state, &zone_name, &headers, meta, &body).await?;
+    let view = state
+        .store_read("dns.mail_provider.preview", params)
+        .await?;
+    Ok(json_response(view))
+}
+
+async fn dns_mail_provider_apply(
+    State(state): State<AppState>,
+    Path(zone_name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let (caller, account, params) =
+        mail_provider_request(&state, &zone_name, &headers, meta, &body).await?;
+    // The mail of a domain hosted here is routed elsewhere with it, which is a request and a tool
+    // of its own.
+    let plan = state
+        .store_read("dns.mail_provider.preview", params.clone())
+        .await?;
+    let before = &plan["routing"]["before"];
+    if !before.is_null() && before != "remote" {
+        state
+            .assert_may_also(&caller, "/api/account/mailx/routing", "PUT")
+            .await?;
+        if let Some(account) = account.filter(|_| caller.is_user()) {
+            let tools = crate::routes::xpanel::ROUTING_TOOLS;
+            state
+                .assert_account_features(&caller, &account, tools)
+                .await?;
+        }
+    }
+    let op = "dns.mail_provider.apply";
+    let saved = state.store_mutate(&caller, op, params).await?;
+    Ok(json_response(saved))
+}
+
+/// The caller and the parameters of a mail provider request, once the zone is theirs to edit.
+async fn mail_provider_request(
+    state: &AppState,
+    zone_name: &str,
+    headers: &HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: &Bytes,
+) -> Result<(CallerContext, Option<Account>, Value), ApiError> {
+    require_any_entry_point(state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
+    let zone = normalize_domain_name(zone_name)?;
+    let caller = state.authenticate_request(headers, meta.as_deref()).await?;
+    let tools = &["zone-editor"];
+    let action = "dns.zone.save";
+    let account =
+        authorize_dns_zone_access(state, &caller, &zone, action, tools, None, false).await?;
+    let parsed = parse_json_object(body)?;
+    let params = json!({ "caller": caller, "zone": zone, "body": parsed });
+    Ok((caller, account, params))
 }
 
 async fn dns_templates_get(
@@ -6481,11 +6694,22 @@ async fn server_terminal_ticket(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
+    let passkey = parsed.get("passkey").filter(|v| !v.is_null());
+    if let Some(answer) = passkey {
+        crate::passkeys::confirm_own_passkey(
+            &state,
+            &headers,
+            &caller,
+            answer,
+            "bad_terminal_passkey",
+        )
+        .await?;
+    }
     let res = state
         .db_op(
             Some(&caller),
             "terminal.server_ticket",
-            json!({ "caller": caller, "body": parsed }),
+            json!({ "caller": caller, "body": parsed, "confirmed": passkey.is_some() }),
         )
         .await?;
     Ok(json_status(res, StatusCode::CREATED))
@@ -6866,6 +7090,50 @@ async fn server_mail_quality_check(
             "/host/mail-quality/check",
             Some(targets),
         )
+        .await?;
+    Ok(json_response(res))
+}
+
+/// The MTA-STS policies of other domains that mail from here follows.
+async fn server_mail_tls_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/mail-tls-policies",
+        "mail.tls.read",
+    )
+    .await?;
+    let res = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/mail/mta-sts", None)
+        .await?;
+    Ok(json_response(res))
+}
+
+async fn server_mail_tls_check(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/server/mail-tls-policies/check",
+        "mail.tls.check",
+    )
+    .await?;
+    let body = Value::Object(parse_json_object(&body)?);
+    let path = "/host/mail/mta-sts/check";
+    let res = state
+        .forward_agent_json(Some(&caller), Method::POST, path, Some(body))
         .await?;
     Ok(json_response(res))
 }
@@ -8808,6 +9076,90 @@ async fn restore_backup_parts(
     })))
 }
 
+/// An archive of an account, or a panel snapshot (`_control`), encrypted with the recovery key.
+async fn backup_archives_download(
+    State(state): State<AppState>,
+    Path((folder, file)): Path<(String, String)>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/backups/archives/{folder}/{file}",
+        "backup.archives.download",
+    )
+    .await?;
+    let plain = |part: &str| {
+        part.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
+    if !plain(&folder) || !plain(&file) {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "backup archive not found",
+        ));
+    }
+    let sent = state
+        .forward_agent_raw(
+            Some(&caller),
+            Method::GET,
+            &format!("/host/backup-archives/{folder}/{file}/download"),
+            None,
+            None,
+        )
+        .await?;
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: "backups.archive.downloaded".to_owned(),
+                target: format!("backup:{folder}"),
+                detail: [("archive".to_owned(), json!(file))].into(),
+                outcome: if sent.status().is_success() {
+                    xpanel_core::AuditOutcome::Ok
+                } else {
+                    xpanel_core::AuditOutcome::Failed
+                },
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: caller.ip.clone(),
+            },
+            None,
+        )
+        .await;
+    Ok(sent)
+}
+
+/// Puts an archive file that lies on this server among the archives here, decrypted.
+async fn backup_archives_open(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/backups/archives",
+        "backup.archives.open",
+    )
+    .await?;
+    let parsed = parse_json_object(&body)?;
+    let res = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/backup-archives/open",
+            Some(Value::Object(parsed)),
+        )
+        .await?;
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
+}
+
 async fn backups_account_get(
     State(state): State<AppState>,
     Path(username): Path<String>,
@@ -9209,6 +9561,30 @@ async fn transfers_source_package_delete(
             &format!("/transfers/tasks/{id}"),
             None,
         )
+        .await?;
+    Ok(json_response(json!({ "discarded": true })))
+}
+
+/// The destination holds the archive: only the level file the next package follows stays here.
+async fn transfers_source_package_archive_delete(
+    State(state): State<AppState>,
+    Path((username, id, artifact)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let path = format!("/api/transfers/source/accounts/{username}/package/{id}/{artifact}");
+    let (caller, _) =
+        require_source_caller(&state, &headers, meta.as_deref(), &Method::DELETE, &path).await?;
+    source_package_task(&state, &caller, &username, &id).await?;
+    if artifact != crate::transfer_runs::ARTIFACTS[0] {
+        return Err(ApiError::unchanged(
+            ErrorCode::NotFound,
+            "source package artifact not found",
+        ));
+    }
+    let agent_path = format!("/transfers/packages/{id}/{artifact}");
+    state
+        .forward_agent_json(Some(&caller), Method::DELETE, &agent_path, None)
         .await?;
     Ok(json_response(json!({ "discarded": true })))
 }
@@ -11161,11 +11537,15 @@ async fn panel_whmcs_token(
     Ok(json_status(res, StatusCode::CREATED))
 }
 
+/// The module of the billing system `system` names, or of the one saved on the page.
 async fn panel_whmcs_module(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
+    RawQuery(q): RawQuery,
 ) -> Result<Response, ApiError> {
+    let takes = "the module download takes only the parameter system";
+    let mut asked = ensure_allowed_single_query(q.as_deref(), &["system"], takes)?.remove("system");
     let _caller = require_root_admin(
         &state,
         &headers,
@@ -11175,7 +11555,12 @@ async fn panel_whmcs_module(
         "panel.whmcs.read",
     )
     .await?;
-    let archive = crate::whmcs::module_archive().map_err(|e| {
+    if asked.is_none() {
+        let page = state.store_read("panel.whmcs.get", json!({})).await?;
+        asked = page["settings"]["system"].as_str().map(str::to_owned);
+    }
+    let system = crate::billing::system(asked.as_deref()).map_err(ApiError::from_xpanel)?;
+    let archive = system.module_archive().map_err(|e| {
         ApiError::unchanged(
             ErrorCode::ServiceUnavailable,
             format!("the module could not be packed: {e}"),
@@ -11183,12 +11568,15 @@ async fn panel_whmcs_module(
     })?;
     Ok((
         [
-            (header::CONTENT_TYPE, "application/gzip"),
+            (header::CONTENT_TYPE, "application/gzip".to_owned()),
             (
                 header::CONTENT_DISPOSITION,
-                "attachment; filename=\"xpanel-whmcs-module.tar.gz\"",
+                format!(
+                    "attachment; filename=\"xpanel-{}-module.tar.gz\"",
+                    system.id
+                ),
             ),
-            (header::CACHE_CONTROL, "no-store"),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
         ],
         archive,
     )
@@ -11209,7 +11597,7 @@ async fn panel_whmcs_activity(
         "panel.whmcs.read",
     )
     .await?;
-    Ok(json_response(crate::whmcs::activity(&state).await?))
+    Ok(json_response(crate::billing::activity(&state).await?))
 }
 
 async fn panel_developer_get(
@@ -11986,7 +12374,9 @@ fn is_store_sec_path(path: &str) -> bool {
             | "sign-in/unlock"
             | "external-auth"
             | "security-questions"
+            | "passkeys"
     ) || path.starts_with("external-auth/links/")
+        || path.starts_with("passkeys/")
 }
 
 /// The address of the caller's browser session; a command or a token has none to lock out.
@@ -12072,7 +12462,7 @@ async fn server_sec_get(
         .await?;
     translate_texts(
         &mut res,
-        &["reason", "description"],
+        &["reason", "description", "waitingFor"],
         reader_locale(&headers),
     );
     Ok(json_response(res))
@@ -12168,6 +12558,12 @@ async fn server_sec_put(
             .await?;
         return Ok(json_response(res));
     }
+    let mut parsed = parsed;
+    if rest.trim_start_matches("security-tools/") == "bad-addresses" {
+        // What the caller writes there itself does not count.
+        let client = sec_client_addr(&state, &caller, &headers, &meta);
+        parsed.insert("clientAddress".to_owned(), json!(client));
+    }
     let agent_path = if let Some(sub) = rest.strip_prefix("security-tools/") {
         format!("/host/security-tools/{sub}")
     } else {
@@ -12247,11 +12643,14 @@ async fn server_sec_delete(
 fn security_tools_action(rest: &str) -> String {
     let sub = rest.strip_prefix("security-tools/").unwrap_or(rest);
     match sub {
-        "smtp-restrictions" | "traceroute" | "process-killer" | "waf-vendors" => {
+        "bad-addresses" | "cloud-metadata" | "domain-proof" | "outgoing" | "process-killer"
+        | "security-updates" | "smtp-restrictions" | "traceroute" | "waf-vendors" => {
             format!("server.sec.{sub}.saved")
         }
         "process-killer/run" => "server.services.process_killer_run".to_owned(),
         "admin-group" => "server.sec.admin_group.changed".to_owned(),
+        "bad-addresses/fetch" => "server.sec.bad-addresses.fetched".to_owned(),
+        "bad-addresses/crowdsec" => "server.sec.bad-addresses.crowdsec".to_owned(),
         "waf-vendors/install" => "server.sec.waf-vendors.installed".to_owned(),
         "waf-vendors/remove" => "server.sec.waf-vendors.removed".to_owned(),
         "dns-providers/records/create" => "server.sec.dns-providers.record_created".to_owned(),
@@ -12821,32 +13220,6 @@ async fn server_software_post(
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    if rest == "one-click/deploy" {
-        // The install of a signed release into any account site, as that account.
-        let mut job = Value::Object(parsed);
-        job["action"] = json!("install");
-        let out =
-            crate::site_software::run_job(&state, &caller, "/host/site-software/jobs", job.clone())
-                .await;
-        let mut detail =
-            json!({ "domainId": job["domainId"], "path": job["path"], "version": job["version"] });
-        if let Err(e) = &out {
-            detail["error"] = crate::audit_error(e);
-        }
-        site_software_audit(
-            &state,
-            &caller,
-            "server.one_click.job_submitted",
-            &format!(
-                "site-software:{}",
-                job["appId"].as_str().unwrap_or_default()
-            ),
-            out.is_ok(),
-            detail,
-        )
-        .await;
-        return agent_reply(&state, &caller, &headers, out?, StatusCode::OK).await;
-    }
     let agent_path = if rest == "center" || rest.starts_with("center/") {
         format!(
             "/host/software-center{}",
@@ -12986,7 +13359,7 @@ async fn server_host_tools_get(
         .filter(|s| !s.is_empty())
         .map(|s| format!("?{s}"))
         .unwrap_or_default();
-    let res = state
+    let mut res = state
         .forward_agent_json(
             Some(&caller),
             Method::GET,
@@ -12994,13 +13367,17 @@ async fn server_host_tools_get(
             None,
         )
         .await?;
+    if rest == "server-restore" {
+        translate_texts(&mut res, &["error"], reader_locale(&headers));
+    }
     Ok(json_response(res))
 }
 
 /// The host tools this route reaches. Every other path of the host has its own route, with its
 /// own checks and audit record.
 fn assert_host_tool(rest: &str) -> Result<(), ApiError> {
-    const TOOLS: [&str; 22] = [
+    const TOOLS: [&str; 25] = [
+        "backup-recovery",
         "daemon-profile",
         "daemons",
         "ddns",
@@ -13012,11 +13389,13 @@ fn assert_host_tool(rest: &str) -> Result<(), ApiError> {
         "frp-tunnels",
         "hooks",
         "hosts-file",
+        "language-runtimes",
         "log-cleanup",
         "php-guardian",
         "ram-disks",
         "saved-commands",
         "scripts",
+        "server-restore",
         "swap",
         "tasks",
         "timezone",
@@ -13037,6 +13416,21 @@ fn host_tool_audit(method: &Method, rest: &str, res: &Value) -> Option<(&'static
     let mut parts = rest.split('/');
     let (tool, id, verb) = (parts.next()?, parts.next(), parts.next());
     let action = match (method.as_str(), tool, id, verb) {
+        ("POST", "backup-recovery", Some(step), _) => {
+            let action = match step {
+                "sheet" => "server.backup_recovery.shown",
+                "confirm" => "server.backup_recovery.confirmed",
+                _ => "server.backup_recovery.imported",
+            };
+            return Some((action, "server:backup-recovery".to_owned()));
+        }
+        ("POST", "server-restore", step, _) => {
+            let action = match step {
+                Some(_) => "server.restore.checked",
+                None => "server.restore.started",
+            };
+            return Some((action, "server:restore".to_owned()));
+        }
         ("PUT", "ddns-settings", None, _) => {
             return Some(("server.ddns.updated", "server:ddns".to_owned()));
         }
@@ -13059,6 +13453,14 @@ fn host_tool_audit(method: &Method, rest: &str, res: &Value) -> Option<(&'static
         ("PUT", "frp-client", ..) => "server.frp_client.updated",
         ("PUT", "frp-server", ..) => "server.frp_server.updated",
         ("POST", "frp-install", ..) => "server.frp.installed",
+        ("POST", "language-runtimes", ..) => {
+            let version = rest.trim_start_matches("language-runtimes/");
+            return Some(("server.language_runtime.installed", version.to_owned()));
+        }
+        ("DELETE", "language-runtimes", ..) => {
+            let version = rest.trim_start_matches("language-runtimes/");
+            return Some(("server.language_runtime.removed", version.to_owned()));
+        }
         ("POST", "frp-tunnels", ..) => "server.frp_tunnel.created",
         ("PUT", "frp-tunnels", ..) => "server.frp_tunnel.updated",
         ("DELETE", "frp-tunnels", ..) => "server.frp_tunnel.removed",
@@ -13377,6 +13779,151 @@ async fn server_nodes_patch(
     Ok(json_response(
         crate::server_nodes::patch(&state, &caller, &id, &parsed).await?,
     ))
+}
+
+async fn standby_root(
+    state: &AppState,
+    headers: &HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    method: Method,
+    path: &str,
+) -> Result<CallerContext, ApiError> {
+    let action = if method == Method::GET {
+        "server.standby.read"
+    } else {
+        "server.standby.write"
+    };
+    require_root_admin(state, headers, meta.as_deref(), &method, path, action).await
+}
+
+/// The standby set-up of this server and its copies.
+async fn standby_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    standby_root(&state, &headers, meta, Method::GET, "/api/server/standby").await?;
+    let mut view = crate::standby::view(&state)?;
+    let texts = ["error", "lastError", "differs"];
+    translate_texts(&mut view, &texts, reader_locale(&headers));
+    Ok(json_response(view))
+}
+
+async fn standby_put(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = standby_root(&state, &headers, meta, Method::PUT, "/api/server/standby").await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let mut saved = crate::standby::save(&state, &caller, &parsed).await?;
+    translate_texts(&mut saved, &["error", "lastError"], reader_locale(&headers));
+    Ok(json_response(saved))
+}
+
+async fn standby_delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = standby_root(
+        &state,
+        &headers,
+        meta,
+        Method::DELETE,
+        "/api/server/standby",
+    )
+    .await?;
+    let started = crate::standby::stop(&state, &caller)?;
+    Ok(json_status(started, StatusCode::ACCEPTED))
+}
+
+async fn standby_sync(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = standby_root(
+        &state,
+        &headers,
+        meta,
+        Method::POST,
+        "/api/server/standby/sync",
+    )
+    .await?;
+    let started = crate::standby::sync(&state, &caller)?;
+    Ok(json_status(started, StatusCode::ACCEPTED))
+}
+
+async fn standby_switch_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    standby_root(
+        &state,
+        &headers,
+        meta,
+        Method::GET,
+        "/api/server/standby/switch",
+    )
+    .await?;
+    Ok(json_response(crate::standby::switch_plan(&state).await?))
+}
+
+async fn standby_switch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = standby_root(
+        &state,
+        &headers,
+        meta,
+        Method::POST,
+        "/api/server/standby/switch",
+    )
+    .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let started = crate::standby::switch(&state, &caller, &parsed).await?;
+    Ok(json_status(started, StatusCode::ACCEPTED))
+}
+
+async fn standby_return_plan(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    standby_root(
+        &state,
+        &headers,
+        meta,
+        Method::GET,
+        "/api/server/standby/return",
+    )
+    .await?;
+    Ok(json_response(crate::standby::return_plan(&state).await?))
+}
+
+async fn standby_return(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = standby_root(
+        &state,
+        &headers,
+        meta,
+        Method::POST,
+        "/api/server/standby/return",
+    )
+    .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let started = crate::standby::go_back(&state, &caller, &parsed).await?;
+    Ok(json_status(started, StatusCode::ACCEPTED))
 }
 
 /// Lets a linked node read this server's accounts for a transfer, for a window or until revoked.
@@ -13980,6 +14527,69 @@ async fn server_dns_cluster_sync(
     )
     .await;
     Ok(json_response(out))
+}
+
+/// The agent takes this many zones over in one pass.
+const TAKE_OVER_ZONES: usize = 64;
+
+/// Has every member of the DNS cluster take `zones` from this server, whichever server it had them
+/// from. Answers the members that did not take them all, by name.
+pub(crate) async fn take_over_zones(
+    state: &AppState,
+    caller: &CallerContext,
+    zones: &[String],
+) -> Vec<String> {
+    let mut left = std::collections::BTreeSet::new();
+    let pushed: Result<(), ApiError> = async {
+        let saved = dns_cluster_saved(state).await?;
+        if !saved.enabled {
+            return Ok(());
+        }
+        left = saved
+            .members
+            .iter()
+            .filter_map(|m| m["name"].as_str().map(str::to_owned))
+            .collect();
+        let wire = saved
+            .members
+            .iter()
+            .map(|m| dns_cluster_wire(state, m))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut missed = std::collections::BTreeSet::new();
+        for part in zones.chunks(TAKE_OVER_ZONES) {
+            let request = json!({
+                "mode": "push", "zone": null, "includeMissing": true, "force": false, "all": true,
+                "takeOver": part, "members": wire, "failureThreshold": saved.threshold,
+            });
+            let out = state
+                .forward_agent_json(
+                    Some(caller),
+                    Method::POST,
+                    "/host/dns-cluster/sync",
+                    Some(request),
+                )
+                .await?;
+            for m in out["members"].as_array().into_iter().flatten() {
+                let taken = |c: &Value| c["reason"] == "owned_locally";
+                let conflicts = m["conflicts"].as_array();
+                // The server the zones came from has its own, already changed by the switch.
+                let whole = m["failure"].is_null()
+                    && m["skipped"].is_null()
+                    && conflicts.into_iter().flatten().all(taken)
+                    && m["withheld"].as_array().is_none_or(Vec::is_empty);
+                if !whole {
+                    missed.extend(m["member"].as_str().map(str::to_owned));
+                }
+            }
+        }
+        left = missed;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = pushed {
+        tracing::warn!("the DNS cluster did not take the zones over: {}", e.message);
+    }
+    left.into_iter().collect()
 }
 
 async fn server_dns_tools_get(
@@ -14646,16 +15256,25 @@ async fn server_composer_job_action(
         "server.composer.write",
     )
     .await?;
-    let parsed = parse_json_object(&body)?;
+    let parsed = Value::Object(parse_json_object(&body)?);
     let res = state
         .forward_agent_json(
             Some(&caller),
             Method::POST,
             &format!("/host/composer/jobs/{action}"),
-            Some(Value::Object(parsed)),
+            Some(parsed.clone()),
         )
-        .await?;
-    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
+        .await;
+    // A preview runs nothing, and a request for a site that does not exist concerns no account.
+    if action == "apply"
+        && let Some(id) = parsed["domainId"].as_str()
+        && let Ok(Some(site)) = state.store.get_domain_by_id(id)
+        && let Ok(Some(account)) = state.store.get_account_by_id(&site.account_id)
+    {
+        let account = account.into();
+        crate::routes::xpanel::composer_audit(&state, &caller, &account, &parsed, &res).await;
+    }
+    agent_reply(&state, &caller, &headers, res?, StatusCode::OK).await
 }
 
 async fn server_db_profiles_list(
@@ -17006,49 +17625,26 @@ async fn server_registered_apps_delete(
     Ok(json_response(res))
 }
 
-/// The agent's signed catalog view, or `None` when the agent could not answer verifiably.
-async fn site_software_host(state: &AppState, caller: &CallerContext) -> Option<Value> {
-    let reply = state
-        .forward_agent_json(Some(caller), Method::GET, "/host/site-software", None)
-        .await
-        .ok()?;
-    crate::site_software::read_host(&reply)
-}
-
-async fn site_software_audit(
+/// The application index of this server, what the administrator withholds from the accounts, and
+/// what is installed in them.
+async fn applications_view(
     state: &AppState,
     caller: &CallerContext,
-    action: &str,
-    target: &str,
-    ok: bool,
-    detail: Value,
-) {
-    let _ = state
-        .emit_audit(
-            xpanel_db::NewAuditEntry {
-                actor: caller.username().to_owned(),
-                action: action.to_owned(),
-                target: target.to_owned(),
-                detail: detail
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect(),
-                outcome: if ok {
-                    xpanel_core::AuditOutcome::Ok
-                } else {
-                    xpanel_core::AuditOutcome::Failed
-                },
-                principal_id: Some(caller.principal_id().to_owned()),
-                ip: caller.ip.clone(),
-            },
-            None,
-        )
-        .await;
+    mut host: Value,
+) -> Result<Response, ApiError> {
+    if host.get("installed").is_none() {
+        let read = state.forward_agent_json(Some(caller), Method::GET, "/host/applications", None);
+        host["installed"] = read.await?["installed"].take();
+    }
+    let held = state
+        .store_read("server.applications.get", json!({}))
+        .await?;
+    host["withheld"] = held["withheld"].clone();
+    host["revision"] = held["revision"].clone();
+    Ok(json_response(host))
 }
 
-async fn server_site_software_get(
+async fn server_applications_get(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
@@ -17058,18 +17654,17 @@ async fn server_site_software_get(
         &headers,
         meta.as_deref(),
         &Method::GET,
-        "/api/server/site-software",
-        "server.site_software.read",
+        "/api/server/applications",
+        "server.applications.read",
     )
     .await?;
-    let offer = state
-        .store_read("server.site_software.get", json!({}))
+    let host = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/applications", None)
         .await?;
-    let host = site_software_host(&state, &caller).await;
-    Ok(json_response(crate::site_software::compose(offer, host)))
+    applications_view(&state, &caller, host).await
 }
 
-async fn server_site_software_put(
+async fn server_applications_put(
     State(state): State<AppState>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
@@ -17080,170 +17675,49 @@ async fn server_site_software_put(
         &headers,
         meta.as_deref(),
         &Method::PUT,
-        "/api/server/site-software",
-        "server.site_software.write",
+        "/api/server/applications",
+        "server.applications.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    let host = site_software_host(&state, &caller).await;
-    let catalog = crate::site_software::catalog_ids(host.as_ref());
-    let offer = state
-        .store_mutate(
-            &caller,
-            "server.site_software.put",
-            json!({ "offer": parsed, "catalog": catalog }),
-        )
+    state
+        .store_mutate(&caller, "server.applications.put", Value::Object(parsed))
         .await?;
-    Ok(json_response(crate::site_software::compose(offer, host)))
+    let host = state
+        .forward_agent_json(Some(&caller), Method::GET, "/host/applications", None)
+        .await?;
+    applications_view(&state, &caller, host).await
 }
 
-async fn server_site_software_sub_get(
+/// Reads the published index now.
+async fn server_applications_check(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
 ) -> Result<Response, ApiError> {
-    let _caller = require_root_admin(
+    let caller = require_root_admin(
         &state,
         &headers,
         meta.as_deref(),
-        &Method::GET,
-        &format!("/api/server/site-software/{rest}"),
-        "server.site_software.read",
+        &Method::POST,
+        "/api/server/applications/check",
+        "server.applications.write",
     )
     .await?;
-    if rest != "instances" {
-        return Err(ApiError::from_xpanel(xpanel_core::XpanelError::new(
-            ErrorCode::NotFound,
-            "site software route not found",
-        )));
-    }
-    let res = state
+    let host = state
         .forward_agent_json(
-            Some(&_caller),
-            Method::GET,
-            "/host/site-software/instances",
+            Some(&caller),
+            Method::POST,
+            "/host/applications/check",
             None,
         )
         .await?;
-    Ok(json_response(res))
+    applications_view(&state, &caller, host).await
 }
 
-/// Root's update or removal of one listed installation: the row must still be the one root
-/// reviewed (`expectedRecord`), and the change binds to the target and catalog read now.
-async fn site_software_instance_job(
-    state: &AppState,
-    caller: &CallerContext,
-    body: &Map<String, Value>,
-) -> Result<Value, ApiError> {
-    let update = body.get("action") == Some(&json!("update"));
-    let mut keys = vec!["username", "domainId", "path", "action", "expectedRecord"];
-    if update {
-        keys.push("version");
-    }
-    let text = |k: &str| body.get(k).and_then(Value::as_str);
-    if body.len() != keys.len()
-        || !keys.iter().all(|k| text(k).is_some())
-        || !matches!(text("action"), Some("update" | "remove"))
-    {
-        return Err(ApiError::unchanged(
-            ErrorCode::Validation,
-            "choose one listed installation and an update or removal",
-        ));
-    }
-    let listed = state
-        .forward_agent_json(
-            Some(caller),
-            Method::GET,
-            "/host/site-software/instances",
-            None,
-        )
-        .await?;
-    let row = listed["instances"]
-        .as_array()
-        .and_then(|rows| {
-            rows.iter().find(|r| {
-                r["username"].as_str() == text("username")
-                    && r["domainId"].as_str() == text("domainId")
-                    && r["path"].as_str() == text("path")
-            })
-        })
-        .cloned()
-        .ok_or_else(|| {
-            ApiError::unchanged(ErrorCode::NotFound, "the installation no longer exists")
-        })?;
-    if row["revision"].as_str() != text("expectedRecord") {
-        return Err(ApiError::unchanged(
-            ErrorCode::Conflict,
-            "the installation changed; read the list again",
-        ));
-    }
-    let query: String = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("domainId", text("domainId").unwrap_or_default())
-        .append_pair("path", text("path").unwrap_or_default())
-        .finish();
-    let target = state
-        .forward_agent_json(
-            Some(caller),
-            Method::GET,
-            &format!("/host/site-software/target?{query}"),
-            None,
-        )
-        .await?;
-    let (Some(revision), Some(catalog)) = (
-        target["revision"].as_str(),
-        target["catalogRevision"].as_str(),
-    ) else {
-        return Err(ApiError::with_detail(
-            ErrorCode::PreconditionFailed,
-            "the installation cannot be changed now",
-            [
-                ("stateChanged".to_owned(), json!(false)),
-                ("reason".to_owned(), target["reason"].clone()),
-            ]
-            .into(),
-        ));
-    };
-    let mut job = json!({
-        "domainId": row["domainId"], "path": row["path"], "action": body["action"],
-        "appId": row["appId"], "expectedRevision": revision, "expectedCatalogRevision": catalog,
-    });
-    if update {
-        job["version"] = body["version"].clone();
-    }
-    let out = crate::site_software::run_job(state, caller, "/host/site-software/jobs", job).await;
-    let mut detail = json!({ "domain": row["domain"], "path": row["path"], "appId": row["appId"], "action": body["action"] });
-    if let Err(e) = &out {
-        detail["error"] = crate::audit_error(e);
-    }
-    site_software_audit(
-        state,
-        caller,
-        "server.site_software.instance_job_submitted",
-        &format!("account:{}", row["username"].as_str().unwrap_or_default()),
-        out.is_ok(),
-        detail,
-    )
-    .await;
-    out
-}
-
-fn site_software_unverified(message: &str) -> ApiError {
-    ApiError::with_detail(
-        ErrorCode::ServiceUnavailable,
-        message,
-        [
-            ("stateChanged".to_owned(), json!(true)),
-            ("verificationRequired".to_owned(), json!(true)),
-            ("unknownOutcome".to_owned(), json!(true)),
-        ]
-        .into(),
-    )
-}
-
-async fn server_site_software_sub_post(
+/// Takes a signed index from its text, on a server that cannot reach the published one.
+async fn server_applications_index(
     State(state): State<AppState>,
-    Path(rest): Path<String>,
     headers: HeaderMap,
     meta: Option<Extension<RequestMeta>>,
     body: Bytes,
@@ -17253,119 +17727,93 @@ async fn server_site_software_sub_post(
         &headers,
         meta.as_deref(),
         &Method::POST,
-        &format!("/api/server/site-software/{rest}"),
-        "server.site_software.write",
+        "/api/server/applications/index",
+        "server.applications.write",
     )
     .await?;
     let parsed = parse_json_object(&body)?;
-    match rest.as_str() {
-        "catalog" => {
-            if parsed.len() != 1 || !parsed.get("envelope").is_some_and(Value::is_string) {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Validation,
-                    "exactly one signed catalog envelope is required",
-                ));
-            }
-            let reply = state
-                .forward_agent_json(
-                    Some(&caller),
-                    Method::POST,
-                    "/host/site-software/import",
-                    Some(Value::Object(parsed)),
-                )
-                .await?;
-            let outcome = reply["outcome"]
-                .as_str()
-                .filter(|o| matches!(*o, "imported" | "refused"));
-            let reason_ok = reply["reason"].is_null()
-                || reply["reason"].as_str().is_some_and(|r| {
-                    r.len() <= 64
-                        && r.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._:+-".contains(&b))
-                });
-            let (Some(outcome), Some(host), true) =
-                (outcome, crate::site_software::read_host(&reply), reason_ok)
-            else {
-                return Err(site_software_unverified(
-                    "the catalog import could not be verified; reload before retrying",
-                ));
-            };
-            let detail = if outcome == "imported" {
-                json!({ "keyId": host["catalog"]["keyId"], "sequence": host["catalog"]["sequence"],
-                    "revision": host["catalog"]["revision"],
-                    "applications": host["catalog"]["applications"].as_array().map_or(0, Vec::len) })
-            } else {
-                json!({ "reason": reply["reason"] })
-            };
-            site_software_audit(
-                &state,
-                &caller,
-                "server.site_software.catalog_imported",
-                "site-software:catalog",
-                outcome == "imported",
-                detail,
-            )
-            .await;
-            let offer = state
-                .store_read("server.site_software.get", json!({}))
-                .await?;
-            let mut view = crate::site_software::compose(offer, Some(host));
-            view["import"] = json!({ "outcome": outcome, "reason": reply["reason"] });
-            Ok(json_response(view))
-        }
-        "artifacts" => {
-            if parsed.len() != 4
-                || !["appId", "version", "offset", "contentBase64"]
-                    .iter()
-                    .all(|k| parsed.contains_key(*k))
-            {
-                return Err(ApiError::unchanged(
-                    ErrorCode::Validation,
-                    "exactly appId, version, offset and contentBase64 are required",
-                ));
-            }
-            let (app_id, version) = (parsed["appId"].clone(), parsed["version"].clone());
-            let reply = state
-                .forward_agent_json(
-                    Some(&caller),
-                    Method::POST,
-                    "/host/site-software/artifacts",
-                    Some(Value::Object(parsed)),
-                )
-                .await?;
-            let (Some(received), Some(complete), Some(bytes)) = (
-                reply["received"].as_u64(),
-                reply["complete"].as_bool(),
-                reply["bytes"].as_u64(),
-            ) else {
-                return Err(site_software_unverified(
-                    "the upload could not be verified; read the catalog before retrying",
-                ));
-            };
-            if complete {
-                site_software_audit(
-                    &state,
-                    &caller,
-                    "server.site_software.artifact_stored",
-                    &format!("site-software:{}", app_id.as_str().unwrap_or_default()),
-                    true,
-                    json!({ "version": version, "bytes": bytes }),
-                )
-                .await;
-            }
-            Ok(json_response(
-                json!({ "received": received, "complete": complete, "bytes": bytes }),
-            ))
-        }
-        "instances/jobs" => {
-            let res = site_software_instance_job(&state, &caller, &parsed).await?;
-            agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
-        }
-        _ => Err(ApiError::from_xpanel(xpanel_core::XpanelError::new(
-            ErrorCode::NotFound,
-            "site software route not found",
-        ))),
-    }
+    let taken = state
+        .forward_agent_json(
+            Some(&caller),
+            Method::POST,
+            "/host/applications/import",
+            Some(json!({ "index": parsed.get("index") })),
+        )
+        .await;
+    let detail = match &taken {
+        Ok(host) => json!({ "keyId": host["keyId"], "sequence": host["sequence"] }),
+        Err(e) => json!({ "error": crate::audit_error(e) }),
+    };
+    let _ = state
+        .emit_audit(
+            xpanel_db::NewAuditEntry {
+                actor: caller.username().to_owned(),
+                action: "server.applications.index_imported".to_owned(),
+                target: "applications".to_owned(),
+                detail: detail
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+                outcome: if taken.is_ok() {
+                    xpanel_core::AuditOutcome::Ok
+                } else {
+                    xpanel_core::AuditOutcome::Failed
+                },
+                principal_id: Some(caller.principal_id().to_owned()),
+                ip: caller.ip.clone(),
+            },
+            None,
+        )
+        .await;
+    applications_view(&state, &caller, taken?).await
+}
+
+async fn server_account_applications(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::GET,
+        "/api/server/applications/accounts/{username}",
+        "server.applications.read",
+    )
+    .await?;
+    let account = state
+        .assert_can_access_account(&caller, &username, "server.applications.read", false)
+        .await?;
+    let view = crate::applications::view(&state, &caller, &account).await?;
+    Ok(json_response(view))
+}
+
+async fn server_account_applications_change(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let caller = require_root_admin(
+        &state,
+        &headers,
+        meta.as_deref(),
+        &Method::POST,
+        "/api/server/applications/accounts/{username}",
+        "server.applications.write",
+    )
+    .await?;
+    let account = state
+        .assert_can_access_account(&caller, &username, "server.applications.write", false)
+        .await?;
+    let parsed = Value::Object(parse_json_object(&body)?);
+    let res = crate::applications::change(&state, &caller, &account, &parsed).await?;
+    agent_reply(&state, &caller, &headers, res, StatusCode::OK).await
 }
 
 async fn server_plugins_list(

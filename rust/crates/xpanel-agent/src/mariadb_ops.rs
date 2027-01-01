@@ -617,11 +617,9 @@ impl<'a> OwnLogin<'a> {
     ) -> Result<()> {
         let mut argv = self.client(&PLAIN).await?;
         argv.extend(["--quick".to_owned(), format!("--execute={sql}")]);
-        let patient = LinuxHostExecutor {
-            timeout: Duration::from_secs(150),
-            max_output_bytes: longest,
-            ..self.exec.clone()
-        };
+        let mut patient = self.exec.clone();
+        patient.timeout = Duration::from_secs(150);
+        patient.max_output_bytes = longest;
         let done = patient.run_command_lines_as(&argv, None, row).await?;
         self.answered(done).map(drop)
     }
@@ -689,6 +687,57 @@ pub async fn load_into_database(
     result.map_err(|e| load_error(&db, e))?;
     closed?;
     Ok(db)
+}
+
+/// Prints the first warnings about values that did not fit their column.
+const CUT_VALUES: &str = r"/^Warning \(Code (1265|1406)\): / && seen++ < 20";
+
+/// Copies one database of the account over another, its rows passing through `through`, a command
+/// that runs its program as the account. Both are read and written at once, with no file between.
+/// Answers what the server said about values that no longer fit their column.
+pub(crate) async fn copy_database(
+    exec: &LinuxHostExecutor,
+    acc: &AccountRecord,
+    databases: &[crate::ports::DatabaseRecord],
+    (from, to): (&str, &str),
+    through: &[String],
+) -> Result<Vec<String>> {
+    let from = owned_database(acc, databases, from)?;
+    let to = owned_database(acc, databases, to)?;
+    empty(exec, acc, databases, &to).await?;
+    let dump = crate::backup_restore::mariadb_dump_argv(dump_args()?, &from, None);
+    let mut reader: Vec<String> = [
+        "/usr/bin/bash",
+        "-o",
+        "pipefail",
+        "-c",
+        r#"dump=("${@:2:$1}"); shift "$(($1 + 1))"; "${dump[@]}" | "$@""#,
+        "bash",
+        &dump.len().to_string(),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    reader.extend(dump);
+    reader.extend_from_slice(through);
+    let edits = foreign_dump_edits(exec).await?;
+    let own = OwnLogin::open(exec, &to).await?;
+    let result = async {
+        exec.pipeline(
+            &edited(&reader, &edits),
+            None,
+            &[0],
+            &own.client(&["--show-warnings"]).await?,
+            None,
+            Some(&["/usr/bin/awk".to_owned(), CUT_VALUES.to_owned()]),
+            transfer_timeout(exec),
+        )
+        .await
+    }
+    .await;
+    let closed = own.close().await;
+    let (said, _) = result.map_err(|e| load_error(&to, e))?;
+    closed?;
+    Ok(said.lines().map(|l| format!("{to}: {l}")).collect())
 }
 
 /// Names the database, and leaves out the whole statement the client repeats before its error.

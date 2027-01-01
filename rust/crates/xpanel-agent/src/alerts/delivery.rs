@@ -10,7 +10,6 @@ use std::path::Path;
 use futures::stream::{self, StreamExt};
 use serde_json::Value;
 use time::{Duration, OffsetDateTime};
-use xpanel_core::Locale;
 use xpanel_state::monitoring_alerts::{Channel, ChannelKind, Severity, in_quiet_window};
 
 use super::engine::Change;
@@ -19,7 +18,7 @@ use super::model::{
     Alert, DeliveryFile, DeliveryResult, LOG_KEPT, LogEntry, Notice, NoticeKind, OUTBOX_KEPT,
     Outgoing, Owner, OwnerSettings, read_owner,
 };
-use crate::alerts::{AlertTransport, BACKOFF_SECS, MAX_ATTEMPTS, SendError, notice_id};
+use crate::alerts::{AlertTransport, BACKOFF_SECS, MAX_ATTEMPTS, Panel, SendError, notice_id};
 use crate::server_health::iso_millis;
 
 /// Deliveries attempted in one pass.
@@ -31,6 +30,7 @@ pub const SENDS_AT_ONCE: usize = 5;
 const LEASE_SECS: i64 = 300;
 /// Characters of a provider's answer the log keeps.
 const PROVIDER_MESSAGE_CHARS: usize = 200;
+const BROWSER_GONE: &str = "browser_gone";
 
 /// How an attempt ended beyond its result: the HTTP status when one came back and, for anything
 /// not sent, a stable code and the provider's own words.
@@ -102,13 +102,38 @@ fn at_of(s: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
 }
 
-/// The addresses or numbers an email or SMS channel sends to one by one; `[None]` for the others.
+/// The addresses, numbers or browsers an email, SMS or browser channel sends to one by one;
+/// `[None]` for the others and for a channel without a browser yet.
 fn recipients_of(kind: &ChannelKind) -> Vec<Option<String>> {
     match kind {
         ChannelKind::Email { addresses } => addresses.iter().cloned().map(Some).collect(),
         ChannelKind::Sms { to, .. } => to.iter().cloned().map(Some).collect(),
+        ChannelKind::Browser { browsers } if !browsers.is_empty() => {
+            browsers.iter().map(|b| Some(b.id.clone())).collect()
+        }
         _ => vec![None],
     }
+}
+
+/// The secret one delivery uses: the channel's, or how the browser `to` is reached.
+fn secret_for<'a>(s: &'a OwnerSettings, ch: &Channel, to: Option<&str>) -> Option<&'a str> {
+    let id = match &ch.kind {
+        ChannelKind::Browser { .. } => to?,
+        _ => &ch.id,
+    };
+    s.secrets.get(id).map(|s| s.value.as_str())
+}
+
+/// The recipient as the log names it: a browser by its label.
+fn shown(ch: Option<&Channel>, to: Option<String>) -> Option<String> {
+    let Some(ChannelKind::Browser { browsers }) = ch.map(|c| &c.kind) else {
+        return to;
+    };
+    let id = to?;
+    browsers
+        .iter()
+        .find(|b| b.id == id)
+        .map(|b| b.label.clone())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -134,7 +159,7 @@ fn entry(
         channel: channel.to_owned(),
         channel_type: ch.map_or_else(String::new, |c| c.kind.type_name().to_owned()),
         channel_name: ch.map_or_else(String::new, |c| c.name.clone()),
-        to,
+        to: shown(ch, to),
         result,
         attempt,
         error: outcome.error.map(str::to_owned),
@@ -169,11 +194,11 @@ impl DeliveryFile {
                 attempts: 0,
                 next_at: at.to_owned(),
             });
+            self.sent
+                .entry(key(owner, &ch.id))
+                .or_default()
+                .push(at.to_owned());
         }
-        self.sent
-            .entry(key(owner, &ch.id))
-            .or_default()
-            .push(at.to_owned());
     }
 }
 
@@ -329,7 +354,7 @@ pub async fn send<T: AlertTransport>(
             .map(|()| None)
             .map_err(Outcome::from),
         Request::Post { url, body, headers } => {
-            let (status, answer) = t.post(url, body, headers).await?;
+            let (status, answer) = t.post(url, body.as_bytes(), headers).await?;
             if (200..300).contains(&status) {
                 Ok(Some(status))
             } else {
@@ -340,7 +365,28 @@ pub async fn send<T: AlertTransport>(
                 })
             }
         }
+        // 404 and 410 say that the browser ended its subscription (RFC 8030, 7.3).
+        Request::Push { url, body, headers } => match t.post(url, body, headers).await? {
+            (status, _) if (200..300).contains(&status) => Ok(Some(status)),
+            (status, answer) => Err(Outcome {
+                error: Some(if matches!(status, 404 | 410) {
+                    BROWSER_GONE
+                } else {
+                    "rejected_status"
+                }),
+                status: Some(status),
+                message: provider_message(&answer, Some(url)),
+            }),
+        },
     }
+}
+
+/// The browsers whose push service said that their subscription ended, by owner.
+pub fn gone_browsers(done: &[Done]) -> Vec<(Owner, String)> {
+    done.iter()
+        .filter(|(_, res)| res.as_ref().is_err_and(|o| o.error == Some(BROWSER_GONE)))
+        .filter_map(|(job, _)| Some((Owner::from_key(&job.item.owner)?, job.item.to.clone()?)))
+        .collect()
 }
 
 /// A refusal a retry cannot change: a malformed request, wrong credentials, a receiver that does
@@ -366,14 +412,14 @@ fn same(a: &Outgoing, b: &Outgoing) -> bool {
     a.notice.id == b.notice.id && a.owner == b.owner && a.channel == b.channel && a.to == b.to
 }
 
-/// Takes the due deliveries, at most `SENDS_PER_PASS`, and builds their requests. A taken delivery
+/// Takes the due deliveries, at most `SENDS_PER_PASS`, the oldest of each owner before the second
+/// of any, and builds their requests. Each owner keeps its latest `OUTBOX_KEPT`. A taken delivery
 /// stays in the outbox, out of other passes for `LEASE_SECS`, until its result is recorded. One
 /// whose channel was removed, turned off or lacks its secret is logged as not configured.
 pub fn take_due(
     d: &mut DeliveryFile,
     owners: &mut Owners<'_>,
-    server: &str,
-    locale: Locale,
+    panel: &Panel,
     now: OffsetDateTime,
 ) -> Vec<Job> {
     let at = iso_millis(now);
@@ -382,10 +428,16 @@ pub fn take_due(
     let latest = now + Duration::seconds(LEASE_SECS.max(BACKOFF_SECS[BACKOFF_SECS.len() - 1]));
     let mut added = Vec::new();
     let mut jobs = Vec::new();
-    let queue = std::mem::take(&mut d.outbox);
-    let excess = queue.len().saturating_sub(OUTBOX_KEPT);
-    for (i, mut o) in queue.into_iter().enumerate() {
-        if i < excess {
+    let mut queued: BTreeMap<String, usize> = BTreeMap::new();
+    for o in &d.outbox {
+        *queued.entry(o.owner.clone()).or_default() += 1;
+    }
+    let mut turns: BTreeMap<String, usize> = BTreeMap::new();
+    let mut queue = Vec::new();
+    for (i, o) in std::mem::take(&mut d.outbox).into_iter().enumerate() {
+        let left = queued.entry(o.owner.clone()).or_default();
+        if *left > OUTBOX_KEPT {
+            *left -= 1;
             added.push(entry(
                 &at,
                 &o.notice,
@@ -400,31 +452,43 @@ pub fn take_due(
             continue;
         }
         let due = at_of(&o.next_at).is_none_or(|t| t <= now || t > latest);
-        if !due || jobs.len() == SENDS_PER_PASS {
-            d.outbox.push(o);
+        let turn = due.then(|| {
+            let turn = turns.entry(o.owner.clone()).or_default();
+            *turn += 1;
+            *turn
+        });
+        queue.push((turn, i, o));
+    }
+    queue.sort_by_key(|(turn, i, _)| (*turn, *i));
+    let mut kept = Vec::new();
+    for (turn, i, mut o) in queue {
+        if turn.is_none() || jobs.len() == SENDS_PER_PASS {
+            kept.push((i, o));
             continue;
         }
-        let settings = Owner::from_key(&o.owner).map(|owner| owners.get(&owner).clone());
+        let owner = Owner::from_key(&o.owner);
+        let settings = owner.as_ref().map(|owner| owners.get(owner).clone());
         let ch = settings
             .as_ref()
             .and_then(|s| s.channels.iter().find(|c| c.id == o.channel))
             .cloned();
         let secret = settings
             .as_ref()
-            .and_then(|s| s.secrets.get(&o.channel))
-            .map(|s| s.value.clone());
-        let built = match &ch {
-            None => Err(("channel_removed", None)),
-            Some(c) if !c.enabled => Err(("channel_off", None)),
-            Some(c) => request(
+            .zip(ch.as_ref())
+            .and_then(|(s, c)| secret_for(s, c, o.to.as_deref()))
+            .map(str::to_owned);
+        let built = match (&owner, &ch) {
+            (_, Some(c)) if !c.enabled => Err(("channel_off", None)),
+            (Some(owner), Some(c)) => request(
                 &c.kind,
                 secret.as_deref(),
                 o.to.as_deref(),
                 &o.notice,
-                server,
-                locale,
+                owner,
+                panel,
                 now,
             ),
+            _ => Err(("channel_removed", None)),
         };
         match (built, ch) {
             (Ok(request), Some(channel)) => {
@@ -435,7 +499,7 @@ pub fn take_due(
                     secret,
                 });
                 o.next_at = lease.clone();
-                d.outbox.push(o);
+                kept.push((i, o));
             }
             (built, ch) => added.push(entry(
                 &at,
@@ -450,6 +514,8 @@ pub fn take_due(
             )),
         }
     }
+    kept.sort_by_key(|(i, _)| *i);
+    d.outbox = kept.into_iter().map(|(_, o)| o).collect();
     d.record(added);
     jobs
 }
@@ -514,16 +580,16 @@ pub fn record_results(d: &mut DeliveryFile, done: Vec<Done>, now: OffsetDateTime
 }
 
 /// One test message to every recipient of a channel, now, whatever quiet hours or the hourly
-/// limit say, `SENDS_AT_ONCE` at a time; each recipient's result, for the caller to log.
+/// limit say, `SENDS_AT_ONCE` at a time; each recipient's result, for the caller to log, and the
+/// browsers whose subscription ended.
 pub async fn send_test<T: AlertTransport>(
     owner: &Owner,
     settings: &OwnerSettings,
     channel: &Channel,
     t: &T,
-    server: &str,
-    locale: Locale,
+    panel: &Panel,
     now: OffsetDateTime,
-) -> Vec<LogEntry> {
+) -> (Vec<LogEntry>, Vec<String>) {
     let at = iso_millis(now);
     let owner_key = owner.key();
     let notice = Notice {
@@ -532,17 +598,17 @@ pub async fn send_test<T: AlertTransport>(
         at: at.clone(),
         alerts: vec![],
     };
-    let secret = settings.secrets.get(&channel.id).map(|s| s.value.as_str());
     let (notice, at, owner_key) = (&notice, &at, &owner_key);
-    stream::iter(recipients_of(&channel.kind))
+    let sent: Vec<(LogEntry, Option<String>)> = stream::iter(recipients_of(&channel.kind))
         .map(|to| async move {
+            let secret = secret_for(settings, channel, to.as_deref());
             let built = request(
                 &channel.kind,
                 secret,
                 to.as_deref(),
                 notice,
-                server,
-                locale,
+                owner,
+                panel,
                 now,
             );
             let (result, outcome) = match built {
@@ -558,7 +624,8 @@ pub async fn send_test<T: AlertTransport>(
                     Err(e) => (DeliveryResult::Failed, e),
                 },
             };
-            entry(
+            let gone = to.clone().filter(|_| outcome.error == Some(BROWSER_GONE));
+            let logged = entry(
                 at,
                 notice,
                 owner_key,
@@ -568,20 +635,24 @@ pub async fn send_test<T: AlertTransport>(
                 result,
                 1,
                 outcome,
-            )
+            );
+            (logged, gone)
         })
         .buffered(SENDS_AT_ONCE)
         .collect()
-        .await
+        .await;
+    let (log, gone): (_, Vec<_>) = sent.into_iter().unzip();
+    (log, gone.into_iter().flatten().collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alerts::message::tests::panel;
     use crate::alerts::model::{AlertAccount, AlertState, write_channels, write_policy};
     use std::sync::Mutex;
     use time::macros::datetime;
-    use xpanel_state::monitoring_alerts::{Category, Policy, QuietHours, Secret};
+    use xpanel_state::monitoring_alerts::{Browser, Category, Policy, QuietHours, Secret};
 
     #[derive(Default)]
     struct Fake {
@@ -606,7 +677,7 @@ mod tests {
         async fn post(
             &self,
             url: &str,
-            _: &str,
+            _: &[u8],
             _: &[(String, String)],
         ) -> Result<(u16, String), SendError> {
             self.posts.lock().unwrap().push(url.to_owned());
@@ -632,7 +703,7 @@ mod tests {
         async fn post(
             &self,
             _: &str,
-            _: &str,
+            _: &[u8],
             _: &[(String, String)],
         ) -> Result<(u16, String), SendError> {
             self.started.notify_one();
@@ -643,7 +714,7 @@ mod tests {
 
     /// One delivery pass on `d`: take, send and record.
     async fn deliver(d: &mut DeliveryFile, owners: &mut Owners<'_>, t: &Fake, now: OffsetDateTime) {
-        let jobs = take_due(d, owners, "h", Locale::En, now);
+        let jobs = take_due(d, owners, &panel("h"), now);
         let done = send_jobs(t, jobs).await;
         record_results(d, done, now);
     }
@@ -865,13 +936,48 @@ mod tests {
             .map(|_| change(NoticeKind::Fired, alert(false, Severity::Info)))
             .collect();
         route(&mut d, &many, &mut owners, morning);
-        assert_eq!(d.sent["server|m1"].len(), 20);
-        assert_eq!(d.held["server|m1"].len(), 2);
+        assert_eq!(d.sent["server|m1"].len(), 20, "one for each address");
+        assert_eq!(d.held["server|m1"].len(), 12);
         assert!(
             d.log
                 .iter()
                 .any(|e| e.error.as_deref() == Some("rate_limited"))
         );
+    }
+
+    #[test]
+    fn an_owner_with_many_deliveries_holds_up_no_other() {
+        let root = crate::test_dir::TestDir::new("xpanel-alert-turns");
+        let (alice, bob) = (Owner::Account("alice".into()), Owner::Account("bob".into()));
+        let now = datetime!(2026-12-21 10:00 UTC);
+        let at = iso_millis(now);
+        let mut d = DeliveryFile::default();
+        let ch = channel("c1", hook("https://a.example.com/"), false, false);
+        for (owner, count) in [(&bob, 1), (&alice, OUTBOX_KEPT + 5), (&bob, 1)] {
+            write_channels(&root, owner, std::slice::from_ref(&ch)).unwrap();
+            secret(&root, owner, &["c1"]);
+            for i in 0..count {
+                let notice = Notice {
+                    id: format!("{}-{i}-{}", owner.key(), d.outbox.len()),
+                    kind: NoticeKind::Fired,
+                    at: at.clone(),
+                    alerts: vec![alert(true, Severity::Warning)],
+                };
+                d.enqueue(&notice, &owner.key(), &ch, &at);
+            }
+        }
+        let mut owners = Owners::new(&root, BTreeMap::new());
+        let jobs = take_due(&mut d, &mut owners, &panel("h"), now);
+        assert_eq!(jobs.len(), SENDS_PER_PASS);
+        let of = |key: &str| jobs.iter().filter(|j| j.item.owner == key).count();
+        assert_eq!((of("account:bob"), of("account:alice")), (2, 18));
+        assert_eq!(d.outbox.len(), OUTBOX_KEPT + 2);
+        assert_eq!(
+            d.outbox[0].owner, "account:bob",
+            "the oldest delivery of another owner stays"
+        );
+        assert!(d.log.iter().all(|e| e.owner == "account:alice"));
+        assert_eq!(d.log.len(), 5);
     }
 
     #[tokio::test]
@@ -901,13 +1007,12 @@ mod tests {
         assert_eq!(d.log[0].error.as_deref(), Some("secret_missing"));
         assert!(fake.posts.lock().unwrap().is_empty());
         let settings = owners.get(&Owner::Server).clone();
-        let tested = send_test(
+        let (tested, _) = send_test(
             &Owner::Server,
             &settings,
             &settings.channels[0],
             &fake,
-            "h",
-            Locale::En,
+            &panel("h"),
             now,
         )
         .await;
@@ -933,13 +1038,13 @@ mod tests {
             &mut owners,
             now,
         );
-        let jobs = take_due(&mut d, &mut owners, "h", Locale::En, now);
+        let jobs = take_due(&mut d, &mut owners, &panel("h"), now);
         assert_eq!(
             d.outbox.len(),
             1,
             "a taken delivery stays queued until recorded"
         );
-        assert!(take_due(&mut d, &mut owners, "h", Locale::En, now).is_empty());
+        assert!(take_due(&mut d, &mut owners, &panel("h"), now).is_empty());
         super::super::model::write_deliveries(&root, &d).unwrap();
         let slow = Slow::default();
         let pipeline = super::super::pipeline::send_and_record(&root, jobs, &slow, now);
@@ -1001,6 +1106,67 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_browser_that_ended_its_subscription_leaves_the_channel() {
+        let root = crate::test_dir::TestDir::new("xpanel-alert-browser");
+        let browser = |id: &str, label: &str| Browser {
+            id: id.into(),
+            label: label.into(),
+            added_by: "root".into(),
+            added_at: String::new(),
+        };
+        let kind = ChannelKind::Browser {
+            browsers: vec![
+                browser("br_1", "Firefox on Linux"),
+                browser("br_2", "Safari on iPhone"),
+            ],
+        };
+        write_channels(&root, &Owner::Server, &[channel("b1", kind, false, false)]).unwrap();
+        let secrets = ["br_1", "br_2"]
+            .map(|id| {
+                let at = format!("https://push.example.net/{id}");
+                let reached = super::super::web_push::tests::subscription(&at);
+                let value = serde_json::to_string(&reached).unwrap();
+                let updated_at = String::new();
+                (id.to_owned(), Secret { value, updated_at })
+            })
+            .into();
+        super::super::model::write_secrets(&root, &Owner::Server, &secrets).unwrap();
+        let now = datetime!(2026-12-21 10:00 UTC);
+        let fired = [change(NoticeKind::Fired, alert(false, Severity::Warning))];
+        let fake = Fake::default();
+        *fake.answer.lock().unwrap() = "gone: https://push.example.net/br_1".into();
+        // A busy service keeps the browser and a later try; one that is gone loses both.
+        for (status, error, queued, kept) in
+            [(429, "rejected_status", 2, 2), (410, "browser_gone", 0, 0)]
+        {
+            let mut owners = Owners::new(&root, BTreeMap::new());
+            let mut d = DeliveryFile::default();
+            route(&mut d, &fired, &mut owners, now);
+            let jobs = take_due(&mut d, &mut owners, &panel("h"), now);
+            super::super::model::write_deliveries(&root, &d).unwrap();
+            *fake.status.lock().unwrap() = Some(status);
+            super::super::pipeline::send_and_record(&root, jobs, &fake, now)
+                .await
+                .unwrap();
+            let d = super::super::model::read_deliveries(&root).unwrap();
+            assert_eq!(d.outbox.len(), queued, "{status}");
+            let first = d.log.last().unwrap();
+            assert_eq!(first.to.as_deref(), Some("Firefox on Linux"));
+            assert_eq!(first.error.as_deref(), Some(error));
+            assert_eq!(first.provider_message.as_deref(), Some("gone: [hidden]"));
+            let mut s = read_owner(&root, &Owner::Server).unwrap();
+            assert_eq!(s.browsers_mut("b1").unwrap().len(), kept);
+            assert_eq!(s.secrets.len(), kept);
+        }
+        assert_eq!(fake.posts.lock().unwrap().len(), 4, "one push a browser");
+        let s = read_owner(&root, &Owner::Server).unwrap();
+        let (tested, gone) =
+            send_test(&Owner::Server, &s, &s.channels[0], &fake, &panel("h"), now).await;
+        assert_eq!(tested[0].error.as_deref(), Some("no_browser"));
+        assert!(gone.is_empty());
+    }
+
     #[test]
     fn provider_words_are_one_short_line_without_the_secret() {
         let say = |body: &str| provider_message(body, None);
@@ -1048,13 +1214,12 @@ mod tests {
             refused: vec!["b@example.com".into()],
             ..Fake::default()
         };
-        let tested = send_test(
+        let (tested, _) = send_test(
             &Owner::Server,
             &settings,
             &settings.channels[0],
             &fake,
-            "h",
-            Locale::En,
+            &panel("h"),
             datetime!(2026-12-21 10:00 UTC),
         )
         .await;

@@ -1,3 +1,4 @@
+import type { AiCrawlerList } from '../../../AiCrawlers.tsx'
 import { networkHolds } from '../../../../lib/form-rules.ts'
 import type { Firewall } from './firewall.ts'
 import type { WafHit } from './history.ts'
@@ -62,6 +63,8 @@ export interface SiteEntry {
   readonly exceptions?: readonly Exception[]
   /** Whether its cookies are guarded; not there where it does what every site does. */
   readonly cookies?: boolean
+  /** Whether AI crawlers are turned away; not there where it does what every site does. */
+  readonly blockAiCrawlers?: boolean
 }
 
 export interface SitesPolicy {
@@ -69,9 +72,14 @@ export interface SitesPolicy {
   /** What the sites without a choice of their own do. */
   readonly adaptive?: boolean
   readonly cookies?: boolean
+  readonly blockAiCrawlers?: boolean
 }
 
-export interface SitesView { readonly revision: string; readonly policy: SitesPolicy | null }
+export interface SitesView {
+  readonly revision: string
+  readonly policy: SitesPolicy | null
+  readonly aiCrawlers: AiCrawlerList
+}
 
 /** What a server without a saved policy does. */
 export const AS_SHIPPED: WafPolicy = {
@@ -99,7 +107,11 @@ export function withLevel(
   for (const { name, accountId } of chosen) {
     // What an account before this one did without is not handed on.
     const before = next[name]?.accountId === accountId ? next[name] : undefined
-    const kept = { ...(before?.exceptions?.length && { exceptions: before.exceptions }), ...(before?.cookies !== undefined && { cookies: before.cookies }) }
+    const kept = {
+      ...(before?.exceptions?.length && { exceptions: before.exceptions }),
+      ...(before?.cookies !== undefined && { cookies: before.cookies }),
+      ...(before?.blockAiCrawlers !== undefined && { blockAiCrawlers: before.blockAiCrawlers }),
+    }
     if (level === null && Object.keys(kept).length === 0) delete next[name]
     else next[name] = { accountId, modsecurity: level !== 'off', ...(level && { level }), ...kept }
   }
@@ -107,7 +119,7 @@ export function withLevel(
 }
 
 /** The exception that covers a hit: on its page, or on the whole site. */
-export const exceptionFor = (sites: SitesView | null, hit: Pick<WafHit, 'site' | 'rule' | 'path' | 'field'>): Exception | null =>
+export const exceptionFor = (sites: Pick<SitesView, 'policy'> | null, hit: Pick<WafHit, 'site' | 'rule' | 'path' | 'field'>): Exception | null =>
   sites?.policy?.sites[hit.site]?.exceptions?.find(one => one.rule === hit.rule
     && (!one.path || hit.path.startsWith(one.path)) && (!one.field || one.field === hit.field)) ?? null
 

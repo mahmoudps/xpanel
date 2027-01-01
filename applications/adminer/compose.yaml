@@ -1,0 +1,6 @@
+services:
+  app:
+    image: ${IMAGE}
+    restart: always
+    ports:
+      - "${BIND}:${HOST_PORT}:8080"

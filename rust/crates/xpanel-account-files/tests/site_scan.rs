@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use md5::Md5;
 use serde_json::{Value, json};
 use sha2::Digest;
-use xpanel_account_files::ops_scan::{op_check_originals, op_digest, op_scan_tree};
+use xpanel_account_files::ops_scan::{op_check_originals, op_digest, op_scan_files, op_scan_tree};
 
 struct Site(PathBuf);
 
@@ -71,6 +71,37 @@ fn a_scan_reports_in_order_and_goes_on_after_a_path() {
     let later = site.scan("", i64::MAX);
     assert_eq!(paths(&later["found"]), ["b/logo.png"]);
     assert_eq!((&later["files"], &later["read"]), (&json!(6), &json!(1)));
+}
+
+#[test]
+fn named_files_are_judged_as_a_scan_judges_them() {
+    let site = Site::new();
+    site.write("new.php", "<?php eval($_POST['marker']);");
+    site.write("ok.php", "<?php echo 1;");
+    site.write("style.css", "eval($_POST['marker']);");
+    symlink("new.php", site.0.join("www/link.php")).unwrap();
+    symlink(site.0.join("www"), site.0.join("www/again")).unwrap();
+    let home = fs::File::open(&site.0).unwrap();
+    let uid = home.metadata().unwrap().uid();
+    let ask = |files: &[&str], uid| {
+        op_scan_files(home.as_fd(), uid, &json!({ "path": "www", "files": files }))
+    };
+    let files = [
+        "../www/new.php",
+        "bad\\name.php",
+        "again/new.php",
+        "gone.php",
+        "link.php",
+        "new.php",
+        "ok.php",
+        "style.css",
+    ];
+    let got = ask(&files, uid).unwrap_or_else(|_| panic!("scan"));
+    assert_eq!(
+        (paths(&got["found"]), &got["read"]),
+        (vec!["new.php"], &json!(8))
+    );
+    assert_eq!(got["found"][0], site.scan("", 0)["found"][0]);
 }
 
 #[test]

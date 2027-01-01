@@ -8,7 +8,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use xpanel_core::Result;
-use xpanel_state::monitoring_alerts::{Category, Channel, MAX_CHANNELS, Policy, Secret, Severity};
+use xpanel_state::monitoring_alerts::{
+    Browser, Category, Channel, ChannelKind, MAX_CHANNELS, Policy, PushSubscription, Secret,
+    Severity,
+};
 use xpanel_state::paths::{AlertingFile, Scope, alerting_file};
 
 use crate::state_store::{atomic_write_json, atomic_write_root_only, read_json_if_exists};
@@ -17,6 +20,7 @@ use crate::state_store::{atomic_write_json, atomic_write_root_only, read_json_if
 pub const RESOLVED_KEPT: usize = 300;
 pub const RESOLVED_KEPT_DAYS: i64 = 30;
 pub const LOG_KEPT: usize = 500;
+/// Deliveries that wait, for each owner.
 pub const OUTBOX_KEPT: usize = 200;
 
 /// Who an alert reaches and whose policy and channels apply.
@@ -178,8 +182,8 @@ impl Notice {
     }
 }
 
-/// A notice queued for one recipient of one channel (`to` names the address or number of an
-/// email or SMS channel, which are sent one by one).
+/// A notice queued for one recipient of one channel (`to` names the address, number or browser of
+/// an email, SMS or browser channel, which are sent one by one).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outgoing {
@@ -274,6 +278,45 @@ pub struct OwnerSettings {
     pub secrets: BTreeMap<String, Secret>,
 }
 
+impl OwnerSettings {
+    /// The browsers of a browser channel.
+    pub fn browsers_mut(&mut self, channel: &str) -> Option<&mut Vec<Browser>> {
+        match &mut self.channels.iter_mut().find(|c| c.id == channel)?.kind {
+            ChannelKind::Browser { browsers } => Some(browsers),
+            _ => None,
+        }
+    }
+
+    /// Takes a browser off its channel with what reaches it; answers the place of that channel.
+    pub fn remove_browser(&mut self, browser: &str) -> Option<usize> {
+        let at = self.channels.iter_mut().position(|c| match &mut c.kind {
+            ChannelKind::Browser { browsers } => {
+                let before = browsers.len();
+                browsers.retain(|b| b.id != browser);
+                browsers.len() < before
+            }
+            _ => false,
+        })?;
+        self.secrets.remove(browser);
+        Some(at)
+    }
+
+    /// The browser of a channel that receives at `endpoint`.
+    pub fn browser_at(&mut self, channel: &str, endpoint: &str) -> Option<String> {
+        let ids: Vec<String> = self
+            .browsers_mut(channel)?
+            .iter()
+            .map(|b| b.id.clone())
+            .collect();
+        ids.into_iter().find(|id| {
+            self.secrets
+                .get(id)
+                .and_then(|s| serde_json::from_str::<PushSubscription>(&s.value).ok())
+                .is_some_and(|s| s.endpoint == endpoint)
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelsFile {
@@ -343,6 +386,18 @@ pub fn write_secrets(root: &Path, owner: &Owner, secrets: &BTreeMap<String, Secr
     let mut body = serde_json::to_vec_pretty(secrets).unwrap_or_default();
     body.push(b'\n');
     atomic_write_root_only(&owner.path(root, AlertingFile::Secrets), &body)
+}
+
+/// Takes the browsers whose subscription ended off their channels; called under the alerting lock.
+pub fn remove_gone_browsers(root: &Path, gone: &[(Owner, String)]) -> Result<()> {
+    for (owner, browser) in gone {
+        let mut s = read_owner(root, owner)?;
+        if s.remove_browser(browser).is_some() {
+            write_channels(root, owner, &s.channels)?;
+            write_secrets(root, owner, &s.secrets)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

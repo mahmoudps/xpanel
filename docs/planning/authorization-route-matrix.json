@@ -2701,8 +2701,8 @@
     },
     {
       "method": "GET",
-      "path": "/api/account/staging",
-      "sample": "/api/account/staging",
+      "path": "/api/account/site-copies",
+      "sample": "/api/account/site-copies",
       "surface": "api",
       "resource": "staging",
       "requiredScope": "staging:read",
@@ -2718,12 +2718,33 @@
       "listeners": [
         "xpanel"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:handleStagingWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:site_copies_list + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/site-copies",
+      "sample": "/api/account/site-copies",
+      "surface": "api",
+      "resource": "staging",
+      "requiredScope": "staging:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "site-staging"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:site_copies_create + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
     },
     {
       "method": "GET",
-      "path": "/api/account/staging/:id",
-      "sample": "/api/account/staging/11111111-1111-4111-8111-111111111111",
+      "path": "/api/account/site-copies/:id",
+      "sample": "/api/account/site-copies/a1a1a1a1-0000-4000-8000-000000000001",
       "surface": "api",
       "resource": "staging",
       "requiredScope": "staging:read",
@@ -2739,12 +2760,12 @@
       "listeners": [
         "xpanel"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:handleStagingWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:site_copies_look + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
     },
     {
-      "method": "POST",
-      "path": "/api/account/staging/:id/copy",
-      "sample": "/api/account/staging/11111111-1111-4111-8111-111111111111/copy",
+      "method": "DELETE",
+      "path": "/api/account/site-copies/:id",
+      "sample": "/api/account/site-copies/a1a1a1a1-0000-4000-8000-000000000001",
       "surface": "api",
       "resource": "staging",
       "requiredScope": "staging:write",
@@ -2760,33 +2781,12 @@
       "listeners": [
         "xpanel"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:handleStagingWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:site_copies_delete + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
     },
     {
       "method": "POST",
-      "path": "/api/account/staging/:id/review",
-      "sample": "/api/account/staging/11111111-1111-4111-8111-111111111111/review",
-      "surface": "api",
-      "resource": "staging",
-      "requiredScope": "staging:read",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "site-staging"
-      ],
-      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
-      "allowedPrincipals": [
-        "user",
-        "team"
-      ],
-      "listeners": [
-        "xpanel"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:handleStagingWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
-    },
-    {
-      "method": "POST",
-      "path": "/api/account/staging/:id/promote",
-      "sample": "/api/account/staging/11111111-1111-4111-8111-111111111111/promote",
+      "path": "/api/account/site-copies/:id/refresh",
+      "sample": "/api/account/site-copies/a1a1a1a1-0000-4000-8000-000000000001/refresh",
       "surface": "api",
       "resource": "staging",
       "requiredScope": "staging:write",
@@ -2802,12 +2802,12 @@
       "listeners": [
         "xpanel"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:handleStagingWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:site_copies_refresh + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
     },
     {
       "method": "POST",
-      "path": "/api/account/staging/:id/discard",
-      "sample": "/api/account/staging/11111111-1111-4111-8111-111111111111/discard",
+      "path": "/api/account/site-copies/:id/push",
+      "sample": "/api/account/site-copies/a1a1a1a1-0000-4000-8000-000000000001/push",
       "surface": "api",
       "resource": "staging",
       "requiredScope": "staging:write",
@@ -2823,7 +2823,91 @@
       "listeners": [
         "xpanel"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:handleStagingWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:site_copies_push + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "GET",
+      "path": "/api/account/wordpress",
+      "sample": "/api/account/wordpress",
+      "surface": "api",
+      "resource": "applications",
+      "requiredScope": "applications:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "application-manager"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:wordpress_list + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "GET",
+      "path": "/api/account/wordpress/:id",
+      "sample": "/api/account/wordpress/a1a1a1a1-0000-4000-8000-000000000001",
+      "surface": "api",
+      "resource": "applications",
+      "requiredScope": "applications:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "application-manager"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:wordpress_look + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/wordpress/:id",
+      "sample": "/api/account/wordpress/a1a1a1a1-0000-4000-8000-000000000001",
+      "surface": "api",
+      "resource": "applications",
+      "requiredScope": "applications:write",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "application-manager"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:wordpress_change + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/wordpress/:id/sign-in",
+      "sample": "/api/account/wordpress/a1a1a1a1-0000-4000-8000-000000000001/sign-in",
+      "surface": "api",
+      "resource": "applications",
+      "requiredScope": "applications:write",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "application-manager"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:wordpress_sign_in + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
     },
     {
       "method": "POST",
@@ -3626,8 +3710,8 @@
     },
     {
       "method": "GET",
-      "path": "/api/server/site-software",
-      "sample": "/api/server/site-software",
+      "path": "/api/server/applications",
+      "sample": "/api/server/applications",
       "surface": "api",
       "resource": "server",
       "requiredScope": "server:read",
@@ -3640,30 +3724,12 @@
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleSiteSoftwareRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
-    },
-    {
-      "method": "GET",
-      "path": "/api/server/site-software/instances",
-      "sample": "/api/server/site-software/instances",
-      "surface": "api",
-      "resource": "server",
-      "requiredScope": "server:read",
-      "resellerAcl": null,
-      "featureEntitlement": [],
-      "ownershipSource": "helpers.assertRoot (root principal only)",
-      "allowedPrincipals": [
-        "root"
-      ],
-      "listeners": [
-        "xwhm"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleSiteSoftwareInstancesApiRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:server_applications_get + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
       "method": "PUT",
-      "path": "/api/server/site-software",
-      "sample": "/api/server/site-software",
+      "path": "/api/server/applications",
+      "sample": "/api/server/applications",
       "surface": "api",
       "resource": "server",
       "requiredScope": "server:write",
@@ -3676,12 +3742,12 @@
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleSiteSoftwareRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:server_applications_put + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
       "method": "POST",
-      "path": "/api/server/site-software/catalog",
-      "sample": "/api/server/site-software/catalog",
+      "path": "/api/server/applications/check",
+      "sample": "/api/server/applications/check",
       "surface": "api",
       "resource": "server",
       "requiredScope": "server:write",
@@ -3694,12 +3760,12 @@
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleSiteSoftwareRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:server_applications_check + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
       "method": "POST",
-      "path": "/api/server/site-software/instances/jobs",
-      "sample": "/api/server/site-software/instances/jobs",
+      "path": "/api/server/applications/index",
+      "sample": "/api/server/applications/index",
       "surface": "api",
       "resource": "server",
       "requiredScope": "server:write",
@@ -3712,12 +3778,30 @@
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleSiteSoftwareInstancesApiRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:server_applications_index + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/applications/accounts/:username",
+      "sample": "/api/server/applications/accounts/alice",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "helpers.assertRoot (root principal only)",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:server_account_applications + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
       "method": "POST",
-      "path": "/api/server/site-software/artifacts",
-      "sample": "/api/server/site-software/artifacts",
+      "path": "/api/server/applications/accounts/:username",
+      "sample": "/api/server/applications/accounts/alice",
       "surface": "api",
       "resource": "server",
       "requiredScope": "server:write",
@@ -3730,7 +3814,7 @@
       "listeners": [
         "xwhm"
       ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleSiteSoftwareInstancesApiRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:server_account_applications_change + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
       "method": "GET",
@@ -4249,24 +4333,6 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleSwContainersWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
-      "method": "POST",
-      "path": "/api/server/software/containers/catalog",
-      "sample": "/api/server/software/containers/catalog",
-      "surface": "api",
-      "resource": "server",
-      "requiredScope": "server:write",
-      "resellerAcl": null,
-      "featureEntitlement": [],
-      "ownershipSource": "helpers.assertRoot (root principal only)",
-      "allowedPrincipals": [
-        "root"
-      ],
-      "listeners": [
-        "xwhm"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleSwContainersWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
-    },
-    {
       "method": "GET",
       "path": "/api/server/software/addon-services",
       "sample": "/api/server/software/addon-services",
@@ -4402,27 +4468,6 @@
       "method": "POST",
       "path": "/api/account/applications/jobs",
       "sample": "/api/account/applications/jobs",
-      "surface": "api",
-      "resource": "applications",
-      "requiredScope": "applications:write",
-      "resellerAcl": "edit-account",
-      "featureEntitlement": [
-        "application-manager"
-      ],
-      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
-      "allowedPrincipals": [
-        "user",
-        "team"
-      ],
-      "listeners": [
-        "xpanel"
-      ],
-      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:handleSwApplicationsWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
-    },
-    {
-      "method": "POST",
-      "path": "/api/account/applications/recover",
-      "sample": "/api/account/applications/recover",
       "surface": "api",
       "resource": "applications",
       "requiredScope": "applications:write",
@@ -4678,6 +4723,24 @@
       "method": "GET",
       "path": "/api/server/nodes/peer/identity",
       "sample": "/api/server/nodes/peer/identity",
+      "surface": "api",
+      "resource": "nodes",
+      "requiredScope": "nodes:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "helpers.assertRoot with the link token this server issued to that node",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleNodesWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/nodes/peer/bans",
+      "sample": "/api/server/nodes/peer/bans",
       "surface": "api",
       "resource": "nodes",
       "requiredScope": "nodes:read",
@@ -6806,6 +6869,270 @@
     },
     {
       "method": "GET",
+      "path": "/api/service-users/:id/app-passwords",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mailbox_access.rs",
+      "sample": "/api/service-users/example/app-passwords",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/service-users/:id/app-passwords",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mailbox_access.rs",
+      "sample": "/api/service-users/example/app-passwords",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/service-users/:id/app-passwords",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mailbox_access.rs",
+      "sample": "/api/service-users/example/app-passwords",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/service-users/:id/app-passwords/:passwordId",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mailbox_access.rs",
+      "sample": "/api/service-users/example/app-passwords/example",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/service-users/:id/shares",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mailbox_access.rs",
+      "sample": "/api/service-users/example/shares",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/service-users/:id/shares",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mailbox_access.rs",
+      "sample": "/api/service-users/example/shares",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/service-users/:id/shares/:shareId",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mailbox_access.rs",
+      "sample": "/api/service-users/example/shares/example",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/service-users/:id/import-mail",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mail_pull.rs",
+      "sample": "/api/service-users/example/import-mail",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/service-users/:id/import-mail",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mail_pull.rs",
+      "sample": "/api/service-users/example/import-mail",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/service-users/:id/import-mail",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mail_pull.rs",
+      "sample": "/api/service-users/example/import-mail",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/service-users/:id/import-mail/check",
+      "surface": "api",
+      "resource": "service-users",
+      "requiredScope": "service-users:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts"
+      ],
+      "ownershipSource": "store.serviceUsers.accountId -> store.accounts",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mailbox_access.rs:manager + rust/crates/xpanel-api/src/mail_pull.rs",
+      "sample": "/api/service-users/example/import-mail/check",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/api/dns/zones",
       "surface": "api",
       "resource": "dns",
@@ -7143,6 +7470,104 @@
         "user"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/external_sign_in.rs"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/passkeys",
+      "surface": "api",
+      "resource": "auth",
+      "requiredScope": "auth:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "caller.sessionId + caller.principal.id, or the mailbox of the session (own interactive session; no API token, team member or handoff)",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/passkeys.rs:own_session"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/passkeys/start",
+      "surface": "api",
+      "resource": "auth",
+      "requiredScope": "auth:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "caller.sessionId + caller.principal.id, or the mailbox of the session (own interactive session; no API token, team member or handoff); the current password is verified",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/passkeys.rs:own_session"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/passkeys/finish",
+      "surface": "api",
+      "resource": "auth",
+      "requiredScope": "auth:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "caller.sessionId + caller.principal.id, or the mailbox of the session (own interactive session; no API token, team member or handoff); the ceremony the same session started",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/passkeys.rs:own_session"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/auth/passkeys/:id",
+      "surface": "api",
+      "resource": "auth",
+      "requiredScope": "auth:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "caller.sessionId + caller.principal.id, or the mailbox of the session (own interactive session; no API token, team member or handoff) (own passkey only)",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user",
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/passkeys.rs:own_session"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/passkeys/confirm",
+      "surface": "api",
+      "resource": "auth",
+      "requiredScope": "auth:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "caller.sessionId + caller.principal.id, or the mailbox of the session (own interactive session; no API token, team member or handoff)",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/passkeys.rs:own_session"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/passkeys/sign-in",
+      "surface": "api",
+      "resource": "auth",
+      "requiredScope": null,
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "none: it answers a random request that names nobody",
+      "allowedPrincipals": [
+        "anonymous"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/passkeys.rs:start_sign_in"
     },
     {
       "method": "GET",
@@ -7709,6 +8134,174 @@
     {
       "method": "PUT",
       "path": "/api/server/sec/panel-access",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/sec/outgoing",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/server/sec/outgoing",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/sec/bad-addresses",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/server/sec/bad-addresses",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/sec/bad-addresses/fetch",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "POST",
+      "path": "/api/server/sec/bad-addresses/crowdsec",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/sec/cleaner/rules",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/server/sec/cleaner/rules",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/sec/domain-proof",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/server/sec/domain-proof",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:write",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/sec/passkeys",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized(rootOnly) + rust/crates/xpanel-api/src/routes/xwhm.rs:assertRoot"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/server/sec/passkeys/:id",
       "surface": "api",
       "resource": "server",
       "requiredScope": "server:write",
@@ -9215,6 +9808,90 @@
         "mailbox"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:requireMailbox"
+    },
+    {
+      "method": "POST",
+      "path": "/api/webmail/import-mail/check",
+      "surface": "api",
+      "resource": "webmail",
+      "requiredScope": "webmail:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts",
+        "webmail-folders"
+      ],
+      "ownershipSource": "sealed mailbox session bound to the current service user and account",
+      "allowedPrincipals": [
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mail_pull.rs:Target::of_mailbox",
+      "sample": "/api/webmail/import-mail/check",
+      "listeners": [
+        "xmail"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/webmail/import-mail",
+      "surface": "api",
+      "resource": "webmail",
+      "requiredScope": "webmail:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts",
+        "webmail-folders"
+      ],
+      "ownershipSource": "sealed mailbox session bound to the current service user and account",
+      "allowedPrincipals": [
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mail_pull.rs:Target::of_mailbox",
+      "sample": "/api/webmail/import-mail",
+      "listeners": [
+        "xmail"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/webmail/import-mail",
+      "surface": "api",
+      "resource": "webmail",
+      "requiredScope": "webmail:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts",
+        "webmail-folders"
+      ],
+      "ownershipSource": "sealed mailbox session bound to the current service user and account",
+      "allowedPrincipals": [
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mail_pull.rs:Target::of_mailbox",
+      "sample": "/api/webmail/import-mail",
+      "listeners": [
+        "xmail"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/webmail/import-mail",
+      "surface": "api",
+      "resource": "webmail",
+      "requiredScope": "webmail:read",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts",
+        "webmail-folders"
+      ],
+      "ownershipSource": "sealed mailbox session bound to the current service user and account",
+      "allowedPrincipals": [
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mail_pull.rs:Target::of_mailbox",
+      "sample": "/api/webmail/import-mail",
+      "listeners": [
+        "xmail"
+      ]
     },
     {
       "method": "GET",
@@ -11330,6 +12007,90 @@
     },
     {
       "method": "GET",
+      "path": "/api/account/composer",
+      "sample": "/api/account/composer",
+      "surface": "api",
+      "resource": "composer",
+      "requiredScope": "composer:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "composer"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:account_composer + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/composer",
+      "sample": "/api/account/composer",
+      "surface": "api",
+      "resource": "composer",
+      "requiredScope": "composer:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "composer"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:account_composer_run + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "GET",
+      "path": "/api/account/php/slow-log",
+      "sample": "/api/account/php/slow-log",
+      "surface": "api",
+      "resource": "php",
+      "requiredScope": "php:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "multiphp-ini-editor"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:account_php_slow_log + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/php/slow-log",
+      "sample": "/api/account/php/slow-log",
+      "surface": "api",
+      "resource": "php",
+      "requiredScope": "php:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "multiphp-ini-editor"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "listeners": [
+        "xpanel"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/routes/xpanel.rs:account_php_slow_log_set + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/auth.rs:assertTeamRequestAllowed"
+    },
+    {
+      "method": "GET",
       "path": "/api/account/perl-modules",
       "sample": "/api/account/perl-modules",
       "surface": "api",
@@ -11636,6 +12397,52 @@
         "user"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/lib.rs:assertCanAccessAccount"
+    },
+    {
+      "method": "POST",
+      "path": "/api/dns/zones/:zoneName/mail-provider",
+      "surface": "api",
+      "resource": "dns",
+      "requiredScope": "dns:write",
+      "resellerAcl": "manage-dns",
+      "featureEntitlement": [
+        "zone-editor"
+      ],
+      "ownershipSource": "store.dnsZones.accountId",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:dns_mail_provider",
+      "sample": "/api/dns/zones/example.com/mail-provider",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/dns/zones/:zoneName/mail-provider",
+      "surface": "api",
+      "resource": "dns",
+      "requiredScope": "dns:write",
+      "resellerAcl": "manage-dns",
+      "featureEntitlement": [
+        "zone-editor"
+      ],
+      "ownershipSource": "store.dnsZones.accountId",
+      "allowedPrincipals": [
+        "root",
+        "reseller",
+        "user"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:dns_mail_provider",
+      "sample": "/api/dns/zones/example.com/mail-provider",
+      "listeners": [
+        "xpanel",
+        "xwhm"
+      ]
     },
     {
       "method": "POST",
@@ -12246,6 +13053,90 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/lib.rs:authorizeNativeMailboxRequest + rust/crates/xpanel-api/src/routes/xmail.rs:handleMailboxSecurityRoute"
     },
     {
+      "method": "GET",
+      "path": "/api/webmail/security/app-passwords",
+      "surface": "api",
+      "resource": "webmail",
+      "requiredScope": null,
+      "resellerAcl": null,
+      "featureEntitlement": [
+        "email-accounts",
+        "webmail-password"
+      ],
+      "ownershipSource": "sealed mailbox session (mailbox_sessions) bound to the current service user and account",
+      "allowedPrincipals": [
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xmail.rs:require_mailbox + rust/crates/xpanel-api/src/mailbox_security.rs:app_passwords",
+      "sample": "/api/webmail/security/app-passwords",
+      "listeners": [
+        "xmail"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/webmail/security/app-passwords",
+      "surface": "api",
+      "resource": "webmail",
+      "requiredScope": null,
+      "resellerAcl": null,
+      "featureEntitlement": [
+        "email-accounts",
+        "webmail-password"
+      ],
+      "ownershipSource": "sealed mailbox session (mailbox_sessions) bound to the current service user and account; the current mailbox password is re-verified by the mail server",
+      "allowedPrincipals": [
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xmail.rs:require_mailbox + rust/crates/xpanel-api/src/mailbox_security.rs:app_passwords",
+      "sample": "/api/webmail/security/app-passwords",
+      "listeners": [
+        "xmail"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/webmail/security/app-passwords",
+      "surface": "api",
+      "resource": "webmail",
+      "requiredScope": null,
+      "resellerAcl": null,
+      "featureEntitlement": [
+        "email-accounts",
+        "webmail-password"
+      ],
+      "ownershipSource": "sealed mailbox session (mailbox_sessions) bound to the current service user and account; the current mailbox password is re-verified by the mail server",
+      "allowedPrincipals": [
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xmail.rs:require_mailbox + rust/crates/xpanel-api/src/mailbox_security.rs:app_passwords",
+      "sample": "/api/webmail/security/app-passwords",
+      "listeners": [
+        "xmail"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/webmail/security/app-passwords/:passwordId",
+      "surface": "api",
+      "resource": "webmail",
+      "requiredScope": null,
+      "resellerAcl": null,
+      "featureEntitlement": [
+        "email-accounts",
+        "webmail-password"
+      ],
+      "ownershipSource": "sealed mailbox session (mailbox_sessions) bound to the current service user and account",
+      "allowedPrincipals": [
+        "mailbox"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xmail.rs:require_mailbox + rust/crates/xpanel-api/src/mailbox_security.rs:app_passwords",
+      "sample": "/api/webmail/security/app-passwords/example",
+      "listeners": [
+        "xmail"
+      ]
+    },
+    {
       "method": "PATCH",
       "path": "/api/accounts/:account/ssl/keys/:id",
       "surface": "api",
@@ -12512,6 +13403,82 @@
         "xwhm"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:handleAccountAdminRoute"
+    },
+    {
+      "method": "GET",
+      "path": "/api/accounts/:id/rename",
+      "sample": "/api/accounts/11111111-1111-4111-8111-111111111111/rename",
+      "surface": "api",
+      "resource": "accounts",
+      "requiredScope": "accounts:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [],
+      "ownershipSource": "store.accounts.ownerId (allowUserSelf=false)",
+      "allowedPrincipals": [
+        "root",
+        "reseller"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rename_status"
+    },
+    {
+      "method": "POST",
+      "path": "/api/accounts/:id/rename",
+      "sample": "/api/accounts/11111111-1111-4111-8111-111111111111/rename",
+      "surface": "api",
+      "resource": "accounts",
+      "requiredScope": "accounts:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [],
+      "ownershipSource": "store.accounts.ownerId (allowUserSelf=false)",
+      "allowedPrincipals": [
+        "root",
+        "reseller"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rename"
+    },
+    {
+      "method": "POST",
+      "path": "/api/accounts/:id/rename/plan",
+      "sample": "/api/accounts/11111111-1111-4111-8111-111111111111/rename/plan",
+      "surface": "api",
+      "resource": "accounts",
+      "requiredScope": "accounts:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [],
+      "ownershipSource": "store.accounts.ownerId (allowUserSelf=false)",
+      "allowedPrincipals": [
+        "root",
+        "reseller"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rename_plan"
+    },
+    {
+      "method": "POST",
+      "path": "/api/accounts/:id/rename/undo",
+      "sample": "/api/accounts/11111111-1111-4111-8111-111111111111/rename/undo",
+      "surface": "api",
+      "resource": "accounts",
+      "requiredScope": "accounts:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [],
+      "ownershipSource": "store.accounts.ownerId (allowUserSelf=false)",
+      "allowedPrincipals": [
+        "root",
+        "reseller"
+      ],
+      "listeners": [
+        "xwhm"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:accounts_rename_undo"
     },
     {
       "method": "GET",
@@ -13074,6 +14041,42 @@
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xwhm.rs:handleMailReportsWorkspaceRoute + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
     },
     {
+      "method": "POST",
+      "path": "/api/server/mail-tls-policies/check",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/server/mail-tls-policies/check",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/server/mail-tls-policies",
+      "surface": "api",
+      "resource": "server",
+      "requiredScope": "server:read",
+      "resellerAcl": null,
+      "featureEntitlement": [],
+      "ownershipSource": "rootOnly",
+      "allowedPrincipals": [
+        "root"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/routes/xwhm.rs:require_root_admin",
+      "sample": "/api/server/mail-tls-policies",
+      "listeners": [
+        "xwhm"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/api/server/mailx-config/backups",
       "sample": "/api/server/mailx-config/backups",
@@ -13316,6 +14319,94 @@
         "xpanel"
       ],
       "enforcementPoint": "rust/crates/xpanel-api/src/routes/xmail.rs:createMailxWorkspaceRoutes(trackDelivery) + rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized"
+    },
+    {
+      "method": "GET",
+      "path": "/api/account/mailx/domains",
+      "surface": "api",
+      "resource": "mail",
+      "requiredScope": "mail:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "email-accounts",
+        "email-deliverability"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mail_domains.rs:mailx_owner",
+      "sample": "/api/account/mailx/domains",
+      "listeners": [
+        "xpanel"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/account/mailx/domains",
+      "surface": "api",
+      "resource": "mail",
+      "requiredScope": "mail:write",
+      "resellerAcl": "edit-account",
+      "featureEntitlement": [
+        "email-accounts",
+        "email-deliverability"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mail_domains.rs:mailx_owner",
+      "sample": "/api/account/mailx/domains",
+      "listeners": [
+        "xpanel"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/mailx/domains/check",
+      "surface": "api",
+      "resource": "mail",
+      "requiredScope": "mail:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "email-accounts",
+        "email-deliverability"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mail_domains.rs:mailx_owner",
+      "sample": "/api/account/mailx/domains/check",
+      "listeners": [
+        "xpanel"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/account/mailx/domains/reports",
+      "surface": "api",
+      "resource": "mail",
+      "requiredScope": "mail:read",
+      "resellerAcl": "list-accounts",
+      "featureEntitlement": [
+        "email-accounts",
+        "email-deliverability"
+      ],
+      "ownershipSource": "caller.principal.accountId (session account; no account selector accepted)",
+      "allowedPrincipals": [
+        "user",
+        "team"
+      ],
+      "enforcementPoint": "rust/crates/xpanel-api/src/lib.rs:assertRequestAuthorized + rust/crates/xpanel-api/src/mail_domains.rs:mailx_owner",
+      "sample": "/api/account/mailx/domains/reports",
+      "listeners": [
+        "xpanel"
+      ]
     },
     {
       "method": "GET",

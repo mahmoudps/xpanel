@@ -321,6 +321,10 @@ pub fn entry_point_allows_api_route(ep: EntryPoint, pathname: &str, method: &str
     {
         return ep != EntryPoint::Xmail;
     }
+    // Every surface signs in with passkeys: the list, the steps and one passkey by its id.
+    if pathname.starts_with("/api/auth/passkeys") {
+        return is_passkey_route(pathname);
+    }
     if let Some(rest) = pathname.strip_prefix("/api/auth/") {
         return matches!(
             rest,
@@ -572,6 +576,7 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         | "/api/account/ftp/monthly-report"
         | "/api/account/optimize"
         | "/api/account/applications"
+        | "/api/account/wordpress"
         | "/api/account/runtime/log"
         | "/api/account/file-restoration"
         | "/api/account/team-audit"
@@ -589,9 +594,9 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         | "/api/account/mailx/track-delivery"
         | "/api/account/collaboration" => method == "GET",
         "/api/account/sec/cloudflare/purge"
+        | "/api/account/edge-cache/purge"
         | "/api/account/ftp/sessions/disconnect"
         | "/api/account/applications/jobs"
-        | "/api/account/applications/recover"
         | "/api/account/traffic-monitor/block-ip"
         | "/api/account/email/connect-devices/send-instructions"
         | "/api/account/php/ini/preview"
@@ -604,6 +609,8 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         | "/api/account/mailx/mail-tools/learn"
         | "/api/account/mailx/mail-tools/apply"
         | "/api/account/mailx/archive/retention"
+        | "/api/account/mailx/domains/check"
+        | "/api/account/mailx/domains/reports"
         | "/api/account/database-engines/phpmyadmin/sign-on"
         | "/api/account/database-engines/phppgadmin/sign-on"
         | "/api/account/network-tools/dns"
@@ -614,6 +621,7 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         | "/api/account/mailx/archive"
         | "/api/account/mailx/greylisting"
         | "/api/account/mailx/routing"
+        | "/api/account/mailx/domains"
         | "/api/account/logs/settings"
         | "/api/account/web-stats"
         | "/api/account/sec/waf"
@@ -625,6 +633,8 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         | "/api/account/cron"
         | "/api/account/git"
         | "/api/account/packages"
+        | "/api/account/php/slow-log"
+        | "/api/account/composer"
         | "/api/account/database-remote-access"
         | "/api/account/developer"
         | "/api/account/ip-blocker"
@@ -637,6 +647,7 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         | "/api/account/website-backups"
         | "/api/account/database-snapshots"
         | "/api/account/virus-scan"
+        | "/api/account/site-copies"
         | "/api/account/proxy-projects" => method == "GET" || method == "POST",
         "/api/account/ssh/keys" | "/api/account/terminal" | "/api/account/pgp" => {
             matches!(method, "GET" | "POST" | "DELETE")
@@ -644,9 +655,7 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
         "/api/account/domains/proxy-rules" => {
             matches!(method, "GET" | "POST" | "PUT" | "DELETE")
         }
-        "/api/account/staging"
-        | "/api/account/plugins"
-        | "/api/account/website-backups/download" => method == "GET",
+        "/api/account/plugins" | "/api/account/website-backups/download" => method == "GET",
         "/api/account/file-restoration/browse"
         | "/api/account/file-restoration/preview"
         | "/api/account/file-restoration/restore" => method == "POST",
@@ -704,16 +713,19 @@ fn xpanel_account_route_allowed(pathname: &str, method: &str) -> bool {
             if pathname.starts_with("/api/account/web-stats/webalizer/") {
                 return method == "GET";
             }
-            if let Some(rest) = pathname.strip_prefix("/api/account/staging/") {
-                if is_uuid(rest) {
-                    return method == "GET";
-                }
-                if let Some((id, op)) = rest.split_once('/')
-                    && is_uuid(id)
-                    && matches!(op, "copy" | "review" | "promote" | "discard")
-                {
-                    return method == "POST";
-                }
+            if let Some(rest) = pathname.strip_prefix("/api/account/site-copies/") {
+                return match rest.split_once('/') {
+                    None => is_uuid(rest) && matches!(method, "GET" | "DELETE"),
+                    Some((id, "refresh" | "push")) => is_uuid(id) && method == "POST",
+                    Some(_) => false,
+                };
+            }
+            if let Some(rest) = pathname.strip_prefix("/api/account/wordpress/") {
+                return match rest.split_once('/') {
+                    None => is_uuid(rest) && matches!(method, "GET" | "POST"),
+                    Some((id, "sign-in")) => is_uuid(id) && method == "POST",
+                    Some(_) => false,
+                };
             }
             if pathname.starts_with("/api/account/plugins/") {
                 return method == "GET";
@@ -874,7 +886,10 @@ pub fn team_page_allowed(roles: &[TeamRole], section: &str, page: &str) -> bool 
 }
 
 pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
-    if is_token_self_route(pathname, method) || token_management_route(pathname, method) {
+    if is_token_self_route(pathname, method)
+        || token_management_route(pathname, method)
+        || is_passkey_route(pathname)
+    {
         return true;
     }
     if pathname == "/api/webmail" || pathname.starts_with("/api/webmail/") {
@@ -905,6 +920,15 @@ pub fn is_mailbox_route_allowed(pathname: &str, method: &str) -> bool {
         return true;
     }
     false
+}
+
+/// The passkeys of the signed-in user: the list, the steps and one passkey by its id.
+fn is_passkey_route(pathname: &str) -> bool {
+    let rest = pathname.strip_prefix("/api/auth/passkeys");
+    rest.is_some_and(|rest| {
+        let step = rest.strip_prefix('/');
+        rest.is_empty() || step.is_some_and(|s| !s.is_empty() && !s.contains('/'))
+    })
 }
 
 /// A token may never manage tokens. Only an authenticated person reaches these handlers.
@@ -1082,6 +1106,19 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             &["perl-modules"],
         ));
     }
+    if pathname == "/api/account/composer" {
+        return Ok(p(
+            "composer",
+            None,
+            Some(if read {
+                ResellerAcl::ListAccounts
+            } else {
+                ResellerAcl::EditAccount
+            }),
+            false,
+            &["composer"],
+        ));
+    }
     if pathname == "/api/account/images" {
         return Ok(p(
             "images",
@@ -1173,6 +1210,26 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             "mail",
             Some(ScopeAccess::Read),
             Some(ResellerAcl::ListAccounts),
+            false,
+            &["email-accounts", "email-deliverability"],
+        ));
+    }
+    if pathname == "/api/account/mailx/domains"
+        || pathname.starts_with("/api/account/mailx/domains/")
+    {
+        let read = method == "GET" || pathname != "/api/account/mailx/domains";
+        return Ok(p(
+            "mail",
+            Some(if read {
+                ScopeAccess::Read
+            } else {
+                ScopeAccess::Write
+            }),
+            Some(if read {
+                ResellerAcl::ListAccounts
+            } else {
+                ResellerAcl::EditAccount
+            }),
             false,
             &["email-accounts", "email-deliverability"],
         ));
@@ -1377,10 +1434,7 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             &[],
         ));
     }
-    if pathname == "/api/account/applications"
-        || pathname == "/api/account/applications/jobs"
-        || pathname == "/api/account/applications/recover"
-    {
+    if pathname == "/api/account/applications" || pathname == "/api/account/applications/jobs" {
         return Ok(p(
             "applications",
             None,
@@ -1426,18 +1480,26 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             &["email-disk-usage"],
         ));
     }
-    if pathname == "/api/account/staging" || pathname.starts_with("/api/account/staging/") {
-        let scope = if method == "POST" && pathname.ends_with("/review") {
-            Some(ScopeAccess::Read)
-        } else {
-            None
-        };
+    if pathname == "/api/account/site-copies" || pathname.starts_with("/api/account/site-copies/") {
         return Ok(p(
-            "staging",
-            scope,
+            "site-copies",
+            None,
             Some(ResellerAcl::EditAccount),
             false,
             &["site-staging"],
+        ));
+    }
+    if pathname == "/api/account/wordpress" || pathname.starts_with("/api/account/wordpress/") {
+        return Ok(p(
+            "wordpress",
+            None,
+            Some(if read {
+                ResellerAcl::ListAccounts
+            } else {
+                ResellerAcl::EditAccount
+            }),
+            false,
+            &["application-manager"],
         ));
     }
     if pathname == "/api/account/packages" {
@@ -1686,6 +1748,7 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     if pathname == "/api/account/php/ini"
         || pathname == "/api/account/php/ini/preview"
         || pathname == "/api/account/php/ini/apply"
+        || pathname == "/api/account/php/slow-log"
     {
         let preview_or_read = read || pathname == "/api/account/php/ini/preview";
         let scope = if method == "POST" && pathname == "/api/account/php/ini/preview" {
@@ -1890,7 +1953,10 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
             &["modsecurity"],
         ));
     }
-    if pathname == "/api/account/ip-blocker" || pathname == "/api/account/edge-cache" {
+    if matches!(
+        pathname,
+        "/api/account/ip-blocker" | "/api/account/edge-cache" | "/api/account/edge-cache/purge"
+    ) {
         let tool = if pathname.ends_with("/ip-blocker") {
             "ip-blocker"
         } else {
@@ -2088,6 +2154,7 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
         ));
     }
     if pathname == "/api/server/mail-quality/check"
+        || pathname == "/api/server/mail-tls-policies/check"
         || pathname == "/api/server/mail-trace"
         || pathname == "/api/server/upgrade/preflight"
         || pathname == "/api/server/software-center/preview"
@@ -2700,6 +2767,9 @@ fn webmail_policy(pathname: &str, method: &str) -> RoutePolicy {
     {
         return p(&["webmail-spam-marking"]);
     }
+    if pathname == "/api/webmail/import-mail" || pathname == "/api/webmail/import-mail/check" {
+        return p(&["webmail-folders"]);
+    }
     if matches!(
         pathname,
         "/api/webmail/folders"
@@ -2744,7 +2814,10 @@ fn webmail_policy(pathname: &str, method: &str) -> RoutePolicy {
     if pathname == "/api/webmail/preferences" && (method == "GET" || method == "PUT") {
         return p(&["webmail-preferences"]);
     }
-    if pathname == "/api/webmail/security/password" && method == "POST" {
+    if (pathname == "/api/webmail/security/password" && method == "POST")
+        || pathname == "/api/webmail/security/app-passwords"
+        || pathname.starts_with("/api/webmail/security/app-passwords/")
+    {
         return p(&["webmail-password"]);
     }
     if matches!(
@@ -2887,7 +2960,8 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
         || pathname.starts_with("/api/account/runtime")
         || pathname.starts_with("/api/account/applications")
         || pathname.starts_with("/api/account/git")
-        || pathname.starts_with("/api/account/staging")
+        || pathname.starts_with("/api/account/site-copies")
+        || pathname.starts_with("/api/account/wordpress")
         || pathname.starts_with("/api/account/ftp")
         || pathname.starts_with("/api/account/web-disk")
         || pathname.starts_with("/api/account/images")
@@ -2896,6 +2970,7 @@ pub fn team_route_allowed(roles: &[TeamRole], pathname: &str, method: &str) -> b
         || pathname.starts_with("/api/account/edge-cache")
         || pathname.starts_with("/api/account/optimize")
         || pathname.starts_with("/api/account/packages")
+        || pathname.starts_with("/api/account/composer")
         || pathname.starts_with("/api/account/perl-modules")
         || pathname.starts_with("/api/web-features")
         || pathname.starts_with("/api/dns")
@@ -2976,7 +3051,11 @@ mod tests {
         ),
         (
             "deliverability",
-            &["/api/dns/zones", "/api/account/mailx/deliverability"],
+            &[
+                "/api/dns/zones",
+                "/api/account/mailx/deliverability",
+                "/api/account/mailx/domains",
+            ],
         ),
         (
             "spam-filters",
@@ -3028,7 +3107,7 @@ mod tests {
             &["/api/domains", "/api/account/domains/d/certificate"],
         ),
         ("site-settings", &["/api/domains/d/site-settings"]),
-        ("staging", &["/api/account/staging"]),
+        ("staging", &["/api/account/site-copies"]),
         ("redirects", &["/api/domains/d/web-directives/redirects"]),
         (
             "reverse-proxy",
@@ -3041,8 +3120,16 @@ mod tests {
         ("dynamic-dns", &["/api/account/dynamic-dns"]),
         ("cloudflare", &["/api/account/sec/cloudflare"]),
         ("site-publisher", &["/api/domains/d/site-publisher"]),
-        ("php", &["/api/account/php/ini", "/api/domains"]),
+        (
+            "php",
+            &[
+                "/api/account/php/ini",
+                "/api/account/php/slow-log",
+                "/api/domains",
+            ],
+        ),
         ("app-installer", &["/api/account/applications"]),
+        ("wordpress", &["/api/account/wordpress"]),
         ("applications", &["/api/account/runtime"]),
         ("containers", &["/api/account/runtime"]),
         (
@@ -3055,7 +3142,11 @@ mod tests {
         ),
         (
             "packages",
-            &["/api/account/packages", "/api/account/perl-modules"],
+            &[
+                "/api/account/packages",
+                "/api/account/perl-modules",
+                "/api/account/composer",
+            ],
         ),
         ("language", &["/api/auth/personal-preferences"]),
     ];

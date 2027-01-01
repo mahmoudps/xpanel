@@ -67,6 +67,38 @@ pub struct ResolvedMailbox {
     pub domain: String,
     pub maildir: PathBuf,
     pub state_dir: PathBuf,
+    /// What other mailboxes of the account share with this one.
+    pub shared: crate::mail_messages::SharedFolders,
+}
+
+/// Whether the saved holds of outgoing mail name this mailbox, its domain or its account.
+fn is_held(holds: &serde_json::Value, email: &str, domain: &str, uid: u32) -> bool {
+    let has = |list: &str, one: serde_json::Value| {
+        holds[list].as_array().is_some_and(|l| l.contains(&one))
+    };
+    has("senders", serde_json::json!(email))
+        || has("senders", serde_json::json!(domain))
+        || has("uids", serde_json::json!(uid))
+}
+
+/// The webmail hands its mail to Postfix as root, past the hold Postfix has for this sender.
+fn refuse_while_held(store: &FileDesiredStateStore, ctx: &ResolvedMailbox) -> Result<()> {
+    let path = xpanel_os::mail_policy::section_path("outbound");
+    let saved = xpanel_state::ServerSettingsStore::from_root(store.root_dir())
+        .read_value_if_exists(&path)?;
+    let holds = saved.map_or(serde_json::Value::Null, |s| s["policy"].clone());
+    let email = ctx.email.to_ascii_lowercase();
+    if !is_held(&holds, &email, &ctx.domain, ctx.account.account.uid) {
+        return Ok(());
+    }
+    Err(xpanel_err_detail(
+        ErrorCode::Forbidden,
+        "outgoing mail of this mailbox is held; ask your hosting provider",
+        &[
+            ("reason", serde_json::json!("sender_held")),
+            ("stateChanged", serde_json::json!(false)),
+        ],
+    ))
 }
 
 /// The name and the domain of a mailbox address in small letters, each safe as a folder name.
@@ -173,7 +205,15 @@ pub fn resolve_mailbox_context(
     let local_part_owned = local_part.to_string();
     let state_dir = mailbox_state_dir(store.root_dir(), &account.account.id, &mailbox_raw);
 
+    let owners = snapshot
+        .service_users
+        .iter()
+        .filter(|su| su.account_id == account.account.id && su.services.email)
+        .map(|su| (su.login.as_str(), &su.mail_access));
+    let shared = crate::mail_messages::SharedFolders::of(&mailbox_raw, owners);
+
     Ok(ResolvedMailbox {
+        shared,
         account,
         email: mailbox_raw,
         local_part: local_part_owned,
@@ -282,6 +322,32 @@ pub async fn forget_mailbox(
     Ok(serde_json::json!({ "removed": trashed.len() }))
 }
 
+/// After a change of what opens a mailbox or who sees it: subscribes those it is shared with to
+/// the folders they gained, and ends the open connections of every mailbox named, so that a
+/// removed password or share holds nothing open. Mail programs connect again by themselves.
+async fn access_changed(
+    executor: &LinuxHostExecutor,
+    store: &FileDesiredStateStore,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    let named = payload["mailboxes"].as_array().into_iter().flatten();
+    let mut open = Vec::new();
+    for mailbox in named.filter_map(serde_json::Value::as_str) {
+        let ctx = match resolve_mailbox_context(store, payload, None, Some(mailbox)) {
+            Ok(ctx) => ctx,
+            Err(e) if e.code == ErrorCode::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let dovecot = Dovecot::new(executor, &ctx);
+        let ended = dovecot.end_connections().await?;
+        let shown = dovecot.subscribe_shared().await?;
+        if !ended || !shown {
+            open.push(ctx.email);
+        }
+    }
+    Ok(serde_json::json!({ "unconfirmed": open }))
+}
+
 pub async fn dispatch_mailbox_op(
     executor: &LinuxHostExecutor,
     store: &FileDesiredStateStore,
@@ -307,6 +373,7 @@ pub async fn dispatch_mailbox_op(
         // The webmail of the panel that an account came from.
         "webmail.carry.list" => return crate::cpanel_import::webmail::list(store, payload).await,
         "webmail.carry" => return crate::cpanel_import::webmail::carry(store, payload).await,
+        "mailbox.access.changed" => return access_changed(executor, store, payload).await,
         _ => {}
     }
 
@@ -369,6 +436,7 @@ pub async fn dispatch_mailbox_op(
         }
         "webmail.drafts.save" => crate::mail_messages::save_draft(executor, &ctx, payload).await,
         "webmail.send" | "webmail.messages.create" => {
+            refuse_while_held(store, &ctx)?;
             crate::mail_messages::send(executor, &ctx, payload).await
         }
         "webmail.contacts.list"
@@ -441,7 +509,7 @@ async fn handle_context(
                 && v["enabled"] == true
         })
     });
-    let statuses = Dovecot::new(executor, ctx).statuses().await;
+    let statuses = Dovecot::new(executor, ctx).statuses(&[]).await;
     let used_bytes = statuses
         .as_ref()
         .ok()
@@ -829,12 +897,18 @@ fn project_identity(identity: &serde_json::Value) -> serde_json::Value {
     out
 }
 
+/// The mailbox's own address, or one of a mailbox that lets it send in its name.
+fn may_send_as(ctx: &ResolvedMailbox, address: &str) -> bool {
+    address == ctx.email || ctx.shared.senders().contains(address)
+}
+
 pub(crate) fn read_identities(ctx: &ResolvedMailbox) -> Result<Vec<serde_json::Value>> {
     let list: Vec<serde_json::Value> =
         read_json_if_exists(&ctx.state_dir.join("identities.json"))?.unwrap_or_default();
     Ok(list
         .into_iter()
         .filter(|i| i["mailbox"].as_str() == Some(ctx.email.as_str()))
+        .filter(|i| i["email"].as_str().is_none_or(|e| may_send_as(ctx, e)))
         .collect())
 }
 
@@ -849,6 +923,7 @@ pub(crate) fn handle_identities(
     if op == "webmail.identities.list" {
         return Ok(serde_json::json!({
             "identities": list.iter().map(project_identity).collect::<Vec<_>>(),
+            "addresses": std::iter::once(ctx.email.as_str()).chain(ctx.shared.senders()).collect::<Vec<_>>(),
         }));
     }
     let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -880,10 +955,11 @@ pub(crate) fn handle_identities(
     };
     let saved = match op {
         "webmail.identities.create" => {
-            if identity_address(&body["email"], "email")? != ctx.email {
+            let email = identity_address(&body["email"], "email")?;
+            if !may_send_as(ctx, &email) {
                 return Err(xpanel_err(
                     ErrorCode::Forbidden,
-                    "identity email must be the mailbox address",
+                    "identity email must be the mailbox address or one shared with it for sending",
                 ));
             }
             let default = is_default(body)?.unwrap_or(list.is_empty());
@@ -891,13 +967,13 @@ pub(crate) fn handle_identities(
                 "id": Uuid::new_v4().to_string(),
                 "mailbox": ctx.email,
                 "displayName": match body.get("displayName") {
-                    Some(v) => display_name(v, &ctx.email)?,
-                    None => ctx.email.clone(),
+                    Some(v) => display_name(v, &email)?,
+                    None => email.clone(),
                 },
-                "email": ctx.email,
+                "email": email,
                 "replyTo": match body.get("replyTo") {
                     Some(v) => reply_to(v)?,
-                    None => ctx.email.clone(),
+                    None => email.clone(),
                 },
                 "textSignature": match body.get("textSignature") {
                     Some(v) => identity_text(v, "textSignature", SIGNATURE_MAX_BYTES, false)?,
@@ -912,7 +988,13 @@ pub(crate) fn handle_identities(
             });
             // One that says the same stays the one it is: an import that goes on after a stop sends
             // it again.
-            let said = ["displayName", "replyTo", "textSignature", "htmlSignature"];
+            let said = [
+                "email",
+                "displayName",
+                "replyTo",
+                "textSignature",
+                "htmlSignature",
+            ];
             if let Some(at) = (list.iter()).position(|i| said.iter().all(|k| i[k] == identity[k])) {
                 let held = list.remove(at);
                 identity["id"] = held["id"].clone();
@@ -3769,6 +3851,30 @@ mod tests {
     use xpanel_core::ErrorCode;
 
     #[test]
+    fn a_hold_covers_a_mailbox_its_domain_and_its_account() {
+        let held =
+            |holds: serde_json::Value| super::is_held(&holds, "ann@shop.test", "shop.test", 20001);
+        for (holds, covered) in [
+            (
+                serde_json::json!({ "senders": ["ann@shop.test"], "uids": [] }),
+                true,
+            ),
+            (
+                serde_json::json!({ "senders": ["shop.test"], "uids": [] }),
+                true,
+            ),
+            (serde_json::json!({ "senders": [], "uids": [20001] }), true),
+            (
+                serde_json::json!({ "senders": ["bob@shop.test"], "uids": [20002] }),
+                false,
+            ),
+            (serde_json::Value::Null, false),
+        ] {
+            assert_eq!(held(holds.clone()), covered, "{holds}");
+        }
+    }
+
+    #[test]
     fn only_a_deleted_mailbox_leaves_something_to_remove() {
         let (acc, gone) = (
             "11111111-1111-4111-8111-111111111111",
@@ -4030,6 +4136,7 @@ mod tests {
             domain: "a.test".into(),
             maildir: dir.to_path_buf(),
             state_dir: dir.to_path_buf(),
+            shared: Default::default(),
         };
         let create = |name: &str, html: &str| {
             let body = serde_json::json!({ "email": "a@a.test", "displayName": name, "htmlSignature": html });
@@ -4157,6 +4264,7 @@ mod tests {
             domain: "a.test".into(),
             maildir: dir.to_path_buf(),
             state_dir: dir.to_path_buf(),
+            shared: Default::default(),
         };
         let intern = make_ctx("intern@a.test", "intern");
         for op in ["queue", "message", "act", "purge"] {

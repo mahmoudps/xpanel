@@ -894,7 +894,7 @@ pub async fn handle_hook_op(
         }
         "dav-authorize" => dav_authorize(state, headers).await,
         "whmcs-provision" => Ok(json_response(
-            crate::whmcs::provision(state, headers, &body).await?,
+            crate::billing::provision(state, headers, &body).await?,
         )),
         "cluster-dns-hello"
         | "cluster-dns-zones"
@@ -1072,7 +1072,12 @@ async fn dav_authorize(state: &AppState, headers: &HeaderMap) -> Result<Response
                 dav_refused(state, LoginSurface::Webmail, &login, &ip, "unknown_login").await,
             );
         };
-        if !verify_service_password(pass, &su.password_hash).await? {
+        // The calendar and the contacts of a phone go with its mail: its own password opens both.
+        let opens = match service {
+            "webdisk" => verify_service_password(pass, &su.password_hash).await?,
+            _ => crate::mailbox_access::opens_device(pass, &su).await?,
+        };
+        if !opens {
             return Ok(
                 dav_refused(state, LoginSurface::Webmail, &login, &ip, "bad_password").await,
             );

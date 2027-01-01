@@ -1,3 +1,4 @@
+import type { JobStatus } from '../../../lib/jobs.ts'
 import type { PhpVersionChoice } from '../../../lib/php-versions.ts'
 import type { RoutePageDef, RouteSectionDef, Surface } from '../../../lib/types.ts'
 
@@ -139,57 +140,32 @@ export interface SiteSettingsResponse {
   readonly customConfigView?: DomainCustomConfig
 }
 
-export type StagingState = 'ready' | 'incomplete' | 'unknown'
-
-export interface StagingRecord {
-  readonly domainId: string
-  readonly domain: string
-  readonly state: StagingState
-  readonly files: number
+/** A staging copy (`targetId`) of a live site (`sourceId`). */
+export interface SiteCopy {
+  readonly targetId: string
+  readonly sourceId: string
+  readonly databases: readonly { readonly from: string; readonly to: string }[]
   readonly createdAt: string
   readonly createdBy: string
-  readonly promotedAt: string | null
+  readonly jobId: string | null
+  /** How the last copy between the two stands; null when its job is not kept any more. */
+  readonly jobStatus: JobStatus | null
+  readonly pushedAt: string | null
 }
 
-export interface StagingWorkspaceResponse {
-  readonly context: {
-    readonly accountId: string
-    readonly username: string
-  }
-  readonly domains: readonly {
-    readonly id: string
-    readonly name: string
-    readonly kind: DomainKind
-  }[]
-  readonly records: readonly StagingRecord[]
-  readonly revision: string
-  readonly capabilities: {
-    readonly agent: boolean
-  }
+export interface SiteCopiesResponse {
+  readonly sites: readonly { readonly id: string; readonly name: string; readonly kind: DomainKind }[]
+  readonly copies: readonly SiteCopy[]
 }
 
-export interface StagingReviewRow {
-  readonly path: string
-  readonly change: 'add' | 'change' | 'remove'
-  readonly bytes: number
-}
-
-export interface StagingReviewResponse {
-  readonly live: {
-    readonly path: string
-    readonly files: number
-    readonly bytes: number
-    readonly links: number
-  }
-  readonly staging: {
-    readonly exists: boolean
-    readonly path: string
-    readonly files: number
-    readonly bytes: number
-    readonly links: number
-  }
-  readonly revision: string
-  readonly rows: readonly StagingReviewRow[]
+/** What a copy of a site takes with it. A size the server could not measure is null. */
+export interface SiteCopyLook {
+  readonly domainId: string
+  readonly name: string
+  readonly bytes: number | null
+  readonly remainingBytes: number | null
+  readonly databases: readonly { readonly name: string; readonly engine: string; readonly bytes: number | null }[]
+  readonly dataFolders: readonly string[]
 }
 
 export interface RedirectRuleEntry {

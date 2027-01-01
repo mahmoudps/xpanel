@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Move your hosting accounts to xPanel</title>
-<meta name="description" content="How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel or aaPanel, what moves, and how each website is compared with its source.">
+<meta name="description" content="How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin or CloudPanel, what moves, and how each website is compared with its source.">
 <link rel="canonical" href="https://xpanel.atyaf.co/moving/">
 <link rel="alternate" hreflang="en" href="https://xpanel.atyaf.co/moving/">
 <link rel="alternate" hreflang="ar" href="https://xpanel.atyaf.co/ar/moving/">
@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="xPanel">
 <meta property="og:locale" content="en_US">
 <meta property="og:title" content="Move your hosting accounts to xPanel">
-<meta property="og:description" content="How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel or aaPanel, what moves, and how each website is compared with its source.">
+<meta property="og:description" content="How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin or CloudPanel, what moves, and how each website is compared with its source.">
 <meta property="og:url" content="https://xpanel.atyaf.co/moving/">
 <meta property="og:image" content="https://xpanel.atyaf.co/site/share-en.png">
 <meta property="og:image:width" content="1280">
@@ -25,7 +25,7 @@
 <link rel="preload" href="../site/fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../site/fonts/IBMPlexSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../site/site.css?8be63607">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/moving/","url":"https://xpanel.atyaf.co/moving/","name":"Move your hosting accounts to xPanel","description":"How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel or aaPanel, what moves, and how each website is compared with its source.","inLanguage":"en","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/"},{"@type":"ListItem","position":2,"name":"Move your hosting accounts to xPanel"}]}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebPage","@id":"https://xpanel.atyaf.co/moving/","url":"https://xpanel.atyaf.co/moving/","name":"Move your hosting accounts to xPanel","description":"How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin or CloudPanel, what moves, and how each website is compared with its source.","inLanguage":"en","isPartOf":{"@id":"https://xpanel.atyaf.co/#website"},"about":{"@id":"https://xpanel.atyaf.co/#software"},"breadcrumb":{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"xPanel","item":"https://xpanel.atyaf.co/"},{"@type":"ListItem","position":2,"name":"Move your hosting accounts to xPanel"}]}}]}</script>
 </head>
 <body>
 <a class="skip" href="#content">Skip to the content</a>
@@ -52,7 +52,7 @@
 <section class="wrap">
 <h2>Three ways</h2>
 <ul class="ways">
-<li><strong>To a new server</strong><span>xPanel reads the old server over SSH and copies the accounts. The old one goes on serving until you switch.</span><span class="from">From cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel or a server without a panel</span></li>
+<li><strong>To a new server</strong><span>xPanel reads the old server over SSH and copies the accounts. The old one goes on serving until you switch.</span><span class="from">From cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin, CloudPanel or a server without a panel</span></li>
 <li><strong>On the same server</strong><span>The files, databases and mail stay on their disk, and xPanel takes the place of the old panel. One command brings the old panel back until you remove it.</span><span class="from">From HestiaCP, CyberPanel, DirectAdmin and aaPanel, on the systems below</span></li>
 <li><strong>Between two xPanel servers</strong><span>A first copy is made while the account runs. Then it stops for a moment, the last changes follow, and visitors go to the new server.</span><span class="from">From xPanel</span></li>
 </ul>
@@ -91,7 +91,7 @@
 <section class="band">
 <div class="wrap">
 <h2>From which panel, on which system</h2>
-<p class="intro">In labs that reproduce real servers, ten websites of different kinds were moved from each panel and compared with their source.</p>
+<p class="intro">In labs that reproduce real servers, ten or more websites of different kinds were moved from each panel and compared with their source.</p>
 <table class="moves">
 <thead><tr><th scope="col">From</th><th scope="col">To a new server</th><th scope="col">On the same server</th></tr></thead>
 <tbody>
@@ -101,11 +101,13 @@
 <tr><th scope="row"><bdi dir="ltr">HestiaCP</bdi></th><td>Yes</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12, 13</bdi></span></td></tr>
 <tr><th scope="row"><bdi dir="ltr">CyberPanel</bdi></th><td>Yes</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04, 26.04</bdi></span> <span class="system"><bdi dir="ltr">AlmaLinux 8, 9, 10</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 8</bdi></span></td></tr>
 <tr><th scope="row"><bdi dir="ltr">aaPanel</bdi></th><td>Yes</td><td><span class="system"><bdi dir="ltr">Ubuntu 22.04, 24.04</bdi></span> <span class="system"><bdi dir="ltr">Debian 12</bdi></span> <span class="system"><bdi dir="ltr">Rocky Linux 9</bdi></span></td></tr>
+<tr><th scope="row"><bdi dir="ltr">Virtualmin</bdi></th><td>Yes</td><td>No</td></tr>
+<tr><th scope="row"><bdi dir="ltr">CloudPanel</bdi></th><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">A server without a panel</th><td>Yes</td><td>Shows a plan only</td></tr>
 <tr><th scope="row">Another xPanel server</th><td>Yes, while it runs</td><td>Not needed</td></tr>
 </tbody>
 </table>
-<p class="note">The <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/CONVERT.md">conversion guide</a> names the versions that were converted.</p>
+<p class="note">Virtualmin 8 and CloudPanel 2 were tried on Debian 12 alone. CloudPanel has no mail and no DNS to move. The <a href="https://github.com/mahmoudps/xpanel/blob/main/docs/CONVERT.md">conversion guide</a> names the versions that were converted.</p>
 </div>
 </section>
 <section class="wrap split">

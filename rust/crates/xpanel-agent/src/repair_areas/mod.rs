@@ -291,10 +291,9 @@ fn make_kept(id: &str) -> Result<PathBuf> {
 
 /// The executor for work on much at once.
 fn patient(state: &AgentAppState) -> LinuxHostExecutor {
-    LinuxHostExecutor {
-        timeout: PATIENCE,
-        ..state.executor.for_file_listing()
-    }
+    let mut patient = state.executor.for_file_listing();
+    patient.timeout = PATIENCE;
+    patient
 }
 
 /// A step that did not work, with the code the page has words for.
@@ -312,13 +311,24 @@ fn reason_of(e: &XpanelError) -> String {
     given.unwrap_or("failed").to_owned()
 }
 
+fn usual_hour() -> u8 {
+    4
+}
+
+fn is_usual_hour(hour: &u8) -> bool {
+    *hour == usual_hour()
+}
+
 /// What happens every night.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Night {
     check: bool,
-    /// Installs the security updates; the server is never restarted.
+    /// Installs the security updates, at `updates_hour`; the server is never restarted.
     updates: bool,
+    /// UTC. Not written while it is the usual one: a release before this one refuses the field.
+    #[serde(default = "usual_hour", skip_serializing_if = "is_usual_hour")]
+    updates_hour: u8,
     /// Owner and mode of customers' files.
     folders: bool,
     /// Removes only what fills again by itself.
@@ -330,6 +340,7 @@ impl Default for Night {
         Self {
             check: true,
             updates: false,
+            updates_hour: usual_hour(),
             folders: false,
             space: false,
         }
@@ -340,7 +351,6 @@ impl Night {
     fn takes(&self, step: &Step) -> bool {
         step.can
             && match step.kind.as_str() {
-                "updates-security" => self.updates,
                 "files-owner" | "files-open" => self.folders,
                 "package-cache" | "kernels" => self.space,
                 "logs" => self.space && matches!(step.what.as_str(), "web" | "journal"),
@@ -351,6 +361,22 @@ impl Night {
 
 fn night(state: &AgentAppState) -> Result<Night> {
     Ok(saved(state, FILE)?.unwrap_or_default())
+}
+
+/// Whether the security updates are installed each day, and at which hour (UTC).
+/// [`crate::security_updates`] does it.
+pub(crate) fn daily_updates(state: &AgentAppState) -> Result<(bool, u8)> {
+    let night = night(state)?;
+    Ok((night.updates, night.updates_hour))
+}
+
+pub(crate) fn save_daily_updates(state: &AgentAppState, enabled: bool, hour: u8) -> Result<()> {
+    let night = Night {
+        updates: enabled,
+        updates_hour: hour,
+        ..night(state)?
+    };
+    save(state, FILE, &night)
 }
 
 // ---- Looking and doing ------------------------------------------------------------------------
@@ -656,7 +682,7 @@ fn forget_old() -> Result<()> {
 pub(crate) async fn nightly(state: &Arc<AgentAppState>) -> Result<()> {
     forget_old()?;
     let night = night(state)?;
-    if !(night.check || night.updates || night.folders || night.space) {
+    if !(night.check || night.folders || night.space) {
         return Ok(());
     }
     let Ok(turn) = turn("check", AREAS.len()) else {
@@ -667,7 +693,6 @@ pub(crate) async fn nightly(state: &Arc<AgentAppState>) -> Result<()> {
         let wanted: Vec<Area> = AREAS
             .into_iter()
             .filter(|a| match a {
-                Area::Packages => night.check || night.updates,
                 Area::Folders => night.check || night.folders,
                 Area::Space => night.check || night.space,
                 _ => night.check,
@@ -723,16 +748,26 @@ mod tests {
         let all = Night {
             check: true,
             updates: true,
+            updates_hour: 4,
             folders: true,
             space: true,
         };
         let takes = |kind, what| all.takes(&step(kind, what));
-        assert!(takes("updates-security", "") && takes("files-owner", "alice"));
+        assert!(takes("files-owner", "alice"));
         assert!(takes("logs", "web") && takes("kernels", ""));
         // Sign-in and mail logs, customers' files and everything else wait for a person.
         assert!(!takes("logs", "system") && !takes("trash", "alice"));
         assert!(!takes("updates-other", "") && !takes("table-repair", "a.b"));
-        assert!(!Night::default().takes(&step("updates-security", "")));
+        // Those have an hour of their own.
+        assert!(!takes("updates-security", ""));
+    }
+
+    #[test]
+    fn a_choice_saved_before_the_hour_existed_keeps_its_updates() {
+        let saved = json!({ "check": true, "updates": true, "folders": false, "space": false });
+        let night: Night = serde_json::from_value(saved.clone()).unwrap();
+        assert!(night.updates && night.updates_hour == 4);
+        assert_eq!(serde_json::to_value(&night).unwrap(), saved);
     }
 
     #[test]

@@ -141,10 +141,18 @@ fn load(root: &Path) -> Result<Vec<Task>> {
 
 fn save(root: &Path, tasks: &mut Vec<Task>) -> Result<()> {
     private_dir(root)?;
-    if tasks.len() > MAX_TASKS {
-        let extra = tasks.len() - MAX_TASKS;
-        tasks.drain(..extra);
-    }
+    // A package whose level file the next one follows stays until it is discarded.
+    let kept = |t: &Task| t.result["kept"] == true;
+    let mut extra = tasks
+        .iter()
+        .filter(|t| !kept(t))
+        .count()
+        .saturating_sub(MAX_TASKS);
+    tasks.retain(|t| {
+        let goes = extra > 0 && !kept(t);
+        extra -= usize::from(goes);
+        !goes
+    });
     crate::state_store::atomic_write_json(&ledger_path(root), tasks, 0o600)
 }
 
@@ -238,6 +246,9 @@ pub async fn discard(root: &Path, id: &str) -> Result<()> {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_err(e)),
             _ => {}
         }
+    }
+    if task.result["kept"] == true {
+        update(root, id, |t| t.result["kept"] = json!(false)).await?;
     }
     Ok(())
 }
@@ -359,7 +370,7 @@ async fn stage_level(
 
 /// The account archive of a package, with its size and SHA-256. A `live` package also keeps the
 /// level file its archive was made against; `base` names the live package it follows, whose
-/// certificates are at the destination already.
+/// certificates are at the destination already: only another set goes with this one.
 #[allow(clippy::too_many_arguments)]
 pub async fn package(
     executor: &LinuxHostExecutor,
@@ -420,11 +431,21 @@ pub async fn package(
         bytes: made.bytes,
         sha256,
     }];
-    if base.is_none() {
-        artifacts.extend(package_certificates(&store, &account.account.id, &dir)?);
+    // The destination has those of the base; a renewed one goes with what else changed.
+    let had = match base {
+        Some(base) => succeeded(root, base, "package").await?.result["certificates"].clone(),
+        None => Value::Null,
+    };
+    let served = package_certificates(&store, &account.account.id, &dir)?;
+    let certificates = json!(served.as_ref().map(|a| &a.sha256));
+    if certificates == had {
+        let _ = std::fs::remove_file(dir.join(CERTIFICATES));
+    } else {
+        artifacts.extend(served);
     }
     Ok(json!({
         "artifacts": artifacts,
+        "certificates": certificates,
         "databases": names,
         "level": live,
     }))
@@ -449,6 +470,17 @@ pub async fn open_artifact(root: &Path, id: &str, name: &str) -> Result<(std::fs
         ));
     }
     Ok((file, artifact.bytes))
+}
+
+/// Removes the archive of a package its destination holds, and keeps the level file the next
+/// package of the account is made against.
+pub async fn drop_archive(root: &Path, id: &str) -> Result<()> {
+    succeeded(root, id, "package").await?;
+    match std::fs::remove_file(root.join("source").join(id).join(ARCHIVE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_err(e)),
+        _ => {}
+    }
+    update(root, id, |t| t.result["kept"] = json!(true)).await
 }
 
 // ---- Destination: fetch -----------------------------------------------------------------------
@@ -645,6 +677,8 @@ fn extract_base_argv(staged: &str, home: &str) -> Vec<String> {
         "--exclude=etc".to_owned(),
         // The PHP service here makes this folder as root, maybe before the home arrives.
         format!("--exclude={}", xpanel_os::web::account_probe_target(".")),
+        // The sockets of the caches that run here: a source that closed its own lists them as gone.
+        format!("--exclude=./{}", crate::account_runtime::CACHE_FOLDER),
     ]
 }
 
@@ -1246,6 +1280,40 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn a_package_the_destination_holds_loses_its_archive_and_keeps_its_level() {
+        let root = crate::test_dir::TestDir::new("xpanel-package-kept");
+        let task = |id: &str, state: &str| Task {
+            id: id.to_owned(),
+            kind: "package".to_owned(),
+            username: "alice".to_owned(),
+            state: state.to_owned(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            owner: String::new(),
+            result: json!({ "level": true }),
+            error: None,
+        };
+        let mut tasks = vec![task("kept", "succeeded"), task("failed", "failed")];
+        save(&root, &mut tasks).unwrap();
+        let dir = root.join("source/kept");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [ARCHIVE, LEVEL] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        assert!(drop_archive(&root, "failed").await.is_err());
+        for _ in 0..2 {
+            drop_archive(&root, "kept").await.unwrap();
+            assert!(!dir.join(ARCHIVE).exists() && dir.join(LEVEL).exists());
+        }
+        // It outlives the tasks that came after it.
+        let mut tasks = load(&root).unwrap();
+        tasks.extend((0..=MAX_TASKS).map(|n| task(&n.to_string(), "succeeded")));
+        save(&root, &mut tasks).unwrap();
+        assert_eq!(tasks[0].id, "kept");
+        assert_eq!(tasks.len(), MAX_TASKS + 1);
+    }
+
     #[test]
     fn folders_this_server_made_take_the_mode_the_archive_holds() {
         use std::os::unix::fs::PermissionsExt;
@@ -1480,6 +1548,7 @@ mod tests {
                 "--exclude=./etc",
                 "--exclude=etc",
                 "--exclude=./.xpanel-probe",
+                "--exclude=./.xpanel-cache",
             ]
         );
         assert!(!argv.iter().any(|a| a.contains("mail")), "mail is restored");
@@ -1548,14 +1617,15 @@ mod tests {
             assert!(out.status.success(), "{out:?}");
         };
         sh(
-            "mkdir -p src/{new,old,'ملف قديم',next,left,right,etc,shut} src/top/{sub,gone} home
+            "mkdir -p src/{new,old,'ملف قديم',next,left,right,etc,shut,.xpanel-cache} src/top/{sub,gone} home
             mkdir src/$'\\xe3\\xe1\\xdd\\t' src/third; echo 5 >src/$'\\xe3\\xe1\\xdd\\t'/k; echo 6 >src/third/l
             echo 9 >src/shut/i; chmod 555 src/shut
             echo 1 >src/new/a; echo 2 >src/old/b; echo 3 >'src/ملف قديم/c'; echo 4 >src/next/d
             echo 5 >src/left/e; echo 6 >src/right/f; echo 7 >src/top/sub/g; echo 8 >src/top/gone/h
             tar -czf first.tar.gz --listed-incremental=level -C src .
             tar -xpzf first.tar.gz --incremental -C home
-            cd src; rm -r old 'ملف قديم'; mv new old; mv next 'ملف قديم'
+            echo here >home/.xpanel-cache/redis.sock
+            cd src; echo gone >.xpanel-cache/redis.sock; rm .xpanel-cache/redis.sock; rm -r old 'ملف قديم'; mv new old; mv next 'ملف قديم'
             rm -r $'\\xe3\\xe1\\xdd\\t'; mv third $'\\xe3\\xe1\\xdd\\t'
             mv left x; mv right left; mv x right
             mv top moved; rm -r moved/gone; mv moved/sub moved/gone
@@ -1579,7 +1649,10 @@ mod tests {
             .unwrap();
         assert!(out.ok, "{}", out.stderr);
         // A folder closed to its owner has what changed in it, and is closed again.
-        sh("diff -r src home; [ \"$(stat -c %a home/shut)\" = 555 ]; chmod u+w {src,home}/shut");
+        // What the caches of this server left in their folder stays.
+        sh(
+            "rm home/.xpanel-cache/redis.sock; diff -r src home; [ \"$(stat -c %a home/shut)\" = 555 ]; chmod u+w {src,home}/shut",
+        );
     }
 
     #[test]

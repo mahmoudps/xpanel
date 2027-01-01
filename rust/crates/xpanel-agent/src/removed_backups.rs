@@ -137,7 +137,7 @@ pub fn give_back(
 }
 
 /// Moves what `from` holds into `to`, entry by entry where `to` is there already.
-fn merge(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn merge(from: &Path, to: &Path) -> io::Result<()> {
     if !to.try_exists()? {
         return fs::rename(from, to);
     }

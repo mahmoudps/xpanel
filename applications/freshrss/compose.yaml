@@ -1,0 +1,13 @@
+services:
+  app:
+    image: ${IMAGE}
+    restart: always
+    environment:
+      CRON_MIN: "7,37"
+      FRESHRSS_INSTALL: "--api-enabled --auth-type form --base-url ${URL} --db-type sqlite --default-user admin --language en"
+      FRESHRSS_USER: "--user admin --password ${ADMIN_PASSWORD} --api-password ${API_PASSWORD} --language en"
+    ports:
+      - "${BIND}:${HOST_PORT}:80"
+    volumes:
+      - ./data:/var/www/FreshRSS/data
+      - ./extensions:/var/www/FreshRSS/extensions

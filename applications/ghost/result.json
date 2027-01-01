@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "d8df452e2141c8b29cf42326f4bc0dea64254a87e539a6e73af6eeb10b2a46ce",
+  "at": "2026-12-31T18:14:52.573Z",
+  "seconds": 250,
+  "versions": [
+    "6.85.2",
+    "6.84.2"
+  ],
+  "stages": [
+    {
+      "stage": "install 6.84.2",
+      "seconds": 95
+    },
+    {
+      "stage": "write",
+      "seconds": 2
+    },
+    {
+      "stage": "back up",
+      "seconds": 16
+    },
+    {
+      "stage": "update to 6.85.2",
+      "seconds": 92
+    },
+    {
+      "stage": "restore",
+      "seconds": 17
+    },
+    {
+      "stage": "remove",
+      "seconds": 16,
+      "memoryMb": {
+        "all": 640,
+        "largest": 466
+      }
+    }
+  ],
+  "failure": null
+}

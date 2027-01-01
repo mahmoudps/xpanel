@@ -1188,6 +1188,36 @@ fn a_database_in_use_moves_under_one_lock_that_begins_before_its_triggers_go() {
 }
 
 #[test]
+fn the_opposite_of_a_rename_that_was_cut_off_puts_the_database_back() {
+    let record = "var/lib/xpanel/database-renames/bob_wp.json";
+    let fake = Fake::new();
+    database_world(&fake);
+    db::cut_off(&fake, "bob_wp", "bob2_wp");
+    fake.answer(STATE, &[(0, MOVED), (0, MOVED), (0, MOVED), (0, BACK)]);
+    let begun = fake.inputs().len();
+    db::rename(&fake, "bob2_wp", "bob_wp").unwrap();
+    let inputs = fake.inputs();
+    let moved = after(
+        &inputs,
+        begun,
+        "`bob2_wp`.`wp_posts` TO `bob_wp`.`wp_posts`",
+    );
+    after(&inputs, moved, "DROP DATABASE IF EXISTS `bob2_wp`;");
+    let old_goes = |i: &String| i.contains("DROP DATABASE IF EXISTS `bob_wp`");
+    assert!(!inputs[begun..].iter().any(old_goes));
+    assert!(!fake.at(record).exists());
+
+    // Cut off after its last step, only its record is left: the opposite is a move of its own.
+    let fake = Fake::new();
+    database_world(&fake);
+    db::cut_off(&fake, "bob_wp", "bob2_wp");
+    fake.answer(STATE, &[(0, "schema\tbob2_wp\ntable\tbob2_wp\twp_posts\n")]);
+    fake.answer("SCHEMA_NAME IN ('bob2_wp', 'bob_wp')", &[(0, "bob_wp\n")]);
+    db::rename(&fake, "bob2_wp", "bob_wp").unwrap();
+    assert!(!fake.at(record).exists());
+}
+
+#[test]
 fn a_rename_that_cannot_have_the_tables_leaves_the_old_database_alone() {
     let fake = Fake::new();
     database_world(&fake);
@@ -1402,6 +1432,15 @@ fn a_rename_keeps_every_row_a_server_in_use_acknowledged() {
         other.message.contains("rename it to bob_wp first"),
         "{}",
         other.message
+    );
+    db::rename(&server, "bob2_wp", "bob_wp").unwrap();
+    whole("bob_wp");
+
+    // The opposite of one that was cut off there puts the database back.
+    db::cut_off(&server, "bob_wp", "bob2_wp");
+    server.sql(
+        "CREATE DATABASE bob2_wp CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+         DROP TRIGGER bob_wp.noted; ALTER TABLE bob_wp.items RENAME TO bob2_wp.items;",
     );
     db::rename(&server, "bob2_wp", "bob_wp").unwrap();
     whole("bob_wp");

@@ -3,9 +3,9 @@
 //! release that made it. A snapshot gets its name only when it is whole, and its state files come
 //! back as one change or not at all.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use xpanel_core::{ErrorCode, Result};
 use xpanel_state::paths::AccountSetting;
 use xpanel_state::{StateFile, StateStore, paths, read_copy};
 
-use crate::backup_transport::RemoteArchive;
+use crate::backup_transport::{RemoteArchive, Stored};
 use crate::backups::{
     AccountBackupArchive, ArchiveContent, ArchiveLink, PANEL_BACKUP_SUBDIR, Retention,
     archive_room, is_valid_control_snapshot_name, list_panel_backups, plan_retention,
@@ -23,11 +23,44 @@ use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::LinuxHostExecutor;
 use crate::ports::{AgentDbPort, now_iso_utc};
 use crate::reconciler::HostReconciler;
+use crate::recovery_key::KeyStore;
 
 /// The copy of the control database in a snapshot. The panel never restores it by itself: it
 /// holds the sign-ins, which only the server's own `server.secret` can read.
 pub const DATABASE_MEMBER: &str = "control.db";
 const MANIFEST_MEMBER: &str = "snapshot.json";
+/// The files of [`CARRIED`], encrypted with the recovery key. A server without a saved key makes
+/// its snapshots without this part.
+const SEALED_MEMBER: &str = "server.tar.age";
+/// Its name while it is open.
+const SERVER_TAR: &str = "server.tar";
+/// The sha256 of every other file of the snapshot, within the encrypted part: whoever can write to
+/// the destination can neither change the state files nor put others in their place.
+const DIGESTS_MEMBER: &str = "snapshot.sha256";
+/// Where the changes of user names are kept, which tell whose an old archive is.
+const RENAMES: &str = "var/lib/xpanel/account-renames.json";
+/// What a replacement server needs beside the state files: the secret that opens the stored
+/// sign-ins, the certificates, the keys that sign mail, those of the backup destinations and the
+/// earlier names of the accounts. The agent's token, the panel's own certificate and the database
+/// administrator belong to a machine and stay with it.
+const CARRIED: [&str; 8] = [
+    "etc/xpanel/server.secret",
+    "etc/xpanel/ssl",
+    "etc/xpanel/acme/sites",
+    "etc/xpanel/backup-credentials.json",
+    "etc/xpanel/backup-keys",
+    "etc/opendkim/keys",
+    "var/lib/xpanel/backup-known-hosts",
+    RENAMES,
+];
+/// Those of [`CARRIED`] the new server has some of its own of.
+const DESTINATION_FILES: [&str; 3] = [
+    "etc/xpanel/backup-credentials.json",
+    "etc/xpanel/backup-keys",
+    "var/lib/xpanel/backup-known-hosts",
+];
+/// The certificate of the machine itself.
+const OWN_CERTIFICATE: &str = "etc/xpanel/ssl/default";
 /// Unfinished work; no listing shows it.
 const PART_PREFIX: &str = ".xpanel-tmp-";
 const ABANDONED: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
@@ -41,6 +74,269 @@ struct SnapshotManifest {
 
 fn failed(what: &str, e: impl std::fmt::Display) -> xpanel_core::XpanelError {
     xpanel_err(ErrorCode::PreconditionFailed, format!("{what}: {e}"))
+}
+
+/// Where the files beside the state are.
+#[derive(Debug, Clone)]
+pub struct ServerFiles {
+    pub root: PathBuf,
+    pub keys: KeyStore,
+}
+
+impl ServerFiles {
+    pub fn host() -> Self {
+        Self {
+            root: "/".into(),
+            keys: KeyStore::host(),
+        }
+    }
+
+    /// Encrypts the carried files into the snapshot in `stage`.
+    async fn seal(&self, executor: &LinuxHostExecutor, stage: &Path) -> Result<()> {
+        let key = match self.keys.saved() {
+            Ok(key) => key,
+            Err(e) => {
+                tracing::info!(why = %e.message, "the panel snapshot holds no server files");
+                return Ok(());
+            }
+        };
+        let from = stage.to_owned();
+        let sums = blocking(move || digests(&from)).await?;
+        crate::state_store::atomic_write_json(&stage.join(DIGESTS_MEMBER), &sums, 0o600)?;
+        let there = |rel: &&str| self.root.join(rel).exists();
+        let (plain, sealed) = (stage.join(SERVER_TAR), stage.join(SEALED_MEMBER));
+        let argv = [
+            "/usr/bin/tar".to_owned(),
+            "--create".to_owned(),
+            format!("--file={}", plain.display()),
+            format!("--directory={}", self.root.display()),
+            format!("--exclude={OWN_CERTIFICATE}"),
+        ];
+        let carried = CARRIED.iter().copied().filter(there).map(str::to_owned);
+        let argv = argv.into_iter().chain(carried).chain([
+            format!("--directory={}", stage.display()),
+            DIGESTS_MEMBER.to_owned(),
+        ]);
+        if !executor.run_command(&argv.collect::<Vec<_>>()).await?.ok {
+            return Err(failed("failed reading the server files", "tar"));
+        }
+        fs::remove_file(stage.join(DIGESTS_MEMBER))
+            .map_err(|e| failed("failed encrypting the server files", e))?;
+        blocking(move || {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&sealed)
+                .and_then(|_| key.encrypt(&plain, &sealed))
+                .and_then(|()| fs::remove_file(&plain))
+                .map_err(|e| failed("failed encrypting the server files", e))
+        })
+        .await
+    }
+}
+
+/// The sha256 of each file of the snapshot in `stage` but the encrypted part. Anything that is
+/// neither a file nor a folder has no place in one.
+fn digests(stage: &Path) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let mut dirs = vec![stage.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        let entries = fs::read_dir(&dir).map_err(|e| failed("failed reading the snapshot", e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| failed("failed reading the snapshot", e))?;
+            let path = entry.path();
+            let rel = path.strip_prefix(stage).unwrap_or(&path);
+            let rel = rel.to_string_lossy().into_owned();
+            let kind = entry.file_type().ok();
+            // What a transfer left is not unpacked again.
+            let transfer = rel.strip_prefix(paths::TRANSFERS_DIR);
+            if [SEALED_MEMBER, SERVER_TAR].contains(&rel.as_str())
+                || transfer.is_some_and(|rest| rest.matches('/').count() > 1)
+            {
+                continue;
+            }
+            if kind.is_some_and(|k| k.is_dir()) {
+                dirs.push(path);
+            } else if kind.is_some_and(|k| k.is_file()) {
+                let mut file =
+                    fs::File::open(&path).map_err(|e| failed("failed reading the snapshot", e))?;
+                out.insert(rel, crate::cpanel_import::sha256_of(&mut file)?.1);
+            } else {
+                return Err(changed_there(&rel));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn changed_there(what: &str) -> xpanel_core::XpanelError {
+    unchanged(
+        ErrorCode::PreconditionFailed,
+        format!("the snapshot is not as this panel made it: {what} was changed after it was made"),
+    )
+}
+
+/// A snapshot, unpacked. Its folder goes with it.
+pub(crate) struct Unpacked {
+    stage: Stage,
+    /// The release that made it, and when; a snapshot of an early release does not say.
+    pub release: Option<String>,
+    pub created_at: Option<String>,
+}
+
+impl Unpacked {
+    pub fn store(&self) -> StateStore {
+        StateStore::from_root(&self.stage.0)
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.stage.0.join(DATABASE_MEMBER)
+    }
+
+    pub fn holds_server_files(&self) -> bool {
+        self.stage.0.join(SEALED_MEMBER).is_file()
+    }
+
+    /// Decrypts the server files beside the state files, and proves with them that every file of
+    /// the snapshot is the one that was made with them.
+    async fn open_server_files(
+        &self,
+        executor: &LinuxHostExecutor,
+        keys: &KeyStore,
+    ) -> Result<PathBuf> {
+        let (sealed, plain) = (
+            self.stage.0.join(SEALED_MEMBER),
+            self.stage.0.join(SERVER_TAR),
+        );
+        let key = keys.saved()?;
+        let into = plain.clone();
+        blocking(move || {
+            let made = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&into);
+            made.and_then(|_| key.decrypt(fs::File::open(&sealed)?, &into))
+                .map_err(|_| {
+                    unchanged(
+                        ErrorCode::PreconditionFailed,
+                        "the recovery key of this server does not open the snapshot; it was made with another key",
+                    )
+                })
+        })
+        .await?;
+        let argv = ["/usr/bin/tar", "--list", "--quoting-style=literal"].map(str::to_owned);
+        let argv = argv
+            .into_iter()
+            .chain([format!("--file={}", plain.display())]);
+        // A server of many accounts has more names than a command may answer with otherwise.
+        let executor = &executor.for_file_listing();
+        let listed = executor.run_command(&argv.collect::<Vec<_>>()).await?;
+        if !listed.ok {
+            return Err(failed("failed reading the server files", "tar"));
+        }
+        if let Some(stranger) = listed.stdout.lines().find(|name| !is_carried(name)) {
+            return Err(changed_there(stranger));
+        }
+        let sums = member(executor, &plain, DIGESTS_MEMBER).await?;
+        let made: BTreeMap<String, String> = sums
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .ok_or_else(|| changed_there(DIGESTS_MEMBER))?;
+        let stage = self.stage.0.clone();
+        let here = blocking(move || digests(&stage)).await?;
+        let mut names = made.keys().chain(here.keys());
+        match names.find(|name| made.get(*name) != here.get(*name)) {
+            Some(name) => Err(changed_there(name)),
+            None => Ok(plain),
+        }
+    }
+
+    /// Proves that the recovery key opens the server files and that the snapshot is the one made
+    /// with them. Answers the changes of user names on that server.
+    pub async fn check_server_files(
+        &self,
+        executor: &LinuxHostExecutor,
+        keys: &KeyStore,
+    ) -> Result<Option<Vec<u8>>> {
+        let plain = self.open_server_files(executor, keys).await?;
+        let renames = member(executor, &plain, RENAMES).await;
+        fs::remove_file(plain).map_err(|e| failed("failed removing the opened server files", e))?;
+        renames
+    }
+
+    /// Puts the server files in place under `files.root`, but for those of the destinations: this
+    /// server has some of its own, so they stay under the folder this answers.
+    pub async fn put_server_files(
+        &self,
+        executor: &LinuxHostExecutor,
+        files: &ServerFiles,
+    ) -> Result<PathBuf> {
+        let plain = self.open_server_files(executor, &files.keys).await?;
+        let apart = self.stage.0.join("credentials");
+        fs::create_dir_all(&apart).map_err(|e| failed("failed opening the server files", e))?;
+        let run = |into: &Path, chosen: Vec<String>| {
+            let mut argv = vec![
+                "/usr/bin/tar".to_owned(),
+                "--extract".to_owned(),
+                format!("--file={}", plain.display()),
+                format!("--directory={}", into.display()),
+                "--preserve-permissions".to_owned(),
+            ];
+            argv.extend(chosen);
+            async move { executor.run_command(&argv).await }
+        };
+        let but = DESTINATION_FILES.iter().chain(&[DIGESTS_MEMBER]);
+        let but = but.map(|rel| format!("--exclude={rel}")).collect();
+        let all = run(&files.root, but).await?;
+        // A server without destinations has none of these, which tar reports as an error.
+        let mut only = vec!["--".to_owned()];
+        only.extend(DESTINATION_FILES.map(str::to_owned));
+        let _ = run(&apart, only).await?;
+        let _ = fs::remove_file(&plain);
+        if !all.ok {
+            return Err(failed("failed putting the server files in place", "tar"));
+        }
+        Ok(apart)
+    }
+}
+
+/// Whether the encrypted part may hold a file of this name.
+fn is_carried(name: &str) -> bool {
+    let of = |rel: &&str| {
+        name.strip_prefix(rel)
+            .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    };
+    name == DIGESTS_MEMBER || CARRIED.iter().any(of) && !name.split('/').any(|p| p == "..")
+}
+
+/// What the archive `tar` holds as `name`.
+async fn member(executor: &LinuxHostExecutor, tar: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    let file = format!("--file={}", tar.display());
+    let argv = [
+        "/usr/bin/tar",
+        "--extract",
+        "--to-stdout",
+        &file,
+        "--",
+        name,
+    ];
+    executor
+        .run_command_bytes(&argv.map(str::to_owned), None)
+        .await
+}
+
+/// Which files a restore writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Those that are missing now.
+    Missing,
+    /// All of them.
+    All,
+    /// All of them, on a server that takes the place of the one the snapshot is of. An account that
+    /// was in the Trash there stays out.
+    Server,
 }
 
 /// A private folder in the snapshot folder, removed with what it holds.
@@ -103,6 +399,7 @@ pub async fn create_panel_backup(
     db: &dyn AgentDbPort,
     root: &Path,
     state_dir: &Path,
+    server: &ServerFiles,
 ) -> Result<AccountBackupArchive> {
     let executor = &executor.for_account_data();
     let dir = snapshot_dir(root)?;
@@ -119,6 +416,7 @@ pub async fn create_panel_backup(
         },
         0o600,
     )?;
+    server.seal(executor, &stage.0).await?;
 
     let file = format!(
         "xpanel-control-{}.tar.gz",
@@ -136,7 +434,7 @@ pub async fn create_panel_backup(
     ];
     let made: Result<u64> = async {
         let content = ArchiveContent::default();
-        write_archive(executor, &content, &reader, None, &[0], &part, false).await?;
+        write_archive(executor, &content, &reader, None, &[0], &part).await?;
         let bytes = fs::symlink_metadata(&part)
             .map_err(|e| failed("the snapshot could not be read", e))?
             .len();
@@ -164,6 +462,7 @@ pub(crate) fn prune(root: &Path, keep: Retention) {
             folder: PANEL_BACKUP_SUBDIR.to_owned(),
             file: row.file,
             bytes: row.bytes,
+            stored: Stored::Plain,
         })
         .collect();
     let none = BTreeSet::new();
@@ -181,24 +480,17 @@ fn unchanged(code: ErrorCode, message: impl Into<String>) -> xpanel_core::Xpanel
 }
 
 /// A newer release may write records this one would drop, so its snapshot waits for the update.
-fn check_release(stage: &Path, running: &str) -> Result<()> {
-    let manifest = stage.join(MANIFEST_MEMBER);
-    // A snapshot without the record holds state files only.
-    let Some(made): Option<SnapshotManifest> = crate::state_store::read_json_if_exists(&manifest)?
-    else {
-        return Ok(());
-    };
+fn check_release(made: Option<&str>, running: &str) -> Result<()> {
     let version = xpanel_state::update_policy::version;
-    if version(&made.release) > version(running) {
-        return Err(unchanged(
+    match made {
+        Some(made) if version(made) > version(running) => Err(unchanged(
             ErrorCode::PreconditionFailed,
             format!(
-                "the snapshot was made by xPanel {}; update this server to that release first",
-                made.release
+                "the snapshot was made by xPanel {made}; update this server to that release first"
             ),
-        ));
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Marks each account `restore` brings back: its home is empty until its files are restored, and
@@ -255,17 +547,63 @@ fn hold_schedule(root: &Path, restore: &mut Vec<StateFile>) -> Result<bool> {
     Ok(true)
 }
 
-/// Puts the state files of a snapshot back and applies them. Without `overwrite` only the files
-/// that are missing now come back.
-pub async fn restore_panel_snapshot(
+/// Whether `file` is the plan or feature list `id`.
+fn is_of(file: &StateFile, id: &str) -> bool {
+    file.rel.ends_with(&format!("/{id}.json"))
+}
+
+/// Takes away the plans and feature lists this server came with, which the lost one did not have:
+/// a plan of the same name would make the two sets one that no part of the panel accepts.
+fn end_own_catalogue(store: &StateStore, restore: &[StateFile]) -> Result<()> {
+    let opts = Default::default();
+    let own = |id: &str| !restore.iter().any(|f| is_of(f, id));
+    for plan in store.list_plans(None)?.iter().filter(|p| own(&p.id)) {
+        store.delete_plan(&plan.id, &opts)?;
+    }
+    let kept: BTreeSet<String> = (store.list_plans(None)?.into_iter())
+        .map(|p| p.feature_list_id)
+        .collect();
+    for list in store.list_feature_lists(None)? {
+        if own(&list.id) && !kept.contains(&list.id) {
+            store.delete_feature_list(&list.id, &opts)?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives a plan that comes back another name where a plan made since then has its own.
+fn name_plans_apart(store: &StateStore, restore: &mut [StateFile]) -> Result<()> {
+    let here = store.list_plans(None)?;
+    let mut taken: BTreeSet<String> = (here.iter())
+        .filter(|p| !restore.iter().any(|f| is_of(f, &p.id)))
+        .map(|p| p.name.to_ascii_lowercase())
+        .collect();
+    for file in restore.iter_mut().filter(|f| f.rel.contains("/plans/")) {
+        let Ok(mut plan) = serde_json::from_slice::<serde_json::Value>(&file.bytes) else {
+            continue;
+        };
+        let Some(name) = plan["name"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let free = std::iter::once(name.clone())
+            .chain((2..).map(|n| format!("{} {n}", name.chars().take(58).collect::<String>())))
+            .find(|n| !taken.contains(&n.to_ascii_lowercase()))
+            .expect("one number is free");
+        taken.insert(free.to_ascii_lowercase());
+        if free != name {
+            plan["name"] = free.into();
+            file.bytes = format!("{plan:#}\n").into_bytes();
+        }
+    }
+    Ok(())
+}
+
+/// Unpacks the snapshot `file`, once it is known that this release can read it.
+pub(crate) async fn unpack(
     executor: &LinuxHostExecutor,
-    state_dir: &Path,
-    reconciler: &HostReconciler,
     root: &Path,
     file: &str,
-    overwrite: bool,
-    actor: &str,
-) -> Result<serde_json::Value> {
+) -> Result<Unpacked> {
     if !is_valid_control_snapshot_name(file) {
         return Err(unchanged(ErrorCode::Validation, "invalid snapshot name"));
     }
@@ -289,8 +627,6 @@ pub async fn restore_panel_snapshot(
             format!("--directory={}", stage.0.display()),
             "--preserve-permissions".to_owned(),
             "--no-same-owner".to_owned(),
-            format!("--exclude=./{DATABASE_MEMBER}"),
-            format!("--exclude={DATABASE_MEMBER}"),
             format!("--exclude={}/*/*", xpanel_state::paths::TRANSFERS_DIR),
         ])
         .await
@@ -301,12 +637,46 @@ pub async fn restore_panel_snapshot(
             "the snapshot could not be extracted",
         ));
     }
-    check_release(&stage.0, &xpanel_os::panel_release::version())?;
-    fs::remove_file(stage.0.join(MANIFEST_MEMBER)).ok();
+    let manifest = stage.0.join(MANIFEST_MEMBER);
+    // A snapshot without the record holds state files only.
+    let made: Option<SnapshotManifest> = crate::state_store::read_json_if_exists(&manifest)?;
+    let (release, created_at) = made.map(|m| (m.release, m.created_at)).unzip();
+    check_release(release.as_deref(), &xpanel_os::panel_release::version())?;
+    Ok(Unpacked {
+        stage,
+        release,
+        created_at,
+    })
+}
 
-    let (store, copy) = (StateStore::from_root(state_dir), stage.0.clone());
+/// Puts the state files of a snapshot back and applies them. The copy of the database and the
+/// server files in it stay where they are.
+pub async fn restore_panel_snapshot(
+    executor: &LinuxHostExecutor,
+    state_dir: &Path,
+    reconciler: &HostReconciler,
+    root: &Path,
+    file: &str,
+    scope: Scope,
+    actor: &str,
+) -> Result<serde_json::Value> {
+    let unpacked = unpack(executor, root, file).await?;
+    for apart in [DATABASE_MEMBER, SEALED_MEMBER, MANIFEST_MEMBER] {
+        fs::remove_file(unpacked.stage.0.join(apart)).ok();
+    }
+    let overwrite = scope != Scope::Missing;
+    let (store, copy) = (StateStore::from_root(state_dir), unpacked.stage.0.clone());
     let (total, restored, skipped, without_files, schedule_off) = blocking(move || {
-        let files = read_copy(&copy)?;
+        let mut files = read_copy(&copy)?;
+        if scope == Scope::Server {
+            let there = StateStore::from_root(&copy).list_stored_accounts(None)?;
+            let trashed: BTreeSet<String> = there
+                .into_iter()
+                .filter(|a| a.trash.is_some())
+                .map(|a| a.username)
+                .collect();
+            files.retain(|f| paths::account_of(&f.rel).is_none_or(|name| !trashed.contains(name)));
+        }
         let total = files.len();
         let (skipped, mut restore): (Vec<_>, Vec<_>) = files
             .into_iter()
@@ -314,12 +684,17 @@ pub async fn restore_panel_snapshot(
         let restored = restore.len();
         let without_files = hold_tasks(store.root(), &mut restore);
         let schedule_off = without_files && hold_schedule(store.root(), &mut restore)?;
+        if scope == Scope::Server {
+            end_own_catalogue(&store, &restore)?;
+        } else {
+            name_plans_apart(&store, &mut restore)?;
+        }
         store.restore_files(restore)?;
         let skipped: Vec<String> = skipped.into_iter().map(|f| f.rel).collect();
         Ok((total, restored, skipped, without_files, schedule_off))
     })
     .await?;
-    drop(stage);
+    drop(unpacked);
 
     let applied = reconciler
         .reconcile_async(false, actor, Default::default())
@@ -378,7 +753,14 @@ mod tests {
         }
 
         async fn create(&self) -> Result<AccountBackupArchive> {
-            create_panel_backup(&self.executor, &*self.db, &self.dir, &self.state).await
+            create_panel_backup(
+                &self.executor,
+                &*self.db,
+                &self.dir,
+                &self.state,
+                &self.files(),
+            )
+            .await
         }
 
         /// Restores `file`; an open journal stops the apply after it, so no host is touched.
@@ -403,10 +785,18 @@ mod tests {
                 &reconciler,
                 &self.dir,
                 file,
-                true,
+                Scope::All,
                 "root",
             )
             .await
+        }
+
+        /// The rest of the server, as folders of the test.
+        fn files(&self) -> ServerFiles {
+            ServerFiles {
+                root: self.dir.join("host"),
+                keys: KeyStore::at(&self.dir.join("host/etc/xpanel")),
+            }
         }
 
         fn archive(&self, file: &str) -> PathBuf {
@@ -470,6 +860,82 @@ mod tests {
                 .unwrap()
                 .contains("alice")
         );
+    }
+
+    #[tokio::test]
+    async fn the_server_files_leave_only_encrypted_and_come_back_with_the_key() {
+        let host = Host::new();
+        let files = host.files();
+        let (secret, own, profiles) = (
+            "etc/xpanel/server.secret",
+            "etc/xpanel/ssl/default/key.pem",
+            "etc/xpanel/backup-credentials.json",
+        );
+        for rel in [secret, own, profiles, "etc/xpanel/agent.token"] {
+            let path = files.root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("of {rel}")).unwrap();
+        }
+        let members = |file: &str| tar(&["-tzf", host.archive(file).to_str().unwrap()]);
+        let before = host.create().await.unwrap();
+        assert!(!members(&before.file).contains("server.tar"), "no key yet");
+        // The next one may be made in the same second, under the same name.
+        fs::remove_file(host.archive(&before.file)).unwrap();
+
+        let keys = crate::recovery_key::tests::saved_store(&files.root.join("etc/xpanel"));
+        let made = host.create().await.unwrap();
+        let listed = members(&made.file);
+        assert!(listed.contains(SEALED_MEMBER), "{listed}");
+        assert!(!listed.contains("server.tar\n") && !listed.contains("etc/"));
+
+        let open = unpack(&host.executor, &host.dir, &made.file).await.unwrap();
+        assert!(open.holds_server_files());
+        let elsewhere = host.dir.join("another");
+        fs::create_dir(&elsewhere).unwrap();
+        let stranger = crate::recovery_key::tests::saved_store(&elsewhere);
+        let executor = &host.executor;
+        assert!(open.check_server_files(executor, &stranger).await.is_err());
+        open.check_server_files(executor, &keys).await.unwrap();
+
+        // Whoever holds the destination cannot change, add or leave out a file.
+        let stage = open.stage.0.clone();
+        let settings = stage.join("server/planted.json");
+        let refused = async || {
+            open.check_server_files(executor, &keys)
+                .await
+                .unwrap_err()
+                .message
+        };
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(&settings, "{}").unwrap();
+        assert!(refused().await.contains("server/planted.json"));
+        fs::remove_file(&settings).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", &settings).unwrap();
+        assert!(refused().await.contains("server/planted.json"));
+        fs::remove_file(&settings).unwrap();
+        let database = fs::read(stage.join(DATABASE_MEMBER)).unwrap();
+        fs::write(stage.join(DATABASE_MEMBER), "of another").unwrap();
+        assert!(refused().await.contains(DATABASE_MEMBER));
+        fs::remove_file(stage.join(DATABASE_MEMBER)).unwrap();
+        assert!(refused().await.contains(DATABASE_MEMBER));
+        fs::write(stage.join(DATABASE_MEMBER), database).unwrap();
+        open.check_server_files(executor, &keys).await.unwrap();
+        assert!(is_carried("etc/xpanel/ssl/a.pem") && is_carried(RENAMES));
+        assert!(!is_carried("etc/xpanel/sslx") && !is_carried("etc/xpanel/ssl/../../passwd"));
+
+        let root = host.dir.join("new");
+        fs::create_dir(&root).unwrap();
+        let there = ServerFiles {
+            root: root.clone(),
+            keys,
+        };
+        let apart = open.put_server_files(&host.executor, &there).await.unwrap();
+        let text = |p: PathBuf| fs::read_to_string(p).unwrap();
+        assert_eq!(text(root.join(secret)), format!("of {secret}"));
+        assert_eq!(text(apart.join(profiles)), format!("of {profiles}"));
+        for stays in [own, profiles, "etc/xpanel/agent.token"] {
+            assert!(!root.join(stays).exists(), "{stays}");
+        }
     }
 
     #[tokio::test]
@@ -611,6 +1077,67 @@ mod tests {
             fs::read_to_string(host.state.join(&resolvers)).unwrap(),
             r#"{"now":true}"#
         );
+    }
+
+    #[test]
+    fn a_plan_that_comes_back_never_shares_a_name_with_another() {
+        let opts = Default::default();
+        let catalogue = |dir: &Path| {
+            let store = StateStore::from_root(dir);
+            let list = serde_json::json!({ "name": "All", "ownerId": null, "disabled": [] });
+            let list =
+                (store.create_feature_list(&serde_json::from_value(list).unwrap(), &opts)).unwrap();
+            let plan = serde_json::json!({
+                "name": "Trial", "ownerId": null, "featureListId": list.id, "shell": "none",
+                "dedicatedIp": false, "defaultMailboxQuotaMb": "unlimited",
+                "resources": {
+                    "diskMb": "unlimited", "bandwidthMbMonth": "unlimited", "ioReadBps": "unlimited",
+                    "ioWriteBps": "unlimited", "ioReadIops": "unlimited", "ioWriteIops": "unlimited",
+                    "memoryMb": "unlimited", "maxProcesses": "unlimited", "cpuPercent": "unlimited",
+                },
+                "caps": {
+                    "addonDomains": 1, "aliasDomains": 1, "subdomains": 1, "mailboxes": 1, "forwarders": 1,
+                    "mailingLists": 1, "ftpAccounts": 1, "databases": 1, "phpWorkers": 1,
+                },
+            });
+            let plan = store.create_plan(&serde_json::from_value(plan).unwrap(), &opts);
+            (store, plan.unwrap().id)
+        };
+        let dir = TestDir::new("xpanel-panel-snapshot-plans");
+        for side in ["lost", "here", "new"] {
+            fs::create_dir_all(dir.join(side)).unwrap();
+        }
+        let (_, lost) = catalogue(&dir.join("lost"));
+        let brought = || {
+            let mut files = read_copy(&dir.join("lost")).unwrap();
+            files.retain(|f| f.rel.contains("/plans/") || f.rel.contains("/feature-lists/"));
+            assert_eq!(files.len(), 2);
+            files
+        };
+        let names = |store: &StateStore| -> Vec<(String, bool)> {
+            let plans = store.list_plans(None).unwrap();
+            plans.into_iter().map(|p| (p.name, p.id == lost)).collect()
+        };
+
+        // A server that goes on: both plans stay, twice in a row.
+        let (here, _) = catalogue(&dir.join("here"));
+        for _ in 0..2 {
+            let mut files = brought();
+            name_plans_apart(&here, &mut files).unwrap();
+            here.restore_files(files).unwrap();
+            assert_eq!(
+                names(&here),
+                [("Trial".to_owned(), false), ("Trial 2".to_owned(), true)]
+            );
+        }
+        // A server in the place of the lost one: its own go.
+        let (new, _) = catalogue(&dir.join("new"));
+        for _ in 0..2 {
+            end_own_catalogue(&new, &brought()).unwrap();
+            new.restore_files(brought()).unwrap();
+            assert_eq!(names(&new), [("Trial".to_owned(), true)]);
+            assert_eq!(new.list_feature_lists(None).unwrap().len(), 1);
+        }
     }
 
     #[test]

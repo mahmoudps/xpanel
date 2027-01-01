@@ -1,0 +1,28 @@
+{
+  "id": "drupal",
+  "name": "Drupal",
+  "category": "site",
+  "website": "https://www.drupal.org",
+  "license": "GPL-2.0-or-later",
+  "summary": {
+    "en": "Websites with content types, fields, roles and views that you define in the administration.",
+    "ar": "مواقع تحدّد أنت في لوحة إدارتها أنواع المحتوى وحقوله وأدوار المستخدمين وطرق عرضه."
+  },
+  "kind": "site",
+  "php": { "minimum": "8.3", "maximum": "8.5", "extensions": ["curl", "dom", "gd", "mbstring", "pdo_mysql", "simplexml", "tokenizer", "xml", "zip"] },
+  "database": true,
+  "dataFolder": true,
+  "version": { "file": "core/lib/Drupal.php", "pattern": "^\\s*const VERSION = '([^']+)';" },
+  "adminPath": "user/login",
+  "check": { "path": "/user/login", "contains": "user-login-form" },
+  "releases": [
+    { "version": "11.5.1", "archives": [{ "url": "https://ftp.drupal.org/files/projects/drupal-11.5.1.tar.gz", "sha256": "dd7d466c044ac4df18acd0fdc331513c18bd3297205ab218f43837ea8bbfdc21", "bytes": 23676345, "folder": "drupal-11.5.1" }] },
+    { "version": "11.4.15", "archives": [{ "url": "https://ftp.drupal.org/files/projects/drupal-11.4.15.tar.gz", "sha256": "b549a6bd47959f75f7330dcf151f1577947a5a140cd16434ea4afce1526d9d15", "bytes": 23299407, "folder": "drupal-11.4.15" }] }
+  ],
+  "install": [{ "code": "@install.php" }],
+  "update": [
+    { "code": "@prepare.php" },
+    { "replace": { "keep": ["sites", "modules", "themes", "profiles", "libraries", "recipes"] } },
+    { "code": "@update.php" }
+  ]
+}

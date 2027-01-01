@@ -25,6 +25,8 @@ elif [ -d /usr/local/psa ] || [ -d /opt/psa ]; then panel=plesk
 elif [ -d "$hestia" ]; then panel=hestia
 elif [ -d /usr/local/CyberCP ]; then panel=cyberpanel
 elif [ -f /www/server/panel/data/default.db ]; then panel=aapanel
+elif [ -d /etc/webmin/virtual-server/domains ]; then panel=virtualmin
+elif [ -f /home/clp/htdocs/app/data/db.sq3 ]; then panel=cloudpanel
 fi
 printf 'panel\t%s\n' "$panel"
 # Panels this import does not read: their sites are seen as those of a server without a panel.
@@ -34,8 +36,6 @@ if [ "$panel" = linux ]; then
     done <<'OTHER'
 /usr/local/vesta VestaCP
 /usr/local/ispconfig ISPConfig
-/usr/bin/clpctl CloudPanel
-/etc/webmin/virtual-server Virtualmin
 /usr/local/cwpsrv CWP
 /usr/local/fastpanel2 FASTPANEL
 /usr/local/mgr5 ISPmanager
@@ -179,6 +179,8 @@ aapanel)
 PY
     fi
     ;;
+# The answer of the services tells the accounts of these.
+virtualmin|cloudpanel) printf 'tool\taccount-backup\n' ;;
 esac
 printf 'end\tok\n'
 "#;
@@ -448,6 +450,8 @@ fn parse_probe(text: &str) -> Result<Value> {
                     | "hestia"
                     | "cyberpanel"
                     | "aapanel"
+                    | "virtualmin"
+                    | "cloudpanel"
             )
         )
     {
@@ -465,7 +469,7 @@ fn parse_probe(text: &str) -> Result<Value> {
             })
         })
         .collect::<Vec<_>>();
-    if panel != "linux" && is_panel(panel) {
+    if is_panel(panel) && !generic::asks_services(panel) {
         rows = panel_accounts(panel, text, &mut unlisted)?;
     }
     add_domains(&mut rows, text);
@@ -486,17 +490,19 @@ fn parse_probe(text: &str) -> Result<Value> {
     }))
 }
 
-/// What the services of a server without a panel are set to; `part` as [`generic::FACTS`] takes it.
+/// What the services of a server without a panel, or with one that only sets them up, are set to;
+/// `part` as [`generic::FACTS`] takes it.
 pub(super) async fn plain_server(
     source: &Source,
     known_hosts: &Path,
+    panel: &str,
     part: &str,
 ) -> Result<generic::Server> {
     let out = LinuxHostExecutor::with_limits(LIST_TIMEOUT_MS, 64 * 1024 * 1024)
         .run_command_input(
             &ssh_argv(source, known_hosts, &["/bin/bash", "-s", "--", part]),
             None,
-            Some(generic::FACTS.as_bytes()),
+            Some(generic::facts_of(panel).as_bytes()),
         )
         .await?;
     if !out.ok {
@@ -505,7 +511,7 @@ pub(super) async fn plain_server(
     generic::Server::parse(&out.stdout)
 }
 
-/// Adds to the `inventory` of a server without a panel the accounts its services are set to, each
+/// Adds to the `inventory` of such a server the accounts its services are set to, each
 /// under the name it would get here. What the probe found of the same user is a part of them.
 fn add_plain(inventory: &mut Value, server: &generic::Server, sizes: &[Option<u64>]) -> Result<()> {
     let (accounts, mut unlisted) = server.accounts(false);
@@ -532,7 +538,7 @@ fn add_plain(inventory: &mut Value, server: &generic::Server, sizes: &[Option<u6
             "user": user, "sourceAccount": account.name, "domain": account.domain,
             "domains": other_domains(&account.domain, account.names()),
             "diskBytes": sizes.get(at).copied().flatten(), "databases": databases,
-            "suspended": false
+            "plan": account.plan(), "suspended": account.is_suspended()
         });
         rows.insert(user, row);
     }
@@ -635,8 +641,12 @@ pub(super) async fn discover(body: &Value, state_root: &Path) -> Result<Value> {
         add_domains(&mut rows, &out.stdout);
         inventory["accounts"] = json!(rows);
     }
-    if inventory["source"]["panel"] == "linux" {
-        let server = plain_server(&remote.source, &remote.known_hosts, "list").await?;
+    let panel = inventory["source"]["panel"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if generic::asks_services(&panel) {
+        let server = plain_server(&remote.source, &remote.known_hosts, &panel, "list").await?;
         let sizes = sizes(&remote, &server.accounts(false).0).await?;
         add_plain(&mut inventory, &server, &sizes)?;
     }
@@ -714,6 +724,14 @@ mod tests {
         let v = parse_probe(&format!("panel\tlinux\n{many}end\tok\n")).unwrap();
         assert_eq!(v["source"]["unlisted"].as_array().unwrap().len(), 200);
         assert_eq!(v["source"]["unlistedMore"], 3);
+        // The accounts of these come from what their services are set to.
+        for panel in ["virtualmin", "cloudpanel"] {
+            let found = format!("panel\t{panel}\ntool\taccount-backup\nend\tok\n");
+            let v = parse_probe(&found).unwrap();
+            assert_eq!(v["source"]["panel"], panel);
+            assert_eq!(v["source"]["tools"], json!(["account-backup"]));
+            assert_eq!(v["accounts"], json!([]));
+        }
         let v = parse_probe("panel\tlinux\nother\tISPConfig\nend\tok\n").unwrap();
         assert_eq!(v["source"]["otherPanel"], "ISPConfig");
         let v = parse_probe(
@@ -746,6 +764,57 @@ mod tests {
         let quoted = serde_json::to_string(list).unwrap();
         let v = parse_probe(&format!("panel\tcyberpanel\nwebsites\t{quoted}\nend\tok\n")).unwrap();
         assert_eq!(v["accounts"][0]["domain"], "shop.example.test");
+    }
+
+    #[test]
+    fn virtualmin_and_cloudpanel_are_known_by_their_records_and_offer_their_accounts() {
+        use crate::cpanel_import::{cloudpanel, generic::tests::recorded_facts, virtualmin};
+        let found = |panel: &str, dir: &Path, answers: &[(&str, &str)], programs: &str| {
+            let probe = ["/etc/webmin", "/home/clp"]
+                .into_iter()
+                .fold(PROBE.replace("@AAPANEL@", ""), |probe, folder| {
+                    probe.replace(folder, &format!("{}{folder}", dir.display()))
+                });
+            let mut found = probed(&probe);
+            assert_eq!(found["source"]["panel"], panel);
+            let tools = found["source"]["tools"].as_array().unwrap();
+            assert!(tools.contains(&json!("account-backup")));
+            let said = recorded_facts(panel, dir, "list", answers, programs);
+            let server = generic::Server::parse(&said).unwrap();
+            add_plain(&mut found, &server, &[Some(10), Some(20)]).unwrap();
+            found
+        };
+        let dir = virtualmin::tests::server();
+        let (answers, programs) = (virtualmin::tests::ANSWERS, virtualmin::tests::PROGRAMS);
+        let v = found("virtualmin", &dir, &answers, programs);
+        let rows = v["accounts"].as_array().unwrap().iter();
+        let rows: Vec<Value> = rows
+            .map(|r| {
+                json!([
+                    r["user"],
+                    r["sourceAccount"],
+                    r["domain"],
+                    r["plan"],
+                    r["suspended"],
+                    r["databases"],
+                    r["diskBytes"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            json!(rows),
+            json!([
+                ["old", "old", "old.example", null, true, [{"name":"old_db","bytes":7}], 20],
+                ["shop", "shop", "shop.example", "Business", false, [{"name":"shop_live","bytes":500}], 10],
+            ])
+        );
+        assert_eq!(v["source"]["databasesRead"], true);
+        let left = v["source"]["unlisted"].to_string();
+        assert!(left.contains("ghost.example"), "{left}");
+
+        let dir = cloudpanel::tests::server();
+        let v = found("cloudpanel", &dir, &cloudpanel::tests::ANSWERS, "");
+        assert_eq!(v["accounts"].as_array().unwrap().len(), 6);
     }
 
     #[test]

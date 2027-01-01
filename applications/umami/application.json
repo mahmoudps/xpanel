@@ -1,0 +1,25 @@
+{
+  "id": "umami",
+  "name": "Umami",
+  "category": "data",
+  "website": "https://umami.is",
+  "license": "MIT",
+  "summary": {
+    "en": "Visitor statistics for your sites, without cookies and without sending data to others. With its own PostgreSQL.",
+    "ar": "إحصاءات زوار مواقعك دون ملفات تعريف ارتباط ودون إرسال البيانات إلى أحد. مع قاعدة PostgreSQL خاصة به."
+  },
+  "kind": "container",
+  "port": 3000,
+  "memoryMb": 768,
+  "secrets": ["DB_PASSWORD", "APP_SECRET", "TWO_FACTOR_SECRET"],
+  "compose": "@compose.yaml",
+  "check": { "path": "/login", "contains": "Umami" },
+  "firstSteps": {
+    "en": "Do this at once: open the address, sign in as admin with the password umami, and set your own password. Until then anyone can sign in with it. Then add a site and put its tracking code in your pages.",
+    "ar": "نفّذ هذا فورًا: افتح العنوان، وسجّل الدخول باسم admin وكلمة المرور umami، ثم عيّن كلمة مرور خاصة بك، فقبل ذلك يستطيع أي شخص الدخول بها. بعدها أضف موقعًا وضع رمز التتبع في صفحاته."
+  },
+  "releases": [
+    { "version": "3.5.1", "images": { "IMAGE": "ghcr.io/umami-software/umami@sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0", "IMAGE_DB": "docker.io/library/postgres@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df" } },
+    { "version": "3.5.0", "images": { "IMAGE": "ghcr.io/umami-software/umami@sha256:b64f40400d77bcadd39cf5c62a1e368c99524ca442024f96e1133355a19a5dbc", "IMAGE_DB": "docker.io/library/postgres@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df" } }
+  ]
+}

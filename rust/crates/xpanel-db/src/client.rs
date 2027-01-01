@@ -225,7 +225,96 @@ pub fn verify_strict_connection(
     Ok(expected.clone())
 }
 
+/// Who may sign in, and with what. Sessions, jobs and the audit belong to the server they ran on.
+const SIGN_IN_TABLES: [&str; 7] = [
+    "moved_password_hashes",
+    "security_questions",
+    "security_verified_ips",
+    "external_identities",
+    "passkeys",
+    "api_tokens",
+    "team_credentials",
+];
+
+/// Copies the rows of `table` from the attached database `lost`, with the id here of each name in
+/// `same_name`; a row that is here is replaced.
+fn copy_rows(tx: &Transaction<'_>, table: &str) -> Result<()> {
+    let mut columns = tx
+        .prepare("SELECT name, pk FROM pragma_table_info(?1)")
+        .map_db()?;
+    let columns = columns
+        .query_map([table], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_db()?;
+    let list = |keys: bool, form: &dyn Fn(&str) -> String| {
+        let chosen = columns.iter().filter(|(_, pk)| !keys || *pk > 0);
+        let chosen: Vec<String> = chosen.map(|(name, _)| form(name)).collect();
+        chosen.join(", ")
+    };
+    let (all, key) = (list(false, &str::to_owned), list(true, &str::to_owned));
+    let of_name = if table == "principals" {
+        "id"
+    } else {
+        "principal_id"
+    };
+    let there = list(false, &|name| {
+        if name == of_name {
+            format!("coalesce((SELECT here FROM same_name WHERE there = {name}), {name})")
+        } else {
+            name.to_owned()
+        }
+    });
+    let set = list(false, &|name| format!("{name} = excluded.{name}"));
+    // An upsert, never a REPLACE: that would delete the row first, and its sessions with it.
+    tx.execute(
+        &format!(
+            "INSERT INTO main.{table} ({all}) SELECT {there} FROM lost.{table} WHERE true \
+             ON CONFLICT ({key}) DO UPDATE SET {set}"
+        ),
+        [],
+    )
+    .map_db()?;
+    Ok(())
+}
+
 impl Db {
+    /// Takes over the sign-ins of the database copy `lost`, which came from another server, in one
+    /// change; the programs that hold this database open go on. The copy is brought to this
+    /// release's schema first. A name that is here and there keeps its id here, so whoever is signed
+    /// in stays so.
+    pub fn take_sign_ins(&self, lost: &Path) -> Result<()> {
+        Self::open_path(lost)?.migrate()?;
+        let lost = lost
+            .to_str()
+            .ok_or_else(|| fail_validation("database path must be valid UTF-8"))?;
+        self.with_conn(|conn| {
+            conn.execute("ATTACH DATABASE ?1 AS lost", [lost])
+                .map_db()?;
+            let taken = (|| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_db()?;
+                tx.execute_batch(
+                    "CREATE TEMP TABLE same_name AS
+                       SELECT there.id AS there, here.id AS here
+                       FROM lost.principals AS there JOIN main.principals AS here
+                         ON lower(there.username) = lower(here.username) AND there.id <> here.id;",
+                )
+                .map_db()?;
+                for table in ["principals"].into_iter().chain(SIGN_IN_TABLES) {
+                    copy_rows(&tx, table)?;
+                }
+                tx.execute_batch("DROP TABLE same_name").map_db()?;
+                tx.commit().map_db()
+            })();
+            let left = conn.execute("DETACH DATABASE lost", []).map_db();
+            taken.and(left.map(drop))
+        })
+    }
+
     pub fn open(config: DbConfig) -> Result<Self> {
         if config.busy_timeout_ms > 600_000 {
             return Err(fail_validation(
@@ -283,6 +372,8 @@ impl Db {
         if config.durability == DurabilityMode::Strict {
             verify_strict_connection(&conn, file_identity.as_ref())?;
         }
+        conn.execute_batch(include_str!("repos/passkeys.sql"))
+            .map_db()?;
 
         Ok(Self {
             inner: Arc::new(DbInner {
@@ -519,6 +610,85 @@ mod tests {
         // The log keeps its blocks when the last program closes the database.
         drop(db);
         assert_eq!(size(&log), held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_sign_ins_of_a_lost_server_come_over_and_keep_who_is_signed_in() {
+        const NEW_ROOT: &str = "11111111-1111-4111-8111-111111111111";
+        const OLD_ROOT: &str = "22222222-2222-4222-8222-222222222222";
+        const ALICE: &str = "33333333-3333-4333-8333-333333333333";
+        // The forms the tables accept.
+        let hash = |mark: &str| format!("$argon2id$v=19${}{mark}", "x".repeat(30));
+        let old = format!("{{SHA512-CRYPT}}$6${}", "x".repeat(100));
+        let dir = std::env::temp_dir().join(format!("xpanel-db-lost-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = |name: &str| {
+            let db = Db::open_path(dir.join(name)).unwrap();
+            db.migrate().unwrap();
+            db
+        };
+        let add = |db: &Db, id: &str, name: &str, mark: &str| {
+            let sql = "INSERT INTO principals (id, kind, username, password_hash, created_at, \
+                       updated_at) VALUES (?1, 'root', ?2, ?3, 't', 't')";
+            db.with_conn(|c| c.execute(sql, [id, name, &hash(mark)]).map_db())
+                .unwrap();
+        };
+        let moved = |db: &Db, id: &str| {
+            let sql = "INSERT INTO moved_password_hashes VALUES (?1, ?2, 't')";
+            db.with_conn(|c| c.execute(sql, [id, &old]).map_db())
+                .unwrap();
+        };
+        let (here, lost) = (open("here.db"), open("lost.db"));
+        add(&here, NEW_ROOT, "root", "new");
+        add(&lost, OLD_ROOT, "root", "old");
+        add(&lost, ALICE, "alice", "hers");
+        moved(&lost, OLD_ROOT);
+        moved(&lost, ALICE);
+        // Every kind of row that points at the lost root; the one-time sign-in stays with the lost server.
+        for sql in [
+            "INSERT INTO api_tokens (id, principal_id, name, token_hash, expires_at, created_at) \
+             VALUES (?1, ?2, 'billing', ?3, 'u', 't')",
+            "INSERT INTO panel_handoffs (target_account_id, target_principal_id, issuer_principal_id, token_hash, \
+             audience, target_kind, landing, issuer_entry_point, issuer_login, created_at, expires_at) \
+             VALUES (?1, ?2, ?2, ?3, 'xpanel', 'account-owner', 'home', 'xwhm', 'root', 't', 'u')",
+            "INSERT INTO passkeys (id, principal_id, credential_id, credential, host, name, created_at) \
+             VALUES (?1, ?2, ?3, '{}', 'panel.example.net', 'Phone', 't')",
+        ] {
+            let values = [&ALICE.replace('3', "4"), OLD_ROOT, &"a".repeat(64)];
+            lost.with_conn(|c| c.execute(sql, values).map_db()).unwrap();
+        }
+        drop(lost);
+
+        // A second run finds everything here and changes nothing.
+        for _ in 0..2 {
+            here.take_sign_ins(&dir.join("lost.db")).unwrap();
+            let read = |sql: &str| -> Vec<(String, String)> {
+                here.with_conn(|c| {
+                    let mut found = c.prepare(sql).map_db()?;
+                    let rows = found.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
+                    rows.map_db()?.collect::<rusqlite::Result<_>>().map_db()
+                })
+                .unwrap()
+            };
+            let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+            assert_eq!(
+                read("SELECT id, password_hash FROM principals ORDER BY id"),
+                [pair(NEW_ROOT, &hash("old")), pair(ALICE, &hash("hers"))]
+            );
+            assert_eq!(
+                read("SELECT principal_id, password_hash FROM moved_password_hashes ORDER BY 1"),
+                [pair(NEW_ROOT, &old), pair(ALICE, &old)]
+            );
+            assert_eq!(
+                read(
+                    "SELECT principal_id, name FROM api_tokens \
+                     UNION SELECT principal_id, name FROM passkeys ORDER BY 2"
+                ),
+                [pair(NEW_ROOT, "Phone"), pair(NEW_ROOT, "billing")]
+            );
+            assert_eq!(read("SELECT issuer_login, landing FROM panel_handoffs"), []);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

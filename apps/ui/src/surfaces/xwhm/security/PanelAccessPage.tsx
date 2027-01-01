@@ -7,6 +7,7 @@ import {
   CardBody,
   CardFooter,
   CardHeader,
+  CodeBlock,
   Columns,
   DataTable,
   Dialog,
@@ -202,6 +203,7 @@ export function PanelAccessPage(props: WorkspacePageProps) {
 
   // Temporary login modal
   const [tempOpen, setTempOpen] = useState(false)
+  const [keysOpen, setKeysOpen] = useState(false)
   const [tempNote, setTempNote] = useState('')
   const [tempMinutes, setTempMinutes] = useState('60')
   const [issuedUrl, setIssuedUrl] = useState<string | null>(null)
@@ -448,6 +450,12 @@ export function PanelAccessPage(props: WorkspacePageProps) {
             setIssuedUrl(null)
             setTempOpen(true)
           },
+        },
+        {
+          id: 'keys',
+          label: t('xwhmSecurity.panelAccess.changeKeys'),
+          icon: <Shuffle className="size-4" aria-hidden="true" />,
+          onSelect: () => setKeysOpen(true),
         },
         {
           id: 'refresh',
@@ -810,6 +818,14 @@ export function PanelAccessPage(props: WorkspacePageProps) {
             </Field>
           </div>
         )}
+      </Dialog>
+      <Dialog open={keysOpen} onOpenChange={setKeysOpen} title={t('xwhmSecurity.panelAccess.changeKeys')} description={t('xwhmSecurity.panelAccess.changeKeysWhen')}
+        footer={<Button variant="secondary" onClick={() => setKeysOpen(false)}>{t('common.close')}</Button>}>
+        <div className="ds-form">
+          <p className="text-[14px] leading-(--ds-lh-14)">{t('xwhmSecurity.panelAccess.changeKeysEffect')}</p>
+          <CodeBlock code="xpanel-ctl keys change --apply --yes" />
+          <p className="text-[13px] leading-(--ds-lh-13) text-text-2">{t('xwhmSecurity.panelAccess.changeKeysBackups')}</p>
+        </div>
       </Dialog>
     </SecurityPageShell>
   )

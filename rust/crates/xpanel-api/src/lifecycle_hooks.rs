@@ -235,6 +235,10 @@ impl AccountChange {
         let Some(point) = point_of(op) else {
             return Ok(None);
         };
+        // The copy a standby server keeps comes and goes with its account on the primary.
+        if params["standby"].is_string() || params["takeBack"]["standby"] == true {
+            return Ok(None);
+        }
         let moved = op.starts_with("transfers.") || params["moved"] == true;
         let (store, op, params) = (state.store.clone(), op.to_owned(), params.clone());
         let (registry, accounts) = tokio::task::spawn_blocking(move || {

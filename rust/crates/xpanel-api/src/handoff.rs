@@ -800,7 +800,7 @@ pub async fn consume_panel_handoff_login(
 /// in the name of the administrator: a password the administrator has yet to change does not close
 /// the customers' links.
 fn may_open_accounts(issuer: &PrincipalRecord, login: &str) -> bool {
-    let billing = issuer.kind == PrincipalKind::Root && login == crate::whmcs::ACTOR;
+    let billing = issuer.kind == PrincipalKind::Root && login == crate::billing::ACTOR;
     !issuer.disabled && (billing || !issuer.force_password_change)
 }
 

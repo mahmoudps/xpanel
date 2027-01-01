@@ -20,10 +20,12 @@ use xpanel_os::account_config::{self, Part};
 use xpanel_os::web::AppRoute;
 
 use crate::account_parts::PartFailures;
+use crate::account_workers::{self as workers, Worker, worker_unit};
 use crate::crypto_util::sha256_hex;
 use crate::error::{xpanel_err, xpanel_err_detail};
 use crate::executor::HostAction;
 use crate::host_jobs::{JobPlan, JobStep};
+use crate::language_runtimes::{self as versions, bin_dir, path_with};
 use crate::ports::{AccountRecord, DomainRecord, LiveEventScope, StateSnapshot, now_iso_utc};
 use crate::reconciler::RenderedConfigFile;
 use crate::routes::AgentAppState;
@@ -61,7 +63,7 @@ const MAX_COMPRESSION_TYPES: usize = 32;
 /// Private TCP ports of Go and Java projects; the firewall keeps each one to its owner.
 pub const APP_PORT_MIN: u16 = 20000;
 pub const APP_PORT_MAX: u16 = 29999;
-pub const PYTHON_VERSIONS: [&str; 6] = ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"];
+pub const PYTHON_VERSIONS: [&str; 7] = ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"];
 pub const PYTHON_ENV_DIR: &str = "python-envs";
 
 const UNIT_DIR: &str = "/etc/systemd/system";
@@ -231,6 +233,9 @@ pub struct RuntimeApp {
     pub project: Option<ProjectRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python_env: Option<String>,
+    /// The line of Node.js or Python it runs on; absent, the server's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// A cPanel-style Web App: staged from a source, deployed by a build oneshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webapp: Option<WebApp>,
@@ -297,8 +302,11 @@ pub fn cache_unit(user: &str, service: CacheService) -> String {
     format!("xpanel-{}-{user}.service", service.as_str())
 }
 
+/// The folder of the home with the sockets of the account's own caches.
+pub(crate) const CACHE_FOLDER: &str = ".xpanel-cache";
+
 pub fn cache_socket(home: &str, service: CacheService) -> String {
-    format!("{home}/.xpanel-cache/{}.sock", service.as_str())
+    format!("{home}/{CACHE_FOLDER}/{}.sock", service.as_str())
 }
 
 /// A container port published on 127.0.0.1 of the host.
@@ -341,6 +349,8 @@ pub struct RuntimeRegistry {
     pub apps: Vec<RuntimeApp>,
     #[serde(default)]
     pub python_envs: Vec<PythonEnv>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workers: Vec<Worker>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub containers: Vec<ContainerRecord>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -511,7 +521,7 @@ fn has_control(s: &str) -> bool {
     s.chars().any(|c| c.is_control())
 }
 
-fn is_shell_text(s: &str) -> bool {
+pub(crate) fn is_shell_text(s: &str) -> bool {
     (1..=1024).contains(&s.len()) && !has_control(s)
 }
 
@@ -645,6 +655,14 @@ fn invalid_state() -> xpanel_core::XpanelError {
     )
 }
 
+/// A chosen line belongs to the language of the application; one in a shared environment runs on the
+/// interpreter of that.
+fn version_fits(app: &RuntimeApp) -> bool {
+    app.version
+        .as_deref()
+        .is_none_or(|line| versions::is_line(app.runtime, line) && app.python_env.is_none())
+}
+
 /// The grammar the saved file must keep; every write is checked against it first.
 fn is_env(env: &BTreeMap<String, String>, takes: fn(&str, &str) -> bool) -> bool {
     env.len() <= MAX_ENV_VARS && env.iter().all(|(k, v)| takes(k, v))
@@ -654,6 +672,7 @@ pub fn check_registry(reg: &RuntimeRegistry) -> Result<()> {
     if reg.apps.len() > MAX_APPS
         || reg.python_envs.len() > MAX_PYTHON_ENVS
         || reg.containers.len() > MAX_CONTAINERS
+        || reg.workers.len() > workers::MAX_WORKERS
         || reg.stacks.len() > crate::ctr_compose::MAX_STACKS
         || reg.logins.len() > 32
         || reg.compression.as_ref().is_some_and(|c| !compression_ok(c))
@@ -699,6 +718,14 @@ pub fn check_registry(reg: &RuntimeRegistry) -> Result<()> {
             || !project_ok
             || !env_name_ok
             || !webapp_ok
+            || !version_fits(a)
+        {
+            return Err(invalid_state());
+        }
+    }
+    let mut worker_names = BTreeSet::new();
+    for w in &reg.workers {
+        if !w.is_valid() || !worker_names.insert(w.name.as_str()) || !is_env(&w.env, takes_variable)
         {
             return Err(invalid_state());
         }
@@ -825,7 +852,7 @@ pub(crate) fn quote_exec_arg(arg: &str) -> String {
 }
 
 /// One `Environment=` assignment; it never expands `$` but does expand `%`.
-fn quote_env(key: &str, value: &str) -> String {
+pub(crate) fn quote_env(key: &str, value: &str) -> String {
     format!(
         "\"{}\"",
         format!("{key}={value}")
@@ -865,7 +892,7 @@ pub struct CompiledRuntime {
     pub port_sockets: BTreeMap<u16, String>,
 }
 
-fn root_file(path: String, content: String, mode: u32) -> RenderedConfigFile {
+pub(crate) fn root_file(path: String, content: String, mode: u32) -> RenderedConfigFile {
     RenderedConfigFile {
         path,
         content,
@@ -873,6 +900,29 @@ fn root_file(path: String, content: String, mode: u32) -> RenderedConfigFile {
         owner: "root".to_owned(),
         group: "root".to_owned(),
     }
+}
+
+/// The root-only file of a program's own variables.
+pub(crate) fn env_file(
+    path: String,
+    of: &str,
+    env: &BTreeMap<String, String>,
+) -> RenderedConfigFile {
+    let lines: String = env
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "{}={}\n",
+                xpanel_os::systemd::guarded_name(k),
+                env_file_value(v)
+            )
+        })
+        .collect();
+    root_file(
+        path,
+        format!("# Generated by xPanel (env for {of}). Manual edits are overwritten.\n{lines}"),
+        0o600,
+    )
 }
 
 /// The root-only folders of the env files.
@@ -1002,6 +1052,27 @@ fn web_app_exec(acc: &AccountRecord, app: &RuntimeApp, w: &WebApp) -> (Vec<Strin
     (env, exec)
 }
 
+/// Where the programs of an application are found: those of its chosen version first.
+pub(crate) fn app_path(app: &RuntimeApp) -> String {
+    let chosen = app.version.as_deref().map(|l| bin_dir(app.runtime, l));
+    path_with(chosen.as_slice())
+}
+
+fn node_binary(app: &RuntimeApp) -> String {
+    app.version.as_deref().map_or_else(
+        || NODE.to_owned(),
+        |line| format!("{}/node", bin_dir(RuntimeKind::Node, line)),
+    )
+}
+
+/// The Python that makes an application's own `.venv`.
+pub(crate) fn venv_python(app: &RuntimeApp) -> String {
+    app.version
+        .as_deref()
+        .filter(|_| app.runtime == RuntimeKind::Python)
+        .map_or_else(|| PYTHON.to_owned(), versions::python_binary)
+}
+
 fn app_exec(acc: &AccountRecord, app: &RuntimeApp) -> (Vec<String>, Vec<String>) {
     let user = &acc.account.username;
     let home = &acc.account.home;
@@ -1040,9 +1111,10 @@ fn app_exec(acc: &AccountRecord, app: &RuntimeApp) -> (Vec<String>, Vec<String>)
             vec![
                 quote_env("PORT", &app_socket),
                 quote_env("NODE_ENV", "production"),
+                quote_env("PATH", &app_path(app)),
             ],
             vec![
-                NODE.to_owned(),
+                node_binary(app),
                 "--require".to_owned(),
                 NODE_LISTEN_PATH.to_owned(),
                 quote_exec_arg(&startup),
@@ -1100,19 +1172,27 @@ pub fn compile_account_runtime(
         return out;
     }
     let apps: Vec<&RuntimeApp> = reg.apps.iter().filter(|a| a.enabled).collect();
-    if apps.is_empty() {
+    let (worker_files, worker_units) = workers::compile(acc, &reg.workers);
+    if apps.is_empty() && worker_units.is_empty() {
         return out;
     }
     let user = &acc.account.username;
     let uid = acc.account.uid;
     let home = &acc.account.home;
     ensure_config_dirs(user, pre_actions);
+    files.extend(worker_files);
+    post_actions.extend(worker_units.iter().flat_map(|unit| {
+        ["enable", "start"].map(|verb| HostAction::Systemd {
+            verb: verb.to_owned(),
+            unit: unit.clone(),
+        })
+    }));
     for app in apps {
         let name = &app.name;
         let kind = app.runtime.as_str();
         let root = format!("{home}/{}", app.root);
         let run_dir = app_runtime_dir(user, name);
-        let env_file = account_config::runtime_file(user, &format!("{name}.env"));
+        let env_path = account_config::runtime_file(user, &format!("{name}.env"));
         let service = app_unit(user, name);
         let sock_unit = proxy_socket_unit(user, name);
         let proxy_unit = proxy_service_unit(user, name);
@@ -1157,7 +1237,7 @@ After=network.target\n\
 Type=simple\n\
 WorkingDirectory={root}\n\
 Environment={}\n\
-EnvironmentFile={env_file}\n\
+EnvironmentFile={env_path}\n\
 ExecStart={} {}\n\
 Restart=on-failure\n\
 RestartSec=2s\n\
@@ -1184,23 +1264,10 @@ WantedBy=multi-user.target\n",
             &target,
             os_prof,
         ));
-        let env_lines: String = app
-            .env
-            .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}\n",
-                    xpanel_os::systemd::guarded_name(k),
-                    env_file_value(v)
-                )
-            })
-            .collect();
-        files.push(root_file(
-            env_file,
-            format!(
-                "# Generated by xPanel (env for app {name} of {user}). Manual edits are overwritten.\n{env_lines}"
-            ),
-            0o600,
+        files.push(env_file(
+            env_path,
+            &format!("app {name} of {user}"),
+            &app.env,
         ));
         for unit in [service, sock_unit] {
             post_actions.push(HostAction::Systemd {
@@ -1350,7 +1417,8 @@ pub struct ContainerSpec {
     /// `--publish=` values: `<address>:<host>:<container>/<protocol>`.
     pub publish: Vec<String>,
     /// (absolute folder or named volume, target, read only).
-    pub mounts: Vec<(String, String, bool)>,
+    /// The source, the target, and the options before `Z`: ``, `ro,` or `U,`.
+    pub mounts: Vec<(String, String, &'static str)>,
     pub restart: crate::ctr_compose::Restart,
     /// Named networks of the account's own store.
     pub networks: Vec<String>,
@@ -1367,14 +1435,14 @@ pub struct ContainerSpec {
 
 impl ContainerSpec {
     fn of_container(home: &str, c: &ContainerRecord) -> Self {
-        let mounts: Vec<(String, String, bool)> = c
+        let mounts: Vec<(String, String, &str)> = c
             .mounts
             .iter()
             .map(|m| {
                 (
                     format!("{home}/{}", m.source),
                     m.target.clone(),
-                    m.read_only,
+                    if m.read_only { "ro," } else { "" },
                 )
             })
             .collect();
@@ -1416,7 +1484,7 @@ pub fn stack_specs(home: &str, st: &crate::ctr_compose::StackRecord) -> Result<V
         .iter()
         .enumerate()
         .map(|(i, x)| {
-            let mounts: Vec<(String, String, bool)> = x
+            let mounts: Vec<(String, String, &str)> = x
                 .mounts
                 .iter()
                 .map(|m| {
@@ -1425,7 +1493,12 @@ pub fn stack_specs(home: &str, st: &crate::ctr_compose::StackRecord) -> Result<V
                     } else {
                         format!("{folder}/{}", m.source)
                     };
-                    (source, m.target.clone(), m.read_only)
+                    let options = match (m.read_only, m.owned) {
+                        (true, _) => "ro,",
+                        (_, true) => "U,",
+                        _ => "",
+                    };
+                    (source, m.target.clone(), options)
                 })
                 .collect();
             ContainerSpec {
@@ -1535,10 +1608,11 @@ pub fn render_container_unit(
             .map(|h| format!("--add-host={h}:127.0.0.1")),
     );
     run.extend(spec.publish.iter().map(|p| format!("--publish={p}")));
-    for (source, target, read_only) in &spec.mounts {
+    for (source, target, options) in &spec.mounts {
         // :Z relabels the folder for the container under SELinux enforcing; elsewhere it does nothing.
-        let ro = if *read_only { "ro," } else { "" };
-        run.push(quote_exec_arg(&format!("--volume={source}:{target}:{ro}Z")));
+        run.push(quote_exec_arg(&format!(
+            "--volume={source}:{target}:{options}Z"
+        )));
     }
     for (k, v) in &spec.env {
         // Podman takes a variable named here from the env file of the unit, which sets it for Podman
@@ -1755,7 +1829,7 @@ pub fn render_cache_unit(
 ) -> String {
     let user = &acc.account.username;
     let home = &acc.account.home;
-    let dir = quote_exec_arg(&format!("{home}/.xpanel-cache"));
+    let dir = quote_exec_arg(&format!("{home}/{CACHE_FOLDER}"));
     let socket = quote_exec_arg(&cache_socket(home, service));
     let mb = c.memory_mb.min(cap_mb);
     let exec = match service {
@@ -1874,11 +1948,17 @@ pub enum RuntimeOp {
     Remove(String),
     /// Installs an application's npm, pip or bundler dependencies as the account.
     Deps(String),
+    WorkerSave(Worker),
+    WorkerStart(String),
+    WorkerStop(String),
+    WorkerRestart(String),
+    WorkerRemove(String),
     /// A new Web App record; its source is fetched into `~/apps/<name>` as the account.
     WebappStage(RuntimeApp),
     WebappConfigure {
         name: String,
         config: WebAppConfig,
+        version: Option<String>,
         env: BTreeMap<String, String>,
     },
     WebappDeploy {
@@ -1921,6 +2001,11 @@ impl RuntimeOp {
             Self::Restart(_) => "app.restart",
             Self::Remove(_) => "app.remove",
             Self::Deps(_) => "app.deps",
+            Self::WorkerSave(_) => "worker.save",
+            Self::WorkerStart(_) => "worker.start",
+            Self::WorkerStop(_) => "worker.stop",
+            Self::WorkerRestart(_) => "worker.restart",
+            Self::WorkerRemove(_) => "worker.remove",
             Self::WebappStage(_) => "webapp.stage",
             Self::WebappConfigure { .. } => "webapp.configure",
             Self::WebappDeploy {
@@ -1949,6 +2034,15 @@ fn str_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Result<&'a str> {
     obj.get(key).and_then(Value::as_str).ok_or_else(bad_op)
 }
 
+/// The chosen version line of an application, where it names one.
+fn line_of(obj: &Map<String, Value>) -> Result<Option<String>> {
+    match obj.get("version") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(line)) => Ok(Some(line.clone())),
+        Some(_) => Err(bad_op()),
+    }
+}
+
 /// Strict request grammar; the operation is re-checked against the account, plan and host.
 pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
     let obj = value.as_object().ok_or_else(bad_op)?;
@@ -1971,28 +2065,19 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
                 .get("app")
                 .and_then(Value::as_object)
                 .ok_or_else(bad_op)?;
-            let keys: &[&str] = if project {
-                &[
-                    "name", "runtime", "root", "startup", "domainId", "path", "env", "port",
-                    "openPort", "jdk", "command",
-                ]
-            } else if a.contains_key("pythonEnv") {
-                &[
-                    "name",
-                    "runtime",
-                    "root",
-                    "startup",
-                    "domainId",
-                    "path",
-                    "env",
-                    "pythonEnv",
-                ]
+            let mut keys = vec![
+                "name", "runtime", "root", "startup", "domainId", "path", "env",
+            ];
+            if project {
+                keys.extend(["port", "openPort", "jdk", "command"]);
             } else {
-                &[
-                    "name", "runtime", "root", "startup", "domainId", "path", "env",
-                ]
-            };
-            if !exact_keys(obj, &["op", "expectedRevision", "app"]) || !exact_keys(a, keys) {
+                keys.extend(
+                    ["pythonEnv", "version"]
+                        .iter()
+                        .filter(|k| a.contains_key(**k)),
+                );
+            }
+            if !exact_keys(obj, &["op", "expectedRevision", "app"]) || !exact_keys(a, &keys) {
                 return Err(bad_op());
             }
             let runtime = RuntimeKind::parse(str_field(a, "runtime")?).ok_or_else(bad_op)?;
@@ -2031,8 +2116,12 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
                 updated_at: String::new(),
                 project: None,
                 python_env,
+                version: line_of(a)?,
                 webapp: None,
             };
+            if !version_fits(&app) {
+                return Err(bad_op());
+            }
             if !project {
                 RuntimeOp::AppSave(app)
             } else {
@@ -2103,6 +2192,21 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
         "app.restart" => RuntimeOp::Restart(named()?),
         "app.remove" => RuntimeOp::Remove(named()?),
         "app.deps" => RuntimeOp::Deps(named()?),
+        "worker.save" => {
+            let w = obj
+                .get("worker")
+                .and_then(Value::as_object)
+                .ok_or_else(bad_op)?;
+            if !exact_keys(obj, &["op", "expectedRevision", "worker"]) {
+                return Err(bad_op());
+            }
+            let env = env_of(w.get("env").ok_or_else(bad_op)?, &RESERVED_ENV)?;
+            RuntimeOp::WorkerSave(workers::parse(w, env).ok_or_else(bad_op)?)
+        }
+        "worker.start" => RuntimeOp::WorkerStart(named()?),
+        "worker.stop" => RuntimeOp::WorkerStop(named()?),
+        "worker.restart" => RuntimeOp::WorkerRestart(named()?),
+        "worker.remove" => RuntimeOp::WorkerRemove(named()?),
         "webapp.stage" => {
             let a = obj
                 .get("app")
@@ -2152,6 +2256,7 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
                 updated_at: String::new(),
                 project: None,
                 python_env: None,
+                version: None,
                 webapp: Some(WebApp {
                     source,
                     category: WebAppCategory::Server,
@@ -2169,7 +2274,7 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
                 .get("config")
                 .and_then(Value::as_object)
                 .ok_or_else(bad_op)?;
-            let keys = [
+            let mut keys = vec![
                 "domainId",
                 "path",
                 "runtime",
@@ -2181,6 +2286,7 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
                 "outputDir",
                 "env",
             ];
+            keys.extend(c.contains_key("version").then_some("version"));
             if !exact_keys(obj, &["op", "expectedRevision", "name", "config"])
                 || !exact_keys(c, &keys)
             {
@@ -2188,6 +2294,13 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
             }
             let name = str_field(obj, "name")?;
             let config = web_apps::parse_config(c).ok_or_else(bad_op)?;
+            let version = line_of(c)?;
+            if version
+                .as_deref()
+                .is_some_and(|line| !versions::is_line(config.runtime, line))
+            {
+                return Err(bad_op());
+            }
             if !is_name(name) || !is_uuid(&config.domain_id) || !is_route_path(&config.path) {
                 return Err(bad_op());
             }
@@ -2201,6 +2314,7 @@ pub fn parse_op(value: &Value) -> Result<(String, RuntimeOp)> {
             RuntimeOp::WebappConfigure {
                 name: name.to_owned(),
                 config,
+                version,
                 env: env_of(c.get("env").ok_or_else(bad_op)?, &RESERVED_ENV)?,
             }
         }
@@ -2408,6 +2522,10 @@ pub struct HostFacts {
     pub jdks: Vec<(String, Option<String>)>,
     /// (version, binary, installed, full version).
     pub python: Vec<(String, String, bool, Option<String>)>,
+    /// The lines of Node.js and Python installed beside the server's own.
+    pub versions: BTreeSet<(RuntimeKind, String)>,
+    /// systemd can put an application behind its site.
+    pub proxy: bool,
     pub podman: PodmanFacts,
     /// (service, binary, version) of the cache servers installed on this host.
     pub cache: Vec<(CacheService, Option<String>, Option<String>)>,
@@ -2507,7 +2625,11 @@ pub struct OpInput<'a> {
     pub root: bool,
 }
 
-fn refused(code: ErrorCode, message: &str, reason: Option<&str>) -> xpanel_core::XpanelError {
+pub(crate) fn refused(
+    code: ErrorCode,
+    message: &str,
+    reason: Option<&str>,
+) -> xpanel_core::XpanelError {
     let mut pairs = vec![("stateChanged", json!(false))];
     if let Some(r) = reason {
         pairs.push(("reason", json!(r)));
@@ -2552,6 +2674,21 @@ pub fn apply_op(op: &RuntimeOp, reg: &RuntimeRegistry, input: &OpInput) -> Resul
                 Some("runtime_unavailable"),
             ))
         }
+    };
+    // An application with a chosen version does not need the server's own.
+    let runs = |kind: Option<RuntimeKind>, version: &Option<String>| match (kind, version) {
+        (Some(kind), Some(line)) => {
+            if input.facts.proxy && input.facts.versions.contains(&(kind, line.clone())) {
+                Ok(())
+            } else {
+                Err(refused(
+                    ErrorCode::PreconditionFailed,
+                    "this version is not installed on the server",
+                    Some("version_missing"),
+                ))
+            }
+        }
+        _ => runtime(kind),
     };
     let find = |name: &str| {
         reg.apps
@@ -2628,7 +2765,7 @@ pub fn apply_op(op: &RuntimeOp, reg: &RuntimeRegistry, input: &OpInput) -> Resul
                 root_only("saves Go and Java projects")?;
             }
             feature()?;
-            runtime(Some(app.runtime))?;
+            runs(Some(app.runtime), &app.version)?;
             if let Some(d) = &app.domain_id {
                 site(d)?;
             }
@@ -2788,7 +2925,7 @@ pub fn apply_op(op: &RuntimeOp, reg: &RuntimeRegistry, input: &OpInput) -> Resul
             }
             if enabled {
                 feature()?;
-                runtime(serving_runtime(app))?;
+                runs(serving_runtime(app), &app.version)?;
             }
             if let Some(slot) = next
                 .apps
@@ -2802,7 +2939,7 @@ pub fn apply_op(op: &RuntimeOp, reg: &RuntimeRegistry, input: &OpInput) -> Resul
         RuntimeOp::Deps(name) => {
             feature()?;
             let app = find(name)?;
-            runtime(Some(app.runtime))?;
+            runs(Some(app.runtime), &app.version)?;
             if app.project.is_some() || matches!(app.runtime, RuntimeKind::Go | RuntimeKind::Java) {
                 return Err(refused(
                     ErrorCode::PreconditionFailed,
@@ -2845,14 +2982,20 @@ pub fn apply_op(op: &RuntimeOp, reg: &RuntimeRegistry, input: &OpInput) -> Resul
             record.updated_at.clone_from(&input.now);
             next.apps.push(record);
         }
-        RuntimeOp::WebappConfigure { name, config, env } => {
+        RuntimeOp::WebappConfigure {
+            name,
+            config,
+            version,
+            env,
+        } => {
             feature()?;
             let a = web_app(name)?;
-            runtime(if config.category == WebAppCategory::Static {
-                None
-            } else {
-                Some(config.runtime)
-            })?;
+            let served = (config.category != WebAppCategory::Static).then_some(config.runtime);
+            runs(served, version)?;
+            if version.is_some() {
+                // A static site is built with it too.
+                runs(Some(config.runtime), version)?;
+            }
             site(&config.domain_id)?;
             if reg.apps.iter().any(|x| {
                 x.name != a.name
@@ -2877,6 +3020,7 @@ pub fn apply_op(op: &RuntimeOp, reg: &RuntimeRegistry, input: &OpInput) -> Resul
             slot.root = root;
             slot.startup.clone_from(&config.startup);
             slot.env.clone_from(env);
+            slot.version.clone_from(version);
             slot.updated_at.clone_from(&input.now);
             if let Some(w) = slot.webapp.as_mut() {
                 w.category = config.category;
@@ -2889,7 +3033,7 @@ pub fn apply_op(op: &RuntimeOp, reg: &RuntimeRegistry, input: &OpInput) -> Resul
         RuntimeOp::WebappDeploy { name, .. } => {
             feature()?;
             let a = web_app(name)?;
-            runtime(serving_runtime(a))?;
+            runs(serving_runtime(a), &a.version)?;
             if a.webapp
                 .as_ref()
                 .is_some_and(|w| w.category == WebAppCategory::Static && w.output_dir.is_none())
@@ -2941,6 +3085,39 @@ pub fn apply_op(op: &RuntimeOp, reg: &RuntimeRegistry, input: &OpInput) -> Resul
         RuntimeOp::Remove(name) => {
             find(name)?;
             next.apps.retain(|a| &a.name != name);
+        }
+        RuntimeOp::WorkerSave(worker) => {
+            feature()?;
+            let has = |kind, line: &str| input.facts.versions.contains(&(kind, line.to_owned()));
+            workers::save(&mut next.workers, worker, has, &input.now)?;
+        }
+        RuntimeOp::WorkerStart(name) | RuntimeOp::WorkerStop(name) => {
+            workers::find(&reg.workers, name)?;
+            let enabled = matches!(op, RuntimeOp::WorkerStart(_));
+            if enabled {
+                feature()?;
+            }
+            if let Some(slot) = next
+                .workers
+                .iter_mut()
+                .find(|w| &w.name == name && w.enabled != enabled)
+            {
+                slot.enabled = enabled;
+                slot.updated_at.clone_from(&input.now);
+            }
+        }
+        RuntimeOp::WorkerRestart(name) => {
+            if !workers::find(&reg.workers, name)?.enabled {
+                return Err(refused(
+                    ErrorCode::PreconditionFailed,
+                    "start the worker first",
+                    None,
+                ));
+            }
+        }
+        RuntimeOp::WorkerRemove(name) => {
+            workers::find(&reg.workers, name)?;
+            next.workers.retain(|w| &w.name != name);
         }
         RuntimeOp::ContainerRun(c) => {
             containers_allowed()?;
@@ -3129,7 +3306,7 @@ pub fn python_env_job(acc: &AccountRecord, name: &str, version: Option<&str>) ->
                 json!({ "v": v, "name": name }),
             ),
             vec![
-                format!("/usr/bin/python{v}"),
+                versions::python_binary(v),
                 "-m".to_owned(),
                 "venv".to_owned(),
                 path.clone(),
@@ -3177,9 +3354,9 @@ pub fn deps_unit(user: &str, app: &str) -> String {
 
 /// Installs `requirements.txt` into the application's own `.venv`. One that was made with another
 /// Python has none of its packages here, and is made again.
-pub(crate) const PY_DEPS: &str = "import os,subprocess,sys,venv;v=os.path.join(os.getcwd(),'.venv');p=os.path.join(v,'bin','python');t='import os,site,sys;sys.exit(not os.path.isdir(site.getsitepackages()[0]))';os.path.exists(p) and subprocess.call([p,'-c',t])==0 or venv.create(v,with_pip=True,clear=True);sys.exit(subprocess.call([p,'-m','pip','install','--no-input','-r','requirements.txt']) if os.path.exists('requirements.txt') else 0)";
+pub(crate) const PY_DEPS: &str = "import os,subprocess,sys,venv;v=os.path.join(os.getcwd(),'.venv');p=os.path.join(v,'bin','python');t='import os,site,sys;sys.exit(not os.path.isdir(site.getsitepackages()[0]) or str(sys.version_info[:2])!=sys.argv[1])';os.path.exists(p) and subprocess.call([p,'-c',t,str(sys.version_info[:2])])==0 or venv.create(v,with_pip=True,clear=True);sys.exit(subprocess.call([p,'-m','pip','install','--no-input','-r','requirements.txt']) if os.path.exists('requirements.txt') else 0)";
 /// Packages that were there can hold programs built for another Node.js, which `install` leaves.
-const NODE_DEPS: &str = "[ -d node_modules ] && had=1; /usr/bin/npm install --omit=dev --no-audit --no-fund && { [ -z \"$had\" ] || exec /usr/bin/npm rebuild; }";
+const NODE_DEPS: &str = "[ -d node_modules ] && had=1; npm install --omit=dev --no-audit --no-fund && { [ -z \"$had\" ] || exec npm rebuild; }";
 
 /// A background oneshot as the account in its slice, inside the application root, with network
 /// for the package registries; `RemainAfterExit` keeps the outcome for the next read.
@@ -3221,7 +3398,7 @@ pub fn deps_argv(acc: &AccountRecord, app: &RuntimeApp) -> Result<Vec<String>> {
             "-r".to_owned(),
             format!("{root}/requirements.txt"),
         ],
-        (RuntimeKind::Python, None) => vec![PYTHON.to_owned(), "-c".to_owned(), PY_DEPS.to_owned()],
+        (RuntimeKind::Python, None) => vec![venv_python(app), "-c".to_owned(), PY_DEPS.to_owned()],
         (RuntimeKind::Node, _) => [SH, "-c", NODE_DEPS].map(str::to_owned).to_vec(),
         (RuntimeKind::Ruby, _) => vec![BUNDLE.to_owned(), "install".to_owned()],
         _ => {
@@ -3245,6 +3422,7 @@ pub fn deps_argv(acc: &AccountRecord, app: &RuntimeApp) -> Result<Vec<String>> {
         argv.push(p);
     }
     argv.push(format!("--setenv=HOME={home}"));
+    argv.push(format!("--setenv=PATH={}", app_path(app)));
     if app.runtime == RuntimeKind::Ruby {
         argv.push(format!("--setenv=BUNDLE_GEMFILE={root}/Gemfile"));
         argv.push(format!("--setenv=BUNDLE_PATH={root}/vendor/bundle"));
@@ -3349,7 +3527,11 @@ fn javas(version: &str) -> [String; 4] {
 pub async fn read_host_facts(state: &AgentAppState) -> HostFacts {
     let exists = |p: &str| Path::new(p).exists();
     let proxy = exists(SOCKET_PROXYD);
-    let mut facts = HostFacts::default();
+    let mut facts = HostFacts {
+        proxy,
+        ..HostFacts::default()
+    };
+    facts.versions = versions::installed_lines();
     for kind in [
         RuntimeKind::Node,
         RuntimeKind::Python,
@@ -3401,7 +3583,7 @@ pub async fn read_host_facts(state: &AgentAppState) -> HostFacts {
         facts.jdks.push((v.to_owned(), bin));
     }
     for v in PYTHON_VERSIONS {
-        let bin = format!("/usr/bin/python{v}");
+        let bin = versions::python_binary(v);
         let installed = exists(&bin);
         let full = if installed {
             version_of(state, &[&bin, "--version"]).await
@@ -3680,6 +3862,7 @@ pub async fn account_view(state: &AgentAppState, acc: &AccountRecord) -> Result<
         })
         .chain(reg.containers.iter().map(|c| container_unit(user, &c.name)))
         .chain(CacheService::ALL.map(|s| cache_unit(user, s)))
+        .chain(reg.workers.iter().map(|w| worker_unit(user, &w.name)))
         .chain(std::iter::once(cleanup_unit.clone()))
         .collect();
     let states = read_unit_states(state, &units).await;
@@ -3729,6 +3912,7 @@ pub async fn account_view(state: &AgentAppState, acc: &AccountRecord) -> Result<
                     v
                 }),
                 "pythonEnv": a.python_env,
+                "version": a.version,
                 "project": a.project.as_ref().map(|p| json!({
                     "port": p.port, "openPort": p.open_port, "jdk": p.jdk, "command": p.command,
                 })),
@@ -3783,10 +3967,12 @@ pub async fn account_view(state: &AgentAppState, acc: &AccountRecord) -> Result<
             "cpuPercent": res.as_ref().map_or(Value::Null, |r| limit(r.cpu_percent)),
             "maxProcesses": res.as_ref().map_or(Value::Null, |r| limit(r.max_processes)),
             "maxApps": MAX_APPS,
+            "maxWorkers": workers::MAX_WORKERS,
             "maxContainers": MAX_CONTAINERS,
         },
         "host": {
             "runtimes": runtimes,
+            "versions": versions::choices(),
             "cache": facts.cache.iter().map(|(service, binary, version)| json!({
                 "service": service,
                 "available": binary.is_some(),
@@ -3803,6 +3989,7 @@ pub async fn account_view(state: &AgentAppState, acc: &AccountRecord) -> Result<
         },
         "domains": sites(&snapshot, acc).iter().map(|d| json!({ "id": d.id, "name": d.name })).collect::<Vec<_>>(),
         "apps": apps,
+        "workers": workers::view(user, &reg.workers, &states),
         "cache": CacheService::ALL.iter().map(|s| {
             let c = reg.cache.get(s);
             let u = states.get(&cache_unit(user, *s));
@@ -3969,7 +4156,9 @@ pub(crate) fn expected_units(user: &str, reg: &RuntimeRegistry) -> Vec<(String, 
             container_unit(user, &c.name),
         )
     });
-    apps.chain(containers).collect()
+    apps.chain(containers)
+        .chain(workers::expected(user, &reg.workers))
+        .collect()
 }
 
 /// Clears the failed state of `units` and with it the count of their starts: a unit that crashed
@@ -3991,6 +4180,7 @@ fn started_unit(op: &RuntimeOp, reg: &RuntimeRegistry, user: &str) -> Option<Str
             .any(|a| &a.name == name && serving_runtime(a).is_some())
             .then(|| app_unit(user, name)),
         RuntimeOp::ContainerStart(name) => Some(container_unit(user, name)),
+        RuntimeOp::WorkerStart(name) => Some(worker_unit(user, name)),
         _ => None,
     }
 }
@@ -4176,12 +4366,20 @@ pub async fn mutate(
     }
     match &op {
         // It is on already, so the apply had nothing to do: what crashed for good runs again.
-        RuntimeOp::Start(_) | RuntimeOp::ContainerStart(_) if !changed => {
+        RuntimeOp::Start(_) | RuntimeOp::ContainerStart(_) | RuntimeOp::WorkerStart(_)
+            if !changed =>
+        {
             if let Some(unit) = &started {
                 systemctl(state, "start", unit).await?;
             }
         }
         RuntimeOp::Restart(name) => systemctl(state, "restart", &app_unit(user, name)).await?,
+        RuntimeOp::WorkerRestart(name) => {
+            systemctl(state, "restart", &worker_unit(user, name)).await?;
+        }
+        RuntimeOp::WorkerSave(w) if next.workers.iter().any(|x| x.name == w.name && x.enabled) => {
+            systemctl(state, "restart", &worker_unit(user, &w.name)).await?;
+        }
         RuntimeOp::CacheFlush(service) => {
             systemctl(state, "restart", &cache_unit(user, *service)).await?;
         }
@@ -4280,13 +4478,13 @@ pub async fn mutate(
         RuntimeOp::PyenvCreate { name, version } => {
             let mut plan = python_env_job(acc, name, Some(version))?;
             plan.detail["unit"] = json!(pyenv_unit(user, name));
-            job = json!(state.jobs.submit(plan, actor).await?);
+            job = json!(state.jobs.submit_own(plan, actor).await?);
             status = 202;
         }
         RuntimeOp::PyenvRemove(name) => {
             let mut plan = python_env_job(acc, name, None)?;
             plan.detail["unit"] = json!(pyenv_unit(user, name));
-            job = json!(state.jobs.submit(plan, actor).await?);
+            job = json!(state.jobs.submit_own(plan, actor).await?);
             status = 202;
         }
         _ => {}
@@ -4334,8 +4532,8 @@ async fn start_oneshot(
     Ok(())
 }
 
-/// `/accounts/{username}/runtime/log?target=app:<name>|ctr:<name>`: the last journal lines of one
-/// application or container (a container logs to its unit's journal).
+/// `/accounts/{username}/runtime/log?target=app:<name>|ctr:<name>|worker:<name>`: the last journal lines
+/// of one application, container or worker.
 pub async fn app_log(
     state: &AgentAppState,
     acc: &AccountRecord,
@@ -4347,11 +4545,11 @@ pub async fn app_log(
         .unwrap_or_default();
     let (kind, name) = target
         .split_once(':')
-        .filter(|(k, n)| matches!(*k, "app" | "ctr") && is_name(n))
+        .filter(|(k, n)| matches!(*k, "app" | "ctr" | "worker") && is_name(n))
         .ok_or_else(|| {
             xpanel_err(
                 ErrorCode::Validation,
-                "choose one application or container log",
+                "choose the log of one application, container or worker",
             )
         })?;
     let reg = read_registry(state.store.root_dir(), &acc.account.username)?;
@@ -4359,6 +4557,7 @@ pub async fn app_log(
     let unit = match kind {
         "app" if reg.apps.iter().any(|a| a.name == name) => app_unit(user, name),
         "ctr" if reg.containers.iter().any(|c| c.name == name) => container_unit(user, name),
+        "worker" if reg.workers.iter().any(|w| w.name == name) => worker_unit(user, name),
         _ => {
             return Err(xpanel_err(
                 ErrorCode::NotFound,
@@ -4526,6 +4725,10 @@ pub(crate) mod tests {
                 true,
                 Some("3.12.3".to_owned()),
             )],
+            versions: [(RuntimeKind::Node, "24"), (RuntimeKind::Python, "3.13")]
+                .map(|(kind, line)| (kind, line.to_owned()))
+                .into(),
+            proxy: true,
             podman: PodmanFacts {
                 version: Some("5.4.2".to_owned()),
                 newuidmap: true,
@@ -5126,6 +5329,102 @@ pub(crate) mod tests {
                 .code,
             ErrorCode::NotFound
         );
+    }
+
+    fn unit_of(reg: &RuntimeRegistry, unit: &str) -> String {
+        let mut files = Vec::new();
+        compile_account_runtime(
+            &account(),
+            &[&domain()],
+            reg,
+            false,
+            &profile(OsFamily::Debian, SupportedOsId::Ubuntu, 24),
+            &mut files,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        let path = format!("/etc/systemd/system/{unit}");
+        files.into_iter().find(|f| f.path == path).unwrap().content
+    }
+
+    #[test]
+    fn an_application_runs_on_the_version_it_names_also_without_the_servers_own() {
+        let start = json!({ "op": "app.start", "name": "blog" });
+        let node = |extra: Value| app_save("node", extra);
+        let mut bare = facts();
+        bare.runtimes.clear();
+        let on_bare = |ops: &[Value]| run_with(ops, true, &account(), &bare, false);
+        let reg = on_bare(&[node(json!({ "version": "24" })), start.clone()]).unwrap();
+        let unit = unit_of(&reg, "xpanel-app-alice-blog.service");
+        assert!(
+            unit.contains("/opt/xpanel-runtimes/node/24/bin/node "),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("\"PATH=/opt/xpanel-runtimes/node/24/bin:/usr/local/bin:/usr/bin:/bin\""),
+            "{unit}"
+        );
+        assert!(
+            on_bare(&[node(json!({}))]).is_err(),
+            "the server has no Node.js"
+        );
+        let own = run(&[node(json!({ "version": null })), start], true).unwrap();
+        assert!(own.apps[0].version.is_none());
+        assert!(unit_of(&own, "xpanel-app-alice-blog.service").contains(&format!(" {NODE} ")));
+
+        let refused = |op: Value| run(&[op], true).unwrap_err();
+        let missing = refused(node(json!({ "version": "22" })));
+        assert_eq!(missing.detail["reason"], json!("version_missing"));
+        bare.proxy = false;
+        assert!(
+            run_with(
+                &[node(json!({ "version": "24" }))],
+                true,
+                &account(),
+                &bare,
+                false
+            )
+            .is_err()
+        );
+        for bad in [
+            node(json!({ "version": "25" })),
+            node(json!({ "version": "3.13" })),
+            node(json!({ "version": 24 })),
+            app_save("ruby", json!({ "version": "3.4" })),
+            app_save("python", json!({ "version": "3.13", "pythonEnv": "env1" })),
+        ] {
+            assert_eq!(refused(bad.clone()).code, ErrorCode::Validation, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_worker_is_saved_started_watched_and_removed() {
+        let save = json!({ "op": "worker.save", "worker": { "name": "queue", "root": "apps/blog",
+            "command": "node queue.js", "nodeVersion": "24", "restart": "always", "env": { "QUEUE": "mail" } } });
+        let named = |op: &str| json!({ "op": op, "name": "queue" });
+        let ops = |more: &[&str]| {
+            let mut ops = vec![save.clone()];
+            ops.extend(more.iter().map(|op| named(op)));
+            run(&ops, true)
+        };
+        let started = ops(&["worker.start", "worker.restart"]).unwrap();
+        assert!(unit_of(&started, "xpanel-worker-alice-queue.service").contains("node queue.js"));
+        assert_eq!(expected_units("alice", &started)[0].0, "worker:queue");
+        assert!(ops(&["worker.restart"]).is_err(), "it is stopped");
+        assert!(expected_units("alice", &ops(&[]).unwrap()).is_empty());
+        assert!(
+            ops(&["worker.start", "worker.remove"])
+                .unwrap()
+                .workers
+                .is_empty()
+        );
+        assert_eq!(
+            run(&[named("worker.stop")], true).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        let mut reserved = save;
+        reserved["worker"]["env"] = json!({ "PORT": "80" });
+        assert!(run(&[reserved], true).is_err());
     }
 
     #[test]
@@ -5829,6 +6128,14 @@ pub(crate) mod tests {
         ]));
         let plain = deps_argv(&account(), &app("python", None)).unwrap();
         assert!(plain.ends_with(&[PYTHON.to_owned(), "-c".to_owned(), PY_DEPS.to_owned()]));
+        let mut chosen = app("node", None);
+        chosen.version = Some("24".to_owned());
+        assert!(
+            deps_argv(&account(), &chosen).unwrap().contains(
+                &"--setenv=PATH=/opt/xpanel-runtimes/node/24/bin:/usr/local/bin:/usr/bin:/bin"
+                    .to_owned()
+            )
+        );
         let ruby = deps_argv(&account(), &app("ruby", None)).unwrap();
         assert!(
             ruby.contains(&"--setenv=BUNDLE_PATH=/home/alice/apps/shop/vendor/bundle".to_owned())

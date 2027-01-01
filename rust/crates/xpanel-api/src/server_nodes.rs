@@ -25,6 +25,8 @@ use crate::session::{format_ms_iso, now_ms, parse_iso_ms};
 
 const PATH: &str = "managed-nodes.json";
 const SECRETS: &str = "node-credentials.json";
+/// This server's id from before the first change of the server secret; without one it is derived.
+const OWN_ID: &str = "node-id.json";
 const SEAL_PURPOSE: &str = "node-link-token-seal";
 const MAX_NODES: usize = 64;
 const MAX_INVITATIONS: usize = 8;
@@ -161,8 +163,22 @@ pub fn colon_fingerprint(hex: &str) -> String {
         .join(":")
 }
 
-/// This server's node id, derived from the server secret: no extra file, and a server knows itself.
-pub fn self_id(server_secret: &str) -> String {
+/// This server's node id, the one its linked servers know: derived from the server secret, and kept
+/// as it was when that secret is changed.
+pub fn self_id(store: &StateStore, server_secret: &str) -> Result<String> {
+    let kept = store.server_settings().read_if_exists::<String>(OWN_ID)?;
+    Ok(kept
+        .filter(|id| is_node_id(id))
+        .unwrap_or_else(|| derived_id(server_secret)))
+}
+
+/// Keeps the id this server has under `old_secret`.
+pub fn keep_id(store: &StateStore, old_secret: &str) -> Result<()> {
+    let id = self_id(store, old_secret)?;
+    store.server_settings().write_json(OWN_ID, &id)
+}
+
+fn derived_id(server_secret: &str) -> String {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(server_secret.as_bytes())
         .expect("HMAC accepts any key length");
     mac.update(b"xpanel-node-id");
@@ -749,7 +765,7 @@ pub async fn identity(state: &AppState) -> Api<Identity> {
         .ok_or_else(unreadable)?
         .to_owned();
     Ok(Identity {
-        id: self_id(state.server_secret()),
+        id: self_id(&state.store, state.server_secret()).map_err(ApiError::from_xpanel)?,
         hostname,
         port,
         fingerprint,
@@ -870,7 +886,7 @@ pub(crate) fn interactive(caller: &CallerContext) -> Api<()> {
 pub fn read_view(state: &AppState) -> Api<Value> {
     view(
         &state.store,
-        &self_id(state.server_secret()),
+        &self_id(&state.store, state.server_secret()).map_err(ApiError::from_xpanel)?,
         state.public_origin().is_some(),
     )
     .map_err(ApiError::from_xpanel)
@@ -1384,6 +1400,10 @@ pub async fn peer(
             .await;
             Ok(json!({ "unlinked": true }))
         }
+        ("GET", "bans") => {
+            peer_of(store, caller).map_err(ApiError::from_xpanel)?;
+            crate::shared_bans::own(state).await
+        }
         ("POST", "config/apply") => {
             let from = peer_of(store, caller).map_err(ApiError::from_xpanel)?;
             crate::config_cluster::apply(state, caller, &from, body).await
@@ -1630,10 +1650,10 @@ mod tests {
 
     #[test]
     fn the_node_id_comes_from_the_server_secret() {
-        let a = self_id("secret-a");
+        let a = derived_id("secret-a");
         assert!(is_node_id(&a));
-        assert_eq!(a, self_id("secret-a"));
-        assert_ne!(a, self_id("secret-b"));
+        assert_eq!(a, derived_id("secret-a"));
+        assert_ne!(a, derived_id("secret-b"));
         assert_eq!(colon_fingerprint("ab01"), "AB:01");
     }
 

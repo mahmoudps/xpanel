@@ -1,0 +1,25 @@
+{
+  "id": "adminer",
+  "name": "Adminer",
+  "category": "data",
+  "website": "https://www.adminer.org",
+  "license": "Apache-2.0 OR GPL-2.0-only",
+  "summary": {
+    "en": "Manages MySQL, MariaDB, PostgreSQL and other databases from one page. It keeps no data of its own.",
+    "ar": "يدير قواعد MySQL وMariaDB وPostgreSQL وغيرها من صفحة واحدة، ولا يحتفظ ببيانات خاصة به."
+  },
+  "kind": "container",
+  "port": 8080,
+  "memoryMb": 128,
+  "secrets": [],
+  "compose": "@compose.yaml",
+  "check": { "path": "/", "contains": "auth[driver]" },
+  "firstSteps": {
+    "en": "Open the address and enter the server, user name and password of a database. The server must be reachable from the container: localhost means the container itself. Remove Adminer when you no longer need it.",
+    "ar": "افتح العنوان وأدخل خادم قاعدة البيانات واسم المستخدم وكلمة المرور. يجب أن يكون الخادم متاحًا من داخل الحاوية، فكلمة localhost تعني الحاوية نفسها. احذف Adminer عندما تنتهي حاجتك إليه."
+  },
+  "releases": [
+    { "version": "6.3.4", "images": { "IMAGE": "docker.io/library/adminer@sha256:fddec136d213b480afcd54831b7c52bf7a6eeb95540dc6f7690a5ac381367d4a" } },
+    { "version": "6.3.2", "images": { "IMAGE": "docker.io/library/adminer@sha256:9e38317aec122ba839744361d2d05d0ada789a2374973c78692473cb7b3785ae" } }
+  ]
+}

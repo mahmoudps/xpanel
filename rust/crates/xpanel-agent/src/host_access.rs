@@ -1,5 +1,6 @@
-//! Who may do what on the host besides signing in: outbound SMTP of hosting accounts (a rule of
-//! the panel's own firewall table), the traceroute tools, and the administrator group the
+//! Who may do what on the host besides signing in: what hosting accounts may not connect to (remote
+//! mail ports and the metadata of the cloud, rules of the panel's own firewall table), the
+//! traceroute tools, and the administrator group the
 //! distribution grants elevation to (`sudo` on Debian and Ubuntu, `wheel` on EL).
 
 use std::fs;
@@ -18,10 +19,37 @@ use crate::ports::now_iso_millis_utc;
 use crate::routes::AgentAppState;
 use crate::state_store::read_json_if_exists;
 
-const SMTP_FILE: &str = "security-tools/smtp-restrictions.json";
 const TRACEROUTE_FILE: &str = "security-tools/traceroute.json";
 const NFT: &str = "/usr/sbin/nft";
-const SMTP_COMMENT: &str = "xpanel: smtp restriction";
+
+/// A saved switch that puts rules into the `output` chain of the panel's firewall table.
+struct FirewallSwitch {
+    file: &'static str,
+    /// What its rules carry in the running ruleset.
+    comment: &'static str,
+    /// Where nothing is saved.
+    default: bool,
+}
+
+const SMTP: FirewallSwitch = FirewallSwitch {
+    file: "security-tools/smtp-restrictions.json",
+    comment: "xpanel: smtp restriction",
+    default: false,
+};
+const METADATA: FirewallSwitch = FirewallSwitch {
+    file: "security-tools/cloud-metadata.json",
+    comment: "xpanel: cloud metadata",
+    default: true,
+};
+
+/// Where a cloud answers with the identity of the server, its start-up script and often keys to the
+/// customer's cloud account, each address from its maker's own page: most clouds, AWS containers,
+/// Alibaba, Scaleway, the platform of Azure.
+const METADATA_V4: &str =
+    "168.63.129.16, 169.254.42.42, 169.254.169.254, 169.254.170.2, 169.254.170.23, 100.100.100.200";
+/// AWS and its containers, Google, Oracle, Akamai, Scaleway, OpenStack.
+const METADATA_V6: &str = "fd00:ec2::254, fd00:ec2::23, fd20:ce::254, fd00:c1::a9fe:a9fe, fd00:a9fe:a9fe::1, fd00:42::42, fe80::a9fe:a9fe";
+
 /// Debian installs the real tools as `*.db` behind alternatives; EL installs plain names.
 const TRACEROUTE_TOOLS: [&str; 8] = [
     "/usr/bin/traceroute",
@@ -34,9 +62,9 @@ const TRACEROUTE_TOOLS: [&str; 8] = [
     "/usr/sbin/traceroute",
 ];
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SmtpPolicy {
+struct SwitchPolicy {
     enabled: bool,
 }
 
@@ -51,7 +79,12 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
     Router::new()
         .route(
             "/host/security-tools/smtp-restrictions",
-            call::get(smtp_view).merge(call::put(smtp_save)),
+            call::get(|op| switch_view(op, &SMTP)).merge(call::put(|op| switch_save(op, &SMTP))),
+        )
+        .route(
+            "/host/security-tools/cloud-metadata",
+            call::get(|op| switch_view(op, &METADATA))
+                .merge(call::put(|op| switch_save(op, &METADATA))),
         )
         .route(
             "/host/security-tools/traceroute",
@@ -63,43 +96,90 @@ pub(crate) fn routes() -> Router<Arc<AgentAppState>> {
         )
 }
 
-/// Whether accounts are kept from remote mail ports. A file that does not hold stops the
-/// generation instead of opening the ports.
-pub(crate) fn smtp_restricted(state_root: &Path) -> Result<bool> {
-    let path = state_root.join(xpanel_state::paths::server_file(SMTP_FILE));
-    Ok(read_json_if_exists::<SmtpPolicy>(&path)?.is_some_and(|p| p.enabled))
+/// What the firewall refuses to hosting accounts on its way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Refused {
+    smtp: bool,
+    metadata: bool,
 }
 
-/// Local delivery stays open: every address of this host routes through `lo`. The mail server and
-/// the other services sit below the account UID range.
-pub(crate) fn smtp_rules() -> [String; 2] {
-    [
-        "oif \"lo\" accept".to_owned(),
-        format!(
-            "meta skuid {MIN_ACCOUNT_UID}-{MAX_ACCOUNT_UID} tcp dport {{ 25, 465, 587 }} reject with tcp reset comment \"{SMTP_COMMENT}\""
-        ),
-    ]
+impl Default for Refused {
+    fn default() -> Self {
+        Self {
+            smtp: SMTP.default,
+            metadata: METADATA.default,
+        }
+    }
+}
+
+impl Refused {
+    /// A file that does not hold stops the generation instead of opening what it closed.
+    pub(crate) fn read(state_root: &Path) -> Result<Self> {
+        let on = |switch: &FirewallSwitch| {
+            let path = state_root.join(xpanel_state::paths::server_file(switch.file));
+            let saved = read_json_if_exists::<SwitchPolicy>(&path)?;
+            Ok::<_, xpanel_core::XpanelError>(saved.map_or(switch.default, |p| p.enabled))
+        };
+        Ok(Self {
+            smtp: on(&SMTP)?,
+            metadata: on(&METADATA)?,
+        })
+    }
+
+    pub(crate) fn rules(self, os: &xpanel_os::XpanelOsProfile) -> Vec<String> {
+        let mut rules = Vec::new();
+        if self.metadata {
+            // A website has nginx, Apache or OpenLiteSpeed (`nobody`) ask for it too, through a
+            // proxy to a name that leads there. Some clouds answer DNS at the same address.
+            let who = format!(
+                "meta skuid {{ {MIN_ACCOUNT_UID}-{MAX_ACCOUNT_UID}, 100000-4294967294, \"{}\", \"{}\", \"nobody\" }}",
+                os.paths.nginx_user, os.paths.apache_user
+            );
+            for (family, addresses) in [("ip", METADATA_V4), ("ip6", METADATA_V6)] {
+                rules.push(format!(
+                    "{family} daddr {{ {addresses} }} {who} tcp dport != 53 reject with tcp reset comment \"{}\"",
+                    METADATA.comment
+                ));
+            }
+        }
+        if self.smtp {
+            // Local delivery stays open: every address of this host routes through `lo`. The mail
+            // server and the other services sit below the account UID range.
+            rules.push("oif \"lo\" accept".to_owned());
+            rules.push(format!(
+                "meta skuid {MIN_ACCOUNT_UID}-{MAX_ACCOUNT_UID} tcp dport {{ 25, 465, 587 }} reject with tcp reset comment \"{}\"",
+                SMTP.comment
+            ));
+        }
+        rules
+    }
 }
 
 /// The running ruleset carries the rule, or it does not; the saved switch alone proves nothing.
-fn ruleset_restricts_smtp(listing: &str) -> Option<bool> {
+fn ruleset_has(listing: &str, comment: &str) -> Option<bool> {
     let listing: Value = serde_json::from_str(listing).ok()?;
     Some(
         listing["nftables"]
             .as_array()?
             .iter()
-            .any(|item| item["rule"]["comment"] == SMTP_COMMENT),
+            .any(|item| item["rule"]["comment"] == comment),
     )
 }
 
-async fn smtp_view(op: HostCall) -> Result<Value> {
-    let policy: SmtpPolicy = saved(&op.state, SMTP_FILE)?.unwrap_or_default();
+fn saved_switch(op: &HostCall, switch: &FirewallSwitch) -> Result<SwitchPolicy> {
+    Ok(saved(&op.state, switch.file)?.unwrap_or(SwitchPolicy {
+        enabled: switch.default,
+    }))
+}
+
+async fn switch_view(op: HostCall, switch: &'static FirewallSwitch) -> Result<Value> {
+    let policy = saved_switch(&op, switch)?;
     let argv = [NFT, "-j", "list", "table", "inet", "xpanel"].map(str::to_owned);
     let active = if Path::new(NFT).is_file() {
         let listing = op.state.executor.run_command(&argv).await.ok();
         listing
             .filter(|r| r.ok)
-            .and_then(|r| ruleset_restricts_smtp(&r.stdout))
+            .and_then(|r| ruleset_has(&r.stdout, switch.comment))
     } else {
         None
     };
@@ -116,11 +196,11 @@ async fn smtp_view(op: HostCall) -> Result<Value> {
     }))
 }
 
-async fn smtp_save(op: HostCall) -> Result<Value> {
-    let previous: SmtpPolicy = saved(&op.state, SMTP_FILE)?.unwrap_or_default();
-    let next: SmtpPolicy = op.policy(&previous)?;
-    op.save_and_apply(SMTP_FILE, &previous, &next).await?;
-    smtp_view(op).await
+async fn switch_save(op: HostCall, switch: &'static FirewallSwitch) -> Result<Value> {
+    let previous = saved_switch(&op, switch)?;
+    let next: SwitchPolicy = op.policy(&previous)?;
+    op.save_and_apply(switch.file, &previous, &next).await?;
+    switch_view(op, switch).await
 }
 
 fn traceroute_mode(allowed: bool) -> u32 {
@@ -323,14 +403,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_running_ruleset_decides_whether_smtp_is_restricted() {
-        let with = format!(r#"{{"nftables":[{{"rule":{{"comment":"{SMTP_COMMENT}"}}}}]}}"#);
-        assert_eq!(ruleset_restricts_smtp(&with), Some(true));
-        assert_eq!(
-            ruleset_restricts_smtp(r#"{"nftables":[{"table":{}}]}"#),
-            Some(false)
-        );
-        assert_eq!(ruleset_restricts_smtp(""), None);
+    fn the_running_ruleset_decides_whether_a_switch_holds() {
+        let with = r#"{"nftables":[{"rule":{"comment":"xpanel: smtp restriction"}}]}"#;
+        assert_eq!(ruleset_has(with, SMTP.comment), Some(true));
+        assert_eq!(ruleset_has(with, METADATA.comment), Some(false));
+        let without = r#"{"nftables":[{"table":{}}]}"#;
+        assert_eq!(ruleset_has(without, SMTP.comment), Some(false));
+        assert_eq!(ruleset_has("", SMTP.comment), None);
+    }
+
+    #[test]
+    fn the_metadata_addresses_are_addresses() {
+        let all = |list: &str, v6: bool| {
+            list.split(", ").all(|a| {
+                a.parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_ipv6() == v6)
+            })
+        };
+        assert!(all(METADATA_V4, false) && all(METADATA_V6, true));
     }
 
     #[test]

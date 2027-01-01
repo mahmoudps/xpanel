@@ -52,6 +52,9 @@ pub struct Manifest {
     /// The folder the site's wildcard has of its own, archived beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wildcard_path: Option<String>,
+    /// The folders outside the site its applications keep data in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_paths: Vec<String>,
     /// Archive size.
     pub bytes: u64,
     /// The site's size on disk when it was archived, for the quota check of an extract.
@@ -63,6 +66,7 @@ impl Manifest {
     fn folders(&self) -> Vec<String> {
         std::iter::once(&self.path)
             .chain(&self.wildcard_path)
+            .chain(&self.data_paths)
             .cloned()
             .collect()
     }
@@ -378,7 +382,7 @@ async fn remove(executor: &LinuxHostExecutor, path: &Path) {
 }
 
 /// Read as the account, so an unreadable or planted path never makes root walk elsewhere.
-async fn bytes_of(
+pub(crate) async fn bytes_of(
     executor: &LinuxHostExecutor,
     home: &str,
     user: Option<&str>,
@@ -439,7 +443,7 @@ fn folders(acc: &AccountRecord, domain_id: &str, domains: &[DomainRecord]) -> Re
 
 /// The document roots of the account's other domains that lie inside `folders`, relative to the
 /// home: a restore of this site leaves them alone.
-fn inner_sites(
+pub(crate) fn inner_sites(
     acc: &AccountRecord,
     domain_id: &str,
     folders: &[String],
@@ -757,6 +761,11 @@ pub async fn mutate(
         Some(id) if copy.is_none() => site(&state, &acc, id)?,
         _ => Vec::new(),
     };
+    let data = match &domain_id {
+        Some(id) => crate::site_applications::data_folders(state.store.root_dir(), &acc, id),
+        None => Vec::new(),
+    };
+    let all = [folders.as_slice(), &data].concat();
     let site_id = domain_id.clone().unwrap_or_default();
     let dir = site_dir(&state.backup_root, &user, &site_id);
     let known = |id: &str| {
@@ -810,8 +819,7 @@ pub async fn mutate(
                     ],
                 ));
             }
-            let estimate =
-                bytes_of(&state.executor, &acc.account.home, Some(&user), &folders).await;
+            let estimate = bytes_of(&state.executor, &acc.account.home, Some(&user), &all).await;
             let left = remaining(&state.executor, &acc, disk).await;
             check_room(estimate, left, free_bytes(&state.backup_root))?;
             None
@@ -886,7 +894,7 @@ pub async fn mutate(
         );
         let result = match (&req, manifest) {
             (Request::Create { databases, .. }, _) => {
-                create(&state, &long, &acc, &site_id, &folders, databases)
+                create(&state, &long, &acc, &site_id, (&folders, &data), databases)
                     .await
                     .map(|m| json!({ "id": m.id }))
             }
@@ -1007,9 +1015,10 @@ async fn create(
     executor: &LinuxHostExecutor,
     acc: &AccountRecord,
     domain_id: &str,
-    folders: &[String],
+    (site_folders, data): (&[String], &[String]),
     databases: &[String],
 ) -> Result<Manifest> {
+    let folders = &[site_folders, data].concat();
     let user = &acc.account.username;
     let dir = site_dir(&state.backup_root, user, domain_id);
     let id = stamp();
@@ -1071,8 +1080,9 @@ async fn create(
         let manifest = Manifest {
             id: id.clone(),
             created_at: now_iso_utc(),
-            path: folders[0].clone(),
-            wildcard_path: folders.get(1).cloned(),
+            path: site_folders[0].clone(),
+            wildcard_path: site_folders.get(1).cloned(),
+            data_paths: data.to_vec(),
             bytes: std::fs::metadata(&archive).map(|m| m.len()).map_err(|_| {
                 xpanel_err(
                     ErrorCode::ServiceUnavailable,
@@ -1610,6 +1620,7 @@ mod tests {
             created_at: "2026-12-16T00:00:00Z".to_owned(),
             path: "site".to_owned(),
             wildcard_path: None,
+            data_paths: Vec::new(),
             bytes: 1,
             site_bytes: Some(1),
             databases: Vec::new(),
@@ -1701,6 +1712,7 @@ mod tests {
             created_at: "2026-12-16T00:00:00Z".to_owned(),
             path: site.to_owned(),
             wildcard_path: None,
+            data_paths: Vec::new(),
             bytes: 1,
             site_bytes: Some(1),
             databases: Vec::new(),
@@ -1787,6 +1799,7 @@ mod tests {
             created_at: "2026-12-16T00:00:00Z".to_owned(),
             path: "site".to_owned(),
             wildcard_path: None,
+            data_paths: Vec::new(),
             bytes: 1,
             site_bytes: Some(4 << 20),
             databases: Vec::new(),
@@ -1876,6 +1889,7 @@ mod tests {
             created_at: "2026-12-16T00:00:00Z".to_owned(),
             path: "site".to_owned(),
             wildcard_path: None,
+            data_paths: Vec::new(),
             bytes: 1,
             site_bytes: Some(1),
             databases: Vec::new(),
@@ -2035,8 +2049,11 @@ mod tests {
             "id": "20261216T000000Z-00000002", "createdAt": "2026-12-16T00:00:00Z",
             "path": "public_html", "bytes": 1, "siteBytes": 2, "databases": [],
         });
-        let old: Manifest = serde_json::from_value(old).unwrap();
+        let mut old: Manifest = serde_json::from_value(old).unwrap();
         assert_eq!(old.folders(), ["public_html"]);
+        // What an application keeps outside the site comes back with it.
+        old.data_paths = vec!["application-data/a1/data".to_owned()];
+        assert_eq!(old.folders(), ["public_html", "application-data/a1/data"]);
     }
 
     #[test]
@@ -2055,6 +2072,7 @@ mod tests {
                     created_at: at.to_owned(),
                     path: "public_html".to_owned(),
                     wildcard_path: None,
+                    data_paths: Vec::new(),
                     bytes: 10,
                     site_bytes: Some(20),
                     databases: vec![],
@@ -2149,6 +2167,7 @@ mod tests {
     fn a_notice_goes_only_to_the_account_contact_or_its_own_mailboxes() {
         let acc = crate::staging::tests::account();
         let mailbox = |account_id: &str, login: &str, email: bool| ServiceUserRecord {
+            mail_access: Default::default(),
             id: uuid::Uuid::new_v4().to_string(),
             account_id: account_id.to_owned(),
             login: login.to_owned(),

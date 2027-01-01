@@ -92,7 +92,7 @@ export default function RepairCenterPage(props: WorkspacePageProps) {
           </Column>
           <Card>
             <CardHeader title={t('xwhmMonitoring.repairCenter.everyNight')}
-              subtitle={data.night.check || data.night.updates || data.night.folders || data.night.space
+              subtitle={data.night.check || data.night.folders || data.night.space
                 ? <>{t('xwhmMonitoring.repairCenter.nextTime')} <Bdi className="whitespace-nowrap">{formatDateTime(data.nextNight, locale)}</Bdi></> : undefined} />
             <CardBody className="divide-y divide-line pt-0!">
               <Switch className="py-3" checked={data.night.check} disabled={saving} onCheckedChange={check => night({ check })}

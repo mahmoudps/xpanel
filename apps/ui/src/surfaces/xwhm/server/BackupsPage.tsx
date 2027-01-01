@@ -57,14 +57,15 @@ interface BackupDestinationItem {
 interface BackupSchedule {
   readonly enabled: boolean
   readonly frequency: 'daily' | 'weekly' | 'monthly'
-  /** `uncompressed`: plain `.tar` archives. `incremental`: a full archive on `fullWeekday` (UTC, 0 Sunday), then differentials of what changed. */
-  readonly kind: 'compressed' | 'uncompressed' | 'incremental'
-  readonly fullWeekday: number
+  /** `uncompressed`: plain `.tar` archives. */
+  readonly kind: 'compressed' | 'uncompressed'
   /** Prune after every run, even one whose archive or upload failed. */
   readonly strictRetention: boolean
   /** Five UTC cron fields; null when the frequency alone decides when the schedule runs. */
   readonly cron: string | null
   readonly retentionCount: number
+  /** Copies kept on this server alone when destinations hold the rest; 0 keeps as many as everywhere. */
+  readonly localCount: number
   readonly retentionWeekly: number
   readonly retentionMonthly: number
   readonly compress: 'zstd' | 'gzip'
@@ -210,10 +211,10 @@ const DEFAULT_SCHEDULE: BackupSchedule = {
   enabled: false,
   frequency: 'daily',
   kind: 'compressed',
-  fullWeekday: 0,
   strictRetention: false,
   cron: null,
   retentionCount: 7,
+  localCount: 0,
   retentionWeekly: 4,
   retentionMonthly: 0,
   compress: 'gzip',
@@ -279,10 +280,10 @@ export default function BackupsPage(props: WorkspacePageProps) {
         enabled: draft.enabled,
         frequency: draft.frequency,
         kind: draft.kind,
-        fullWeekday: draft.fullWeekday,
         strictRetention: draft.strictRetention,
         cron: draft.cron,
         retentionCount: Number(draft.retentionCount),
+        localCount: Number(draft.localCount),
         retentionWeekly: Number(draft.retentionWeekly),
         retentionMonthly: Number(draft.retentionMonthly),
         compress: draft.compress,
@@ -449,16 +450,6 @@ export default function BackupsPage(props: WorkspacePageProps) {
     },
   ], [locale, t])
 
-  const weekdays = [
-    translate(locale, 'xwhmServer.common.sunday'),
-    translate(locale, 'xwhmServer.common.monday'),
-    translate(locale, 'xwhmServer.common.tuesday'),
-    translate(locale, 'xwhmServer.common.wednesday'),
-    translate(locale, 'xwhmServer.common.thursday'),
-    translate(locale, 'xwhmServer.common.friday'),
-    translate(locale, 'xwhmServer.common.saturday'),
-  ]
-
   const archiveColumns = useMemo<DataTableColumn<BackupRestorePoint>[]>(() => [
     {
       id: 'username',
@@ -585,11 +576,9 @@ export default function BackupsPage(props: WorkspacePageProps) {
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <Field
                               label={translate(locale, 'xwhmServer.backups.backupType')}
-                              hint={draft.kind === 'incremental'
-                                ? translate(locale, 'xwhmServer.backups.oneFullArchiveWeekEach')
-                                : draft.kind === 'uncompressed'
-                                  ? translate(locale, 'xwhmServer.backups.eachRunSavesWholeArchive')
-                                  : translate(locale, 'xwhmServer.backups.eachRunSavesWholeCompressed')}
+                              hint={translate(locale, draft.kind === 'uncompressed'
+                                ? 'xwhmServer.backups.eachRunSavesWholeArchive'
+                                : 'xwhmServer.backups.eachRunSavesWholeCompressed')}
                             >
                               {({ id, describedBy }) => (
                                 <Select
@@ -600,41 +589,6 @@ export default function BackupsPage(props: WorkspacePageProps) {
                                   options={[
                                     { value: 'compressed', label: translate(locale, 'xwhmServer.backups.compressed') },
                                     { value: 'uncompressed', label: translate(locale, 'xwhmServer.backups.uncompressed') },
-                                    { value: 'incremental', label: translate(locale, 'xwhmServer.backups.incremental') },
-                                  ]}
-                                />
-                              )}
-                            </Field>
-
-                            {draft.kind === 'incremental' ? (
-                              <Field
-                                label={translate(locale, 'xwhmServer.backups.fullArchiveDay')}
-                                hint={translate(locale, 'xwhmServer.backups.utcMissedDayMakesFull')}
-                              >
-                                {({ id, describedBy }) => (
-                                  <Select
-                                    id={id}
-                                    ariaDescribedBy={describedBy}
-                                    value={String(draft.fullWeekday)}
-                                    onValueChange={(val) => setDraft(prev => ({ ...prev, fullWeekday: Number(val) }))}
-                                    options={weekdays.map((label, day) => ({ value: String(day), label }))}
-                                  />
-                                )}
-                              </Field>
-                            ) : null}
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <Field label={translate(locale, 'xwhmServer.backups.frequency')}>
-                              {({ id }) => (
-                                <Select
-                                  id={id}
-                                  value={draft.frequency}
-                                  onValueChange={(val) => setDraft(prev => ({ ...prev, frequency: val as BackupSchedule['frequency'] }))}
-                                  options={[
-                                    { value: 'daily', label: translate(locale, 'xwhmServer.backups.daily') },
-                                    { value: 'weekly', label: translate(locale, 'xwhmServer.backups.weekly') },
-                                    { value: 'monthly', label: translate(locale, 'xwhmServer.backups.monthly') },
                                   ]}
                                 />
                               )}
@@ -655,6 +609,40 @@ export default function BackupsPage(props: WorkspacePageProps) {
                                 )}
                               </Field>
                             )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <Field label={translate(locale, 'xwhmServer.backups.frequency')}>
+                              {({ id }) => (
+                                <Select
+                                  id={id}
+                                  value={draft.frequency}
+                                  onValueChange={(val) => setDraft(prev => ({ ...prev, frequency: val as BackupSchedule['frequency'] }))}
+                                  options={[
+                                    { value: 'daily', label: translate(locale, 'xwhmServer.backups.daily') },
+                                    { value: 'weekly', label: translate(locale, 'xwhmServer.backups.weekly') },
+                                    { value: 'monthly', label: translate(locale, 'xwhmServer.backups.monthly') },
+                                  ]}
+                                />
+                              )}
+                            </Field>
+                            <Field
+                              label={translate(locale, 'xwhmServer.backups.localCopies')}
+                              hint={translate(locale, 'xwhmServer.backups.localCopiesHint')}
+                            >
+                              {({ id, describedBy }) => (
+                                <Input
+                                  id={id}
+                                  aria-describedby={describedBy}
+                                  type="number"
+                                  min={0}
+                                  max={3650}
+                                  technicalLtr
+                                  value={String(draft.localCount)}
+                                  onChange={(e) => setDraft(prev => ({ ...prev, localCount: Number(e.target.value) || 0 }))}
+                                />
+                              )}
+                            </Field>
                           </div>
 
                           <Switch

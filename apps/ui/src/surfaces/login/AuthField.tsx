@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FocusEvent } from 'react'
 import { ErrorState } from '../../components/ErrorState.tsx'
 import { Field } from '../../components/Field.tsx'
 import { Input, type InputProps } from '../../components/Input.tsx'
+import { ApiError } from '../../lib/api-client.ts'
+import { useI18n } from '../../lib/i18n.tsx'
 
 /** Keep the first pass quiet. Check a field on blur, then update its feedback as the value changes. */
 export function useAuthFields<Name extends string>(errors: Record<Name, string | null>) {
@@ -58,18 +60,21 @@ export function AuthField({ id, label, hint, error, ...input }: AuthFieldProps) 
 
 interface AuthFailureProps {
   readonly title: string
-  readonly error: { message: string; unknownOutcome: boolean } | null
+  /** What was thrown; null when nothing failed. */
+  readonly error: unknown
 }
 
 export function AuthFailure({ title, error }: AuthFailureProps) {
+  const { t } = useI18n()
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (error) panel.current?.focus()
   }, [error])
   if (!error) return null
+  const unknownOutcome = error instanceof ApiError && error.unknownOutcome
   return (
     <div ref={panel} tabIndex={-1} className="rounded-card">
-      <ErrorState title={error.unknownOutcome ? undefined : title} message={error.message} unknownOutcome={error.unknownOutcome} />
+      <ErrorState title={unknownOutcome ? undefined : title} message={error instanceof ApiError ? error.message : t('states.errorDefaultBody')} unknownOutcome={unknownOutcome} />
     </div>
   )
 }

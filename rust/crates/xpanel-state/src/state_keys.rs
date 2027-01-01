@@ -40,7 +40,13 @@ struct ValueRule {
     newer: fn(rel: &str, key: &str, text: &str) -> bool,
 }
 
-const VALUE_RULES: [ValueRule; 3] = [
+const VALUE_RULES: [ValueRule; 4] = [
+    ValueRule {
+        name: "value:alert-channel-ntfy-or-browser",
+        newer: |rel, key, text| {
+            is_alert_channels(rel) && key == "type" && matches!(text, "ntfy" | "browser")
+        },
+    },
     ValueRule {
         name: "value:database-name-with-hyphen-or-dot",
         newer: |rel, key, text| {
@@ -56,6 +62,10 @@ const VALUE_RULES: [ValueRule; 3] = [
         newer: |_, key, text| DOMAIN_KEYS.contains(&key) && has_hyphen_in_punycode(text),
     },
 ];
+
+fn is_alert_channels(rel: &str) -> bool {
+    rel.ends_with("/alerting/channels.json")
+}
 
 /// The flood limits. The record of a release that lacks [`FLOOD_LEVEL`] takes no field it does not
 /// know, so a rollback leaves out for it what came with the levels.
@@ -265,6 +275,7 @@ pub fn values_refused_by(root: &Path, known: Option<&str>) -> Result<Vec<String>
     let forwards = paths::server_file(DOMAIN_FORWARDS_FILE);
     each_record(root, |rel, saved| {
         if rel == forwards
+            || is_alert_channels(&rel)
             || paths::is_generation_managed_server_file(&rel)
             || paths::is_generation_managed_reseller_file(&rel)
             || paths::is_generation_managed_account_file(&rel)

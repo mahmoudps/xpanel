@@ -12,7 +12,8 @@ use std::collections::BTreeSet;
 use xpanel_agent::directory_privacy;
 use xpanel_agent::dns_host::{self, DnssecRequest, DnssecView};
 use xpanel_agent::executor::{HostAction, LinuxHostExecutor};
-use xpanel_agent::system_updates::{list_updates, reboot_required};
+use xpanel_agent::opendkim;
+use xpanel_agent::system_updates::{APT_UPGRADE, list_updates, reboot_required};
 use xpanel_os::SupportedOs;
 use xpanel_os::os_release::{classify_release, read_os_release};
 use xpanel_os::web::{DEFAULT_TLS_CERT, DEFAULT_TLS_KEY, cert_paths};
@@ -25,8 +26,17 @@ async fn main() {
     match args[..] {
         ["--disposable-host", "--configure", php] => configure(&os, php).await,
         ["--disposable-host", "--ask"] => ask(&os).await,
-        _ => panic!("in a container: --disposable-host --configure PHP_VERSION, then --ask"),
+        ["--disposable-host", "--answer-postfix"] => answer_postfix().await,
+        _ => panic!(
+            "in a container: --disposable-host --configure PHP_VERSION, --ask or --answer-postfix"
+        ),
     }
+}
+
+/// The agent's answers to Postfix about other mail domains, until it is stopped.
+async fn answer_postfix() {
+    println!("{}", xpanel_agent::mta_sts::tick().await.unwrap());
+    std::future::pending::<()>().await;
 }
 
 async fn configure(os: &SupportedOs, php: &str) {
@@ -64,6 +74,8 @@ async fn configure(os: &SupportedOs, php: &str) {
         wrote.unwrap_or_else(|e| panic!("{}: {}", f.path, e.message));
     }
     println!("ok {} files written", compiled.files.len());
+    let signed = ["alice.example.com".to_owned()];
+    opendkim::ensure_signing(&executor, &signed).await.unwrap();
     // The script puts it into a folder beside lines of the account that let everybody in.
     let block = directory_privacy::render_block("/home/bob", "public_html/staff", "Staff", true);
     std::fs::write("/root/password-block", block.join("\n") + "\n").unwrap();
@@ -111,7 +123,9 @@ async fn ask(os: &SupportedOs) {
     }
 
     let restart = reboot_required(&executor, os.family).await;
-    let updates = list_updates(&executor, os.family, "upgrade").await.unwrap();
+    let updates = list_updates(&executor, os.family, APT_UPGRADE)
+        .await
+        .unwrap();
     assert!(restart.is_some() && updates.holds.is_some());
     for package in &updates.packages {
         let known = package["candidate"].is_string() && package["held"].is_boolean();

@@ -102,7 +102,7 @@ async fn post_signed<T: AlertTransport>(
         ("x-xpanel-event".to_owned(), event.to_owned()),
         ("x-xpanel-delivery".to_owned(), delivery_id.to_owned()),
     ];
-    match transport.post(url, body, &headers).await {
+    match transport.post(url, body.as_bytes(), &headers).await {
         Ok((status, _)) => Attempt {
             status: Some(status),
             error: None,
@@ -337,7 +337,10 @@ async fn post_error<T: AlertTransport>(
             format!("Sentry sentry_version=7, sentry_client=xpanel/1, sentry_key={key}"),
         ),
     ];
-    match transport.post(&envelope_url, &body, &headers).await? {
+    match transport
+        .post(&envelope_url, body.as_bytes(), &headers)
+        .await?
+    {
         (status, _) if delivered(status) => Ok((status, event_id)),
         (status, _) => Err(("delivery_failed", Some(status))),
     }
@@ -421,13 +424,14 @@ mod tests {
         async fn post(
             &self,
             url: &str,
-            body: &str,
+            body: &[u8],
             headers: &[(String, String)],
         ) -> std::result::Result<(u16, String), SendError> {
+            let body = String::from_utf8(body.to_vec()).unwrap();
             self.sent
                 .lock()
                 .unwrap()
-                .push((url.to_owned(), body.to_owned(), headers.to_vec()));
+                .push((url.to_owned(), body, headers.to_vec()));
             Ok((self.status, String::new()))
         }
     }

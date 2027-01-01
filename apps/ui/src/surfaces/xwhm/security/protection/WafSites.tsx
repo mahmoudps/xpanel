@@ -27,6 +27,8 @@ interface Website {
   readonly exceptions: number
   /** Whether its cookies are guarded by a choice of its own. */
   readonly cookies: boolean
+  /** Whether AI crawlers are turned away by a choice of its own. */
+  readonly crawlers: boolean
   readonly sensor: SensorSummary | undefined
   /** Whether the site is protected together with Cloudflare, and whether that works. */
   readonly front: 'ok' | 'failed' | null
@@ -86,6 +88,7 @@ export function WafSites({ sites, mode, hits, change, onReload }: {
       return {
         ...site, seen: met.get(site.name), now: levelNow(entry, mode, policy?.adaptive), own: ownLevel(entry) !== null,
         exceptions: entry?.exceptions?.length ?? 0, cookies: (sensors?.cookiesAvailable ?? false) && (entry?.cookies ?? false),
+        crawlers: entry?.blockAiCrawlers ?? false,
         sensor: sensors?.sites[site.name], front: front ? front.error ? 'failed' : 'ok' : null,
       }
     }).toSorted((a, b) => (b.seen?.hits ?? 0) - (a.seen?.hits ?? 0) || a.name.localeCompare(b.name))
@@ -114,10 +117,11 @@ export function WafSites({ sites, mode, hits, change, onReload }: {
         <div className="min-w-44 max-sm:min-w-0">
           <Bdi className="font-semibold text-text wrap-anywhere">{row.name}</Bdi>
           {row.account && <div className="text-[13px] leading-(--ds-lh-13) text-text-2"><Bdi>{row.account}</Bdi></div>}
-          {(row.front || row.cookies || row.exceptions > 0) && (
+          {(row.front || row.cookies || row.crawlers || row.exceptions > 0) && (
             <div className="mt-2 flex flex-wrap gap-2">
               {row.front && <StatusBadge tone={row.front === 'ok' ? 'ok' : 'bad'} label="Cloudflare" />}
               {row.cookies && <StatusBadge tone="ok" label={t('xwhmSecurity.protection.cookies')} />}
+              {row.crawlers && <StatusBadge tone="ok" label={t('xwhmSecurity.protection.crawlersBlocked')} />}
               {row.exceptions > 0 && <StatusBadge tone="neutral" label={t('xwhmSecurity.protection.rulesOff', { count: row.exceptions })} />}
             </div>
           )}

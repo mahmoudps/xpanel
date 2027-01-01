@@ -30,13 +30,17 @@ pub(crate) fn is_old() -> bool {
     })
 }
 
-/// `argv` as this host's systemd-run takes it; any other command is unchanged.
+/// `argv` as this host's systemd-run takes it, also where a shell starts that one, as in a pipe
+/// of its own; any other command is unchanged.
 pub(crate) fn host_argv(argv: &[String]) -> Cow<'_, [String]> {
-    if argv.first().is_some_and(|a| a == SYSTEMD_RUN) {
-        host_options(argv)
-    } else {
-        Cow::Borrowed(argv)
+    match argv.iter().position(|a| a == SYSTEMD_RUN) {
+        Some(at) if is_old() => Cow::Owned(for_old_from(argv, at)),
+        _ => Cow::Borrowed(argv),
     }
+}
+
+fn for_old_from(argv: &[String], at: usize) -> Vec<String> {
+    [argv[..at].to_vec(), for_old(&argv[at..])].concat()
 }
 
 /// The same for a command line without the program's name.
@@ -74,6 +78,22 @@ fn for_old(argv: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_that_a_shell_starts_is_translated_and_the_words_before_it_are_not() {
+        let argv = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let before = "/usr/bin/bash -c x bash 3 mariadb-dump -- --property=ProtectClock=yes";
+        let given = argv(&format!(
+            "{before} {SYSTEMD_RUN} --working-directory=/home/a --property=ProtectClock=yes -- /bin/x --working-directory=/y"
+        ));
+        let at = given.iter().position(|a| a == SYSTEMD_RUN).unwrap();
+        assert_eq!(
+            for_old_from(&given, at),
+            argv(&format!(
+                "{before} {SYSTEMD_RUN} --property=WorkingDirectory=/home/a -- /bin/x --working-directory=/y"
+            ))
+        );
+    }
 
     #[test]
     fn an_old_systemd_run_gets_only_what_it_knows() {

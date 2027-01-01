@@ -1008,6 +1008,34 @@ impl BandwidthMeterService {
         saved.map(|()| changes)
     }
 
+    /// Runs `rename`, which gives an account its other name in the saved state and moves its log
+    /// folder, with no collection between it and the cursors that follow: a log under a path
+    /// without a cursor is counted again from its start.
+    pub(crate) async fn rename_account(
+        &self,
+        from: &str,
+        to: &str,
+        rename: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let _guard = self.lock.lock().await;
+        rename()?;
+        let Some(mut ledger) = self.read_ledger() else {
+            return Ok(());
+        };
+        let folder = |user: &str| format!("{}/", self.log_dir.join(user).display());
+        let (from, to) = (folder(from), folder(to));
+        let new = |path: String| match path.strip_prefix(&from) {
+            Some(rest) => format!("{to}{rest}"),
+            None => path,
+        };
+        ledger.cursors = std::mem::take(&mut ledger.cursors)
+            .into_iter()
+            .map(|(path, cursor)| (new(path), cursor))
+            .collect();
+        ledger.resume_at = ledger.resume_at.take().map(new);
+        atomic_write_json(&self.ledger_path, &ledger, 0o600)
+    }
+
     /// Rotates the site logs the meter follows, under the meter's lock so no collection reads
     /// between a rename and its cursor check.
     pub async fn rotate_logs<C: crate::log_rotation::RotationCommands>(
@@ -1475,6 +1503,45 @@ mod tests {
         let tomorrow = now + time::Duration::days(1);
         let run = meter.rotate_logs(&paths, &host, tomorrow).await.unwrap();
         assert_eq!((run.rotated, run.failures), (600, 0));
+    }
+
+    #[tokio::test]
+    async fn an_account_with_another_name_goes_on_where_its_logs_were_read() {
+        let dir = crate::test_dir::TestDir::new("xpanel-bw");
+        let (meter, _state, folder) = meter_of(&dir, &["a.test".to_owned()]);
+        let now = OffsetDateTime::now_utc();
+        std::fs::write(folder.join("a.test.access.log"), line(&now_iso(now), 9, 1)).unwrap();
+        meter.collect_at(now).await.unwrap();
+        let before = meter.read_ledger().unwrap();
+
+        // A state that could not be written moves no cursor.
+        let refused = || {
+            Err(crate::error::xpanel_err(
+                xpanel_core::ErrorCode::ServiceUnavailable,
+                "full",
+            ))
+        };
+        assert!(
+            meter
+                .rename_account("alice", "alicia", refused)
+                .await
+                .is_err()
+        );
+        assert_eq!(meter.read_ledger().unwrap(), before);
+
+        (meter.rename_account("alice", "alicia", || Ok(())).await).unwrap();
+        let after = meter.read_ledger().unwrap();
+        let moved = dir.join("logs/alicia/nginx/a.test.access.log");
+        assert_eq!(
+            after.cursors.keys().collect::<Vec<_>>(),
+            [&moved.display().to_string()]
+        );
+        assert_eq!(after.months, before.months);
+        // The way back, and again where it is done.
+        for _ in 0..2 {
+            (meter.rename_account("alicia", "alice", || Ok(())).await).unwrap();
+            assert_eq!(meter.read_ledger().unwrap(), before);
+        }
     }
 
     #[tokio::test]

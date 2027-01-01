@@ -10,7 +10,7 @@ use xpanel_core::{ErrorCode, Result};
 use super::clean::{held, trash_for_good};
 use super::originals::Software;
 use super::programs::{Program, installed, names};
-use super::{Found, KEEP_DAYS, Original, Record, allowed, helper, iso, joined, pages};
+use super::{Found, KEEP_DAYS, Original, Record, WRITES, allowed, helper, iso, joined, pages};
 use crate::account_software::{AccountRun, account_command};
 use crate::antivirus::quarantine_folder;
 use crate::host_call::refused;
@@ -272,6 +272,7 @@ pub(super) async fn program(
     let now = OffsetDateTime::now_utc();
     let place = program.folder();
     // Written down before the change: work that ends halfway can then be taken back.
+    let one = WRITES.lock().await;
     let mut record = Record::read(&acc.account.id)?;
     record.originals.push(Original {
         id: id.clone(),
@@ -284,6 +285,7 @@ pub(super) async fn program(
         program: Some(program.clone()),
     });
     record.write(&acc.account.id)?;
+    drop(one);
     notice(state, acc, program, true).await;
     let exchanged = exchange(state, acc, &new, &to, &held(&id)).await;
     notice(state, acc, program, false).await;
@@ -291,7 +293,7 @@ pub(super) async fn program(
     if let Err(e) = exchanged {
         // Everything went back, unless a part of the old version is still kept.
         if is_empty(state, acc, &held(&id)).await {
-            forget(acc, &id)?;
+            forget(acc, &id).await?;
             trash_for_good(state, acc, held(&id)).await;
         }
         return Err(e);
@@ -308,20 +310,22 @@ pub(super) async fn program(
         tracing::warn!(domain = %domain.name, page, "the update made this page worse");
         let new = back(state, acc, &id, program).await?;
         trash_for_good(state, acc, new).await;
-        forget(acc, &id)?;
+        forget(acc, &id).await?;
         return Err(refused(
             ErrorCode::PreconditionFailed,
             "site_worse",
             "a page of the website got worse with the new version; the old version is back",
         ));
     }
+    let _one = WRITES.lock().await;
     let mut record = Record::read(&acc.account.id)?;
     set_version(&mut record, program, &newest);
     record.write(&acc.account.id)
 }
 
 /// Takes one entry off the list of what is kept.
-fn forget(acc: &AccountRecord, id: &str) -> Result<()> {
+async fn forget(acc: &AccountRecord, id: &str) -> Result<()> {
+    let _one = WRITES.lock().await;
     let mut record = Record::read(&acc.account.id)?;
     record.originals.retain(|o| o.id != id);
     record.write(&acc.account.id)
@@ -457,6 +461,7 @@ pub(super) async fn keys(state: &AgentAppState, acc: &AccountRecord, install: &s
         mode: mode_of(state, acc, &path).await,
     };
     helper(state, acc, request).await?;
+    let _one = WRITES.lock().await;
     let mut record = Record::read(&acc.account.id)?;
     let at = iso(OffsetDateTime::now_utc());
     record.renewed.insert(install.to_owned(), at);

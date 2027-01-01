@@ -1040,16 +1040,19 @@ pub fn assert_mariadb_name(name: &str) -> Result<String> {
 }
 
 /// A MariaDB user name the panel can hold: a database name's letters within the user length,
-/// and none of the accounts MariaDB and the panel make for themselves.
+/// and none of the accounts MariaDB and the panel make for themselves. Some panels name a user
+/// `shop@example.com`: both sides of the `@` follow the same rule.
 pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
-    let name = assert_mariadb_name(name)?;
+    for part in name.splitn(2, '@') {
+        assert_mariadb_name(part)?;
+    }
     if name.len() > DB_USER_MAX {
         return Err(validation(format!(
             "database user name exceeds {DB_USER_MAX} characters"
         )));
     }
     let low = name.to_ascii_lowercase();
-    if MARIADB_ACCOUNTS.contains(&low.as_str())
+    if MARIADB_ACCOUNTS.contains(&low.split('@').next().unwrap_or_default())
         || MARIADB_ACCOUNT_HEADS.iter().any(|h| low.starts_with(h))
         || low.ends_with(".definer")
     {
@@ -1057,7 +1060,7 @@ pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
             "{name} is an account of MariaDB itself"
         )));
     }
-    Ok(name)
+    Ok(name.to_owned())
 }
 
 /// Whether a database or database user name that came from a source may stay as it was written.
@@ -1694,8 +1697,13 @@ pub fn validate_account_file(a: &StoredAccount) -> Result<StoredAccount> {
                     "homeMove.resumeStatus must be active or suspended",
                 ));
             }
+            let other = match &hm.username {
+                Some(name) => Some(validate_username(name)?),
+                None => None,
+            };
             Some(HomeMove {
-                to: validate_home(&hm.to, Some(&username))?,
+                to: validate_home(&hm.to, Some(other.as_ref().unwrap_or(&username)))?,
+                username: other,
                 resume_status: hm.resume_status,
                 resume_reason: match &hm.resume_reason {
                     Some(r) => Some(assert_line(r, 512, "resumeReason", false)?),
@@ -1707,6 +1715,11 @@ pub fn validate_account_file(a: &StoredAccount) -> Result<StoredAccount> {
                 },
             })
         }
+        None => None,
+    };
+
+    let held_username = match &a.held_username {
+        Some(name) => Some(validate_username(name)?),
         None => None,
     };
 
@@ -1757,6 +1770,7 @@ pub fn validate_account_file(a: &StoredAccount) -> Result<StoredAccount> {
         },
         suspend_locked: a.suspend_locked,
         home_move,
+        held_username,
     })
 }
 
@@ -2032,6 +2046,9 @@ pub fn assert_domain_change(
         sanitize_php_ini(&after.php.ini, None).map_err(|e| e.on_field("php"))?;
     }
     assert_function_names(&after.php.disabled_functions).map_err(|e| e.on_field("php"))?;
+    if let Some(seconds) = after.php.slow_log_seconds {
+        xpanel_os::web_backend::assert_slow_log_seconds(seconds).map_err(|e| e.on_field("php"))?;
+    }
     let was = before.map(|b| b.site.clone().unwrap_or_default());
     let now = after.site.clone().unwrap_or_default();
     assert_site_options(&SiteOptions {
@@ -2182,12 +2199,14 @@ pub fn validate_service_user_file(
     if u.services.webdisk && ftp_dir.chars().any(char::is_whitespace) {
         return Err(validation("a Web Disk directory may not contain blanks"));
     }
+    let login = format!("{local_part}@{}", dom.name);
     Ok(StoredServiceUser {
+        mail_access: u.mail_access.validated(&login)?,
         id,
         account_id,
         domain_id,
-        local_part: local_part.clone(),
-        login: format!("{local_part}@{}", dom.name),
+        local_part,
+        login,
         password_hash: assert_service_hash(&u.password_hash)?,
         services: u.services,
         mailbox_quota_mb: u.mailbox_quota_mb,
@@ -4202,6 +4221,7 @@ pub fn validate_sec_waf_sites(s: &SecWafSites) -> Result<SecWafSites> {
                 level: entry.level,
                 exceptions,
                 cookies: entry.cookies,
+                block_ai_crawlers: entry.block_ai_crawlers,
             },
         );
     }
@@ -4209,6 +4229,7 @@ pub fn validate_sec_waf_sites(s: &SecWafSites) -> Result<SecWafSites> {
         sites,
         adaptive: s.adaptive,
         cookies: s.cookies,
+        block_ai_crawlers: s.block_ai_crawlers,
     })
 }
 
@@ -4372,6 +4393,7 @@ mod tests {
         assert!(assert_mariadb_name(&format!("a_{}", "b".repeat(61))).is_ok());
         assert!(assert_mariadb_name(&format!("a_{}", "b".repeat(62))).is_err());
         assert!(assert_mariadb_user_name(&"a".repeat(32)).is_ok());
+        assert!(assert_mariadb_user_name("shopdata@example.com").is_ok());
         for bad in [
             "root",
             "Mysql",
@@ -4381,6 +4403,10 @@ mod tests {
             "mysql.session",
             "xpsso-1-ab",
             "my-shop.definer",
+            "root@example.com",
+            "shop@",
+            "@example.com",
+            "a@b@c",
             &"a".repeat(33),
             &"a".repeat(40),
         ] {
@@ -4498,6 +4524,7 @@ mod tests {
             trash: None,
             suspend_locked: None,
             home_move: None,
+            held_username: None,
         }
     }
 

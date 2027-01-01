@@ -1,0 +1,72 @@
+{
+  "appPasswords": {
+    "title": "Device passwords",
+    "note": "Give each phone or mail program its own password. If you lose a device, remove its password alone; everything else keeps working.",
+    "add": "Create device password",
+    "device": "Device name",
+    "deviceNote": "For example: phone, office computer.",
+    "created": "Created",
+    "noneTitle": "No device passwords",
+    "noneNote": "Your devices use the mailbox password.",
+    "madeNote": "Enter this password on the device now. It is shown only once.",
+    "userName": "User name:",
+    "only": "Only device passwords for mail programs",
+    "onlyNote": "The mailbox password then opens webmail only, where two-factor sign-in protects it.",
+    "onlySaved": "Sign-in of mail programs updated",
+    "remove": "Remove device password",
+    "removeOf": "Remove the password of {label}",
+    "removeNote": "The device is signed out at once and cannot read or send mail until it gets a new password.",
+    "removed": "Device password removed"
+  },
+  "sharing": {
+    "title": "Mailbox sharing",
+    "add": "Share with a colleague",
+    "with": "Share with",
+    "what": "What to share",
+    "whole": "The whole mailbox",
+    "may": "The colleague may",
+    "rights": {
+      "read": "Read",
+      "write": "Read and change"
+    },
+    "rightsNote": {
+      "read": "Open messages. Nothing can be moved, marked or deleted.",
+      "write": "Also mark, move, add and delete messages."
+    },
+    "sendAs": "May send from this address",
+    "sendAsNote": "Messages then leave as {mailbox}.",
+    "sendsAs": "Sends from this address",
+    "save": "Share",
+    "saved": "Mailbox shared",
+    "noneTitle": "Not shared with anybody",
+    "noneNote": "A colleague finds it among the folders in webmail and in mail programs, without your password.",
+    "needsAnother": "Sharing needs a second mailbox in this account.",
+    "received": "Shared with this mailbox",
+    "shownAs": "Shown as",
+    "remove": "Stop sharing",
+    "removeOf": "Stop sharing with {mailbox}",
+    "removeNote": "The colleague loses access at once. No message is deleted.",
+    "removed": "Sharing stopped",
+    "by": "Shared by {mailbox}",
+    "readOnly": "Read only",
+    "choose": "Choose a mailbox"
+  },
+  "mailImport": {
+    "title": "Import mail",
+    "note": "Copies the messages of a mailbox on another server into this one. Nothing changes on the other server.",
+    "server": "IMAP server",
+    "port": "Port",
+    "user": "User name",
+    "password": "Password",
+    "passwordNote": "Used for this import only and not saved. Large providers ask for an app password here.",
+    "check": "Check and show folders",
+    "folders": "Folders to bring",
+    "total": "{count, plural, one {# message} other {# messages}}",
+    "start": "Start import",
+    "stopping": "The import is being stopped",
+    "brought": "{count, plural, one {# new message arrived.} other {# new messages arrived.}}",
+    "mayClose": "The import goes on when you close this window.",
+    "again": "Import again",
+    "againNote": "Run it again at any time: it brings only what is new and makes no duplicates."
+  }
+}

@@ -65,7 +65,7 @@ async function open(browser, name, language, width, sending = setup.sending) {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin !== origin) return route.abort()
-    if (/^\/(assets|fonts\/plex)\/[\w.-]+$/.test(url.pathname)) return route.fulfill({ path: resolve(dist, url.pathname.slice(1)) })
+    if (/^\/((assets|fonts\/plex)\/[\w.-]+|start\.js)$/.test(url.pathname)) return route.fulfill({ path: resolve(dist, url.pathname.slice(1)) })
     if (!url.pathname.startsWith('/api/')) return route.fulfill({ path: resolve(dist, 'index.html') })
     if (request.method() !== 'GET') {
       sent.push([url.pathname, request.postDataJSON()])

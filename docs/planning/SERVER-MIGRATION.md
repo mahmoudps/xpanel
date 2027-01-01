@@ -399,7 +399,8 @@ sections of section 7 came on 2026-12-20.
   website on CyberPanel and aaPanel). An account whose name cannot be passed on safely is named (`source.unlisted`), and
   so is a panel this server does not read (`source.otherPanel`). Each is sent as a stream in the layout of that panel's
   own backup, which is not run, because it leaves much of an account behind (14.5), and is read by the same archive
-  reader as an uploaded backup (section 13). `user` is the name the account gets here, made from its login or
+  reader as an uploaded backup (section 13). The accounts of Virtualmin and CloudPanel come from the settings of their
+  services with the panel's records beside them (14.11). `user` is the name the account gets here, made from its login or
   its domain. `sourceAccount` is its name on the source.
   HestiaCP and DirectAdmin count an account's disk in a nightly job; until it has run the home is measured.
 - Changing the host or SSH port clears the trusted key, discovered accounts, packages and settings. A new scan
@@ -723,6 +724,7 @@ into an xPanel server in place (section 18).
 | HestiaCP, Plesk, DirectAdmin | the panel's own account backup | the stream, always (14.5) | stream: settings and dumps by the panel's own records and tools, content straight from the disk (14.5) | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
 | CyberPanel | its own website backup | the stream, always: its own backup leaves much of a site behind (14.5) | the same stream | content delta and fresh dumps by the same stream (14.5) | upload of a backup the user made |
 | aaPanel | none: its backup of a site holds the files alone | the stream, always (14.11) | the same stream | content delta and fresh dumps by the same stream | none |
+| Virtualmin, CloudPanel | none | the stream, always: the settings of the server's services with the panel's records (14.11) | the same stream | content delta and fresh dumps by the same stream | none |
 | No panel | none | the stream, always: the settings of its web servers, PHP, databases and cron (14.11); for a folder no web server serves, its files and chosen databases | the same stream | content delta and fresh dumps by the same stream | none |
 
 One import record, one review, one build and one restore serve every row: a method only decides how the archive
@@ -1617,6 +1619,36 @@ folder as `home/` and its mail as `mail/<domain>/` into one stream.
   folder (`web-config-not-imported`): the refused addresses, the rules for web addresses, file types, browsers and
   countries, and the limits of requests. What the firewall is installed with, and its exceptions, are not.
 - A folder where nginx keeps pages for a while (`proxy_cache_path`) is left out of the site's files.
+
+**Virtualmin and CloudPanel** (`cpanel_import/{virtualmin,cloudpanel}.{sh,rs}`, `cpanel_import/recorded.rs`). Both set up
+the web server, PHP and the database server of the system, so their sites, PHP versions, databases and grants are read as
+those of a server without a panel, below. A second script goes before that one and prints the panel's records, which
+decide what an account is and add what the services do not say. Every command of both only reads; no command of
+Virtualmin is run, since one that lists can write its records again. A plain password in a record is never printed. Both
+readers were written against the published format of the records and tried on fixtures, then on a real installation:
+Virtualmin 8.3.0 with Apache and CloudPanel 2.5.4, both on Debian 12, with sites that each hold a hard case.
+
+- Where root needs a password for the database server, the one the panel holds is used: `pass` of Webmin's
+  `mysql/config`, or what `clpctl db:show:master-credentials` prints. It stays on the source and reaches the client
+  through its environment alone.
+- A site a record names and the system has no user for is named beside the list (`source.unlisted`), with every site of
+  the web server that no record has. A database a record lists and the server lacks is named (`database-skipped`).
+- **Virtualmin**: an account is a top-level virtual server with its sub-servers and aliases. Its records
+  (`/etc/webmin/virtual-server/domains/<id>`) name the user, the home, the web folder, the PHP version, the databases,
+  the plan and the limits. Mailboxes are the logins of the server's group: the folder of their mail comes from Postfix
+  and Dovecot, their addresses, forwarders, catch-all and automatic replies from the tables Postfix names, their quota
+  from `repquota`. Zones come from the files BIND names. What Virtualmin writes into a site for itself (the names and
+  redirects of webmail and of the panel, the page of a disabled server) is left out.
+- A Virtualmin server that is switched off arrives switched off, with the passwords and tasks it had before; one
+  sub-server that is off arrives off alone.
+- Named and not moved from Virtualmin: a forwarder to a program, tables of addresses in LDAP or a database, mail outside
+  the account's home, rules for procmail, tasks of a mailbox's own login, a zone on another name server.
+- **CloudPanel** (version 2): each site has a Linux user of its own, so each is an account. The records are the panel's
+  SQLite file, opened for reading. Node.js and Python sites become applications (14.12); tasks come from the records and
+  the user's crontab; FTP users keep their password.
+- Named and not moved from CloudPanel: SSH users, a database on another server, a Varnish cache in front of a site, the
+  target of a reverse-proxy site. It has no mail server and no name server, and the report says so (`mail-not-carried`).
+- Neither panel can be converted in place.
 
 **A server without a panel** (`cpanel_import/generic.sh`, `cpanel_import/generic.rs`). One script asks the services what
 they run with, and the transfer, the list of accounts and the in-place read all take its answer. It writes nothing.

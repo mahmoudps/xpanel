@@ -1,4 +1,5 @@
 mod route_table;
+mod software_passkey;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -36,9 +37,9 @@ use xpanel_db::repos::sessions::{NewSession, SessionImpersonator, create_session
 use xpanel_db::repos::team::save_team_password_link;
 use xpanel_state::paths::{self, Scope, ServerRecord};
 use xpanel_state::{
-    DomainPatch, FpmSettings, IpOwnerKind, IpRole, MutationOptions, NewAccount, NewFeatureList,
-    NewPlan, NewReseller, NewServiceUser, PhpSettings, ResellerOversell, ServerIpEntry,
-    ServiceUserServices, StateStore, StateStoreConfig,
+    DomainPatch, FeatureListPatch, FpmSettings, IpOwnerKind, IpRole, MutationOptions, NewAccount,
+    NewFeatureList, NewPlan, NewReseller, NewServiceUser, PhpSettings, ResellerOversell,
+    ServerIpEntry, ServiceUserServices, StateStore, StateStoreConfig,
 };
 
 const SERVER_SECRET: &str = "phase4b-contract-server-secret-32-bytes!";
@@ -143,6 +144,7 @@ fn default_php() -> PhpSettings {
         },
         ini: BTreeMap::new(),
         disabled_functions: Vec::new(),
+        slow_log_seconds: None,
     }
 }
 
@@ -258,6 +260,21 @@ fn shared_file_answer(head: &str) -> Option<(u16, String)> {
     }
     head.starts_with("GET /files/share/")
         .then(|| (200, "ready".to_owned()))
+}
+
+/// A name nobody proved, on a server that asks for a proof (`domain-unproven`).
+fn domain_proof_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
+    head.starts_with("POST /host/domain-proof/check ").then(|| {
+        if !drop_log.with_file_name("domain-unproven").exists() {
+            return (200, r#"{"allowed":true}"#.to_owned());
+        }
+        let sent: Value =
+            serde_json::from_str(head.split("\r\n\r\n").nth(1).unwrap_or_default()).unwrap();
+        let name = format!("_xpanel-proof.{}", sent["name"].as_str().unwrap());
+        let record = json!({ "name": name, "type": "TXT", "value": "xpanel=k3y" });
+        let answer = json!({ "allowed": false, "proven": null, "record": record });
+        (200, answer.to_string())
+    })
 }
 
 /// The agent removes what a deleted mailbox left, or cannot when a test asks for that.
@@ -657,6 +674,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         .or_else(|| database_rename_answer(&drop_log, &head))
                         .or_else(|| git_remote_answer(&drop_log, &head))
                         .or_else(|| shared_file_answer(&head))
+                        .or_else(|| domain_proof_answer(&drop_log, &head))
                         .or_else(|| forgotten_mailbox_answer(&drop_log, &head))
                         .or_else(|| quota_answer(&drop_log, &head)),
                 };
@@ -741,11 +759,14 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("POST /host/mailx/accounts/alice/retention ")
                     || head.starts_with("POST /host/mailx/accounts/alice/learn ")
                     || head.starts_with("POST /host/mailx/accounts/alice/quality-check ")
+                    || head.starts_with("POST /host/mailx/accounts/alice/mail-domains/check ")
                     || head.starts_with("GET /host/mail/log/account/alice")
                     || head.contains(" /transfers/cpanel-imports/")
                     || head.contains(" /accounts/alice/packages ")
                     || head.contains(" /accounts/alice/perl-modules")
                     || head.contains(" /accounts/alice/images ")
+                    || head.contains(" /accounts/alice/composer")
+                    || head.contains(" /accounts/alice/php/slow-log")
                     || head.contains(" /host/composer")
                     || (head.contains(" /accounts/")
                         && (head.contains("/virus-scan ")
@@ -767,6 +788,8 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("POST /mail/op/account.email.connect_devices")
                     || head.contains(" /accounts/alice/ssh/keys ")
                     || head.starts_with("POST /mail/op/webmail.contacts.")
+                    || head.starts_with("POST /mail/op/webmail.pull.")
+                    || head.starts_with("POST /mail/op/mailbox.access.changed ")
                     || head.starts_with("POST /mail/op/webmail.carry")
                     || head.starts_with("POST /mail/op/webmail.folders.")
                     || head.starts_with("POST /mail/op/webmail.drafts.")
@@ -808,7 +831,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("GET /host/monitoring/disk ")
                     || head.contains(" /accounts/alice/database-engines/phpmyadmin")
                     || head.starts_with("GET /accounts/alice/runtime/log?")
-                    || head.contains(" /host/site-software")
+                    || head.contains(" /host/applications")
                     || head.contains(" /host/dns-cluster")
                     || head.starts_with("POST /transfers/source-call ")
                     || head.starts_with("POST /transfers/site-probe ")
@@ -990,6 +1013,8 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         } else {
                             r#"{"contacts":1,"before":0,"entries":3,"entriesBefore":1,"entriesHeld":4,"entriesPlain":1}"#
                         }
+                    } else if head.starts_with("POST /mail/op/webmail.send ") {
+                        r#"{"mailbox":"sales@alice.example.test","messageId":"<1@alice.example.test>","savedToSent":true,"sender":"sales@alice.example.test"}"#
                     } else if head.starts_with("POST /mail/op/webmail.mailbox_settings.read ") {
                         r#"{"context":{"mailbox":"info@alice.example.test"},"settings":{"addresses":[],"loginAlerts":false,"alertKnownRanges":false,"plusFolders":"off"},"senderAvailable":true}"#
                     } else if head.starts_with("POST /mail/op/webmail.mailbox_settings.update ") {
@@ -1003,7 +1028,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /host/error-reporting/test ") {
                         r#"{"delivered":true,"status":200,"eventId":"e1"}"#
                     } else if head.starts_with("GET /host/monitoring/metrics ") {
-                        r#"{"host":{"load1":0.5}}"#
+                        r##"{"text":"# TYPE xpanel_cpus gauge\n# HELP xpanel_cpus Logical processors.\nxpanel_cpus 2\n# EOF\n"}"##
                     } else if head.starts_with("POST /host/dns/dnssec/") {
                         // The key store after a rollover start: the old CSK and the new one.
                         r#"{"view":{"zone":"alice.example.test","store":"ready","served":true,"signing":"signed","nsec":{"mode":"nsec","optOut":false,"narrow":false},"keys":[{"id":1,"type":"CSK","active":true,"published":true,"bits":256,"algorithm":"ECDSAP256SHA256","tag":11111,"ds":[],"dnskey":null},{"id":2,"type":"CSK","active":false,"published":true,"bits":256,"algorithm":"ECDSAP256SHA256","tag":22222,"ds":[],"dnskey":null}],"publication":"current","dnskeyTtl":3600,"observedAt":"2026-12-16T00:00:00Z"},"addedKeyIds":[2]}"#
@@ -1074,6 +1099,15 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         || head.starts_with("POST /host/mailx/accounts/alice/learn ")
                     {
                         r#"{"job":{"id":"0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f","status":"completed"}}"#
+                    } else if head
+                        .starts_with("POST /host/mailx/accounts/alice/mail-domains/check ")
+                    {
+                        match drop_log.with_file_name("policy-unsound").exists() {
+                            true => r#"{"ok":false,"unmodelled":true}"#,
+                            false => r#"{"ok":true,"unmodelled":true}"#,
+                        }
+                    } else if head.starts_with("POST /mail/op/mailbox.access.changed ") {
+                        r#"{"unconfirmed":[]}"#
                     } else if head.starts_with("POST /host/mailx/accounts/alice/quality-check ") {
                         r#"{"checkedAt":"2026-12-16T00:00:00Z","timedOut":false,"results":[]}"#
                     } else if head.starts_with("GET /host/mail/log/account/alice") {
@@ -1361,12 +1395,9 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                         .starts_with("POST /accounts/alice/database-engines/phpmyadmin/sign-on ")
                     {
                         r#"{"client":"phpmyadmin","action":"https://panel.example.test:8009/xpanel-signon.php","ticket":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expiresAt":"2026-12-16T00:01:00.000Z","sessionExpiresAt":"2026-12-16T00:30:00.000Z"}"#
-                    } else if head.starts_with("GET /host/site-software ") {
-                        r#"{"trust":{"state":"configured","keyIds":["rel-1"],"reason":null},"catalog":{"state":"read","reason":null,"keyId":"rel-1","sequence":3,"issuedAt":"2026-12-15T00:00:00.000Z","expiresAt":"2026-12-30T00:00:00.000Z","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","applications":[{"id":"drupal","name":"Drupal","versions":["11.1.0"],"stored":[]}]}}"#
-                    } else if head.starts_with("POST /host/site-software/import ") {
-                        r#"{"outcome":"imported","reason":null,"trust":{"state":"configured","keyIds":["rel-1"],"reason":null},"catalog":{"state":"read","reason":null,"keyId":"rel-1","sequence":4,"issuedAt":"2026-12-15T00:00:00.000Z","expiresAt":"2026-12-30T00:00:00.000Z","revision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","applications":[{"id":"drupal","name":"Drupal","versions":["11.1.0"],"stored":[]}]}}"#
-                    } else if head.starts_with("POST /host/site-software/artifacts ") {
-                        r#"{"received":4,"complete":true,"bytes":4}"#
+                    } else if head.contains(" /host/applications") {
+                        // `reason` and `sequence` after a check and an import, `installed` for the page.
+                        r#"{"state":"read","reason":null,"checkedAt":null,"sequence":3,"issuedAt":"2026-12-15T00:00:00.000Z","keyId":"rel-1","leftOut":0,"applications":[],"installed":[]}"#
                     } else if head.starts_with("GET /host/services/openlitespeed ")
                         && drop_log.with_file_name("ols-installed").exists()
                     {
@@ -1794,24 +1825,17 @@ async fn ssl_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16
 
 /// The agent's notification routes, run by its own code against the sandbox's extended state;
 /// a test message answers with one delivered and one refused channel. Each call is logged.
-/// The jobs the site applications agent answers for its changes, seeded by the test as ended.
+/// The jobs the agent answers for a change of an application, seeded by the test as ended.
 const APP_INSTALL_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000001";
-const APP_UPDATE_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000002";
 const APP_REMOVE_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000003";
 const APP_BROKEN_JOB: &str = "a1a1a1a1-0000-4000-8000-000000000004";
 
-/// The site applications agent: a release that asks for a database is refused until the API
-/// sends one (`application-account` holds the account id the agent names); then every change
-/// answers its job: a removal's returns the database it retired, and appId `broken`'s failed its
-/// readback after the database was created.
+/// The agent of the applications in sites: `application-installed` holds what it finds installed;
+/// a removal, an installation with the title `broken` and every other one answer their job.
 fn applications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
     let line = head.lines().next()?;
     let path = line.split(' ').nth(1)?;
-    if !(path.starts_with("/accounts/alice/applications")
-        || path.starts_with("/host/site-software/instances")
-        || path.starts_with("/host/site-software/target")
-        || path == "/host/site-software/jobs")
-    {
+    if !path.starts_with("/accounts/alice/applications") {
         return None;
     }
     let body = head.split("\r\n\r\n").nth(1).unwrap_or_default();
@@ -1821,54 +1845,33 @@ fn applications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(
         .open(drop_log)
         .ok()?;
     std::io::Write::write_all(&mut log, format!("{line} {body}\n").as_bytes()).ok()?;
-    let account =
-        std::fs::read_to_string(drop_log.with_file_name("application-account")).unwrap_or_default();
-    let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let job = |id: &str| {
-        Some((
-            202,
-            json!({ "job": { "id": id, "status": "running", "accountId": account } }).to_string(),
-        ))
-    };
-    let refuse = |reason: &str, extra: Value| {
-        let mut details = json!({ "stateChanged": false, "reason": reason });
-        details.as_object_mut()?.extend(extra.as_object()?.clone());
-        Some((
-            412,
-            json!({ "code": "PRECONDITION_FAILED", "detail": "refused", "details": details })
-                .to_string(),
-        ))
-    };
-    let rev = |c: &str| c.repeat(64);
-    match (line.starts_with("GET "), path.split('?').next()?) {
-        (true, "/accounts/alice/applications") => Some((200, json!({
-            "context": { "accountId": account, "username": "alice" },
-            "catalog": { "state": "read", "reason": null, "revision": rev("d"), "sequence": 5, "expiresAt": "2026-12-30T00:00:00.000Z",
-                "applications": [{ "id": "demo", "name": "Demo", "versions": ["1.0.0"] }, { "id": "other", "name": "Other", "versions": ["2.0.0"] }] },
-            "domains": [], "instances": [], "selected": null,
-        }).to_string())),
-        (true, "/host/site-software/instances") => Some((200, json!({ "instances": [{
-            "username": "alice", "accountId": account, "domainId": "dom-1", "domain": "alice.example.test", "path": "",
-            "appId": "demo", "version": "1.0.0", "previousVersion": null, "database": null,
-            "updatedAt": "2026-12-16T00:00:00.000Z", "revision": rev("e"), "accountStatus": "active",
-        }] }).to_string())),
-        (true, "/host/site-software/target") => Some((200, json!({
-            "state": "read", "reason": null, "revision": rev("c"), "catalogRevision": rev("d"), "writesAvailable": true,
-        }).to_string())),
-        (false, "/accounts/alice/applications/recover") => Some((200, json!({
-            "results": [{ "transactionId": "t0", "state": "restored", "verified": true }],
-            "discard": [{ "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" }],
-        }).to_string())),
-        (false, _) if req["action"] == "remove" => job(APP_REMOVE_JOB),
-        (false, _) if req["action"] == "install" && req["database"].is_null() => refuse(
-            "application_database_required",
-            json!({ "accountId": account, "database": { "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" } }),
-        ),
-        (false, _) if req["appId"] == "broken" => job(APP_BROKEN_JOB),
-        (false, _) if req["action"] == "update" => job(APP_UPDATE_JOB),
-        (false, _) => job(APP_INSTALL_JOB),
-        _ => None,
+    if line.starts_with("GET ") {
+        let installed = std::fs::read_to_string(drop_log.with_file_name("application-installed"));
+        let installed: Value =
+            serde_json::from_str(installed.as_deref().unwrap_or("[]")).unwrap_or(json!([]));
+        let app = |id: &str, kind: &str, database: bool, served: Option<&str>| {
+            json!({ "id": id, "kind": kind, "name": id, "versions": ["2.0", "1.0"],
+                "category": "office", "license": "MIT", "website": "https://demo.example",
+                "summary": { "en": "A demo.", "ar": "تطبيق للتجربة." },
+                "phpMinimum": "8.1", "phpMaximum": "8.4", "managedBy": null, "signInWith": null,
+                "database": database, "servedFolder": served })
+        };
+        let view = json!({ "indexRead": true, "sites": [], "installed": installed, "applications": [
+            app("demo", "site", true, None), app("other", "site", true, None),
+            app("school", "site", false, Some("public")), app("board", "container", false, None),
+        ] });
+        return Some((200, view.to_string()));
     }
+    let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let id = match (req["action"].as_str(), req["title"].as_str()) {
+        (Some("remove"), _) => APP_REMOVE_JOB,
+        (_, Some("broken")) => APP_BROKEN_JOB,
+        _ => APP_INSTALL_JOB,
+    };
+    Some((
+        202,
+        json!({ "job": { "id": id, "status": "running" } }).to_string(),
+    ))
 }
 
 fn notifications_agent_answer(drop_log: &std::path::Path, head: &str) -> Option<(u16, String)> {
@@ -4412,12 +4415,12 @@ async fn disabled_feature_list_tool_denial_is_server_enforced() {
             "/api/domains".to_owned(),
             Some(json!({ "name": "sub.alice.example.test", "kind": "subdomain" })),
         ),
-        (Method::GET, "/api/account/staging".to_owned(), None),
+        (Method::GET, "/api/account/site-copies".to_owned(), None),
         (Method::GET, "/api/account/ssh/keys".to_owned(), None),
         (Method::GET, "/api/account/web-stats".to_owned(), None),
         (
             Method::POST,
-            format!("/api/account/staging/{alice_dom_id}/copy"),
+            format!("/api/account/site-copies/{alice_dom_id}/refresh"),
             Some(json!({})),
         ),
         (
@@ -6506,10 +6509,10 @@ fn change_reseller(fix: &TestFixture, id: &str, patch: xpanel_state::ResellerPat
         .unwrap();
 }
 
-/// Each action WHMCS sends changes the account it names, or answers why it did not; the switch
+/// Each action a billing system sends changes the account it names, or answers why it did not; the switch
 /// and the allowed addresses are checked on every call.
 #[tokio::test]
-async fn whmcs_actions_change_the_account_they_name() {
+async fn billing_actions_change_the_account_they_name() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let root = whm_call(&fix, "root");
     let page = "/api/server/panel/whmcs";
@@ -6624,7 +6627,7 @@ async fn whmcs_actions_change_the_account_they_name() {
             .list_stored_accounts(None)
             .unwrap()
             .len(),
-        "WHMCS ends the services a short list misses"
+        "a billing system ends the services a short list misses"
     );
     let row = rows.iter().find(|r| r["username"] == "billco").unwrap();
     assert_eq!(row["domain"], "billco.example.test");
@@ -6767,6 +6770,20 @@ async fn whmcs_actions_change_the_account_they_name() {
     assert_eq!(entries[2]["ip"], "198.51.100.7");
     let kept = log.to_string();
     assert!(!kept.contains(token) && !kept.contains(password), "{kept}");
+    // A module that names no system is the one of WHMCS; the others name themselves.
+    assert_eq!(entries[0]["system"], "whmcs");
+    for (system, answered) in [
+        ("fossbilling", StatusCode::OK),
+        ("another", StatusCode::BAD_REQUEST),
+    ] {
+        let named = json!({ "system": system, "action": "ListPackages" });
+        let (st, body) = call(&secret, named).await;
+        assert_eq!(st, answered, "{system}: {body}");
+    }
+    let (_, log) = root(Method::GET, &format!("{page}/activity"), None).await;
+    assert_eq!(log["entries"][0]["system"], "fossbilling");
+    let (_, audit) = root(Method::GET, "/api/audit?limit=1", None).await;
+    assert!(!audit.to_string().contains("WHMCS"), "{audit}");
 
     // The host does not answer the cleanup of this one. The same call again fails the same way, so
     // it asked once more: what is gone from the list alone is no success, nor an unknown account.
@@ -6783,56 +6800,92 @@ async fn whmcs_actions_change_the_account_they_name() {
     }
 }
 
-/// The download is the module as it lies in the repository, at its place below WHMCS.
+/// Each download is the module as it lies in the repository, at its place below the billing system,
+/// with the files all of them share. One that names no system is of the system saved on the page.
 #[tokio::test]
-async fn the_whmcs_module_downloads_as_an_archive() {
+async fn the_module_of_each_billing_system_downloads_as_an_archive() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let (st, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
     assert_eq!(st, StatusCode::OK);
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let origin = origin_for(EntryPoint::Xwhm);
-    let req = Request::builder()
-        .uri("/api/server/panel/whmcs/module")
-        .header(header::HOST, origin.strip_prefix("https://").unwrap())
-        .header(header::COOKIE, cookie.unwrap())
-        .header("x-csrf-token", csrf.unwrap())
-        .header("x-xpanel-ingress-secret", INGRESS_SECRET)
-        .header("x-forwarded-proto", "https")
-        .body(Body::empty())
-        .unwrap();
-    let resp = router.oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/gzip");
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
-    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let mut packed = Vec::new();
-    for entry in archive.entries().unwrap() {
-        let mut entry = entry.unwrap();
-        let path = entry.path().unwrap().into_owned();
-        let mut text = Vec::new();
-        std::io::Read::read_to_end(&mut entry, &mut text).unwrap();
-        assert_eq!(text, fs::read(repository.join(&path)).unwrap(), "{path:?}");
-        packed.push(path.to_str().unwrap().to_owned());
-    }
-    let mut lying = Vec::new();
-    let mut folders = vec![repository.join("modules/servers/xpanel")];
-    while let Some(folder) = folders.pop() {
-        for item in fs::read_dir(folder).unwrap() {
-            let path = item.unwrap().path();
-            if path.is_dir() {
-                folders.push(path);
-            } else {
-                let below = path.strip_prefix(&repository).unwrap();
-                lying.push(below.to_str().unwrap().to_owned());
+    let download = async |query: &str| {
+        let req = Request::builder()
+            .uri(format!("/api/server/panel/whmcs/module{query}"))
+            .header(header::HOST, origin.strip_prefix("https://").unwrap())
+            .header(header::COOKIE, &cookie)
+            .header("x-csrf-token", &csrf)
+            .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        let (status, headers) = (resp.status(), resp.headers().clone());
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await;
+        (status, headers, bytes.unwrap())
+    };
+    let modules = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../modules");
+    let shared = ["Client.php", "lang/en.php", "lang/ar.php"]
+        .map(|file| fs::read(modules.join("shared").join(file)).unwrap());
+    for system in ["whmcs", "fossbilling", "blesta", "wisecp"] {
+        let (st, headers, bytes) = download(&format!("?system={system}")).await;
+        assert_eq!(st, StatusCode::OK, "{system}");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/gzip");
+        assert_eq!(
+            headers[header::CONTENT_DISPOSITION],
+            format!("attachment; filename=\"xpanel-{system}-module.tar.gz\"")
+        );
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..]));
+        let own = modules.join(system);
+        let (mut packed, mut with) = (Vec::new(), Vec::new());
+        for entry in archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let path = entry.path().unwrap().into_owned();
+            let mut text = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut text).unwrap();
+            match fs::read(own.join(&path)) {
+                Ok(lies) => {
+                    assert_eq!(text, lies, "{path:?}");
+                    packed.push(path);
+                }
+                Err(_) => with.push(text),
             }
         }
+        assert_eq!(with, shared, "{system}: the shared files");
+        let (mut lying, mut folders) = (Vec::new(), vec![own.clone()]);
+        while let Some(folder) = folders.pop() {
+            for item in fs::read_dir(folder).unwrap() {
+                let path = item.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    lying.push(path.strip_prefix(&own).unwrap().to_owned());
+                }
+            }
+        }
+        packed.sort();
+        lying.sort();
+        assert_eq!(packed, lying, "every file of the module is packed");
     }
-    packed.sort();
-    lying.sort();
-    assert_eq!(packed, lying, "every file of the module is packed");
+    for query in ["?system=another", "?other=whmcs"] {
+        assert_eq!(download(query).await.0, StatusCode::BAD_REQUEST, "{query}");
+    }
+
+    let root = whm_call(&fix, "root");
+    let page = "/api/server/panel/whmcs";
+    for (system, answered, name) in [
+        ("another", StatusCode::BAD_REQUEST, "xpanel-whmcs-module"),
+        ("blesta", StatusCode::OK, "xpanel-blesta-module"),
+    ] {
+        let (_, now) = root(Method::GET, page, None).await;
+        let body = json!({ "system": system, "expectedRevision": now["revision"] });
+        let (st, body) = root(Method::PUT, page, Some(body)).await;
+        assert_eq!(st, answered, "{body}");
+        let (_, headers, _) = download("").await;
+        let sent = headers[header::CONTENT_DISPOSITION].to_str().unwrap();
+        assert!(sent.contains(name), "{sent}");
+    }
 }
 
 /// Without `allow-unlimited-plans` a reseller leaves no limit off: not on a plan, not through a
@@ -8823,8 +8876,26 @@ async fn terminal_status_and_account_ticket_unwrap_agent_execution_payload() {
         "root ticket must be ticket.ticket: {root_body}"
     );
     assert!(root_body.get("token").is_none(), "{root_body}");
-    let guess = json!({ "password": "wrong" });
+    // A passkey of this session stands for the password, once, and only in the browser that asked.
     let (ep, path) = (EntryPoint::Xwhm, "/api/server/terminal");
+    let mut phone = add_passkey(&xwhm_router, ep, (&root.0, &root.1)).await;
+    let confirm = "/api/auth/passkeys/confirm";
+    let (st, ceremony, options) =
+        passkey_call(&xwhm_router, ep, confirm, &root.0, Some(&root.1), json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{options}");
+    let ticket = json!({ "passkey": phone.get(&options, ORIGIN_XWHM, true) });
+    let with_request = format!("{}; {ceremony}", root.0);
+    for (cookies, expected) in [
+        (&root.0, StatusCode::UNAUTHORIZED),
+        (&with_request, StatusCode::CREATED),
+        (&with_request, StatusCode::UNAUTHORIZED),
+    ] {
+        let csrf = Some(root.1.as_str());
+        let (st, _, body) =
+            passkey_call(&xwhm_router, ep, path, cookies, csrf, ticket.clone()).await;
+        assert_eq!(st, expected, "{body}");
+    }
+    let guess = json!({ "password": "wrong" });
     guess_until_locked(&xwhm_router, ep, &root, Method::POST, path, guess).await;
 
     server_task.abort();
@@ -9513,6 +9584,364 @@ async fn an_external_identity_signs_in_only_after_its_user_linked_it() {
     assert_ne!(page, "/security/account?external=linked");
     let (st, body) = sign_in_with("person-1").await;
     assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+}
+
+/// A passkey call as the browser makes it: the status, the cookie of its request and the answer.
+async fn passkey_call(
+    router: &Router,
+    ep: EntryPoint,
+    path: &str,
+    cookie: &str,
+    csrf: Option<&str>,
+    body: Value,
+) -> (StatusCode, String, Value) {
+    let origin = origin_for(ep);
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(header::HOST, origin.strip_prefix("https://").unwrap())
+        .header(header::ORIGIN, origin)
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-xpanel-ingress-secret", INGRESS_SECRET)
+        .header("x-forwarded-proto", "https");
+    if let Some(csrf) = csrf {
+        request = request.header("x-csrf-token", csrf);
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
+    let reply = router.clone().oneshot(request).await.unwrap();
+    let status = reply.status();
+    let set = reply.headers().get(header::SET_COOKIE);
+    let set = set.map_or("", |v| v.to_str().unwrap()).to_owned();
+    if path.starts_with("/api/auth/passkeys/") && !set.is_empty() {
+        assert!(
+            set.starts_with("__Host-xpanel_passkey=")
+                && set.contains("; HttpOnly; SameSite=Strict; Path=/;")
+                && set.ends_with("; Secure"),
+            "{set}"
+        );
+    }
+    let bytes = to_bytes(reply.into_body(), 256 * 1024).await.unwrap();
+    let cookie = set.split(';').next().unwrap_or_default().to_owned();
+    (
+        status,
+        cookie,
+        data(serde_json::from_slice(&bytes).unwrap_or(Value::Null)),
+    )
+}
+
+/// Adds a passkey to the signed-in user's own.
+async fn add_passkey(
+    router: &Router,
+    ep: EntryPoint,
+    (cookie, csrf): (&str, &str),
+) -> software_passkey::Device {
+    let (st, ceremony, options) = passkey_call(
+        router,
+        ep,
+        "/api/auth/passkeys/start",
+        cookie,
+        Some(csrf),
+        json!({ "currentPassword": TEST_PASSWORD }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{options}");
+    let selection = &options["publicKey"]["authenticatorSelection"];
+    assert_eq!(selection["userVerification"], "required", "{options}");
+    assert_eq!(selection["residentKey"], "required", "{options}");
+    let (device, answer) = software_passkey::Device::create(&options, origin_for(ep));
+    let (st, _, body) = passkey_call(
+        router,
+        ep,
+        "/api/auth/passkeys/finish",
+        &format!("{cookie}; {ceremony}"),
+        Some(csrf),
+        json!({ "name": "Phone", "credential": answer }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["passkey"]["name"], "Phone", "{body}");
+    assert!(body["passkey"].get("credential").is_none(), "{body}");
+    device
+}
+
+/// Starts a sign-in: the cookie of its request and the options for the device.
+async fn passkey_options(router: &Router, ep: EntryPoint) -> (String, Value) {
+    let path = "/api/auth/passkeys/sign-in";
+    let (st, cookie, options) = passkey_call(router, ep, path, "", None, json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{options}");
+    let allowed = &options["publicKey"]["allowCredentials"];
+    assert!(
+        allowed.as_array().is_none_or(Vec::is_empty),
+        "the options name nobody: {options}"
+    );
+    (cookie, options)
+}
+
+async fn passkey_login(
+    router: &Router,
+    ep: EntryPoint,
+    cookie: &str,
+    answer: &Value,
+) -> (StatusCode, String, Value) {
+    let body = json!({ "passkey": answer });
+    passkey_call(router, ep, "/api/auth/login", cookie, None, body).await
+}
+
+#[tokio::test]
+async fn a_passkey_signs_its_user_in_and_nobody_else() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let db = fix.base_state.db.clone().unwrap();
+    let ep = EntryPoint::Xpanel;
+    let xpanel = build_router(fix.base_state.with_entry_point(ep));
+    let xwhm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "alice");
+    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+
+    let start = "/api/auth/passkeys/start";
+    let wrong = json!({ "currentPassword": "wrong" });
+    let (st, _, body) = passkey_call(&xpanel, ep, start, &cookie, Some(&csrf), wrong).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    let right = json!({ "currentPassword": TEST_PASSWORD });
+    let (st, _, body) = passkey_call(&xpanel, ep, start, &cookie, None, right).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "no CSRF token: {body}");
+
+    let mut phone = add_passkey(&xpanel, ep, (&cookie, &csrf)).await;
+    let origin = origin_for(ep);
+    let (ceremony, options) = passkey_options(&xpanel, ep).await;
+    let answer = phone.get(&options, origin, true);
+    let (st, _, body) = passkey_login(&xpanel, ep, "", &answer).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "another browser: {body}");
+    let (st, _, body) = passkey_login(&xpanel, ep, &ceremony, &answer).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["principal"]["username"], "alice", "{body}");
+    let (st, _, body) = passkey_login(&xpanel, ep, &ceremony, &answer).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "a second time: {body}");
+
+    // The device must have checked its user, on this panel's own page.
+    for (page, verified) in [
+        (origin, false),
+        ("https://panel.example.invalid:2083", true),
+    ] {
+        let (ceremony, options) = passkey_options(&xpanel, ep).await;
+        let answer = phone.get(&options, page, verified);
+        let (st, _, body) = passkey_login(&xpanel, ep, &ceremony, &answer).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{page} {verified}: {body}");
+    }
+    // An account owner's passkey opens no administrator session.
+    let (ceremony, options) = passkey_options(&xwhm, EntryPoint::Xwhm).await;
+    let answer = phone.get(&options, ORIGIN_XWHM, true);
+    let (st, _, body) = passkey_login(&xwhm, EntryPoint::Xwhm, &ceremony, &answer).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+
+    // The administrator sees whose it is; a new password takes every passkey away.
+    let (_, root_cookie, root_csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (root_cookie, root_csrf) = (root_cookie.unwrap(), root_csrf.unwrap());
+    let all = async |method: Method, path: &str| {
+        let whm = EntryPoint::Xwhm;
+        let csrf = (method != Method::GET).then_some(root_csrf.as_str());
+        let (st, body) = authed_request(&xwhm, whm, method, path, &root_cookie, csrf, None).await;
+        (st, data(body))
+    };
+    let (st, body) = all(Method::GET, "/api/server/sec/passkeys").await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["passkeys"][0]["username"], "alice", "{body}");
+    assert!(!body.to_string().contains("credential"), "{body}");
+    let alice = find_principal_by_username(&db, "alice").unwrap().unwrap();
+    let hash = alice.password_hash.clone();
+    xpanel_db::repos::principals::set_password_hash(&db, &alice.id, &hash, false, false, None)
+        .unwrap();
+    let (_, body) = all(Method::GET, "/api/server/sec/passkeys").await;
+    assert_eq!(body["passkeys"], json!([]));
+    let (ceremony, options) = passkey_options(&xpanel, ep).await;
+    let answer = phone.get(&options, origin, true);
+    let (st, _, body) = passkey_login(&xpanel, ep, &ceremony, &answer).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+
+    // A lost device: the administrator removes one passkey.
+    let (_, cookie, csrf, _) = sign_in(&fix, ep, "alice");
+    add_passkey(&xpanel, ep, (&cookie.unwrap(), &csrf.unwrap())).await;
+    let (_, body) = all(Method::GET, "/api/server/sec/passkeys").await;
+    let path = format!(
+        "/api/server/sec/passkeys/{}",
+        body["passkeys"][0]["id"].as_str().unwrap()
+    );
+    let (st, body) = all(Method::DELETE, &path).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["passkeys"], json!([]));
+    let (st, body) = all(Method::DELETE, &path).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+}
+
+/// A passkey stands for both sign-in steps later, so adding one takes both.
+#[tokio::test]
+async fn a_passkey_is_added_with_the_second_factor_and_ends_with_the_password() {
+    const SECRET: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    let fix = setup_fixture(MfaRuntimeMode::Optional).await;
+    let db = fix.base_state.db.as_ref().unwrap();
+    let ep = EntryPoint::Xwhm;
+    let router = build_router(fix.base_state.with_entry_point(ep));
+    let (cookie, csrf) = whm_login(&router, "root").await;
+    let raw_token = cookie.split_once('=').unwrap().1;
+    let session = xpanel_db::repos::sessions::find_active_session_by_token_hash(
+        db,
+        &session_token_hash(raw_token, Some(ep)),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let sealed = seal_totp_secret(SECRET, SERVER_SECRET).unwrap();
+    let codes = ["e".repeat(64)];
+    let hash = &fix.root_pw_hash;
+    let pending =
+        start_totp_enrollment(db, &fix.root_id, &session.id, &sealed, &codes, hash, None).unwrap();
+    let enrolled = &pending.enrollment_id;
+    assert!(complete_totp_enrollment(db, &fix.root_id, &session.id, enrolled, 1, None).unwrap());
+    let start = async |code: Option<String>| {
+        let mut body = json!({ "currentPassword": TEST_PASSWORD });
+        if let Some(code) = code {
+            body["totpCode"] = json!(code);
+        }
+        let path = "/api/auth/passkeys/start";
+        passkey_call(&router, ep, path, &cookie, Some(&csrf), body).await
+    };
+    for code in [None, Some("000000".to_owned())] {
+        let (st, _, body) = start(code).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    }
+    let (st, ceremony, options) = start(Some(totp_code(SECRET, 0))).await;
+    assert_eq!(st, StatusCode::OK, "{options}");
+    let (_, answer) = software_passkey::Device::create(&options, origin_for(ep));
+    let (st, _, body) = passkey_call(
+        &router,
+        ep,
+        "/api/auth/passkeys/finish",
+        &format!("{cookie}; {ceremony}"),
+        Some(&csrf),
+        json!({ "name": "Phone", "credential": answer }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let kept = || {
+        xpanel_db::repos::passkeys::list_passkeys(db, Some(&fix.root_id))
+            .unwrap()
+            .len()
+    };
+    assert_eq!(kept(), 1);
+    let (st, body) = authed_request(
+        &router,
+        ep,
+        Method::POST,
+        "/api/auth/password",
+        &cookie,
+        Some(&csrf),
+        Some(json!({ "currentPassword": TEST_PASSWORD, "newPassword": "Own-Password-1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(kept(), 0);
+}
+
+/// The copy of an account another server serves has no second step, so nobody signs in to it.
+#[tokio::test]
+async fn nobody_signs_in_to_an_account_another_server_serves() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_mailbox(&fix, "alice", "box@alice.example.test");
+    let store = &fix.base_state.store;
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let arriving = xpanel_state::paths::AccountSetting::EdgeArriving;
+    let arriving = store
+        .account_setting_path(&alice.id, arriving)
+        .unwrap()
+        .unwrap();
+    store
+        .write_setting_json(&arriving, &json!({ "version": 1 }), 0o640)
+        .unwrap();
+    for (ep, name, closed) in [
+        (EntryPoint::Xpanel, "alice", StatusCode::FORBIDDEN),
+        (
+            EntryPoint::Xmail,
+            "box@alice.example.test",
+            StatusCode::FORBIDDEN,
+        ),
+        (EntryPoint::Xwhm, "root", StatusCode::OK),
+    ] {
+        let router = build_router(fix.base_state.with_entry_point(ep));
+        let (st, cookie, _, body) = login_portal(&router, ep, name, TEST_PASSWORD).await;
+        assert_eq!(st, closed, "{name}: {body}");
+        assert_eq!(cookie.is_some(), closed == StatusCode::OK, "{name}");
+    }
+    store.remove_setting(&arriving).unwrap();
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (st, ..) = login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_mailbox_passkey_ends_with_the_mailbox_password() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let ep = EntryPoint::Xmail;
+    let xmail = build_router(fix.base_state.with_entry_point(ep));
+    let store = &fix.base_state.store;
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let opts = MutationOptions::default();
+    let mailbox = "keys@alice.example.test";
+    let user = store
+        .create_service_user(
+            &NewServiceUser {
+                id: None,
+                account_id: alice.id.clone(),
+                login: mailbox.into(),
+                password_hash: format!("{{ARGON2ID}}{}", fix.root_pw_hash),
+                services: ServiceUserServices {
+                    email: true,
+                    ftp: false,
+                    webdisk: false,
+                },
+                mailbox_quota_mb: Limit::Bounded(256),
+                ftp_dir: "public_html".into(),
+                webdisk_read_only: None,
+                ftp_login: None,
+            },
+            &opts,
+        )
+        .unwrap();
+    let (st, cookie, csrf, _) = login_portal(&xmail, ep, mailbox, TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK);
+    let mut phone = add_passkey(&xmail, ep, (&cookie.unwrap(), &csrf.unwrap())).await;
+
+    let (ceremony, options) = passkey_options(&xmail, ep).await;
+    let answer = phone.get(&options, ORIGIN_XMAIL, true);
+    let (st, session, body) = passkey_login(&xmail, ep, &ceremony, &answer).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["mailbox"], json!(mailbox), "{body}");
+    let me = "/api/auth/me";
+    let (st, body) = authed_request(&xmail, ep, Method::GET, me, &session, None, None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["mailbox"], json!(mailbox), "{body}");
+
+    // Its owner sets another password: whoever held the old one is out, with the passkey too.
+    let mut stored = store
+        .list_stored_service_users(Some(&alice.id))
+        .unwrap()
+        .into_iter()
+        .find(|u| u.id == user.id)
+        .unwrap();
+    assert_eq!(stored.login, mailbox);
+    stored.password_hash = format!(
+        "{{ARGON2ID}}{}",
+        fixture_password_hash("AnotherPassword!42")
+    );
+    let patch = xpanel_state::ServiceUserPatch {
+        password_hash: Some(stored.password_hash.clone()),
+        ..Default::default()
+    };
+    store.update_service_user(&user.id, &patch, &opts).unwrap();
+    let (ceremony, options) = passkey_options(&xmail, ep).await;
+    let answer = phone.get(&options, ORIGIN_XMAIL, true);
+    let (st, _, body) = passkey_login(&xmail, ep, &ceremony, &answer).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(body.to_string().contains("password was changed"), "{body}");
 }
 
 #[tokio::test]
@@ -10360,6 +10789,10 @@ async fn a_database_list_without_an_account_has_every_account_of_the_reader() {
         let (st, made) = call(&root, "/api/databases", Some(body)).await;
         assert_eq!(st, StatusCode::CREATED, "{made}");
     }
+    // A field it does not take is refused: "postgresql" never makes a MariaDB database.
+    let body = json!({ "name": "alice_pg", "accountId": &alice, "engine": "postgresql" });
+    let (st, refused) = call(&root, "/api/databases", Some(body)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
     let names = async |who: &(String, String), path: &str| {
         let (st, res) = call(who, path, None).await;
         assert_eq!(st, StatusCode::OK, "{res}");
@@ -12417,6 +12850,29 @@ async fn server_php_settings_are_root_only_and_account_ini_is_the_owners() {
         ini.get("max_execution_time").map(String::as_str),
         Some("60")
     );
+    let slow = |seconds: Value| {
+        let body = json!({ "domainId": view["domainId"], "seconds": seconds });
+        authed_request(
+            &router,
+            EntryPoint::Xpanel,
+            Method::POST,
+            "/api/account/php/slow-log",
+            &cookie,
+            Some(&csrf),
+            Some(body),
+        )
+    };
+    let limit = || {
+        store.list_domains(Some(&alice.id)).unwrap()[0]
+            .php
+            .slow_log_seconds
+    };
+    let (st, saved) = slow(json!(5)).await;
+    assert_eq!((st, limit()), (StatusCode::OK, Some(5)), "{saved}");
+    let (st, refused) = slow(json!(300)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+    let (st, saved) = slow(json!(null)).await;
+    assert_eq!((st, limit()), (StatusCode::OK, None), "{saved}");
     let bob = store.get_account("bob").unwrap().unwrap();
     let foreign = store.list_domains(Some(&bob.id)).unwrap()[0].id.clone();
     let (st, res) = authed_request(
@@ -16010,12 +16466,9 @@ async fn account_modsecurity_switches_are_saved_per_owned_domain_and_applied() {
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     let view = data(body);
-    assert!(
-        view["domains"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({ "domain": "alice.example.test", "modsecurity": true }))
-    );
+    assert!(view["domains"].as_array().unwrap().contains(
+        &json!({ "domain": "alice.example.test", "modsecurity": true, "blockAiCrawlers": false })
+    ));
     let put = |payload: Value| {
         let router = router.clone();
         let (cookie, csrf) = (cookie.clone(), csrf.clone());
@@ -16040,12 +16493,9 @@ async fn account_modsecurity_switches_are_saved_per_owned_domain_and_applied() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(
-        body["domains"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({ "domain": "alice.example.test", "modsecurity": false }))
-    );
+    assert!(body["domains"].as_array().unwrap().contains(&json!({
+        "domain": "alice.example.test", "modsecurity": false, "blockAiCrawlers": false
+    })));
     assert_eq!(state_applies(&fix), applies + 1);
     let saved: Value = serde_json::from_slice(
         &std::fs::read(
@@ -16265,10 +16715,20 @@ async fn backup_destinations_are_sent_to_only_after_a_probe_proves_them() {
         "POST /host/backups/destinations/{id}/test HTTP/1.1 {{\"expectedTargetDigest\":\"{digest}\"}}"
     )));
 
-    // The agent's proof makes it active; an edit of the target makes it unverified again.
-    let proof = json!({ "targetDigest": digest, "credentialRef": "offsite", "credentialRevision": "r", "verifiedAt": "2026-12-16T00:00:00Z", "hostKeys": ["SHA256:x (ED25519)"] });
+    // The agent's proof makes it active once it holds the recovery key the trial restore used; an
+    // edit of the target makes it unverified again.
+    let mut proof = json!({ "targetDigest": digest, "credentialRef": "offsite", "credentialRevision": "r", "verifiedAt": "2026-12-16T00:00:00Z", "hostKeys": ["SHA256:x (ED25519)"] });
     let dir = fix._sandbox.root.join("server/backups/proofs");
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{id}.json")), proof.to_string()).unwrap();
+    let (st, res) = call(
+        Method::POST,
+        format!("/api/backups/workspace/destinations/{id}/activate"),
+        Some(json!({ "expectedRevision": revision().await })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
+    proof["recoveryKey"] = json!("f1");
     std::fs::write(dir.join(format!("{id}.json")), proof.to_string()).unwrap();
     let (st, res) = call(
         Method::POST,
@@ -17457,6 +17917,8 @@ async fn integrations_metrics_export_and_error_reporting_are_saved_with_revision
         StatusCode::FORBIDDEN,
         "another source is refused: {res}"
     );
+    let (st, text) = cli_request(&router, 0, Method::GET, "/api/metrics", None).await;
+    assert_eq!(st, StatusCode::OK, "the shell of root is none: {text}");
     let (st, _) = req(
         Method::PUT,
         "/api/server/metrics-export",
@@ -17466,6 +17928,56 @@ async fn integrations_metrics_export_and_error_reporting_are_saved_with_revision
     assert_eq!(st, StatusCode::OK);
     let (st, res) = req(Method::GET, "/api/metrics", None).await;
     assert_eq!(st, StatusCode::OK, "{res}");
+
+    // While root still has the installer's password, a key is neither made nor taken.
+    let due = |due: bool| {
+        let db = fix.base_state.db.as_ref().unwrap();
+        db.with_conn(|c| {
+            let set = "UPDATE principals SET force_password_change = ?1 WHERE kind = 'root'";
+            assert_eq!(c.execute(set, [due]).unwrap(), 1);
+            Ok(())
+        })
+        .unwrap();
+    };
+    let key = json!({ "name": "early", "scopes": ["metrics:read"] });
+    due(true);
+    let path = "/api/auth/api-tokens";
+    let (st, refused) = cli_request(&router, 0, Method::POST, path, Some(key)).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["reason"], "password_change_required");
+    due(false);
+
+    // A monitor reads the text with a token of this one scope, and fills no audit log with it.
+    let (st, made) = req(
+        Method::POST,
+        "/api/auth/api-tokens",
+        Some(json!({ "name": "monitor", "scopes": ["metrics:read"], "expiresInDays": 365 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let token = made["secret"].as_str().unwrap();
+    for _ in 0..2 {
+        let (st, _, text) = bearer_request(&router, Method::GET, "/api/metrics", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let text = String::from_utf8(text).unwrap();
+        assert!(
+            text.starts_with("# TYPE xpanel_cpus gauge\n") && text.ends_with("# EOF\n"),
+            "{text}"
+        );
+    }
+    let (st, _, _) =
+        bearer_request(&router, Method::GET, "/api/server/overview", token, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    due(true);
+    let (st, _, _) = bearer_request(&router, Method::GET, "/api/metrics", token, None).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+    due(false);
+    let db = fix.base_state.db.clone().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(&db, &Default::default()).unwrap();
+    let reads = audit
+        .iter()
+        .filter(|entry| entry.action == "api.token_call" && entry.target == "GET /api/metrics");
+    assert_eq!(reads.count(), 1);
 
     // Error reporting: a valid DSN is saved, then the host sends the test event.
     let (st, view) = req(Method::GET, "/api/server/error-reporting", None).await;
@@ -17497,13 +18009,13 @@ async fn integrations_metrics_export_and_error_reporting_are_saved_with_revision
 }
 
 #[tokio::test]
-async fn site_software_offer_and_security_tool_policies_are_truthful() {
+async fn a_reseller_changes_neither_the_applications_nor_the_security_tools() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for path in [
-        "/api/server/site-software",
+        "/api/server/applications",
         "/api/server/security-tools/isolation/policy",
     ] {
         let (st, res) = authed_request(
@@ -21147,6 +21659,38 @@ async fn a_home_move_suspends_the_account_and_takes_its_sites_along() {
 }
 
 #[tokio::test]
+async fn only_root_and_the_owning_reseller_reach_the_change_of_a_user_name() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    // The account is root's own, so the reseller is refused before the agent hears of it.
+    let alice = test_store(&fix).get_account("alice").unwrap().unwrap();
+    let (cookie, csrf) = whm_login(&router, "resellera").await;
+    let asked = json!({ "username": "alicia", "keepDatabases": false });
+    for (method, path, body) in [
+        (Method::GET, "rename", None),
+        (Method::POST, "rename/plan", Some(asked.clone())),
+        (Method::POST, "rename", Some(asked)),
+        (Method::POST, "rename/undo", Some(json!({}))),
+    ] {
+        let (st, reply) = authed_request(
+            &router,
+            EntryPoint::Xwhm,
+            method,
+            &format!("/api/accounts/{}/{path}", alice.id),
+            &cookie,
+            Some(&csrf),
+            body,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{path}: {reply}");
+    }
+    assert_eq!(
+        saved_json(&fix, "accounts/alice/account.json")["username"],
+        "alice"
+    );
+}
+
+#[tokio::test]
 async fn bulk_suspension_reports_each_account_outcome() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
@@ -21817,6 +22361,430 @@ async fn owner_mailx(
     )
     .await;
     (st, data(b))
+}
+
+fn mailbox_record(fix: &TestFixture, login: &str) -> xpanel_state::StoredServiceUser {
+    let found = test_store(fix).get_service_user_by_login(login);
+    found.unwrap().expect("a mailbox")
+}
+
+fn audited(fix: &TestFixture) -> String {
+    let db = fix.base_state.db.as_ref().unwrap();
+    let audit = xpanel_db::repos::audit::list_audit(db, &Default::default()).unwrap();
+    serde_json::to_string(&audit).unwrap()
+}
+
+#[tokio::test]
+async fn a_device_password_is_shown_once_and_opens_mail_but_not_webmail() {
+    const BOX: &str = "info@alice.example.test";
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_mailbox(&fix, "alice", BOX);
+    seed_mailbox(&fix, "bob", "info@foreign.example.test");
+    let s = owner_mailx_session(&fix).await;
+    let id = mailbox_record(&fix, BOX).id;
+    let path = format!("/api/service-users/{id}/app-passwords");
+
+    // Without one, mail programs could not sign in at all.
+    let only = json!({ "appPasswordsOnly": true });
+    let (st, said) = owner_mailx(&s, Method::PUT, &path, Some(only.clone())).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{said}");
+    let label = json!({ "label": " Phone " });
+    let (st, made) = owner_mailx(&s, Method::POST, &path, Some(label)).await;
+    assert_eq!(st, StatusCode::CREATED, "{made}");
+    let password = made["password"].as_str().expect("the password").to_owned();
+    assert_eq!(password.len(), 20);
+    let record = &mailbox_record(&fix, BOX).mail_access.app_passwords[0];
+    let digest = xpanel_api::session::sha256_hex(&password);
+    assert_eq!((record.label.as_str(), &record.digest), ("Phone", &digest));
+    let (st, view) = owner_mailx(&s, Method::GET, &path, None).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    let row = json!([{ "id": record.id, "label": "Phone", "createdAt": record.created_at }]);
+    assert_eq!(
+        (&view["passwords"], &view["password"]),
+        (&row, &Value::Null)
+    );
+    let (st, view) = owner_mailx(&s, Method::PUT, &path, Some(only)).await;
+    assert_eq!(
+        (st, &view["appPasswordsOnly"]),
+        (StatusCode::OK, &json!(true)),
+        "{view}"
+    );
+    assert!(!audited(&fix).contains(&password) && !agent_log(&fix).contains(&password));
+
+    // Webmail takes the mailbox password, here too, and never the one of a device.
+    let xmail = build_router(fix.base_state.with_entry_point(EntryPoint::Xmail));
+    let (st, ..) = login_portal(&xmail, EntryPoint::Xmail, BOX, &password).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, cookie, csrf, _) = login_portal(&xmail, EntryPoint::Xmail, BOX, TEST_PASSWORD).await;
+    assert_eq!(st, StatusCode::OK);
+    let own = (xmail, cookie.unwrap(), csrf.unwrap());
+    let call = |method: Method, path: String, body: Option<Value>| {
+        let own = &own;
+        async move {
+            let ep = EntryPoint::Xmail;
+            let (st, b) =
+                authed_request(&own.0, ep, method, &path, &own.1, Some(&own.2), body).await;
+            (st, data(b))
+        }
+    };
+    // The mailbox makes its own with its password, and takes one away without it.
+    let own_path = "/api/webmail/security/app-passwords".to_owned();
+    for (password, expected) in [
+        ("wrong-password", StatusCode::UNAUTHORIZED),
+        (TEST_PASSWORD, StatusCode::CREATED),
+    ] {
+        let body = json!({ "label": "Laptop", "password": password });
+        let (st, said) = call(Method::POST, own_path.clone(), Some(body)).await;
+        assert_eq!(st, expected, "{said}");
+    }
+    let (_, view) = call(Method::GET, own_path.clone(), None).await;
+    let laptop = view["passwords"][1]["id"].as_str().expect("the laptop");
+    let (st, view) = call(Method::DELETE, format!("{own_path}/{laptop}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    assert_eq!(view["connectionsEnded"], json!(true));
+    let ended = r#""mailboxes":["info@alice.example.test"]"#;
+    assert!(agent_log(&fix).contains(ended), "{}", agent_log(&fix));
+
+    // The last one gone, the mailbox password opens mail again: nothing is locked out.
+    let gone = format!("{path}/{}", record.id);
+    let (st, view) = owner_mailx(&s, Method::DELETE, &gone, None).await;
+    assert_eq!(
+        (st, &view["appPasswordsOnly"]),
+        (StatusCode::OK, &json!(false)),
+        "{view}"
+    );
+    let (st, _) = owner_mailx(&s, Method::DELETE, &gone, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // Another account's mailbox is not there for this one.
+    let foreign = mailbox_record(&fix, "info@foreign.example.test").id;
+    let foreign = format!("/api/service-users/{foreign}/app-passwords");
+    for method in [Method::GET, Method::POST] {
+        let body = (method == Method::POST).then(|| json!({ "label": "Mine" }));
+        let (st, said) = owner_mailx(&s, method, &foreign, body).await;
+        assert!(st.is_client_error(), "{st} {said}");
+    }
+    let foreign = mailbox_record(&fix, "info@foreign.example.test");
+    assert!(foreign.mail_access.is_empty());
+
+    // A new password for the mailbox ends what is open with the old one.
+    let calls = |fix: &TestFixture| {
+        agent_log(fix)
+            .matches("POST /mail/op/mailbox.access.changed ")
+            .count()
+    };
+    let before = calls(&fix);
+    let account = format!("/api/service-users/{id}");
+    let quota = Some(json!({ "mailboxQuotaMb": 300 }));
+    let (st, said) = owner_mailx(&s, Method::PATCH, &account, quota).await;
+    assert_eq!((st, calls(&fix)), (StatusCode::OK, before), "{said}");
+    let next = Some(json!({ "password": "Another-long-Word-4711" }));
+    let (st, said) = owner_mailx(&s, Method::PATCH, &account, next).await;
+    assert_eq!((st, calls(&fix)), (StatusCode::OK, before + 1), "{said}");
+}
+
+#[tokio::test]
+async fn a_mailbox_is_shared_only_inside_its_account_and_the_share_ends_with_it() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let (team, info) = ("team@alice.example.test", "info@alice.example.test");
+    for (account, login) in [
+        ("alice", team),
+        ("alice", info),
+        ("bob", "x@foreign.example.test"),
+    ] {
+        seed_mailbox(&fix, account, login);
+    }
+    let s = owner_mailx_session(&fix).await;
+    let path = format!(
+        "/api/service-users/{}/shares",
+        mailbox_record(&fix, team).id
+    );
+    let share = |with: &str, folder: Value, rights: &str| {
+        Some(json!({ "with": with, "folder": folder, "rights": rights, "sendAs": true }))
+    };
+    let (missing, bad) = (StatusCode::NOT_FOUND, StatusCode::BAD_REQUEST);
+    for (with, folder, rights, status) in [
+        ("x@foreign.example.test", Value::Null, "read", missing),
+        ("nobody@alice.example.test", Value::Null, "read", missing),
+        (team, Value::Null, "read", bad),
+        (info, json!("../other"), "read", bad),
+        (info, Value::Null, "owner", bad),
+    ] {
+        let (st, said) = owner_mailx(&s, Method::POST, &path, share(with, folder, rights)).await;
+        assert_eq!(st, status, "{with} {rights}: {said}");
+    }
+    assert!(mailbox_record(&fix, team).mail_access.is_empty());
+    let (st, view) = owner_mailx(&s, Method::POST, &path, share(info, Value::Null, "write")).await;
+    assert!(st.is_success(), "{st} {view}");
+    assert_eq!(view["shares"][0]["with"], info);
+    let guest = format!(
+        "/api/service-users/{}/shares",
+        mailbox_record(&fix, info).id
+    );
+    let (_, received) = owner_mailx(&s, Method::GET, &guest, None).await;
+    let row = &received["received"][0];
+    assert_eq!(
+        (&row["owner"], &row["sendAs"]),
+        (&json!(team), &json!(true)),
+        "{received}"
+    );
+    // The mailbox it is with goes, and the share goes with it.
+    let gone = format!("/api/service-users/{}", mailbox_record(&fix, info).id);
+    let (st, said) = owner_mailx(&s, Method::DELETE, &gone, None).await;
+    assert!(st.is_success(), "{st} {said}");
+    let (_, view) = owner_mailx(&s, Method::GET, &path, None).await;
+    assert_eq!(view["shares"], json!([]));
+}
+
+#[tokio::test]
+async fn the_mail_settings_of_a_domain_are_saved_under_their_revision_and_enforced_after_a_check() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_mailbox(&fix, "alice", "info@alice.example.test");
+    let s = owner_mailx_session(&fix).await;
+    let path = "/api/account/mailx/domains";
+    let (st, view) = owner_mailx(&s, Method::GET, path, None).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    let row = |view: &Value| {
+        let mut rows = view["domains"].as_array().unwrap().iter();
+        rows.find(|d| d["domain"] == "alice.example.test")
+            .cloned()
+            .unwrap()
+    };
+    let now = row(&view);
+    assert_eq!(
+        (&now["mode"], &now["reports"]),
+        (&json!("none"), &json!(false))
+    );
+    assert_eq!(now["footer"]["enabled"], json!(false));
+    let first = view["revision"].clone();
+    let put = |domain: &str, more: Value, revision: &Value| {
+        let mut body = json!({ "domain": domain, "expectedRevision": revision });
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        Some(body)
+    };
+    let own = "alice.example.test";
+    let testing = json!({ "tls": { "mode": "testing", "mx": ["mail.alice.example.test"] } });
+    let (st, _) = owner_mailx(
+        &s,
+        Method::PUT,
+        path,
+        put("foreign.example.test", testing.clone(), &first),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, said) = owner_mailx(
+        &s,
+        Method::PUT,
+        path,
+        put(own, json!({ "tls": { "mode": "testing" } }), &first),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "no mail server is known: {said}"
+    );
+    let (st, view) = owner_mailx(&s, Method::PUT, path, put(own, testing.clone(), &first)).await;
+    assert_eq!(
+        (st, &row(&view)["mode"]),
+        (StatusCode::OK, &json!("testing")),
+        "{view}"
+    );
+    let second = view["revision"].clone();
+    let (st, said) = owner_mailx(&s, Method::PUT, path, put(own, testing, &first)).await;
+    assert!(
+        st.is_client_error(),
+        "a stale page saves nothing: {st} {said}"
+    );
+
+    let enforce = json!({ "tls": { "mode": "enforce" } });
+    let unsound = fix._sandbox.root.join("policy-unsound");
+    std::fs::write(&unsound, "").unwrap();
+    let (st, said) = owner_mailx(&s, Method::PUT, path, put(own, enforce.clone(), &second)).await;
+    assert!(st.is_client_error(), "{st} {said}");
+    assert_eq!(said["reason"], "policy_not_sound", "{said}");
+    std::fs::remove_file(&unsound).unwrap();
+    // What was checked is the saved policy, so it is not another one that gets enforced.
+    let other = json!({ "tls": { "mode": "enforce", "mx": ["mx.elsewhere.example.test"] } });
+    let (st, said) = owner_mailx(&s, Method::PUT, path, put(own, other, &second)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{said}");
+    let (st, view) = owner_mailx(&s, Method::PUT, path, put(own, enforce, &second)).await;
+    assert_eq!(
+        (st, &row(&view)["mode"]),
+        (StatusCode::OK, &json!("enforce")),
+        "{view}"
+    );
+
+    let more = json!({ "reports": true, "footer": { "enabled": true, "text": "Alice\r\nLtd" } });
+    let (st, view) = owner_mailx(&s, Method::PUT, path, put(own, more, &view["revision"])).await;
+    let now = row(&view);
+    assert_eq!(st, StatusCode::OK, "{view}");
+    assert_eq!(
+        (&now["reports"], &now["footer"]["text"]),
+        (&json!(true), &json!("Alice\nLtd"))
+    );
+    // Taken back, the policy asks for nothing until the former one has run out.
+    let off = json!({ "tls": { "mode": "none" } });
+    let (st, view) = owner_mailx(&s, Method::PUT, path, put(own, off, &view["revision"])).await;
+    let now = row(&view);
+    assert_eq!(
+        (st, &now["mode"]),
+        (StatusCode::OK, &json!("none")),
+        "{view}"
+    );
+    assert!(now["ends"].is_u64(), "{now}");
+    owner_mailx_refused_for_reseller(
+        &fix,
+        &[
+            (Method::GET, path),
+            (Method::PUT, path),
+            (Method::POST, "/api/account/mailx/domains/check"),
+            (Method::POST, "/api/account/mailx/domains/reports"),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_mail_provider_is_compared_first_and_applied_only_to_that_zone() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let alice = test_store(&fix).get_account("alice").unwrap().unwrap().id;
+    let zone = "alice.example.test";
+    let record = |name: &str, kind: &str, content: &str, priority: Value| {
+        json!({ "id": Uuid::new_v4().to_string(), "zone": zone, "name": name, "type": kind,
+            "ttl": 300, "content": content, "priority": priority })
+    };
+    seed_zone(
+        &fix,
+        zone,
+        Some(&alice),
+        json!([
+            record("@", "NS", "ns1.example.test.", Value::Null),
+            record("@", "MX", "mail.alice.example.test.", json!(10)),
+            record("www", "A", "203.0.113.10", Value::Null),
+        ]),
+    );
+    let s = owner_mailx_session(&fix).await;
+    let path = format!("/api/dns/zones/{zone}/mail-provider");
+    let mut body = json!({ "provider": "google" });
+    let held = || test_store(&fix).get_zone(zone).unwrap().unwrap();
+    let before = held().serial;
+    let (st, plan) = owner_mailx(&s, Method::POST, &path, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    assert_eq!(
+        plan["changes"][0]["before"],
+        json!(["10 mail.alice.example.test."])
+    );
+    assert_eq!(
+        plan["routing"],
+        json!({ "before": "local", "after": "remote" })
+    );
+    assert_eq!(held().serial, before, "a comparison saves nothing");
+
+    let (st, said) = owner_mailx(&s, Method::PUT, &path, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{said}");
+    body["expectedZoneRevision"] = plan["revision"].clone();
+    // The records are one tool and where the mail goes is another.
+    let store = test_store(&fix);
+    let features = |disabled: &[&str]| {
+        let plan = store.get_account("alice").unwrap().unwrap().plan_id;
+        let list = store.get_plan(&plan).unwrap().unwrap().feature_list_id;
+        let disabled = disabled.iter().map(|f| (*f).to_owned()).collect();
+        let patch = FeatureListPatch {
+            disabled: Some(disabled),
+            ..Default::default()
+        };
+        store
+            .update_feature_list(&list, &patch, &MutationOptions::default())
+            .unwrap();
+    };
+    features(&["email-routing"]);
+    let (st, said) = owner_mailx(&s, Method::PUT, &path, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{said}");
+    assert_eq!(held().serial, before);
+    features(&[]);
+    // A key for the records alone does not move the mail either, nor read reports in.
+    let ep = EntryPoint::Xpanel;
+    let key = json!({ "name": "dns", "scopes": ["dns:read", "dns:write", "mail:read"], "expiresInDays": 1 });
+    let (st, key) = make_token(&fix, ep, "alice", key).await;
+    assert_eq!(st, StatusCode::CREATED, "{key}");
+    let key = key["secret"].as_str().unwrap();
+    let (st, said) = token_request(&s.0, ep, Method::PUT, &path, key, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{said}");
+    assert_eq!(held().serial, before);
+    let reports = "/api/account/mailx/domains/reports";
+    let ask = Some(json!({ "domain": zone, "days": 7, "read": true }));
+    let (st, said) = token_request(&s.0, ep, Method::POST, reports, key, ask).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{said}");
+    assert!(!agent_log(&fix).contains("read-reports"));
+    let (st, done) = owner_mailx(&s, Method::PUT, &path, Some(body.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{done}");
+    let zone_now = held();
+    let has = |content: &str| zone_now.records.iter().any(|r| r.content == content);
+    assert!(has("smtp.google.com.") && has("203.0.113.10") && !has("mail.alice.example.test."));
+    assert_eq!(done["routing"]["before"], "local");
+    let again = Some(json!({ "provider": "google" }));
+    let (_, plan) = owner_mailx(&s, Method::POST, &path, again).await;
+    assert_eq!(plan["routing"]["before"], "remote", "{plan}");
+    // The zone has moved on, so the plan that was compared before does not count any more.
+    let (st, said) = owner_mailx(&s, Method::PUT, &path, Some(body)).await;
+    assert!(st.is_client_error(), "{st} {said}");
+    let foreign = "/api/dns/zones/foreign.example.test/mail-provider";
+    let ask = Some(json!({ "provider": "google" }));
+    let (st, _) = owner_mailx(&s, Method::POST, foreign, ask).await;
+    assert!(st.is_client_error(), "{st}");
+}
+
+#[tokio::test]
+async fn a_mail_import_reaches_the_host_and_its_password_stays_out_of_the_log() {
+    const SECRET: &str = "word-of-the-other-server";
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    seed_mailbox(&fix, "alice", "info@alice.example.test");
+    let s = owner_mailx_session(&fix).await;
+    let id = mailbox_record(&fix, "info@alice.example.test").id;
+    let path = format!("/api/service-users/{id}/import-mail");
+    let source =
+        json!({ "host": "imap.example.org", "port": 993, "user": "me", "password": SECRET });
+    let (st, _) = owner_mailx(
+        &s,
+        Method::POST,
+        &format!("{path}/check"),
+        Some(source.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let mut start = source.clone();
+    start["exclude"] = json!(["Trash"]);
+    let (st, _) = owner_mailx(&s, Method::POST, &path, Some(start)).await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let mut more = source;
+    more["mailbox"] = json!("boss@alice.example.test");
+    let (st, _) = owner_mailx(&s, Method::POST, &path, Some(more)).await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "the mailbox is the one in the address"
+    );
+    let (st, _) = owner_mailx(&s, Method::DELETE, &path, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let log = agent_log(&fix);
+    for op in ["check", "start", "stop"] {
+        assert!(
+            log.contains(&format!("POST /mail/op/webmail.pull.{op} ")),
+            "{op}: {log}"
+        );
+    }
+    assert!(
+        log.contains(r#""mailbox":"info@alice.example.test""#),
+        "{log}"
+    );
+    let said = audited(&fix);
+    assert!(
+        said.contains("mail_pull.started") && said.contains("imap.example.org"),
+        "{said}"
+    );
+    assert!(!said.contains(SECRET));
 }
 
 /// The owner mail routes are not served to a reseller, and nothing reaches the host.
@@ -24056,6 +25024,24 @@ async fn owner_pear_perl_and_image_tools_reach_the_account_host_and_resellers_ar
             r#"POST /accounts/alice/perl-modules HTTP/1.1 {"action":"install","module":"JSON::Tiny"}"#.to_owned(),
         ),
         (Method::GET, "/api/account/perl-modules/log", None, "GET /accounts/alice/perl-modules/log HTTP/1.1 ".to_owned()),
+        (
+            Method::GET,
+            "/api/account/composer?domainId=d1",
+            None,
+            "GET /accounts/alice/composer?domainId=d1 HTTP/1.1 ".to_owned(),
+        ),
+        (
+            Method::POST,
+            "/api/account/composer",
+            Some(json!({ "action": "install", "domainId": "d1", "scripts": true })),
+            r#"POST /accounts/alice/composer HTTP/1.1 {"action":"install","domainId":"d1","scripts":true}"#.to_owned(),
+        ),
+        (
+            Method::GET,
+            "/api/account/php/slow-log?domainId=d1",
+            None,
+            "GET /accounts/alice/php/slow-log?domainId=d1 HTTP/1.1 ".to_owned(),
+        ),
         (Method::GET, "/api/account/images", None, "GET /accounts/alice/images HTTP/1.1 ".to_owned()),
         (
             Method::POST,
@@ -24083,6 +25069,8 @@ async fn owner_pear_perl_and_image_tools_reach_the_account_host_and_resellers_ar
             (Method::POST, "/api/account/packages"),
             (Method::POST, "/api/account/perl-modules"),
             (Method::GET, "/api/account/perl-modules/log"),
+            (Method::POST, "/api/account/composer"),
+            (Method::POST, "/api/account/php/slow-log"),
             (Method::POST, "/api/account/images"),
         ],
     )
@@ -25537,6 +26525,42 @@ async fn developer_diagnostics_read_as_the_session_and_project_only_safe_fields(
 }
 
 #[tokio::test]
+async fn an_unproven_name_is_refused_with_the_record_that_proves_it() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let alice = surface_session(&xpanel, EntryPoint::Xpanel, "alice").await;
+    let marker = fix._sandbox.root.join("domain-unproven");
+    fs::write(&marker, "").unwrap();
+    let add = async || {
+        let (_, view) = alice(Method::GET, "/api/domains".into(), None).await;
+        let body = json!({ "name": "New.Example.org", "expectedRevision": view["revision"] });
+        alice(Method::POST, "/api/domains".into(), Some(body)).await
+    };
+    let (st, body) = add().await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{body}");
+    let line = r#"_xpanel-proof.new.example.org. TXT "xpanel=k3y""#;
+    assert!(
+        body.to_string().contains(&line.replace('"', "\\\"")),
+        "{body}"
+    );
+    assert!(body.to_string().contains("domain_unproven"), "{body}");
+    let (_, view) = alice(Method::GET, "/api/domains".into(), None).await;
+    assert!(!view.to_string().contains("new.example.org"), "{view}");
+    // The names of a proxy project are served too.
+    let projects = || "/api/account/proxy-projects".to_owned();
+    let (_, view) = alice(Method::GET, projects(), None).await;
+    let project = json!({ "name": "shop", "domains": ["New.Example.org"],
+        "target": "http://127.0.0.1:3000", "expectedRevision": view["revision"] });
+    let (st, body) = alice(Method::POST, projects(), Some(project)).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert!(body.to_string().contains("domain_unproven"), "{body}");
+
+    fs::remove_file(marker).unwrap();
+    let (st, body) = add().await;
+    assert!(st.is_success(), "{body}");
+}
+
+#[tokio::test]
 async fn a_name_beside_another_accounts_or_the_servers_takes_the_administrator() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let xpanel = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
@@ -26275,6 +27299,10 @@ async fn webmail_requests_reach_the_agent_in_the_shape_the_pages_send() {
         "attachments": [{ "filename": "a.txt", "contentType": "text/plain", "contentBase64": "aA==" }] });
     let (st, _) = call(Method::POST, "/api/webmail/send", Some(send)).await;
     assert_eq!(st, StatusCode::OK);
+    assert!(
+        audited(&fix).contains(r#""sender":"sales@alice.example.test""#),
+        "the log names the address the message went out under"
+    );
     for path in [
         "/api/webmail/send",
         "/api/webmail/drafts",
@@ -31413,7 +32441,7 @@ async fn mailbox_password_change_checks_the_current_password_and_strength_then_a
     assert_eq!(
         view,
         json!({ "mailbox": MAILBOX, "mfaMode": "disabled", "totpEnabled": false, "enrolled": false,
-            "secondFactor": { "protects": "xmail-sign-in", "mailProtocols": "password", "appPasswords": false } })
+            "secondFactor": { "protects": "xmail-sign-in", "mailProtocols": "password", "appPasswords": true } })
     );
     // Development mode keeps factor changes off, exactly as on the panel.
     let (st, body) = call(
@@ -32601,16 +33629,20 @@ async fn account_containers_reach_the_agent_for_their_owner_and_their_ports_are_
 }
 
 #[tokio::test]
-async fn site_software_catalog_import_offer_and_release_upload_reach_the_agent() {
+async fn the_administrator_reads_the_application_index_and_withholds_from_the_accounts() {
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
     for (method, path) in [
-        (Method::PUT, "/api/server/site-software"),
-        (Method::POST, "/api/server/site-software/catalog"),
-        (Method::POST, "/api/server/site-software/artifacts"),
+        (Method::GET, "/api/server/applications"),
+        (Method::PUT, "/api/server/applications"),
+        (Method::POST, "/api/server/applications/check"),
+        (Method::POST, "/api/server/applications/index"),
+        (Method::GET, "/api/server/applications/accounts/alice"),
+        (Method::POST, "/api/server/applications/accounts/alice"),
     ] {
+        let body = (method != Method::GET).then(|| json!({}));
         let (st, res) = authed_request(
             &router,
             EntryPoint::Xwhm,
@@ -32618,7 +33650,7 @@ async fn site_software_catalog_import_offer_and_release_upload_reach_the_agent()
             path,
             &cookie,
             Some(&csrf),
-            Some(json!({})),
+            body,
         )
         .await;
         assert!(
@@ -32628,8 +33660,7 @@ async fn site_software_catalog_import_offer_and_release_upload_reach_the_agent()
     }
     assert_eq!(agent_log(&fix), "");
 
-    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
-    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
+    let (router, cookie, csrf) = root_session(&fix).await;
     let req = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
         async move {
@@ -32645,99 +33676,44 @@ async fn site_software_catalog_import_offer_and_release_upload_reach_the_agent()
             .await
         }
     };
-    let (st, view) = req(Method::GET, "/api/server/site-software", None).await;
+    let (st, view) = req(Method::GET, "/api/server/applications", None).await;
     assert_eq!(st, StatusCode::OK, "{view}");
-    assert_eq!(view["host"]["catalog"]["state"], "read");
-    assert_eq!(view["host"]["trust"]["keyIds"], json!(["rel-1"]));
     assert_eq!(
-        view["actions"],
-        json!({ "importCatalog": true, "uploadRelease": true, "runJobs": true })
+        (&view["sequence"], &view["withheld"]),
+        (&json!(3), &json!([]))
     );
-    assert_eq!(view["offer"]["state"], "default");
-    let rev = view["offer"]["revision"].clone();
-
-    // Only applications of the verified catalog can be added.
-    let (st, res) = req(
-        Method::PUT,
-        "/api/server/site-software",
-        Some(json!({ "offered": ["wordpress"], "expectedRevision": rev })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{res}");
-    assert_eq!(res["details"]["reason"], "application_not_in_catalog");
-    let (st, saved) = req(
-        Method::PUT,
-        "/api/server/site-software",
-        Some(json!({ "offered": ["drupal"], "expectedRevision": rev })),
-    )
-    .await;
+    let put = |ids: Value, revision: &Value| {
+        let body = json!({ "withheld": ids, "expectedRevision": revision });
+        req(Method::PUT, "/api/server/applications", Some(body))
+    };
+    let (st, saved) = put(json!(["other", "demo", "other"]), &view["revision"]).await;
     assert_eq!(st, StatusCode::OK, "{saved}");
-    assert_eq!(saved["offer"]["offered"], json!(["drupal"]));
-    assert_eq!(saved["host"]["catalog"]["applications"][0]["id"], "drupal");
-    assert_eq!(
-        saved_json(&fix, "server/site-software.json")["offered"],
-        json!(["drupal"])
-    );
-    let (st, res) = req(
-        Method::PUT,
-        "/api/server/site-software",
-        Some(json!({ "offered": [], "expectedRevision": rev })),
-    )
-    .await;
+    assert_eq!(saved["withheld"], json!(["demo", "other"]));
+    let (st, res) = put(json!([]), &view["revision"]).await;
     assert_eq!(st, StatusCode::CONFLICT, "{res}");
-
-    let (st, res) = req(
-        Method::POST,
-        "/api/server/site-software/catalog",
-        Some(json!({ "envelope": 1 })),
-    )
-    .await;
+    let (st, res) = put(json!(["../x"]), &saved["revision"]).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
-    assert!(!agent_log(&fix).contains("POST /host/site-software/import"));
-    let (st, res) = req(
-        Method::POST,
-        "/api/server/site-software/catalog",
-        Some(json!({ "envelope": "{\"keyId\":\"rel-1\"}" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(
-        res["import"],
-        json!({ "outcome": "imported", "reason": null })
-    );
-    assert_eq!(res["host"]["catalog"]["sequence"], 4);
-    assert_eq!(res["offer"]["offered"], json!(["drupal"]));
-    assert!(
-        agent_log(&fix).contains(
-            r#"POST /host/site-software/import HTTP/1.1 {"envelope":"{\"keyId\":\"rel-1\"}"}"#
+
+    let index = json!({ "index": "{\"keyId\":\"rel-1\"}" });
+    for (path, agent, body) in [
+        (
+            "/api/server/applications/index",
+            "/host/applications/import",
+            index,
         ),
-        "{}",
-        agent_log(&fix)
-    );
-
-    let chunk =
-        json!({ "appId": "drupal", "version": "11.1.0", "offset": 0, "contentBase64": "AAECAw==" });
-    let (st, res) = req(
-        Method::POST,
-        "/api/server/site-software/artifacts",
-        Some(chunk.clone()),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res, json!({ "received": 4, "complete": true, "bytes": 4 }));
-    assert!(agent_log(&fix).contains(&format!(
-        "POST /host/site-software/artifacts HTTP/1.1 {chunk}"
-    )));
-
-    // A job names one listed installation and an update or removal before it reaches the agent.
-    let (st, res) = req(
-        Method::POST,
-        "/api/server/site-software/instances/jobs",
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
-    assert!(!agent_log(&fix).contains("/host/site-software/instances"));
+        (
+            "/api/server/applications/check",
+            "/host/applications/check",
+            json!({}),
+        ),
+    ] {
+        let (st, res) = req(Method::POST, path, Some(body.clone())).await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        assert_eq!(res["withheld"], json!(["demo", "other"]), "{path}");
+        let log = agent_log(&fix);
+        assert!(log.contains(&format!("POST {agent} HTTP/1.1")), "{log}");
+    }
+    assert!(agent_log(&fix).contains(r#"{"index":"{\"keyId\":\"rel-1\"}"}"#));
 }
 
 #[tokio::test]
@@ -35165,84 +36141,80 @@ async fn web_app_stage_and_deploy_reach_the_agent_for_the_owner_only() {
 }
 
 #[tokio::test]
-async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_the_agent() {
+async fn an_application_gets_its_database_schedule_and_folder_and_leaves_with_them() {
+    use xpanel_db::repos::jobs::JobStatus;
     let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
     let store = test_store(&fix);
-    let alice = fix
-        .base_state
-        .store
-        .get_account("alice")
-        .expect("read alice")
-        .expect("alice exists");
-    std::fs::write(fix._sandbox.root.join("application-account"), &alice.id).unwrap();
+    let alice = store.get_account("alice").unwrap().unwrap();
+    let site = store.list_domains(Some(&alice.id)).unwrap()[0].id.clone();
     // The agent saves each change's job in the shared jobs table; these ended as the test needs.
-    let ended = |id: &str, kind: &str, status: xpanel_db::repos::jobs::JobStatus, detail: Value| {
+    let ended = |id: &str, kind: &str, status: JobStatus, detail: Value| {
         let db = fix.base_state.db.as_ref().unwrap();
         seed_agent_job(&fix, id, kind, Some(&alice.id));
         let detail: BTreeMap<String, Value> = serde_json::from_value(detail).unwrap();
-        let error = (status == xpanel_db::repos::jobs::JobStatus::Failed)
-            .then_some("the application files did not read back as planned");
+        let error = (status == JobStatus::Failed).then_some("the application did not answer");
         xpanel_db::repos::jobs::finish_job(db, id, status, error, None, Some(&detail)).unwrap();
     };
-    let done = xpanel_db::repos::jobs::JobStatus::Succeeded;
-    let changed = |version: &str| json!({ "result": { "application": { "appId": "demo", "version": version }, "retired": null } });
     ended(
         APP_INSTALL_JOB,
         "application.install",
-        done,
-        changed("1.0.0"),
+        JobStatus::Succeeded,
+        json!({ "result": { "version": "2.0", "cron": { "schedule": "*/5 * * * *", "command": "true" } } }),
     );
-    ended(APP_UPDATE_JOB, "application.update", done, changed("1.1.0"));
     ended(
         APP_REMOVE_JOB,
         "application.remove",
-        done,
-        json!({ "result": { "application": { "appId": "demo", "version": null },
-            "retired": { "name": "alice_appdeadbeef", "user": "alice_appdeadbeef" } } }),
+        JobStatus::Succeeded,
+        json!({ "result": { "removed": true } }),
     );
     ended(
         APP_BROKEN_JOB,
         "application.install",
-        xpanel_db::repos::jobs::JobStatus::Failed,
-        json!({ "failure": { "status": 503, "code": "SERVICE_UNAVAILABLE",
-            "message": "the application files did not read back as planned",
-            "detail": { "stateChanged": false, "reason": "application_readback_unverified", "recovery": "restored" } } }),
+        JobStatus::Failed,
+        json!({ "failure": { "status": 503, "code": "SERVICE_UNAVAILABLE", "message": "it did not answer",
+            "detail": { "stateChanged": false, "reason": "application_silent" } } }),
     );
+    let withheld = json!({ "withheld": ["other"], "updatedAt": "2026-12-16T00:00:00.000Z" });
     store
         .server_settings()
-        .write_json(
-            "site-software.json",
-            &json!({ "version": 1, "offered": ["broken", "demo"], "updatedAt": "2026-12-16T00:00:00.000Z" }),
+        .write_json("applications.json", &withheld)
+        .unwrap();
+    let dbs = || -> Vec<(String, bool)> {
+        let all = store.list_databases(Some(&alice.id)).unwrap();
+        (all.into_iter())
+            .map(|d| (d.name, d.trashed_at.is_some()))
+            .collect()
+    };
+    let users = || store.list_database_users(Some(&alice.id)).unwrap().len();
+    let crons = || store.list_cron_jobs(Some(&alice.id)).unwrap().len();
+    let records = || -> Vec<Value> {
+        let kind = xpanel_state::paths::AccountSetting::WebApps;
+        (store.read_account_setting(&alice.id, kind).unwrap()).unwrap_or_default()
+    };
+    let served = || {
+        let domain = store.get_domain_by_id(&site).unwrap().unwrap();
+        domain.site.and_then(|s| s.run_directory)
+    };
+    let (dbs_before, crons_before, users_before) = (dbs(), crons(), users());
+    let installed = |ids: Value| {
+        std::fs::write(
+            fix._sandbox.root.join("application-installed"),
+            ids.to_string(),
         )
         .unwrap();
-    let dbs = || {
-        store
-            .list_databases(Some(&alice.id))
-            .unwrap()
-            .into_iter()
-            .map(|d| (d.name, d.trashed_at.is_some()))
-            .collect::<Vec<_>>()
-    };
-    let users = || {
-        store
-            .list_database_users(Some(&alice.id))
-            .unwrap()
-            .into_iter()
-            .map(|u| u.name)
-            .collect::<Vec<_>>()
     };
 
     let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
     let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xpanel, "alice");
     let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
-    let call = |method: Method, path: String, body: Option<Value>| {
+    let call = |method: Method, path: &'static str, body: Option<Value>| {
         let (router, cookie, csrf) = (router.clone(), cookie.clone(), csrf.clone());
         async move {
             authed_request(
                 &router,
                 EntryPoint::Xpanel,
                 method,
-                &path,
+                path,
                 &cookie,
                 Some(&csrf),
                 body,
@@ -35250,77 +36222,72 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
             .await
         }
     };
-
-    // The selection reaches the agent; only offered applications reach the owner.
-    let (st, view) = call(
-        Method::GET,
-        "/api/account/applications?domainId=dom-1&path=blog".into(),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{view}");
-    assert_eq!(
-        view["catalog"]["applications"],
-        json!([{ "id": "demo", "name": "Demo", "versions": ["1.0.0"] }])
-    );
-    assert!(agent_log(&fix).contains("GET /accounts/alice/applications?domainId=dom-1&path=blog "));
-    let (st, res) = call(
-        Method::GET,
-        "/api/account/applications?other=1".into(),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
-
-    let install = |app: &str| {
-        json!({ "domainId": "dom-1", "path": "blog", "action": "install", "appId": app, "version": "1.0.0",
-            "expectedRevision": "c".repeat(64), "expectedCatalogRevision": "d".repeat(64) })
+    let change = |body: Value| call(Method::POST, "/api/account/applications/jobs", Some(body));
+    let install = |app: &str, path: &str, title: &str| {
+        change(
+            json!({ "action": "install", "application": app, "domainId": site, "path": path, "title": title,
+                "adminName": "owner", "adminEmail": "owner@example.test", "adminPassword": "a-long-password" }),
+        )
     };
-    // Credentials are the panel's to add, and an application root does not offer is refused.
-    let mut forged = install("demo");
-    forged["database"] =
-        json!({ "name": "alice_x", "user": "alice_x", "password": "p", "host": "localhost" });
-    let (st, res) = call(
-        Method::POST,
-        "/api/account/applications/jobs".into(),
-        Some(forged),
-    )
-    .await;
+
+    // The owner sees what runs in a site and is not withheld, and can install nothing else.
+    let (st, view) = call(Method::GET, "/api/account/applications", None).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+    let ids = view["applications"].as_array().unwrap().iter();
+    assert_eq!(
+        ids.map(|a| a["id"].clone()).collect::<Vec<_>>(),
+        ["demo", "school"]
+    );
+    for app in ["other", "board"] {
+        let (st, res) = install(app, "", "Shop").await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
+        assert_eq!(res["details"]["reason"], "application_not_offered");
+    }
+    let (st, res) = install("demo", "../x", "Shop").await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
-    let (st, res) = call(
-        Method::POST,
-        "/api/account/applications/jobs".into(),
-        Some(install("other")),
-    )
-    .await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
-    assert_eq!(res["details"]["reason"], "application_not_offered");
     assert!(!agent_log(&fix).contains("POST /accounts/alice/applications/jobs"));
 
-    // The agent names the database; the API creates it with its own user, then the install runs
-    // as a job with a generated password that only the agent request carries.
-    let (st, res) = call(
-        Method::POST,
-        "/api/account/applications/jobs".into(),
-        Some(install("demo")),
-    )
-    .await;
+    // What a failed installation was given is taken back.
+    let (st, res) = install("demo", "blog", "broken").await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert!(
+        eventually(|| records().is_empty() && dbs() == dbs_before && users() == users_before).await,
+        "{:?} {:?}",
+        records(),
+        dbs()
+    );
+    let dropped = || -> Value {
+        let log = agent_log(&fix);
+        let last = (log.lines().rev())
+            .find_map(|l| l.strip_prefix("POST /accounts/alice/databases/drop HTTP/1.1 "));
+        serde_json::from_str(last.expect("the agent was asked to drop it")).unwrap()
+    };
+    // On the server too.
+    let gone = dropped();
+    let name = gone["databases"][0].as_str().unwrap();
+    assert!(name.starts_with("alice_"), "{gone}");
+    assert_eq!(gone, json!({ "databases": [name], "users": [name] }));
+
+    let (st, res) = install("demo", "blog", "Shop").await;
     assert_eq!(st, StatusCode::ACCEPTED, "{res}");
     assert_eq!(res["job"]["id"], APP_INSTALL_JOB);
-    assert_eq!(res["job"]["kind"], "application.install");
-    assert_eq!(dbs(), vec![("alice_appdeadbeef".to_owned(), false)]);
-    assert_eq!(users(), vec!["alice_appdeadbeef".to_owned()]);
+    let settled = || crons() == crons_before + 1 && records()[0]["jobId"].is_null();
+    assert!(eventually(settled).await, "{:?}", records());
+    let record = records()[0].clone();
+    assert_eq!(
+        (&record["version"], &record["path"]),
+        (&json!("2.0"), &json!("blog"))
+    );
+    let database = record["database"]["name"].as_str().unwrap().to_owned();
+    assert!(dbs().contains(&(database.clone(), false)));
+    assert_eq!(users(), users_before + 1);
     let log = agent_log(&fix);
-    let jobs: Vec<&str> = log
-        .lines()
-        .filter(|l| l.starts_with("POST /accounts/alice/applications/jobs"))
-        .collect();
-    assert_eq!(jobs.len(), 2, "{log}");
-    assert!(!jobs[0].contains("\"database\""));
-    let sent: Value = serde_json::from_str(jobs[1].split_once(" HTTP/1.1 ").unwrap().1).unwrap();
-    let password = sent["database"]["password"].as_str().unwrap();
-    assert!(password.len() >= 32 && sent["database"]["host"] == "localhost");
-    assert!(!res.to_string().contains(password));
+    let sent = (log.lines().rev())
+        .find_map(|l| l.strip_prefix("POST /accounts/alice/applications/jobs HTTP/1.1 "))
+        .unwrap();
+    let sent: Value = serde_json::from_str(sent).unwrap();
+    let password = sent["databasePassword"].as_str().unwrap();
+    assert!(password.len() >= 32 && !res.to_string().contains(password));
     fn holds(dir: &std::path::Path, needle: &str) -> bool {
         std::fs::read_dir(dir).unwrap().flatten().any(|e| {
             let p = e.path();
@@ -35332,172 +36299,56 @@ async fn site_applications_install_with_a_database_remove_and_root_jobs_reach_th
             }
         })
     }
-    assert!(
-        !holds(&fix._sandbox.root, password),
-        "the password is saved nowhere"
-    );
-    assert!(
-        log.contains("POST /state/apply"),
-        "the database is applied to the host"
-    );
-
-    // Once its job ends, a removal moves the database it retired to the trash and deletes its user.
-    let remove = json!({ "domainId": "dom-1", "path": "blog", "action": "remove", "appId": "demo",
-        "expectedRevision": "c".repeat(64), "expectedCatalogRevision": "d".repeat(64) });
-    let (st, res) = call(
-        Method::POST,
-        "/api/account/applications/jobs".into(),
-        Some(remove),
-    )
-    .await;
-    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
-    assert_eq!(res["job"]["result"]["retired"]["name"], "alice_appdeadbeef");
-    assert!(
-        eventually(|| dbs() == vec![("alice_appdeadbeef".to_owned(), true)] && users().is_empty())
-            .await,
-        "{:?} {:?}",
-        dbs(),
-        users()
-    );
-
-    // An install whose job failed with its files restored purges the database created for it.
-    store
-        .delete_database(
-            &store.list_databases(Some(&alice.id)).unwrap()[0].id,
-            &Default::default(),
-        )
-        .unwrap();
-    let (st, res) = call(
-        Method::POST,
-        "/api/account/applications/jobs".into(),
-        Some(install("broken")),
-    )
-    .await;
-    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
-    assert_eq!(res["job"]["status"], "failed");
-    assert_eq!(res["job"]["failure"]["detail"]["recovery"], "restored");
-    assert!(
-        eventually(|| dbs().is_empty() && users().is_empty()).await,
-        "{:?} {:?}",
-        dbs(),
-        users()
-    );
-
-    // Recovery purges the database of an install it rolled back.
-    let (st, res) = call(
-        Method::POST,
-        "/api/account/applications/recover".into(),
-        Some(json!({ "domainId": "dom-1", "path": "blog" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{res}");
-    assert_eq!(res["results"][0]["state"], "restored");
-    assert!(res.get("discard").is_none());
-
-    // Root: the WHM list, and an update bound to the reviewed row and the target read now.
-    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
-    let (_, rcookie, rcsrf, _) = sign_in(&fix, EntryPoint::Xwhm, "resellera");
-    let (rcookie, rcsrf) = (rcookie.unwrap(), rcsrf.unwrap());
-    let (st, _) = authed_request(
-        &whm,
-        EntryPoint::Xwhm,
-        Method::GET,
-        "/api/server/site-software/instances",
-        &rcookie,
-        None,
-        None,
-    )
-    .await;
-    assert!(
-        matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
-        "{st}"
-    );
-    let (st, _) = authed_request(
-        &whm,
-        EntryPoint::Xwhm,
-        Method::POST,
-        "/api/server/software/one-click/deploy",
-        &rcookie,
-        Some(&rcsrf),
-        Some(install("demo")),
-    )
-    .await;
-    assert!(
-        matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
-        "{st}"
-    );
-    assert!(!agent_log(&fix).contains("/host/site-software/"));
-
-    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
-    let (cookie, csrf) = (cookie.unwrap(), csrf.unwrap());
-    let root = |method: Method, path: &'static str, body: Option<Value>| {
-        let (whm, cookie, csrf) = (whm.clone(), cookie.clone(), csrf.clone());
-        async move {
-            authed_request(
-                &whm,
-                EntryPoint::Xwhm,
-                method,
-                path,
-                &cookie,
-                Some(&csrf),
-                body,
-            )
-            .await
-        }
-    };
-    let (st, list) = root(Method::GET, "/api/server/site-software/instances", None).await;
-    assert_eq!(st, StatusCode::OK, "{list}");
-    assert_eq!(list["instances"][0]["appId"], "demo");
-    let update = |record: String| {
-        json!({ "username": "alice", "domainId": "dom-1", "path": "", "action": "update",
-            "expectedRecord": record, "version": "1.1.0" })
-    };
-    let (st, res) = root(
-        Method::POST,
-        "/api/server/site-software/instances/jobs",
-        Some(update("f".repeat(64))),
-    )
-    .await;
+    for secret in [password, "a-long-password"] {
+        assert!(!holds(&fix._sandbox.root, secret), "it is saved nowhere");
+    }
+    let (st, res) = install("demo", "blog", "Shop").await;
     assert_eq!(st, StatusCode::CONFLICT, "{res}");
-    assert!(!agent_log(&fix).contains("POST /host/site-software/jobs"));
-    let (st, res) = root(
-        Method::POST,
-        "/api/server/site-software/instances/jobs",
-        Some(update("e".repeat(64))),
-    )
-    .await;
-    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
-    assert_eq!(res["job"]["id"], APP_UPDATE_JOB);
-    assert_eq!(res["job"]["kind"], "application.update");
-    let log = agent_log(&fix);
-    assert!(
-        log.contains("GET /host/site-software/target?domainId=dom-1&path= "),
-        "{log}"
-    );
-    let job = log
-        .lines()
-        .find(|l| l.starts_with("POST /host/site-software/jobs"))
-        .unwrap();
-    let sent: Value = serde_json::from_str(job.split_once(" HTTP/1.1 ").unwrap().1).unwrap();
-    assert_eq!(
-        sent,
-        json!({ "domainId": "dom-1", "path": "", "action": "update", "appId": "demo", "version": "1.1.0",
-            "expectedRevision": "c".repeat(64), "expectedCatalogRevision": "d".repeat(64) })
-    );
+    assert_eq!(res["details"]["reason"], "application_exists");
 
-    // One-click: root installs into any site, with the same database preparation.
-    let mut deploy = install("demo");
-    deploy.as_object_mut().unwrap().remove("action");
-    let (st, res) = root(
+    // A removal takes its record, schedule and user; its database goes to the trash.
+    installed(json!([{ "id": record["id"], "jobId": null }]));
+    let (st, res) = change(json!({ "action": "remove", "id": record["id"] })).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert!(
+        eventually(|| records().is_empty() && crons() == crons_before).await,
+        "{:?}",
+        records()
+    );
+    assert!(dbs().contains(&(database.clone(), true)));
+    assert_eq!(users(), users_before);
+    assert_eq!(dropped(), json!({ "databases": [], "users": [database] }));
+    installed(json!([]));
+    let (st, res) = change(json!({ "action": "update", "id": record["id"] })).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{res}");
+
+    // One whose public part is a folder of its own takes the whole site, which serves that folder.
+    let (st, res) = install("school", "blog", "School").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{res}");
+    assert_eq!(res["details"]["reason"], "application_whole_site");
+    let (st, res) = install("school", "", "School").await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{res}");
+    assert_eq!(served().as_deref(), Some("public"));
+    let record = records()[0].clone();
+    assert!(record["database"].is_null());
+    assert!(eventually(|| records()[0]["jobId"].is_null()).await);
+    installed(json!([{ "id": record["id"], "jobId": null }]));
+
+    // The administrator changes it for the account, by the account's name.
+    let whm = build_router(fix.base_state.with_entry_point(EntryPoint::Xwhm));
+    let (_, cookie, csrf, _) = sign_in(&fix, EntryPoint::Xwhm, "root");
+    let (st, res) = authed_request(
+        &whm,
+        EntryPoint::Xwhm,
         Method::POST,
-        "/api/server/software/one-click/deploy",
-        Some(deploy),
+        "/api/server/applications/accounts/alice",
+        &cookie.unwrap(),
+        Some(&csrf.unwrap()),
+        Some(json!({ "action": "remove", "id": record["id"] })),
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{res}");
-    assert_eq!(res["job"]["id"], APP_INSTALL_JOB);
-    assert_eq!(res["job"]["kind"], "application.install");
-    assert_eq!(dbs(), vec![("alice_appdeadbeef".to_owned(), false)]);
+    assert!(eventually(|| records().is_empty() && served().is_none()).await);
 }
 
 #[tokio::test]
@@ -35514,11 +36365,7 @@ async fn container_changes_reach_the_agent_for_root_only_and_unchanged() {
         (
             "/api/server/software/containers/policy",
             json!({ "expectedRevision": rev, "policy": { "registries": [{ "host": "ghcr.io", "namespace": null, "mirror": null }],
-                "templates": [], "feedUrl": null, "publicPorts": false } }),
-        ),
-        (
-            "/api/server/software/containers/catalog",
-            json!({ "envelope": null, "url": "https://feed.example.test/apps.json" }),
+                "templates": [], "publicPorts": false } }),
         ),
         (
             "/api/server/software/containers/action",
@@ -36557,6 +37404,7 @@ fn node_settings_export() -> Value {
                        "timeoutTcp": 30, "timeoutChild": 300 },
             "country": { "blocked": [] },
             "advanced": { "postfix": {} },
+            "delivery": { "mtaSts": false },
         },
     });
     let pairs: Vec<Value> = sections

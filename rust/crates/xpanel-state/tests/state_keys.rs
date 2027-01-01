@@ -178,10 +178,15 @@ fn a_value_the_older_release_refuses_is_named_with_its_file() {
         "server/ops-domain-forwards.json",
         &format!(r#"{{"forwards":[{{"domain":"{shop}"}}]}}"#),
     );
+    save(
+        "server/alerting/channels.json",
+        r#"{"channels":[{"name":"ntfy","type":"email"},{"name":"Phone","type":"ntfy"}]}"#,
+    );
     let refused = [
         format!("accounts/bob/account.json: contactEmail \"bob@{shop}\""),
         "accounts/bob/databases/mariadb/users/shop.old.json: name \"shop.old\"".to_owned(),
         "accounts/bob/domains/bob.test.json: default_charset \"\"".to_owned(),
+        "server/alerting/channels.json: type \"ntfy\"".to_owned(),
         format!("server/certificates/1.json: names \"*.{shop}\""),
         format!("server/ops-domain-forwards.json: domain \"{shop}\""),
     ];

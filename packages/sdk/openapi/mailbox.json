@@ -8242,8 +8242,17 @@
                               "null"
                             ]
                           },
+                          "readOnly": {
+                            "type": "boolean"
+                          },
                           "selectable": {
                             "type": "boolean"
+                          },
+                          "sharedBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "specialUse": {
                             "type": [
@@ -8444,8 +8453,17 @@
                                   "null"
                                 ]
                               },
+                              "readOnly": {
+                                "type": "boolean"
+                              },
                               "selectable": {
                                 "type": "boolean"
+                              },
+                              "sharedBy": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               },
                               "specialUse": {
                                 "type": [
@@ -8655,8 +8673,17 @@
                                   "null"
                                 ]
                               },
+                              "readOnly": {
+                                "type": "boolean"
+                              },
                               "selectable": {
                                 "type": "boolean"
+                              },
+                              "sharedBy": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               },
                               "specialUse": {
                                 "type": [
@@ -8866,8 +8893,17 @@
                                   "null"
                                 ]
                               },
+                              "readOnly": {
+                                "type": "boolean"
+                              },
                               "selectable": {
                                 "type": "boolean"
+                              },
+                              "sharedBy": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               },
                               "specialUse": {
                                 "type": [
@@ -9077,8 +9113,17 @@
                                   "null"
                                 ]
                               },
+                              "readOnly": {
+                                "type": "boolean"
+                              },
                               "selectable": {
                                 "type": "boolean"
+                              },
+                              "sharedBy": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               },
                               "specialUse": {
                                 "type": [
@@ -9879,6 +9924,423 @@
           "module": "webmail"
         },
         "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/import-mail": {
+      "delete": {
+        "description": "Destructive: it removes, replaces or stops something.",
+        "operationId": "webmail_import_mail_delete",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: import mail delete",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "destructive",
+        "x-xpanel-features": [
+          "webmail-folders"
+        ],
+        "x-xpanel-function": {
+          "fn": "import_mail_delete",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      },
+      "get": {
+        "operationId": "webmail_import_mail_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "job": {
+                      "properties": {
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "messages": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "meter": {
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "bytesTotal": {
+                              "type": "number"
+                            },
+                            "done": {
+                              "type": "number"
+                            },
+                            "etaSeconds": {
+                              "type": "number"
+                            },
+                            "item": {
+                              "type": "string"
+                            },
+                            "percent": {
+                              "type": "number"
+                            },
+                            "phase": {
+                              "type": "string"
+                            },
+                            "rate": {
+                              "type": "number"
+                            },
+                            "startedAt": {
+                              "type": "string"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "finishedAt": {
+                                    "type": "string"
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "state": {
+                                    "examples": [
+                                      "done",
+                                      "failed",
+                                      "pending",
+                                      "running",
+                                      "skipped"
+                                    ],
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "state"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "unit": {
+                              "type": "string"
+                            },
+                            "updatedAt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "startedAt",
+                            "steps",
+                            "updatedAt"
+                          ],
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "startedAt": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "examples": [
+                            "cancelled",
+                            "failed",
+                            "queued",
+                            "running",
+                            "succeeded"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error",
+                        "finishedAt",
+                        "id",
+                        "messages",
+                        "meter",
+                        "reason",
+                        "startedAt",
+                        "status"
+                      ],
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "job"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:read"
+            ]
+          }
+        ],
+        "summary": "Webmail: import mail get",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "webmail-folders"
+        ],
+        "x-xpanel-function": {
+          "fn": "import_mail_get",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:read"
+      },
+      "post": {
+        "operationId": "webmail_import_mail_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "exclude": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "number"
+                  },
+                  "user": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "exclude",
+                  "host",
+                  "password",
+                  "port",
+                  "user"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: import mail post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-folders"
+        ],
+        "x-xpanel-function": {
+          "fn": "import_mail_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
+        "x-xpanel-reseller-acl": "edit-account",
+        "x-xpanel-roles": [
+          "mailbox"
+        ],
+        "x-xpanel-scope": "webmail:write"
+      }
+    },
+    "/api/webmail/import-mail/check": {
+      "post": {
+        "operationId": "webmail_import_mail_check_post",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "host": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "number"
+                  },
+                  "user": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "x-xpanel-always-sent": [
+                  "host",
+                  "password",
+                  "port",
+                  "user"
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "folders": {
+                      "items": {
+                        "properties": {
+                          "folder": {
+                            "type": "string"
+                          },
+                          "messages": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "folder",
+                          "messages"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "folders"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "webmail:write"
+            ]
+          }
+        ],
+        "summary": "Webmail: import mail check post",
+        "tags": [
+          "webmail"
+        ],
+        "x-xpanel-effect": "write",
+        "x-xpanel-features": [
+          "webmail-folders"
+        ],
+        "x-xpanel-function": {
+          "fn": "import_mail_check_post",
+          "module": "webmail"
+        },
+        "x-xpanel-idempotent": false,
         "x-xpanel-reseller-acl": "edit-account",
         "x-xpanel-roles": [
           "mailbox"

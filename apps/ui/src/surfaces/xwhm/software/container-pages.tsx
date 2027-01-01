@@ -14,7 +14,6 @@ import { ErrorState } from '../../../components/ErrorState.tsx'
 import { Field } from '../../../components/Field.tsx'
 import { useForm, type FormHandle } from '../../../components/Form.tsx'
 import { Input } from '../../../components/Input.tsx'
-import { LiveFormNotice } from '../../../components/LiveFormNotice.tsx'
 import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { PageHeader } from '../../../components/PageHeader.tsx'
 import { Select } from '../../../components/Select.tsx'
@@ -26,8 +25,9 @@ import { useToast } from '../../../components/Toast.tsx'
 import { apiGet, apiPost } from '../../../lib/api-client.ts'
 import { containerEngineName, containerReasonLabel } from '../../../lib/container-reasons.ts'
 import { isContainerName, isEnvText, isNetwork } from '../../../lib/form-rules.ts'
-import { formatDateTime, formatNumber, toAsciiDigits } from '../../../lib/formatters.ts'
-import { useLiveForm, useLiveResource } from '../../../lib/live-resource.ts'
+import { formatDateTime, formatNumber, toAsciiDigits, formatMib } from '../../../lib/formatters.ts'
+import { useLiveResource } from '../../../lib/live-resource.ts'
+import type { ContainerApplicationOffer } from '../../Applications.tsx'
 import {
   ApiErrorBanner,
   FactGrid,
@@ -137,6 +137,8 @@ interface CtrStackService {
 interface CtrStackRow {
   readonly name: string
   readonly app: string | null
+  /** The release of its application it runs, as the signed index names it. */
+  readonly appVersion: string | null
   readonly enabled: boolean
   readonly yaml: string
   readonly envKeys: readonly string[]
@@ -221,33 +223,21 @@ interface CtrTemplateRow {
   readonly env: string
 }
 
-interface CtrAppRow {
-  readonly id: string
-  readonly name: string
-  readonly description: string
-  readonly version: string
-  readonly port: number
-}
-
 interface CtrPolicyResponse {
   readonly revision: string
   readonly registries: readonly CtrRegistryRow[]
   readonly templates: readonly CtrTemplateRow[]
-  readonly apps: readonly CtrAppRow[]
-  readonly catalog: {
-    readonly source: 'bundled' | 'signed'
-    readonly sequence: number | null
-    readonly expiresAt: string | null
-    readonly reason: string | null
-  }
-  readonly feedUrl: string | null
+  /** The container applications of the signed index. */
+  readonly apps: readonly ContainerApplicationOffer[]
+  readonly indexRead: boolean
   readonly configPath: string
   readonly stackPath: string
-  readonly actions: { readonly save: boolean; readonly importCatalog: boolean }
+  readonly actions: { readonly save: boolean }
 }
 
 interface JobResult {
   readonly job?: { readonly id: string; readonly kind: string }
+  readonly secrets?: Readonly<Record<string, string>>
 }
 
 type HostFlatRow = HostContainerRow & {
@@ -269,9 +259,14 @@ export function ContainersPage(props: WorkspacePageProps) {
   } | null>(null)
 
   const [startingHost, setStartingHost] = useState<string | null>(null)
+  const [secretsOf, setSecretsOf] = useState<{
+    readonly stack: string
+    readonly appId: string
+    readonly values: Readonly<Record<string, string>>
+  } | null>(null)
   const [pendingStackOp, setPendingStackOp] = useState<{
     readonly name: string
-    readonly op: 'stack.restart' | 'stack.update' | 'stack.remove'
+    readonly op: 'stack.restart' | 'stack.update' | 'stack.remove' | 'app.update'
   } | null>(null)
 
   const [dialogRevision, setDialogRevision] = useState('')
@@ -290,6 +285,7 @@ export function ContainersPage(props: WorkspacePageProps) {
   const [installVersion, setInstallVersion] = useState('')
   const [installBind, setInstallBind] = useState<'127.0.0.1' | '0.0.0.0'>('127.0.0.1')
   const [installPort, setInstallPort] = useState('8080')
+  const [installUrl, setInstallUrl] = useState('')
   const [installingApp, setInstallingApp] = useState(false)
 
   const [detailTarget, setDetailTarget] = useState<CtrDetailResponse | null>(null)
@@ -400,8 +396,8 @@ export function ContainersPage(props: WorkspacePageProps) {
 
   // Dialogs pass the revision they opened with, so a concurrent change is refused instead of overwritten.
   // Answers whether the change was accepted: a dialog closes only then, so a refused one keeps what was typed.
-  const runAccountOp = async (action: Record<string, unknown>, okTitle: string, revision?: string, form?: FormHandle): Promise<boolean> => {
-    if (!scopeData || !selectedAccount) return false
+  const runAccountOp = async (action: Record<string, unknown>, okTitle: string, revision?: string, form?: FormHandle): Promise<JobResult | null> => {
+    if (!scopeData || !selectedAccount) return null
     try {
       const res = await apiPost<JobResult>('/api/server/software/containers/op', {
         account: selectedAccount,
@@ -413,12 +409,26 @@ export function ContainersPage(props: WorkspacePageProps) {
       }
       pushToast({ tone: 'ok', title: okTitle })
       await scope.reload()
-      return true
+      return res
     } catch (err) {
-      if (form?.refuse(err)) return false
+      if (form?.refuse(err)) return null
       const parsed = parseApiFailure(err, locale)
       pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.operationRefused'), description: parsed.message })
-      return false
+      return null
+    }
+  }
+
+  const openSecrets = async (stack: string, appId: string) => {
+    try {
+      const res = await apiPost<JobResult>('/api/server/software/containers/op', {
+        account: selectedAccount,
+        expectedRevision: scopeData?.revision ?? '',
+        action: { op: 'app.secrets', name: stack },
+      })
+      setSecretsOf({ stack, appId, values: res.secrets ?? {} })
+    } catch (err) {
+      const parsed = parseApiFailure(err, locale)
+      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.secretsNotRead'), description: parsed.message })
     }
   }
 
@@ -486,12 +496,15 @@ export function ContainersPage(props: WorkspacePageProps) {
     }
   }
 
+  const installApp = policyData?.apps.find(app => app.id === installAppId)
+
   const openInstallApp = () => {
     const first = policyData?.apps[0]
     setDialogRevision(scopeData?.revision ?? '')
     setInstallAppId(first?.id ?? '')
     setInstallReleaseName(first?.id ?? '')
-    setInstallVersion(first?.version ?? '')
+    setInstallVersion(first?.versions[0] ?? '')
+    setInstallUrl('')
     setInstallBind('127.0.0.1')
     setInstallPort(String(first?.port ?? 8080))
     setInstallAppOpen(true)
@@ -509,13 +522,18 @@ export function ContainersPage(props: WorkspacePageProps) {
           version: installVersion.trim(),
           bind: installBind,
           port: Number(installPort),
+          url: installUrl.trim() || null,
           memoryMb: null,
           cpuPercent: null,
         },
         translate(locale, 'xwhmSoftware.container.applicationNameInstalled', { name: installReleaseName.trim() }),
         dialogRevision,
       )
-      if (installed) setInstallAppOpen(false)
+      if (!installed) return
+      setInstallAppOpen(false)
+      if (Object.keys(installed.secrets ?? {}).length > 0) {
+        setSecretsOf({ stack: installReleaseName.trim(), appId: installAppId, values: installed.secrets ?? {} })
+      }
     } finally {
       setInstallingApp(false)
     }
@@ -674,6 +692,14 @@ export function ContainersPage(props: WorkspacePageProps) {
     },
   ]
 
+  /** The newest release of the stack's application, when it runs another one. */
+  const newerApp = (stack: CtrStackRow) => {
+    const newest = policyData?.apps.find(app => app.id === stack.app)?.versions[0]
+    return stack.appVersion && newest !== stack.appVersion ? newest : undefined
+  }
+
+  const hasSecrets = (id: string) => Boolean(policyData?.apps.find(app => app.id === id)?.secrets.length)
+
   const stackActions: readonly RowAction<CtrStackRow>[] = [
     {
       id: 'restart',
@@ -690,16 +716,21 @@ export function ContainersPage(props: WorkspacePageProps) {
     },
     {
       id: 'update',
-      action: s => (
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={!scopeData?.actions.jobs}
-          onClick={() => setPendingStackOp({ name: s.name, op: 'stack.update' })}
-        >
-          {translate(locale, 'xwhmSoftware.container.update')}
-        </Button>
-      ),
+      action: s => {
+        const newest = newerApp(s)
+        return (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={newest ? !scopeData?.actions.write : !scopeData?.actions.jobs}
+            onClick={() => setPendingStackOp({ name: s.name, op: newest ? 'app.update' : 'stack.update' })}
+          >
+            {newest
+              ? translate(locale, 'xwhmSoftware.container.updateTo', { version: newest })
+              : translate(locale, 'xwhmSoftware.container.update')}
+          </Button>
+        )
+      },
     },
     {
       id: 'edit',
@@ -708,6 +739,20 @@ export function ContainersPage(props: WorkspacePageProps) {
           {translate(locale, 'common.edit')}
         </Button>
       ),
+    },
+    {
+      id: 'secrets',
+      action: s =>
+        s.app && hasSecrets(s.app) ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!scopeData?.actions.write}
+            onClick={() => void openSecrets(s.name, s.app ?? '')}
+          >
+            {translate(locale, 'xwhmSoftware.container.secrets')}
+          </Button>
+        ) : null,
     },
     {
       id: 'logs',
@@ -985,6 +1030,8 @@ export function ContainersPage(props: WorkspacePageProps) {
         title={
           pendingStackOp?.op === 'stack.remove'
             ? translate(locale, 'xwhmSoftware.container.removeStack')
+            : pendingStackOp?.op === 'app.update'
+              ? translate(locale, 'xwhmSoftware.container.updateApp')
             : pendingStackOp?.op === 'stack.update'
               ? translate(locale, 'xwhmSoftware.container.updateStack')
               : translate(locale, 'xwhmSoftware.container.restartStack')
@@ -992,6 +1039,8 @@ export function ContainersPage(props: WorkspacePageProps) {
         description={
           pendingStackOp?.op === 'stack.remove'
             ? translate(locale, 'xwhmSoftware.container.containersStopDefinitionDeletedCannot')
+            : pendingStackOp?.op === 'app.update'
+              ? translate(locale, 'xwhmSoftware.container.updateAppDesc')
             : pendingStackOp?.op === 'stack.update'
               ? translate(locale, 'xwhmSoftware.container.newestImagesDownloadedStackRestarts')
               : translate(locale, 'xwhmSoftware.container.whatServesOfflineMomentWhileRestarts')
@@ -999,7 +1048,7 @@ export function ContainersPage(props: WorkspacePageProps) {
         confirmLabel={
           pendingStackOp?.op === 'stack.remove'
             ? translate(locale, 'xwhmSoftware.common.remove')
-            : pendingStackOp?.op === 'stack.update'
+            : pendingStackOp?.op === 'stack.update' || pendingStackOp?.op === 'app.update'
               ? translate(locale, 'xwhmSoftware.container.update')
               : translate(locale, 'xwhmSoftware.common.restart')
         }
@@ -1115,6 +1164,28 @@ export function ContainersPage(props: WorkspacePageProps) {
       </Dialog>
 
       <Dialog
+        open={secretsOf !== null}
+        onOpenChange={open => {
+          if (!open) setSecretsOf(null)
+        }}
+        title={translate(locale, 'xwhmSoftware.container.secretsTitle', { name: secretsOf?.stack ?? '' })}
+        footer={
+          <div className="flex justify-end">
+            <Button variant="primary" onClick={() => setSecretsOf(null)}>
+              {translate(locale, 'common.close')}
+            </Button>
+          </div>
+        }
+      >
+        <div className="grid gap-4 text-[14px] leading-(--ds-lh-14) text-text-2">
+          <p>{policyData?.apps.find(app => app.id === secretsOf?.appId)?.firstSteps[locale]}</p>
+          {Object.entries(secretsOf?.values ?? {}).map(([key, value]) => (
+            <CodeBlock key={key} title={key} code={value} />
+          ))}
+        </div>
+      </Dialog>
+
+      <Dialog
         open={installAppOpen}
         onOpenChange={setInstallAppOpen}
         title={translate(locale, 'xwhmSoftware.container.installCatalogApplication')}
@@ -1147,17 +1218,24 @@ export function ContainersPage(props: WorkspacePageProps) {
                   const app = policyData?.apps.find(a => a.id === val)
                   if (app) {
                     setInstallReleaseName(app.id)
-                    setInstallVersion(app.version)
+                    setInstallVersion(app.versions[0] ?? '')
                     setInstallPort(String(app.port))
                   }
                 }}
                 options={(policyData?.apps ?? []).map(a => ({
                   value: a.id,
-                  label: `${a.name} (${a.version})`,
+                  label: a.name,
                 }))}
               />
             )}
           </Field>
+          {installApp && (
+            <div className="grid gap-2 text-[14px] leading-(--ds-lh-14) text-text-2">
+              <p>{installApp.summary[locale]}</p>
+              <p>{installApp.firstSteps[locale]}</p>
+              <p>{translate(locale, 'xwhmSoftware.container.appMemory', { memory: formatMib(installApp.memoryMb, locale) })}</p>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field
               label={translate(locale, 'xwhmSoftware.container.stackName')}
@@ -1174,14 +1252,14 @@ export function ContainersPage(props: WorkspacePageProps) {
                 />
               )}
             </Field>
-            <Field label={translate(locale, 'xwhmSoftware.container.versionTag')} required>
+            <Field label={translate(locale, 'xwhmSoftware.common.version')} required>
               {({ id, describedBy }) => (
-                <Input
+                <Select
                   id={id}
-                  aria-describedby={describedBy}
-                  technicalLtr
+                  ariaDescribedBy={describedBy}
                   value={installVersion}
-                  onChange={e => setInstallVersion(e.target.value)}
+                  onValueChange={setInstallVersion}
+                  options={(installApp?.versions ?? []).map(v => ({ value: v, label: v, technical: true }))}
                 />
               )}
             </Field>
@@ -1210,6 +1288,22 @@ export function ContainersPage(props: WorkspacePageProps) {
                   max={65535}
                   value={installPort}
                   onChange={e => setInstallPort(e.target.value)}
+                />
+              )}
+            </Field>
+            <Field
+              label={translate(locale, 'xwhmSoftware.container.appAddress')}
+              hint={translate(locale, 'xwhmSoftware.container.appAddressHint')}
+              className="sm:col-span-2"
+            >
+              {({ id, describedBy }) => (
+                <Input
+                  id={id}
+                  aria-describedby={describedBy}
+                  technicalLtr
+                  value={installUrl}
+                  onChange={e => setInstallUrl(e.target.value)}
+                  placeholder="https://notes.example.com"
                 />
               )}
             </Field>
@@ -1313,11 +1407,6 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
   const [volumeOpen, setVolumeOpen] = useState(false)
   const [volumeName, setVolumeName] = useState('')
 
-  const [savingPolicy, setSavingPolicy] = useState(false)
-  const [catalogEnvelopeOpen, setCatalogEnvelopeOpen] = useState(false)
-  const [catalogUrlInput, setCatalogUrlInput] = useState('')
-  const [catalogEnvelopeInput, setCatalogEnvelopeInput] = useState('')
-
   const main = useLiveResource(
     async (signal) => {
       const [eng, accs, pol] = await Promise.allSettled([
@@ -1361,14 +1450,6 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
   const error = loadError ? parseApiFailure(loadError, locale) : null
   const partError = main.data?.partFailure ? parseApiFailure(main.data.partFailure, locale) : null
 
-  const savedPolicy = useMemo(
-    () => (policyData ? { feedUrlDraft: policyData.feedUrl ?? '', revision: policyData.revision } : null),
-    [policyData],
-  )
-  const policyForm = useLiveForm(savedPolicy, { feedUrlDraft: '', revision: '' })
-  const feedUrlDraft = policyForm.values.feedUrlDraft
-  const setFeedUrlDraft = (value: string) => policyForm.set('feedUrlDraft', value)
-
   // Dialogs pass the revision they opened with, so a concurrent change is refused instead of overwritten.
   // Answers whether the change was accepted: a dialog closes only then, so a refused one keeps what was typed.
   const runOp = async (action: Record<string, unknown>, okTitle: string, revision?: string, form?: FormHandle): Promise<boolean> => {
@@ -1406,44 +1487,6 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
       pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.registrySearchFailed'), description: parsed.message })
     } finally {
       setSearching(false)
-    }
-  }
-
-  const handleSavePolicy = async () => {
-    if (!policyData) return
-    setSavingPolicy(true)
-    try {
-      await apiPost<CtrPolicyResponse>('/api/server/software/containers/policy', {
-        expectedRevision: policyForm.values.revision,
-        policy: {
-          registries: policyData.registries,
-          templates: policyData.templates,
-          feedUrl: feedUrlDraft.trim() ? feedUrlDraft.trim() : null,
-        },
-      })
-      policyForm.markSaved()
-      await loadAll()
-      pushToast({ tone: 'ok', title: translate(locale, 'xwhmSoftware.container.containerPolicySaved') })
-    } catch (err) {
-      const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.saveRefused'), description: parsed.message })
-    } finally {
-      setSavingPolicy(false)
-    }
-  }
-
-  const handleImportCatalog = async () => {
-    try {
-      await apiPost<CtrPolicyResponse>('/api/server/software/containers/catalog', {
-        envelope: catalogEnvelopeInput.trim() ? catalogEnvelopeInput.trim() : null,
-        url: catalogUrlInput.trim() ? catalogUrlInput.trim() : null,
-      })
-      setCatalogEnvelopeOpen(false)
-      void loadAll()
-      pushToast({ tone: 'ok', title: translate(locale, 'xwhmSoftware.container.catalogFeedUpdated') })
-    } catch (err) {
-      const parsed = parseApiFailure(err, locale)
-      pushToast({ tone: 'bad', title: translate(locale, 'xwhmSoftware.container.catalogImportFailed'), description: parsed.message })
     }
   }
 
@@ -1839,54 +1882,15 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
               content: policyData ? (
                 <div className="space-y-6">
                   <Card>
-                    <CardHeader
-                      title={translate(locale, 'xwhmSoftware.container.containerTrustPolicySignedCatalog')}
-                      actions={
-                        <div className="flex flex-wrap gap-2">
-                          <Button size="sm" variant="secondary" disabled={!policyData?.actions.importCatalog} onClick={() => setCatalogEnvelopeOpen(true)}>
-                            {translate(locale, 'xwhmSoftware.container.importSignedCatalog')}
-                          </Button>
-                          <Button size="sm" variant="primary" loading={savingPolicy} disabled={!policyData?.actions.save} onClick={() => void handleSavePolicy()}>
-                            {translate(locale, 'xwhmSoftware.container.savePolicy')}
-                          </Button>
-                        </div>
-                      }
-                    />
-                    <CardBody className="space-y-4">
-                      <LiveFormNotice form={policyForm} />
-                      {!policyData.actions.save && (
-                        <p role="note" className="text-sm text-muted">
-                          {translate(locale, 'xwhmSoftware.container.serverReadsContainersButCannotChange')}
-                        </p>
-                      )}
+                    <CardHeader title={translate(locale, 'xwhmSoftware.container.policyFiles')} />
+                    <CardBody>
                       <FactGrid
-                        columns={3}
+                        columns={2}
                         items={[
-                          { id: 'src', label: translate(locale, 'xwhmSoftware.container.catalogSource'), value: stateLabel(locale, policyData.catalog.source) },
-                          {
-                            id: 'seq',
-                            label: translate(locale, 'xwhmSoftware.container.sequence'),
-                            value: policyData.catalog.sequence !== null ? String(policyData.catalog.sequence) : '—',
-                          },
-                          { id: 'exp', label: translate(locale, 'xwhmSoftware.container.expires'), value: <TimestampCell value={policyData.catalog.expiresAt} locale={locale} /> },
                           { id: 'cfg', label: translate(locale, 'xwhmSoftware.container.policyPath'), value: policyData.configPath, technical: true },
                           { id: 'stk', label: translate(locale, 'xwhmSoftware.container.stackRoot'), value: policyData.stackPath, technical: true },
                         ]}
                       />
-                      <div className="max-w-lg">
-                        <Field label={translate(locale, 'xwhmSoftware.container.signedCatalogFeedUrl')}>
-                          {({ id, describedBy }) => (
-                            <Input
-                              id={id}
-                              aria-describedby={describedBy}
-                              technicalLtr
-                              value={feedUrlDraft}
-                              onChange={e => setFeedUrlDraft(e.target.value)}
-                              placeholder="https://..."
-                            />
-                          )}
-                        </Field>
-                      </div>
                     </CardBody>
                   </Card>
 
@@ -2055,43 +2059,6 @@ export function ContainerEnginePage(props: WorkspacePageProps) {
         <Field label={translate(locale, 'xwhmSoftware.container.volumeName')} required>
           {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={volumeName} onChange={e => setVolumeName(e.target.value)} placeholder="app-data" />}
         </Field>
-      </Dialog>
-
-      <Dialog
-        open={catalogEnvelopeOpen}
-        onOpenChange={setCatalogEnvelopeOpen}
-        title={translate(locale, 'xwhmSoftware.container.importSignedCatalog')}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setCatalogEnvelopeOpen(false)}>{translate(locale, 'common.cancel')}</Button>
-            <Button
-              variant="primary"
-              disabled={!policyData?.actions.importCatalog || (!catalogUrlInput.trim() && !catalogEnvelopeInput.trim())}
-              onClick={() => void handleImportCatalog()}
-            >
-              {translate(locale, 'xwhmSoftware.container.import')}
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-4">
-          <Field label={translate(locale, 'xwhmSoftware.container.feedUrl')}>
-            {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} technicalLtr value={catalogUrlInput} onChange={e => setCatalogUrlInput(e.target.value)} placeholder="https://..." />}
-          </Field>
-          <Field label={translate(locale, 'xwhmSoftware.container.signedEnvelopeJsonOptional')}>
-            {({ id, describedBy }) => (
-              <textarea
-                id={id}
-                aria-describedby={describedBy}
-                dir="ltr"
-                rows={5}
-                className="ds-input font-mono text-[13px] min-h-[120px] py-2"
-                value={catalogEnvelopeInput}
-                onChange={e => setCatalogEnvelopeInput(e.target.value)}
-              />
-            )}
-          </Field>
-        </div>
       </Dialog>
     </div>
   )

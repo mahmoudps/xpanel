@@ -670,6 +670,18 @@ export const xpanelManifest: SurfaceRouteManifest = {
           "summaryKey": "nav.pages.xpanel.app-installer"
         },
         {
+          "id": "wordpress",
+          "name": "WordPress",
+          "route": "/software/wordpress",
+          "template": "list",
+          "primaryAction": "Sign in to WordPress",
+          "roles": [
+            "owner"
+          ],
+          "disposition": "verified",
+          "summaryKey": "nav.pages.xpanel.wordpress"
+        },
+        {
           "id": "applications",
           "name": "Applications",
           "route": "/software/apps",

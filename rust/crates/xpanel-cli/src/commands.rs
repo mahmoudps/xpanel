@@ -28,7 +28,7 @@ pub struct CliCommand {
 /// How a parameter of a command becomes one of its API call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Take {
-    /// `given` is sent as `sent`.
+    /// `given` is sent as `sent` (`outer.inner` puts it into an object).
     As {
         given: &'static str,
         sent: &'static str,
@@ -75,6 +75,26 @@ pub enum Take {
     Review,
 }
 
+const DELIVERY_TLS: &[Take] = &[Take::Policy {
+    from: "/api/server/mailx/delivery",
+    pointer: "/policy",
+    revision: "/revision",
+}];
+
+/// The revision of the zone as the comparison with the same values read it.
+const ZONE_REVISION: Take = Take::Read {
+    sent: "expectedZoneRevision",
+    method: Post,
+    from: "/api/dns/zones/{zone}/mail-provider",
+    pointer: "/revision",
+};
+/// The revision a change of a mail domain needs.
+const MAIL_DOMAIN: Take = Take::Read {
+    sent: "expectedRevision",
+    method: Get,
+    from: "/api/account/mailx/domains",
+    pointer: "/revision",
+};
 const ACCOUNT: Take = Take::As {
     given: "account",
     sent: "accountId",
@@ -84,6 +104,14 @@ const PLAN: Take = Take::Entry {
     sent: "planId",
     from: "/api/plans",
     list: "/plans",
+    by: &["/name"],
+    also: &[],
+};
+const BACKUP_DESTINATION: Take = Take::Entry {
+    given: "destination",
+    sent: "destination",
+    from: "/api/backups/destinations",
+    list: "/destinations",
     by: &["/name"],
     also: &[],
 };
@@ -157,6 +185,24 @@ const MAILBOX: Take = Take::Entry {
     by: &["/login"],
     also: &[],
 };
+/// A device password of the mailbox the command names, by its device.
+const APP_PASSWORD: Take = Take::Entry {
+    given: "device",
+    sent: "passwordId",
+    from: "/api/service-users/{id}/app-passwords",
+    list: "/passwords",
+    by: &["/label"],
+    also: &[],
+};
+/// A share of the mailbox the command names, by the mailbox it is with.
+const MAIL_SHARE: Take = Take::Entry {
+    given: "with",
+    sent: "shareId",
+    from: "/api/service-users/{id}/shares",
+    list: "/shares",
+    by: &["/with"],
+    also: &[],
+};
 const FTP_LOGIN: Take = Take::Entry {
     given: "login",
     sent: "id",
@@ -179,11 +225,144 @@ const PHP_REVISION: Take = Take::Read {
     from: "/api/server/php/manage",
     pointer: "/revision",
 };
+const PHP_SITE: Take = Take::Entry {
+    given: "domain",
+    sent: "domainId",
+    from: "/api/domains",
+    list: "/domains",
+    by: &["/name"],
+    also: &[],
+};
+const WP_SITE: Take = Take::Entry {
+    given: "domain",
+    sent: "site",
+    from: "/api/domains",
+    list: "/domains",
+    by: &["/name"],
+    also: &[],
+};
+const WP_USER: Take = Take::As {
+    given: "userId",
+    sent: "id",
+};
+/// An installed application, by the address it answers at.
+const INSTALLED: Take = Take::Entry {
+    given: "address",
+    sent: "id",
+    from: "/api/account/applications",
+    list: "/installed",
+    by: &["/address"],
+    also: &[],
+};
+const INSTALLED_THERE: Take = Take::Entry {
+    given: "address",
+    sent: "id",
+    from: "/api/server/applications/accounts/{username}",
+    list: "/installed",
+    by: &["/address"],
+    also: &[],
+};
+/// The revision of an account's containers that a change of them needs.
+const CONTAINERS: Take = Take::Read {
+    sent: "expectedRevision",
+    method: Get,
+    from: "/api/server/software/containers/scope?account={account}",
+    pointer: "/revision",
+};
+const CONTAINERS_NAMED: &[Take] = &[
+    CONTAINERS,
+    Take::As {
+        given: "name",
+        sent: "action.name",
+    },
+];
+/// What an application in containers is installed with: its newest version, its own port and its
+/// own name unless given.
+const CONTAINERS_NEW: &[Take] = &[
+    CONTAINERS,
+    Take::Entry {
+        given: "application",
+        sent: "action.app",
+        from: "/api/server/applications",
+        list: "/applications",
+        by: &[],
+        also: &[
+            ("version", "/versions/0"),
+            ("port", "/port"),
+            ("name", "/id"),
+        ],
+    },
+    Take::As {
+        given: "version",
+        sent: "action.version",
+    },
+    Take::As {
+        given: "port",
+        sent: "action.port",
+    },
+    Take::As {
+        given: "name",
+        sent: "action.name",
+    },
+    Take::As {
+        given: "bind",
+        sent: "action.bind",
+    },
+    Take::As {
+        given: "url",
+        sent: "action.url",
+    },
+    Take::As {
+        given: "memoryMb",
+        sent: "action.memoryMb",
+    },
+    Take::As {
+        given: "cpuPercent",
+        sent: "action.cpuPercent",
+    },
+];
+const COPY_FROM: Take = Take::Entry {
+    given: "from",
+    sent: "sourceId",
+    from: "/api/domains",
+    list: "/domains",
+    by: &["/name"],
+    also: &[],
+};
+const COPY_TO: Take = Take::Entry {
+    given: "to",
+    sent: "targetId",
+    from: "/api/domains",
+    list: "/domains",
+    by: &["/name"],
+    also: &[],
+};
+const RUNTIME_REVISION: Take = Take::Read {
+    sent: "expectedRevision",
+    method: Get,
+    from: "/api/account/runtime",
+    pointer: "/revision",
+};
 const BACKUP_REVISION: Take = Take::Read {
     sent: "expectedRevision",
     method: Get,
     from: "/api/backups/schedule",
     pointer: "/revision",
+};
+const DESTINATION_REVISION: Take = Take::Read {
+    sent: "expectedRevision",
+    method: Get,
+    from: "/api/backups/workspace/destination-lifecycle",
+    pointer: "/revision",
+};
+/// A backup destination by its name.
+const DESTINATION: Take = Take::Entry {
+    given: "destination",
+    sent: "id",
+    from: "/api/backups/workspace/destination-lifecycle",
+    list: "/destinations",
+    by: &["/name"],
+    also: &[],
 };
 const FIREWALL_REVISION: Take = Take::Read {
     sent: "expectedRevision",
@@ -286,7 +465,9 @@ const ADD_CHANNEL: &str = concat!(
     r#"and {"token":"<token>"}; "#,
     r#"webhook {"url":"https://hooks.example.com/alerts"} and none; "#,
     r#"slack {} and {"webhookUrl":"<url>"}; "#,
-    r#"discord {} and {"webhookUrl":"<url>"}"#,
+    r#"discord {} and {"webhookUrl":"<url>"}; "#,
+    r#"ntfy {"server":"https://ntfy.sh","topic":"<topic>"} and {"accessToken":"<token>"} or none; "#,
+    r#"browser {} and none, then add each browser on the Alerts page"#,
 );
 const CHANGE_CHANNEL: &str =
     "Change a channel; give every field as on create, and secret:=@- only to replace the saved one";
@@ -318,6 +499,33 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         None,
         &[],
         "Save the server settings; the first time give hostname=, nameservers:=[..] and adminEmail=",
+    ),
+    c(
+        "server",
+        "restore-check",
+        Post,
+        "/api/server/host-tools/server-restore/check",
+        Some("destination"),
+        &[],
+        "Read what a backup destination holds of a lost server and show the plan of its restore here; changes nothing",
+    ).takes(&[BACKUP_DESTINATION]),
+    c(
+        "server",
+        "restore",
+        Post,
+        "/api/server/host-tools/server-restore",
+        Some("plan"),
+        &[],
+        "Bring a lost server back on this empty one: its settings, sign-ins, files, databases and mail; give the digest of the checked plan. Start it again to go on after a stop",
+    ),
+    c(
+        "server",
+        "restore-report",
+        Get,
+        "/api/server/host-tools/server-restore",
+        None,
+        &[],
+        "Show the checked plan of a server restore, how far it is, and each account against its archive",
     ),
     c(
         "update",
@@ -375,6 +583,148 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         from: "/api/server/updates/plan",
         pointer: "/plan/revision",
     }]),
+    c(
+        "package-update",
+        "history",
+        Get,
+        "/api/server/sec/security-updates",
+        None,
+        &[],
+        "Show the daily security updates: when they run, what each run installed, and whether a restart is needed",
+    ),
+    c(
+        "package-update",
+        "automatic",
+        Put,
+        "/api/server/sec/security-updates",
+        None,
+        &[],
+        "Install security updates each day; give enabled:= as true or false, and hour:= from 0 to 23 in UTC",
+    )
+    .takes(&[Take::Policy {
+        from: "/api/server/sec/security-updates",
+        pointer: "/policy",
+        revision: "/revision",
+    }]),
+    c(
+        "system-file",
+        "list",
+        Get,
+        "/api/server/services/system-files",
+        None,
+        &[],
+        "List the files of system packages that differ from what the package brought",
+    ),
+    c(
+        "system-file",
+        "check",
+        Post,
+        "/api/server/services/system-files/run",
+        None,
+        &[],
+        "Compare the files of all system packages with their packages now",
+    ),
+    c(
+        "cloud-metadata",
+        "show",
+        Get,
+        "/api/server/sec/cloud-metadata",
+        None,
+        &[],
+        "Show whether accounts are kept from the cloud's metadata address",
+    ),
+    c(
+        "cloud-metadata",
+        "block",
+        Put,
+        "/api/server/sec/cloud-metadata",
+        None,
+        &[],
+        "Keep accounts from the cloud's metadata address; give enabled:= as true or false",
+    )
+    .takes(&[Take::Policy {
+        from: "/api/server/sec/cloud-metadata",
+        pointer: "/policy",
+        revision: "/revision",
+    }]),
+    c(
+        "metrics",
+        "show",
+        Get,
+        "/api/metrics",
+        None,
+        &[],
+        "Print the measurements of the server as OpenMetrics text",
+    ),
+    c(
+        "software",
+        "list",
+        Get,
+        "/api/server/software-center",
+        None,
+        &[],
+        "List the software the server can take on, with the id and the state of each component",
+    ),
+    c(
+        "software",
+        "install",
+        Post,
+        "/api/server/software-center/apply",
+        None,
+        &[("action", r#""install""#)],
+        "Install components:=[...] of the software list, such as composer",
+    )
+    .takes(&[Take::As { given: "components", sent: "componentIds" }, Take::Read {
+        sent: "expectedRevision",
+        method: Get,
+        from: "/api/server/software-center",
+        pointer: "/revision",
+    }]),
+    c(
+        "software",
+        "remove",
+        Post,
+        "/api/server/software-center/apply",
+        None,
+        &[("action", r#""remove""#)],
+        "Remove components:=[...] of the software list",
+    )
+    .takes(&[Take::As { given: "components", sent: "componentIds" }, Take::Read {
+        sent: "expectedRevision",
+        method: Get,
+        from: "/api/server/software-center",
+        pointer: "/revision",
+    }]),
+    c(
+        "metrics",
+        "export",
+        Put,
+        "/api/server/metrics-export",
+        None,
+        &[],
+        "Let a monitoring system read the measurements; give enabled:= as true or false, and allow:=[...] with the addresses it may ask from, none for every address",
+    )
+    .takes(&[
+        Take::As {
+            given: "enabled",
+            sent: "config.enabled",
+        },
+        Take::As {
+            given: "allow",
+            sent: "config.allow",
+        },
+        Take::Read {
+            sent: "expectedRevision",
+            method: Get,
+            from: "/api/server/metrics-export",
+            pointer: "/revision",
+        },
+    ]),
+    c("billing", "show", Get, "/api/server/panel/whmcs", None, &[], "Show the billing connection: its system, switch, addresses, package map and the hint of its token"),
+    c("billing", "configure", Put, "/api/server/panel/whmcs", None, &[], "Save the billing connection; give system= as whmcs, fossbilling, blesta or wisecp, enabled:=, allowedAddresses:=[...] with the billing server's address, and planMap:={...}").takes(&[Take::Read { sent: "expectedRevision", method: Get, from: "/api/server/panel/whmcs", pointer: "/revision" }]),
+    c("billing", "issue-token", Post, "/api/server/panel/whmcs/token", None, &[], "Make a new token for the billing system and show it once; the one before stops working"),
+    c("billing", "module", Get, "/api/server/panel/whmcs/module", None, &[], "Write the module of the billing system as a tar.gz file to the standard output; give system= for another one than the saved"),
+    c("billing", "activity", Get, "/api/server/panel/whmcs/activity", None, &[], "List the last calls of the billing system"),
     c(
         "audit",
         "list",
@@ -497,6 +847,60 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Switch a PHP extension off for sites; give version=",
     ).takes(&[PHP_REVISION]),
     c(
+        "node-version",
+        "list",
+        Get,
+        "/api/server/host-tools/language-runtimes",
+        None,
+        &[],
+        "List the Node.js and Python versions, their support and what runs on them",
+    ),
+    c(
+        "node-version",
+        "install",
+        Post,
+        "/api/server/host-tools/language-runtimes/node/{line}",
+        Some("line"),
+        &[],
+        "Install a Node.js version for applications, or update it, such as 24",
+    ),
+    c(
+        "node-version",
+        "remove",
+        Delete,
+        "/api/server/host-tools/language-runtimes/node/{line}",
+        Some("line"),
+        &[],
+        "Remove a Node.js version that no application runs on",
+    ),
+    c(
+        "python-version",
+        "list",
+        Get,
+        "/api/server/host-tools/language-runtimes",
+        None,
+        &[],
+        "List the Node.js and Python versions, their support and what runs on them",
+    ),
+    c(
+        "python-version",
+        "install",
+        Post,
+        "/api/server/host-tools/language-runtimes/python/{line}",
+        Some("line"),
+        &[],
+        "Install a Python version for applications, or update it, such as 3.13",
+    ),
+    c(
+        "python-version",
+        "remove",
+        Delete,
+        "/api/server/host-tools/language-runtimes/python/{line}",
+        Some("line"),
+        &[],
+        "Remove a Python version that no application runs on",
+    ),
+    c(
         "account",
         "list",
         Get,
@@ -552,6 +956,42 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         Some("account"),
         &[],
         "Set an account's password; give password=@-",
+    ),
+    c(
+        "account",
+        "rename-plan",
+        Post,
+        "/api/accounts/{account}/rename/plan",
+        Some("account"),
+        &[],
+        "Show what a new user name changes, what it leaves and what the customer must change; give username=",
+    ),
+    c(
+        "account",
+        "rename",
+        Post,
+        "/api/accounts/{account}/rename",
+        Some("account"),
+        &[],
+        "Change an account's user name with its home, databases, services, mail and tasks; give username=, or keepDatabases:=true to leave the MariaDB names",
+    ),
+    c(
+        "account",
+        "rename-status",
+        Get,
+        "/api/accounts/{account}/rename",
+        Some("account"),
+        &[],
+        "Show the last change of an account's user name and whether the earlier one can come back",
+    ),
+    c(
+        "account",
+        "rename-undo",
+        Post,
+        "/api/accounts/{account}/rename/undo",
+        Some("account"),
+        &[],
+        "Give an account its earlier user name back",
     ),
     c(
         "account",
@@ -759,6 +1199,25 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Show a DNS zone as a zone file",
     ),
     c(
+        "dns-zone",
+        "compare-mail-provider",
+        Post,
+        "/api/dns/zones/{zone}/mail-provider",
+        Some("zone"),
+        &[],
+        "Show what the records of a mail provider would change; give provider=google or microsoft",
+    ),
+    c(
+        "dns-zone",
+        "use-mail-provider",
+        Put,
+        "/api/dns/zones/{zone}/mail-provider",
+        Some("zone"),
+        &[],
+        "Set up a zone for provider=google or microsoft; mail then goes there, not to this server",
+    )
+    .takes(&[ZONE_REVISION]),
+    c(
         "database",
         "list",
         Get,
@@ -916,6 +1375,116 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "Delete a mailbox and its mail; this cannot be undone",
     ).takes(&[MAILBOX]),
     c(
+        "mailbox",
+        "list-device-passwords",
+        Get,
+        "/api/service-users/{id}/app-passwords",
+        Some("address"),
+        &[],
+        "List the device passwords of a mailbox",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "create-device-password",
+        Post,
+        "/api/service-users/{id}/app-passwords",
+        Some("address"),
+        &[],
+        "Make a password for one device; give device=. The answer is the only place that shows it",
+    )
+    .takes(&[MAILBOX, Take::As { given: "device", sent: "label" }]),
+    c(
+        "mailbox",
+        "delete-device-password",
+        Delete,
+        "/api/service-users/{id}/app-passwords/{passwordId}",
+        Some("address"),
+        &[],
+        "Take a device password away and end its connections; give device=",
+    )
+    .takes(&[MAILBOX, APP_PASSWORD]),
+    c(
+        "mailbox",
+        "set-sign-in",
+        Put,
+        "/api/service-users/{id}/app-passwords",
+        Some("address"),
+        &[],
+        "Choose which passwords mail programs may use; give appPasswordsOnly:=true or false",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "check-import",
+        Post,
+        "/api/service-users/{id}/import-mail/check",
+        Some("address"),
+        &[],
+        "Look into a mailbox on another server over IMAP; give host=, user= and password=@- from standard input",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "import",
+        Post,
+        "/api/service-users/{id}/import-mail",
+        Some("address"),
+        &[],
+        "Bring the mail of a mailbox on another server into this one; give host=, user=, password=@- and folders to leave out with exclude:=[...]",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "show-import",
+        Get,
+        "/api/service-users/{id}/import-mail",
+        Some("address"),
+        &[],
+        "Show how far the last mail import of a mailbox is",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "stop-import",
+        Delete,
+        "/api/service-users/{id}/import-mail",
+        Some("address"),
+        &[],
+        "Stop the running mail import of a mailbox; what came stays",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "list-shares",
+        Get,
+        "/api/service-users/{id}/shares",
+        Some("address"),
+        &[],
+        "List who else sees a mailbox",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "share",
+        Post,
+        "/api/service-users/{id}/shares",
+        Some("address"),
+        &[("rights", r#""read""#)],
+        "Share a mailbox, or one folder with folder=, with another of the account; give with=, rights= (read or write) and sendAs:=true to send in its name",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "unshare",
+        Delete,
+        "/api/service-users/{id}/shares/{shareId}",
+        Some("address"),
+        &[],
+        "End a share of a mailbox; give with=",
+    )
+    .takes(&[MAILBOX, MAIL_SHARE]),
+    c(
         "ftp-login",
         "set-password",
         Patch,
@@ -957,6 +1526,73 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         pointer: "/revision",
     }]),
     c(
+        "backup",
+        "open",
+        Post,
+        "/api/backups/archives",
+        Some("path"),
+        &[],
+        "Put an archive file that lies on this server among its account's archives; an encrypted one (.age) needs the recovery key here",
+    ),
+    c("application", "list", Get, "/api/server/applications", None, &[], "List the applications offered to accounts, and what is installed in every account"),
+    c("application", "check", Post, "/api/server/applications/check", None, &[], "Read the signed index of applications again now"),
+    c("application", "import-index", Post, "/api/server/applications/index", None, &[], "Take a signed index of applications from a file, for a server that cannot reach the internet; give index=@-"),
+    c("application", "offer", Put, "/api/server/applications", None, &[], "Choose what accounts can install; give withheld:=[...] with the applications to leave out").takes(&[Take::Read { sent: "expectedRevision", method: Get, from: "/api/server/applications", pointer: "/revision" }]),
+    c("application", "install", Post, "/api/server/applications/accounts/{username}", Some("application"), &[("action", r#""install""#), ("path", r#""""#)], "Install an application in an account's site; give account=, domain=, title=, adminName=, adminEmail= and adminPassword=@-").takes(&[Take::As { given: "account", sent: "username" }, PHP_SITE]),
+    c("application", "update", Post, "/api/server/applications/accounts/{username}", Some("address"), &[("action", r#""update""#)], "Update an application in an account's site to the next version; give account= and the address application list shows").takes(&[Take::As { given: "account", sent: "username" }, INSTALLED_THERE]),
+    c("application", "remove", Post, "/api/server/applications/accounts/{username}", Some("address"), &[("action", r#""remove""#)], "Remove an application from an account's site with its files and its database; give account= and the address application list shows").takes(&[Take::As { given: "account", sent: "username" }, INSTALLED_THERE]),
+    c("container-application", "list", Get, "/api/server/software/containers/scope", None, &[], "List the containers of an account with the version of each application; give account="),
+    c("container-application", "install", Post, "/api/server/software/containers/op", Some("application"), &[("action", r#"{"op":"app.install","url":null,"memoryMb":null,"cpuPercent":null}"#), ("bind", r#""127.0.0.1""#)], "Install an application in containers of an account; give account=, and port:=, name=, version=, url=, memoryMb:= and cpuPercent:= where its own are not wanted, or bind=0.0.0.0 to open the port to everyone").takes(CONTAINERS_NEW),
+    c("container-application", "update", Post, "/api/server/software/containers/op", Some("name"), &[("action", r#"{"op":"app.update"}"#)], "Update an application in containers to its newest version; it is put back when it does not answer afterwards; give account=").takes(CONTAINERS_NAMED),
+    c("container-application", "secrets", Post, "/api/server/software/containers/op", Some("name"), &[("action", r#"{"op":"app.secrets"}"#)], "Show the passwords the panel made for an application in containers; give account=").takes(CONTAINERS_NAMED),
+    c("container-application", "remove", Post, "/api/server/software/containers/op", Some("name"), &[("action", r#"{"op":"stack.remove"}"#)], "Remove an application in containers; its data stays in the folder containers of the account; give account=").takes(CONTAINERS_NAMED),
+    c("backup-credential", "list", Get, "/api/backups/workspace/credentials", None, &[], "List the saved sign-ins of backup destinations, never their secrets; an SFTP one shows the public key to install"),
+    c("backup-credential", "add", Post, "/api/backups/workspace/credentials", Some("ref"), &[], "Save the sign-in of a backup destination under a short name; give label=, alone for SFTP, which makes a key pair, or with kind=s3 accessKeyId= secretAccessKey=@-, kind=rest or ftp password=@-, accountKey=@- for Azure, or serviceAccountKey=@- for Google"),
+    c("backup-destination", "list", Get, "/api/backups/workspace/destination-lifecycle", None, &[], "List the backup destinations and whether each one is tested and active"),
+    c("backup-destination", "add", Post, "/api/backups/workspace/destinations", Some("name"), &[("bucket", "null"), ("region", "null"), ("username", "null"), ("credentialRef", "null"), ("pathPrefix", r#""xpanel""#), ("retentionDays", "30")], "Add a backup destination; give kind=, endpoint=, credentialRef=, and bucket= and region= or username= where the kind needs them").takes(&[DESTINATION_REVISION]),
+    c("backup-destination", "test", Post, "/api/backups/workspace/destinations/{id}/test", Some("destination"), &[], "Write to a destination, restore it from there and compare it; needs a saved recovery sheet").takes(&[DESTINATION, DESTINATION_REVISION]),
+    c("backup-destination", "activate", Post, "/api/backups/workspace/destinations/{id}/activate", Some("destination"), &[], "Let backups go to a tested destination").takes(&[DESTINATION, DESTINATION_REVISION]),
+    c("backup-destination", "deactivate", Post, "/api/backups/workspace/destinations/{id}/revoke", Some("destination"), &[], "Send no more backups to a destination; what is there stays").takes(&[DESTINATION, DESTINATION_REVISION]),
+    c("backup-destination", "delete", Delete, "/api/backups/workspace/destinations/{id}", Some("destination"), &[], "Forget a backup destination; what it holds stays there").takes(&[DESTINATION, DESTINATION_REVISION]),
+    c("backup-destination", "archives", Get, "/api/backups/workspace/destinations/{id}/retention", Some("destination"), &[], "List the archives at a destination and which ones the retention removes next").takes(&[DESTINATION]),
+    c("backup-destination", "fetch", Post, "/api/backups/workspace/destinations/{id}/recover", Some("destination"), &[], "Bring one archive back to this server; give archive= as backup-destination archives names it").takes(&[DESTINATION]),
+    c(
+        "backup-key",
+        "show",
+        Get,
+        "/api/server/host-tools/backup-recovery",
+        None,
+        &[],
+        "Show whether this server has a recovery key and whether its sheet is saved, never the key",
+    ),
+    c(
+        "backup-key",
+        "sheet",
+        Post,
+        "/api/server/host-tools/backup-recovery/sheet",
+        None,
+        &[],
+        "Print the recovery sheet with the key that opens the backups; made the first time. Save it outside this server",
+    ),
+    c(
+        "backup-key",
+        "confirm",
+        Post,
+        "/api/server/host-tools/backup-recovery/confirm",
+        Some("checkCode"),
+        &[],
+        "Confirm that the recovery sheet is saved, with the check code read from the saved copy",
+    ),
+    c(
+        "backup-key",
+        "import",
+        Post,
+        "/api/server/host-tools/backup-recovery/import",
+        None,
+        &[],
+        "Put the key of a saved recovery sheet on a server that has none; give recoveryKey=@-",
+    ),
+    c(
         "backup-schedule",
         "show",
         Get,
@@ -972,7 +1608,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/backups/schedule",
         None,
         &[],
-        r#"Change the backup schedule, as enabled:=true frequency=daily kind=incremental selectedAccounts:=["alice"]"#,
+        r#"Change the backup schedule, as enabled:=true frequency=daily localCount:=1 selectedAccounts:=["alice"]"#,
     ).takes(&[BACKUP_REVISION, Take::Saved {
         from: "/api/backups/schedule",
         pointer: "/schedule",
@@ -1345,7 +1981,7 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "/api/server/sec/waf/site",
         None,
         &[],
-        "Set what every site without a choice of its own does; give level=adaptive or server, or cookies=on or off",
+        "Set what every site without a choice of its own does; give level=adaptive or server, cookies=on or off, or aiCrawlers=block or allow",
     ),
     c(
         "waf",
@@ -1355,6 +1991,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         Some("site"),
         &[],
         "Protect the cookies of a site; give cookies=on, off, or server to follow the default",
+    ),
+    c(
+        "waf",
+        "crawlers",
+        Put,
+        "/api/server/sec/waf/site",
+        Some("site"),
+        &[],
+        "Keep AI crawlers off a site; give aiCrawlers=block, allow, or server to follow the default",
     ),
     c(
         "waf",
@@ -1523,6 +2168,134 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         pointer: "/policy",
         revision: "/revision",
     }]),
+    c(
+        "cleaner",
+        "rules",
+        Get,
+        "/api/server/sec/cleaner/rules",
+        None,
+        &[],
+        "Show your own YARA rules for the site cleaner",
+    ),
+    c(
+        "cleaner",
+        "set-rules",
+        Put,
+        "/api/server/sec/cleaner/rules",
+        None,
+        &[],
+        "Save your own YARA rules; give rules=@- to read them from standard input, or rules= to remove them",
+    )
+    .takes(&[Take::Policy {
+        from: "/api/server/sec/cleaner/rules",
+        pointer: "/policy",
+        revision: "/revision",
+    }]),
+    c(
+        "outgoing",
+        "show",
+        Get,
+        "/api/server/sec/outgoing",
+        None,
+        &[],
+        "Show where websites connect to, and what blocking would have refused",
+    ),
+    c(
+        "outgoing",
+        "set",
+        Put,
+        "/api/server/sec/outgoing",
+        None,
+        &[],
+        "Set the outgoing firewall; give mode= as off, watch or block, and allowed:= for destinations never refused",
+    )
+    .takes(&[Take::Policy {
+        from: "/api/server/sec/outgoing",
+        pointer: "/policy",
+        revision: "/revision",
+    }]),
+    c(
+        "bad-addresses",
+        "show",
+        Get,
+        "/api/server/sec/bad-addresses",
+        None,
+        &[],
+        "Show the public lists, the bans of linked servers and CrowdSec, and what each refused",
+    ),
+    c(
+        "bad-addresses",
+        "set",
+        Put,
+        "/api/server/sec/bad-addresses",
+        None,
+        &[],
+        "Set each source with sources:= as off, watch or block, by the names bad-addresses show gives",
+    )
+    .takes(&[Take::Policy {
+        from: "/api/server/sec/bad-addresses",
+        pointer: "/policy",
+        revision: "/revision",
+    }]),
+    c(
+        "bad-addresses",
+        "fetch",
+        Post,
+        "/api/server/sec/bad-addresses/fetch",
+        Some("list"),
+        &[],
+        "Fetch a public list again now; give its name from bad-addresses show",
+    ),
+    c(
+        "bad-addresses",
+        "crowdsec",
+        Post,
+        "/api/server/sec/bad-addresses/crowdsec",
+        None,
+        &[],
+        "Link the CrowdSec of this server; give key=@- from cscli bouncers add, and url= when it runs elsewhere",
+    ),
+    c(
+        "domain-proof",
+        "show",
+        Get,
+        "/api/server/sec/domain-proof",
+        None,
+        &[],
+        "Show whether accounts prove a domain they add, and the ones added without a proof",
+    ),
+    c(
+        "domain-proof",
+        "set",
+        Put,
+        "/api/server/sec/domain-proof",
+        None,
+        &[],
+        "Set the proof of domains; give mode= as off, watch or block",
+    )
+    .takes(&[Take::Policy {
+        from: "/api/server/sec/domain-proof",
+        pointer: "/policy",
+        revision: "/revision",
+    }]),
+    c(
+        "passkey",
+        "list",
+        Get,
+        "/api/server/sec/passkeys",
+        None,
+        &[],
+        "List the passkeys of everybody who signs in here",
+    ),
+    c(
+        "passkey",
+        "remove",
+        Delete,
+        "/api/server/sec/passkeys/{id}",
+        Some("id"),
+        &[],
+        "Remove a passkey, for a device that was lost; give the id from passkey list",
+    ),
     c(
         "repair",
         "show",
@@ -1796,6 +2569,44 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         "List the messages waiting to be sent",
     ),
     c(
+        "mail-tls",
+        "policies",
+        Get,
+        "/api/server/mail-tls-policies",
+        None,
+        &[],
+        "List the encryption other mail domains ask for (MTA-STS) that this server keeps",
+    ),
+    c(
+        "mail-tls",
+        "check",
+        Post,
+        "/api/server/mail-tls-policies/check",
+        Some("domain"),
+        &[],
+        "Ask another mail domain now which encryption it wants",
+    ),
+    c(
+        "mail-tls",
+        "enable",
+        Put,
+        "/api/server/mailx/delivery",
+        None,
+        &[("mtaSts", "true")],
+        "Follow the encryption other mail domains ask for (MTA-STS) when sending",
+    )
+    .takes(DELIVERY_TLS),
+    c(
+        "mail-tls",
+        "disable",
+        Put,
+        "/api/server/mailx/delivery",
+        None,
+        &[("mtaSts", "false")],
+        "Send as before, whatever encryption other mail domains ask for",
+    )
+    .takes(DELIVERY_TLS),
+    c(
         "root",
         "set-password",
         Post,
@@ -1940,6 +2751,97 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     )
     .takes(&[linked_node("id")]),
     c(
+        "node",
+        "unlink",
+        Delete,
+        "/api/server/nodes/{id}",
+        Some("node"),
+        &[],
+        "End the link to another server, here and there; force:=true when that one is gone",
+    )
+    .takes(&[
+        linked_node("id"),
+        Take::Read {
+            sent: "expectedSavedRevision",
+            method: Get,
+            from: "/api/server/nodes",
+            pointer: "/savedRevision",
+        },
+    ]),
+    c(
+        "standby",
+        "show",
+        Get,
+        "/api/server/standby",
+        None,
+        &[],
+        "Show which server this one follows and how fresh each copy is",
+    ),
+    c(
+        "standby",
+        "follow",
+        Put,
+        "/api/server/standby",
+        Some("node"),
+        &[],
+        "Keep closed copies of the accounts of a linked server here; give enabled:=true everyHours:=6, and accounts:=null for every account or a list of usernames",
+    )
+    .takes(&[linked_node("node")]),
+    c(
+        "standby",
+        "sync",
+        Post,
+        "/api/server/standby/sync",
+        None,
+        &[],
+        "Bring the copies up to date now",
+    ),
+    c(
+        "standby",
+        "switch-check",
+        Get,
+        "/api/server/standby/switch",
+        None,
+        &[],
+        "Show what a switch to this server would do now and the time of changes it could lose; changes nothing",
+    ),
+    c(
+        "standby",
+        "switch",
+        Post,
+        "/api/server/standby/switch",
+        Some("plan"),
+        &[],
+        "Serve the copied accounts here and move their DNS; give the digest of the checked plan",
+    ),
+    c(
+        "standby",
+        "return-check",
+        Get,
+        "/api/server/standby/return",
+        None,
+        &[],
+        "Show what a return to the followed server would do now; changes nothing",
+    ),
+    c(
+        "standby",
+        "return",
+        Post,
+        "/api/server/standby/return",
+        Some("plan"),
+        &[],
+        "Have the followed server serve the accounts again as they were at the switch; give the digest of the checked plan",
+    ),
+    c(
+        "standby",
+        "stop",
+        Delete,
+        "/api/server/standby",
+        None,
+        &[],
+        "Stop following: the copies that never served are removed, the accounts served here stay",
+    ),
+    c(
         "alert",
         "list",
         Get,
@@ -2037,6 +2939,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
         Some("id"),
         &[],
         "Send a test message on a channel and show each result",
+    ),
+    c(
+        "alert-browser",
+        "remove",
+        Delete,
+        "/api/alerting/browsers/{browser}",
+        Some("browser"),
+        &[],
+        "Take a browser off its alert channel; its id is in alert-channel list",
     ),
     c(
         "alert-policy",
@@ -2151,6 +3062,25 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         &[],
         "Show a DNS zone as a zone file",
     ),
+    c(
+        "dns-zone",
+        "compare-mail-provider",
+        Post,
+        "/api/dns/zones/{zone}/mail-provider",
+        Some("zone"),
+        &[],
+        "Show what the records of a mail provider would change; give provider=google or microsoft",
+    ),
+    c(
+        "dns-zone",
+        "use-mail-provider",
+        Put,
+        "/api/dns/zones/{zone}/mail-provider",
+        Some("zone"),
+        &[],
+        "Set up a zone for provider=google or microsoft; mail then goes there, not to this server",
+    )
+    .takes(&[ZONE_REVISION]),
     c(
         "database",
         "list",
@@ -2292,6 +3222,118 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "Delete a database user",
     ).takes(&[DATABASE_USER]),
     c(
+        "mail-domain",
+        "list",
+        Get,
+        "/api/account/mailx/domains",
+        None,
+        &[],
+        "List the mail settings of the domains: encryption for incoming mail, reports and footer",
+    ),
+    c(
+        "mail-tls",
+        "test",
+        Put,
+        "/api/account/mailx/domains",
+        Some("domain"),
+        &[("tls", r#"{"mode":"testing"}"#)],
+        "Publish a policy for encrypted incoming mail (MTA-STS) that only reports",
+    )
+    .takes(&[MAIL_DOMAIN]),
+    c(
+        "mail-tls",
+        "check",
+        Post,
+        "/api/account/mailx/domains/check",
+        Some("domain"),
+        &[],
+        "Look from outside whether a domain's policy can be enforced",
+    ),
+    c(
+        "mail-tls",
+        "enforce",
+        Put,
+        "/api/account/mailx/domains",
+        Some("domain"),
+        &[("tls", r#"{"mode":"enforce"}"#)],
+        "Ask other servers to send only encrypted mail to a domain; the check runs first",
+    )
+    .takes(&[MAIL_DOMAIN]),
+    c(
+        "mail-tls",
+        "disable",
+        Put,
+        "/api/account/mailx/domains",
+        Some("domain"),
+        &[("tls", r#"{"mode":"none"}"#)],
+        "Take back a domain's policy for incoming mail",
+    )
+    .takes(&[MAIL_DOMAIN]),
+    c(
+        "mail-reports",
+        "enable",
+        Put,
+        "/api/account/mailx/domains",
+        Some("domain"),
+        &[("reports", "true")],
+        "Collect the reports other mail servers send about a domain",
+    )
+    .takes(&[MAIL_DOMAIN]),
+    c(
+        "mail-reports",
+        "disable",
+        Put,
+        "/api/account/mailx/domains",
+        Some("domain"),
+        &[("reports", "false")],
+        "Stop collecting the reports about a domain",
+    )
+    .takes(&[MAIL_DOMAIN]),
+    c(
+        "mail-reports",
+        "show",
+        Post,
+        "/api/account/mailx/domains/reports",
+        Some("domain"),
+        &[],
+        "Show who sends mail in a domain's name; give days:=7, 30 or 90",
+    ),
+    c(
+        "mail-reports",
+        "read",
+        Post,
+        "/api/account/mailx/domains/reports",
+        Some("domain"),
+        &[("read", "true")],
+        "Read the reports that wait now, then show them",
+    ),
+    c(
+        "mail-footer",
+        "set",
+        Put,
+        "/api/account/mailx/domains",
+        Some("domain"),
+        &[("footer", r#"{"enabled":true}"#)],
+        "Put a text under every message a domain sends; give text= or text=@-",
+    )
+    .takes(&[
+        Take::As {
+            given: "text",
+            sent: "footer.text",
+        },
+        MAIL_DOMAIN,
+    ]),
+    c(
+        "mail-footer",
+        "disable",
+        Put,
+        "/api/account/mailx/domains",
+        Some("domain"),
+        &[("footer", r#"{"enabled":false}"#)],
+        "Send a domain's messages without the footer; its text stays saved",
+    )
+    .takes(&[MAIL_DOMAIN]),
+    c(
         "mailbox",
         "list",
         Get,
@@ -2333,6 +3375,116 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         "Delete a mailbox and its mail; this cannot be undone",
     )
     .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "list-device-passwords",
+        Get,
+        "/api/service-users/{id}/app-passwords",
+        Some("address"),
+        &[],
+        "List the device passwords of a mailbox",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "create-device-password",
+        Post,
+        "/api/service-users/{id}/app-passwords",
+        Some("address"),
+        &[],
+        "Make a password for one device; give device=. The answer is the only place that shows it",
+    )
+    .takes(&[MAILBOX, Take::As { given: "device", sent: "label" }]),
+    c(
+        "mailbox",
+        "delete-device-password",
+        Delete,
+        "/api/service-users/{id}/app-passwords/{passwordId}",
+        Some("address"),
+        &[],
+        "Take a device password away and end its connections; give device=",
+    )
+    .takes(&[MAILBOX, APP_PASSWORD]),
+    c(
+        "mailbox",
+        "set-sign-in",
+        Put,
+        "/api/service-users/{id}/app-passwords",
+        Some("address"),
+        &[],
+        "Choose which passwords mail programs may use; give appPasswordsOnly:=true or false",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "check-import",
+        Post,
+        "/api/service-users/{id}/import-mail/check",
+        Some("address"),
+        &[],
+        "Look into a mailbox on another server over IMAP; give host=, user= and password=@- from standard input",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "import",
+        Post,
+        "/api/service-users/{id}/import-mail",
+        Some("address"),
+        &[],
+        "Bring the mail of a mailbox on another server into this one; give host=, user=, password=@- and folders to leave out with exclude:=[...]",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "show-import",
+        Get,
+        "/api/service-users/{id}/import-mail",
+        Some("address"),
+        &[],
+        "Show how far the last mail import of a mailbox is",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "stop-import",
+        Delete,
+        "/api/service-users/{id}/import-mail",
+        Some("address"),
+        &[],
+        "Stop the running mail import of a mailbox; what came stays",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "list-shares",
+        Get,
+        "/api/service-users/{id}/shares",
+        Some("address"),
+        &[],
+        "List who else sees a mailbox",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "share",
+        Post,
+        "/api/service-users/{id}/shares",
+        Some("address"),
+        &[("rights", r#""read""#)],
+        "Share a mailbox, or one folder with folder=, with another of the account; give with=, rights= (read or write) and sendAs:=true to send in its name",
+    )
+    .takes(&[MAILBOX]),
+    c(
+        "mailbox",
+        "unshare",
+        Delete,
+        "/api/service-users/{id}/shares/{shareId}",
+        Some("address"),
+        &[],
+        "End a share of a mailbox; give with=",
+    )
+    .takes(&[MAILBOX, MAIL_SHARE]),
     c(
         "ftp-login",
         "set-password",
@@ -2397,6 +3549,258 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         &[],
         "Delete a scheduled task",
     ),
+    c(
+        "waf",
+        "list",
+        Get,
+        "/api/account/sec/waf",
+        None,
+        &[],
+        "Show for each domain whether ModSecurity protects it and AI crawlers are kept out",
+    ),
+    c(
+        "waf",
+        "crawlers",
+        Put,
+        "/api/account/sec/waf",
+        Some("domain"),
+        &[],
+        "Keep AI crawlers off a domain; give blockAiCrawlers:= as true or false",
+    )
+    .takes(&[Take::Read {
+        sent: "expectedRevision",
+        method: Get,
+        from: "/api/account/sec/waf",
+        pointer: "/revision",
+    }]),
+    c(
+        "slow-log",
+        "show",
+        Get,
+        "/api/account/php/slow-log",
+        Some("domain"),
+        &[],
+        "Show the pages of a site that ran longer than its limit, or were stopped",
+    )
+    .takes(&[PHP_SITE]),
+    c(
+        "slow-log",
+        "set",
+        Post,
+        "/api/account/php/slow-log",
+        Some("domain"),
+        &[],
+        "Name pages that run longer than seconds:=; seconds:=null is off",
+    )
+    .takes(&[PHP_SITE]),
+    c(
+        "composer",
+        "list",
+        Get,
+        "/api/account/composer",
+        None,
+        &[],
+        "List the PHP sites Composer can run for, and the packages of domainId=<id>",
+    ),
+    c(
+        "composer",
+        "install",
+        Post,
+        "/api/account/composer",
+        Some("domain"),
+        &[
+            ("action", r#""install""#),
+            ("phpVersion", "null"),
+            ("mirror", "null"),
+        ],
+        "Install the packages composer.lock names for a site; scripts:=true runs its scripts too",
+    )
+    .takes(&[PHP_SITE]),
+    c(
+        "composer",
+        "update",
+        Post,
+        "/api/account/composer",
+        Some("domain"),
+        &[
+            ("action", r#""update""#),
+            ("phpVersion", "null"),
+            ("mirror", "null"),
+        ],
+        "Update the packages of a site to the newest that composer.json allows",
+    )
+    .takes(&[PHP_SITE]),
+    c(
+        "postgresql-database",
+        "list",
+        Get,
+        "/api/account/database-engines/postgresql",
+        None,
+        &[],
+        "List the PostgreSQL databases and users of the account",
+    ),
+    c(
+        "postgresql-database",
+        "create",
+        Post,
+        "/api/account/database-engines/postgresql/databases",
+        Some("name"),
+        &[],
+        "Create a PostgreSQL database; its name starts with <account>_; owner= names the user it belongs to",
+    ),
+    c(
+        "postgresql-database",
+        "delete",
+        Delete,
+        "/api/account/database-engines/postgresql/databases/{id}",
+        Some("database"),
+        &[],
+        "Delete a PostgreSQL database; this cannot be undone",
+    )
+    .takes(&[Take::Entry {
+        given: "database",
+        sent: "id",
+        from: "/api/account/database-engines/postgresql",
+        list: "/saved/databases",
+        by: &["/name"],
+        also: &[],
+    }]),
+    c(
+        "postgresql-user",
+        "create",
+        Post,
+        "/api/account/database-engines/postgresql/users",
+        Some("name"),
+        &[],
+        "Create a PostgreSQL user; its name starts with <account>_; give password=@-",
+    ),
+    c(
+        "postgresql-user",
+        "set-password",
+        Post,
+        "/api/account/database-engines/postgresql/users/{id}/password",
+        Some("user"),
+        &[],
+        "Set the password of a PostgreSQL user; give password=@-",
+    )
+    .takes(&[Take::Entry {
+        given: "user",
+        sent: "id",
+        from: "/api/account/database-engines/postgresql",
+        list: "/saved/users",
+        by: &["/name"],
+        also: &[],
+    }, Take::Password]),
+    c(
+        "postgresql-user",
+        "delete",
+        Delete,
+        "/api/account/database-engines/postgresql/users/{id}",
+        Some("user"),
+        &[],
+        "Delete a PostgreSQL user",
+    )
+    .takes(&[Take::Entry {
+        given: "user",
+        sent: "id",
+        from: "/api/account/database-engines/postgresql",
+        list: "/saved/users",
+        by: &["/name"],
+        also: &[],
+    }]),
+    c(
+        "worker",
+        "list",
+        Get,
+        "/api/account/runtime",
+        None,
+        &[],
+        "List the workers beside the applications, with the versions they can run on",
+    ),
+    c(
+        "worker",
+        "save",
+        Post,
+        "/api/account/runtime",
+        None,
+        &[("op", r#""worker.save""#)],
+        "Add or change a worker; give worker:=<json> with name, root, command, restart and env",
+    )
+    .takes(&[RUNTIME_REVISION]),
+    c(
+        "worker",
+        "start",
+        Post,
+        "/api/account/runtime",
+        Some("name"),
+        &[("op", r#""worker.start""#)],
+        "Run a worker now and after every restart of the server",
+    )
+    .takes(&[RUNTIME_REVISION]),
+    c(
+        "worker",
+        "stop",
+        Post,
+        "/api/account/runtime",
+        Some("name"),
+        &[("op", r#""worker.stop""#)],
+        "Stop a worker",
+    )
+    .takes(&[RUNTIME_REVISION]),
+    c(
+        "worker",
+        "restart",
+        Post,
+        "/api/account/runtime",
+        Some("name"),
+        &[("op", r#""worker.restart""#)],
+        "Restart a running worker",
+    )
+    .takes(&[RUNTIME_REVISION]),
+    c(
+        "worker",
+        "remove",
+        Post,
+        "/api/account/runtime",
+        Some("name"),
+        &[("op", r#""worker.remove""#)],
+        "Remove a worker; its files stay",
+    )
+    .takes(&[RUNTIME_REVISION]),
+    c(
+        "worker",
+        "log",
+        Get,
+        "/api/account/runtime/log",
+        Some("target"),
+        &[],
+        "Show the last lines of a worker; give worker:<name>",
+    ),
+    c("application", "list", Get, "/api/account/applications", None, &[], "List the applications this server offers, and the ones installed in your sites"),
+    c("application", "install", Post, "/api/account/applications/jobs", Some("application"), &[("action", r#""install""#), ("path", r#""""#)], "Install an application in a site; give domain=, title=, adminName=, adminEmail= and adminPassword=@-, and path= for a folder of the site").takes(&[PHP_SITE]),
+    c("application", "update", Post, "/api/account/applications/jobs", Some("address"), &[("action", r#""update""#)], "Update an installed application to the next version; give the address application list shows").takes(&[INSTALLED]),
+    c("application", "remove", Post, "/api/account/applications/jobs", Some("address"), &[("action", r#""remove""#)], "Remove an installed application with its files and its database; give the address application list shows").takes(&[INSTALLED]),
+    c("wordpress", "list", Get, "/api/account/wordpress", None, &[], "List the WordPress sites of the account"),
+    c("wordpress", "show", Get, "/api/account/wordpress/{site}", Some("domain"), &[("path", r#""""#)], "Show the version, plugins, themes, users and caches of a WordPress site; give path= when it lies in a folder").takes(&[WP_SITE]),
+    c("wordpress", "update-core", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""update-core""#), ("path", r#""""#)], "Bring WordPress itself to its newest version; a backup is made first and put back when the site stops answering").takes(&[WP_SITE]),
+    c("wordpress", "update", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""update""#), ("path", r#""""#), ("part", r#""plugin""#)], "Update plugins or themes; give part=plugin or theme, and slugs:=[...]").takes(&[WP_SITE]),
+    c("wordpress", "install", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""install""#), ("path", r#""""#), ("part", r#""plugin""#), ("activate", r#"false"#)], "Install a plugin or theme from WordPress.org; give slug=, part=plugin or theme, and activate:=true to switch it on").takes(&[WP_SITE]),
+    c("wordpress", "activate", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""activate""#), ("path", r#""""#), ("part", r#""plugin""#)], "Switch a plugin or theme on; give slug= and part=plugin or theme").takes(&[WP_SITE]),
+    c("wordpress", "deactivate", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""deactivate""#), ("path", r#""""#)], "Switch a plugin off; give slug=").takes(&[WP_SITE]),
+    c("wordpress", "delete", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""delete""#), ("path", r#""""#), ("part", r#""plugin""#)], "Delete a plugin or theme with its files; give slug= and part=plugin or theme").takes(&[WP_SITE]),
+    c("wordpress", "auto-update", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""auto-update""#), ("path", r#""""#), ("part", r#""plugin""#)], "Let WordPress update a plugin or theme by itself; give slug=, part=plugin or theme, and enabled:=true or false").takes(&[WP_SITE]),
+    c("wordpress", "check-files", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""check-files""#), ("path", r#""""#)], "Compare the files of WordPress and its plugins with those their makers published").takes(&[WP_SITE]),
+    c("wordpress", "page-cache", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""page-cache""#), ("path", r#""""#)], "Keep the public pages of a WordPress site ready for ten minutes and drop the changed ones at once; give enabled:= as true or false").takes(&[WP_SITE]),
+    c("wordpress", "object-cache", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""object-cache""#), ("path", r#""""#)], "Keep the objects of a WordPress site in the account's own Redis; give enabled:= as true or false").takes(&[WP_SITE]),
+    c("wordpress", "create-user", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""create-user""#), ("path", r#""""#)], "Add a user of a WordPress site; give login=, email=, role= and password=@-").takes(&[WP_SITE]),
+    c("wordpress", "set-password", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""set-password""#), ("path", r#""""#)], "Set the password of a WordPress user; give userId:=, from wordpress show, and password=@-").takes(&[WP_SITE, WP_USER]),
+    c("wordpress", "set-role", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""set-role""#), ("path", r#""""#)], "Change what a WordPress user may do; give userId:= and role=").takes(&[WP_SITE, WP_USER]),
+    c("wordpress", "delete-user", Post, "/api/account/wordpress/{site}", Some("domain"), &[("action", r#""delete-user""#), ("path", r#""""#)], "Delete a WordPress user; give userId:=, and contentTo:= with the user who receives what they wrote").takes(&[WP_SITE, WP_USER]),
+    c("site-copy", "list", Get, "/api/account/site-copies", None, &[], "List the sites that can be copied, and the staging copies"),
+    c("site-copy", "create", Post, "/api/account/site-copies", Some("from"), &[("staging", r#"true"#)], "Copy a site with its databases into another site of the account; give to=, and staging:=false for a copy that is not brought back later").takes(&[COPY_FROM, COPY_TO]),
+    c("site-copy", "refresh", Post, "/api/account/site-copies/{id}/refresh", Some("domain"), &[], "Bring a staging copy up to date from its live site; what was changed in the copy is lost").takes(&[DOMAIN]),
+    c("site-copy", "push", Post, "/api/account/site-copies/{id}/push", Some("domain"), &[("databases", r#"true"#), ("removeOtherFiles", r#"false"#)], "Put a staging copy over its live site after a backup; databases:=false brings the files only, removeOtherFiles:=true removes what the copy does not have").takes(&[DOMAIN]),
+    c("site-copy", "delete", Delete, "/api/account/site-copies/{id}", Some("domain"), &[], "Delete a staging copy with its databases").takes(&[DOMAIN]),
     c(
         "ssl",
         "request",
@@ -2528,6 +3932,15 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         Some("id"),
         &[],
         "Send a test message on a channel and show each result",
+    ),
+    c(
+        "alert-browser",
+        "remove",
+        Delete,
+        "/api/account/alerting/browsers/{browser}",
+        Some("browser"),
+        &[],
+        "Take a browser off its alert channel; its id is in alert-channel list",
     ),
     c(
         "alert-policy",
@@ -2669,7 +4082,9 @@ mod tests {
                     (command == CliApiCommand::Xuapi && name == "account")
                         || cmd.target == Some(name) || cmd.takes.iter().any(|take| {
                         matches!(take, Take::As { given, sent } | Take::Entry { given, sent, .. }
-                                if *sent == name && cmd.target == Some(*given))
+                                if *sent == name
+                                    && (cmd.target == Some(*given)
+                                        || cmd.summary.contains(&format!("give {given}="))))
                     })
                 };
                 for name in cmd.path.split('{').skip(1) {

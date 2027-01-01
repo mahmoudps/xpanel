@@ -123,7 +123,7 @@ impl<'a> Lookups<'a> {
         }
     }
 
-    async fn txt(&mut self, name: &str) -> Answer {
+    pub(crate) async fn txt(&mut self, name: &str) -> Answer {
         match self.dig("TXT", name).await {
             Answer::Records(r) => Answer::Records(r.iter().map(|l| txt_line(l)).collect()),
             other => other,

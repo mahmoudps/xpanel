@@ -181,6 +181,18 @@ pub fn xpanel_err_detail(
     XpanelError::with_detail(code, message, detail)
 }
 
+/// An account that has as much of one kind of work open as it may.
+pub(crate) fn account_busy() -> XpanelError {
+    xpanel_err_detail(
+        ErrorCode::LimitExceeded,
+        "this account has several requests of this kind open; try again in a moment",
+        &[
+            ("stateChanged", serde_json::json!(false)),
+            ("reason", serde_json::json!("account_busy")),
+        ],
+    )
+}
+
 pub fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
     match serde_json::to_string(body) {
         Ok(json) => {

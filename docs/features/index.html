@@ -75,13 +75,14 @@
 </figure>
 <ul class="items items-two">
 <li><strong>PHP for each website</strong><span>Several versions side by side, with their own settings and extensions.</span></li>
-<li><strong>Staging copies</strong><span>For websites of up to 500 files: change a copy, see which files differ, then bring them over.</span></li>
+<li><strong>Copies of a site</strong><span>Copy a website with its databases, change the copy, refresh it, or push it to the live site. A push that fails puts the live site back.</span></li>
 <li><strong>Deployment from Git</strong><span>Clone a public repository. A push, or a click, pulls the new commits and runs your own deployment steps.</span></li>
-<li><strong>Applications</strong><span>Node.js, Python and Ruby programs with their own variables and log, once the server has the runtime.</span></li>
+<li><strong>Applications</strong><span>Node.js, Python and Ruby programs, each with its version, variables, log, and workers that run without a port.</span></li>
 <li><strong>Containers</strong><span>They run without root rights and take the variables you give them. The administrator can also run compose files.</span></li>
-<li><strong>App catalog</strong><span>The administrator can install WordPress, Gitea, n8n and three more, each in containers of its own.</span></li>
+<li><strong>App catalog</strong><span>A signed list of 19 applications. Accounts install WordPress, Joomla, Drupal, Nextcloud and others; the administrator runs those in containers.</span></li>
 <li><strong>Redirects and rules</strong><span>Redirects and a reverse proxy. With Apache also an .htaccess editor and protected folders.</span></li>
 <li><strong>Statistics</strong><span>AWStats, Webalizer where the system has it, the access log as it grows, and the slowest pages of a website.</span></li>
+<li><strong>WordPress</strong><span>Versions, plugins, themes and people of every WordPress on one page, with one-click sign-in. An update that breaks the site goes back.</span></li>
 </ul>
 </section>
 <section class="part" id="domains">
@@ -126,6 +127,10 @@
 <li><strong>Reputation</strong><span>Three block lists are asked every night about the addresses of the server.</span></li>
 <li><strong>Limits for sending</strong><span>Mail above the limit of a mailbox is held, and the administrator decides.</span></li>
 <li><strong>Follow a message</strong><span>Where it went, when, and what the other server answered.</span></li>
+<li><strong>Device passwords</strong><span>Each phone or mail program gets its own password, which you can revoke alone.</span></li>
+<li><strong>Shared mailboxes</strong><span>Give a colleague a folder or the whole mailbox, to read or to work in.</span></li>
+<li><strong>Import from another server</strong><span>Brings the folders of an old mailbox. A second run brings only what is new.</span></li>
+<li><strong>MTA-STS and reports</strong><span>A policy for encrypted delivery, and the DMARC and TLS reports of other servers as plain numbers.</span></li>
 </ul>
 </section>
 <section class="part" id="files">
@@ -143,10 +148,11 @@
 <ul class="items items-two">
 <li><strong>File manager</strong><span>Upload, edit, compress and share, inside the folder of the account.</span></li>
 <li><strong>FTP and Web Disk</strong><span>FTP logins for single folders, and the account as a network drive.</span></li>
-<li><strong>Full and incremental</strong><span>A full archive, then only what changed.</span></li>
-<li><strong>Where they go</strong><span>A local disk, S3 storage, SFTP, rsync or FTP over TLS.</span></li>
+<li><strong>Encrypted, and only what changed</strong><span>A remote destination keeps one encrypted store, and each run sends what is new. A recovery sheet you print opens it.</span></li>
+<li><strong>Where they go</strong><span>A local disk, S3 storage, SFTP, rsync, a restic REST server, or FTP over TLS.</span></li>
 <li><strong>Restore a part</strong><span>Single files and small folders, or one database, without the rest.</span></li>
-<li><strong>A lost server</strong><span>Accounts, settings and sign-ins can be brought back on a new server, step by step with the guide.</span></li>
+<li><strong>A lost server</strong><span>One command brings accounts, settings and sign-ins back on a new server, with a check before it and a report after it.</span></li>
+<li><strong>A standby server</strong><span>It follows a linked server and can take over its accounts and their DNS.</span></li>
 </ul>
 </section>
 <section class="part" id="databases">
@@ -190,6 +196,8 @@
 <li><strong>Trash for accounts</strong><span>An account in the trash can be brought back until you delete it for good.</span></li>
 <li><strong>Your brand</strong><span>Your logo, color themes to choose from, and mail templates in both languages.</span></li>
 <li><strong>Weekly report</strong><span>If you switch it on, a letter to each customer with use, backups and what needs attention.</span></li>
+<li><strong>Another user name</strong><span>Rename an account after a plan that lists what changes. If a step fails, the old name comes back.</span></li>
+<li><strong>Billing systems</strong><span>Modules for FOSSBilling, WHMCS, Blesta and WiseCP. FOSSBilling ran on a real installation; the other three need a licence and ran against a stand-in.</span></li>
 </ul>
 </section>
 <section class="part" id="server">
@@ -206,12 +214,13 @@
 </figure>
 <ul class="items items-two">
 <li><strong>Health report</strong><span>Each finding with its reason and what was measured.</span></li>
-<li><strong>Alerts</strong><span>By e-mail, SMS, Telegram, Slack, Discord or signed webhook.</span></li>
+<li><strong>Alerts</strong><span>By e-mail, SMS, Telegram, Slack, Discord, ntfy, in the browser, or by signed webhook.</span></li>
 <li><strong>History</strong><span>Processor, memory, load and disk over time. The slowest pages of a website are shown in its account.</span></li>
 <li><strong>Services</strong><span>A watchdog tells you what stopped answering and, if you allow it, starts it again.</span></li>
-<li><strong>System updates</strong><span>Packages by hand. Security updates also at night, if you switch it on.</span></li>
+<li><strong>System updates</strong><span>Security updates install themselves once a day at the hour you choose. The server never restarts by itself.</span></li>
 <li><strong>Database, disk and mail repair</strong><span>The repair center: a copy of a table before its repair, and undo for DNS records and file owners.</span></li>
 <li><strong>Move between servers</strong><span>Two linked xPanel servers pass on an account with a short stop at the end.</span></li>
+<li><strong>System files</strong><span>Each night the files of the system’s packages are compared with what the package manager recorded.</span></li>
 </ul>
 </section>
 <section class="part" id="automation">
@@ -228,7 +237,7 @@
 </figure>
 <ul class="items items-two">
 <li><strong>Commands</strong><span><bdi dir="ltr">1,300</bdi> of them: xwhmapi for the server, xuapi for an account.</span></li>
-<li><strong>HTTP API</strong><span><bdi dir="ltr">1,412</bdi> operations in three OpenAPI documents.</span></li>
+<li><strong>HTTP API</strong><span><bdi dir="ltr">1,501</bdi> operations in three OpenAPI documents.</span></li>
 <li><strong>SDKs</strong><span>TypeScript and Python.</span></li>
 <li><strong>Tokens</strong><span>For chosen rights, with a limit of calls and an end date.</span></li>
 <li><strong>MCP server</strong><span>An assistant of your choice can use the panel, with the rights you give it.</span></li>

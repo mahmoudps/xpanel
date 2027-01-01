@@ -23,7 +23,24 @@ const UNKNOWN_BYTES: u64 = 50 << 30;
 
 /// The other panels the agent moves accounts of. It sends each as it lies on the source disk, with
 /// no backup packed there first, so an account needs no room of its size on the source.
-const PANELS: [&str; 5] = ["directadmin", "plesk", "hestia", "cyberpanel", "aapanel"];
+const PANELS: [&str; 7] = [
+    "directadmin",
+    "plesk",
+    "hestia",
+    "cyberpanel",
+    "aapanel",
+    "virtualmin",
+    "cloudpanel",
+];
+
+/// Whether the source list names the databases of each account: that of a server without a panel,
+/// and of the panels the agent reads the same way.
+fn lists_databases(source: &Value) -> bool {
+    matches!(
+        source["panel"].as_str(),
+        Some("linux" | "virtualmin" | "cloudpanel")
+    )
+}
 
 pub(super) const PLAN_CHANGED: &str = "the transfer plan changed; review it again";
 
@@ -124,7 +141,7 @@ impl Selection {
     }
 }
 
-/// The databases that come with an account of a server without a panel, and their size.
+/// The databases that come with an account whose source [`lists_databases`], and their size.
 fn own_databases(row: &Value) -> (Vec<&Value>, Option<u64>) {
     let all = row["databases"].as_array().map_or(&[][..], Vec::as_slice);
     let size = all.iter().map(|db| db["bytes"].as_u64()).sum();
@@ -155,7 +172,7 @@ fn cannot_come(source: &Value, row: &Value, choice: Option<&Value>, limit: u64) 
             "{user} has no domain at the source, and an account here needs one: nothing of it is moved. Give it a domain there to bring its files, databases and tasks along"
         ));
     }
-    let databases = if plain && choice.is_none() {
+    let databases = if lists_databases(source) && choice.is_none() {
         own_databases(row).1
     } else {
         Some(0)
@@ -331,7 +348,7 @@ pub(crate) fn review(mut selection: Selection, inventory: &Value) -> Result<Revi
             databases = site["databases"].clone();
             job["site"] = site;
             "site"
-        } else if plain {
+        } else if lists_databases(source) {
             job["panel"] = source["panel"].clone();
             job["sourceAccount"] = row["sourceAccount"].clone();
             let (names, db_bytes) = own_databases(row);
@@ -448,7 +465,7 @@ pub(crate) fn review(mut selection: Selection, inventory: &Value) -> Result<Revi
                 }
                 "limit" => too_large(&about, limit),
                 "tools" => format!("the source lacks {about}: install what is missing there"),
-                "databaseList" => "the database server of the source refused the list of its databases: let root sign in to it there without a password".to_owned(),
+                "databaseList" => "the database server of the source refused the list of its databases: let root sign in to it there without a password, or on CloudPanel make its own database server the active one".to_owned(),
                 "dump" => "the source has no tool that dumps databases: install mariadb-dump there or leave the databases out".to_owned(),
                 _ => format!("the size of a selected database of {about} is not known: check it on the source or leave that database out"),
             }
@@ -742,6 +759,7 @@ mod tests {
         let tools = ["tar", "gzip", "nice", "ionice", "sha256sum"];
         inventory["accounts"] = json!([{"user":"shop","sourceAccount":"shop.example.test","domain":"shop.example.test",
             "plan":"default","diskBytes":50_000_000u64,"suspended":false}]);
+        inventory["source"]["databasesRead"] = json!(true);
         for panel in PANELS {
             inventory["source"]["panel"] = json!(panel);
             inventory["source"]["tools"] = json!([&tools[..], &["account-backup"]].concat());
@@ -874,6 +892,28 @@ mod tests {
             plan(&request, &inventory).unwrap().view["blocking"],
             json!(["databaseList"])
         );
+        // A panel whose server is asked the same way sends the same.
+        inventory["source"]["panel"] = json!("virtualmin");
+        inventory["source"]["tools"] = json!([
+            "tar",
+            "gzip",
+            "nice",
+            "ionice",
+            "sha256sum",
+            "mysqldump",
+            "account-backup"
+        ]);
+        assert_eq!(
+            plan(&request, &inventory).unwrap().view["blocking"],
+            json!(["databaseList"])
+        );
+        inventory["source"]["databasesRead"] = json!(true);
+        let shop = plan(&request, &inventory).unwrap();
+        assert_eq!(shop.view["accounts"][0]["databases"], json!(["shop_live"]));
+        assert_eq!(shop.view["accounts"][0]["diskBytes"], 1500);
+        assert_eq!(shop.queue["sources"][0]["panel"], "virtualmin");
+        inventory["source"]["panel"] = json!("linux");
+        inventory["source"]["databasesRead"] = json!(false);
         // Beside it a folder no web server is seen to serve, which needs its domain.
         request["cpanelUsers"] = json!(["shop", "bob"]);
         assert!(plan(&request, &inventory).is_err());

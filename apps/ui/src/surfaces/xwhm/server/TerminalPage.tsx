@@ -1,4 +1,4 @@
-import { Power, RefreshCw, Terminal as TerminalIcon } from 'lucide-react'
+import { KeyRound, Power, RefreshCw, Terminal as TerminalIcon } from 'lucide-react'
 import type { Terminal as XtermTerminal } from '@xterm/xterm'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -18,8 +18,10 @@ import {
   useToast,
 } from '../../../components/index.ts'
 import { apiDelete, apiGet, apiPost } from '../../../lib/api-client.ts'
+import { useAuth } from '../../../lib/auth-context.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { formatDuration } from '../../../lib/formatters.ts'
+import { askPasskey, passkeysWork, type RequestOptions } from '../../../lib/passkeys.ts'
 import { stateLabel } from '../../../lib/state-labels.ts'
 import { isTextReply } from '../../../lib/terminal-input.ts'
 import {
@@ -63,6 +65,7 @@ type ConnectionPhase = 'idle' | 'authenticating' | 'connecting' | 'connected' | 
 export default function TerminalPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
+  const { context } = useAuth()
 
   const { data: status, loading, error: loadError, reload: loadStatus } = useLiveResource((signal) =>
     apiGet<TerminalStatusResponse>('/api/server/terminal', { signal }),
@@ -98,12 +101,13 @@ export default function TerminalPage(props: WorkspacePageProps) {
 
   useEffect(() => cleanupConnection, [cleanupConnection])
 
-  const handleOpenTerminal = async () => {
-    if (!password) return
+  const handleOpenTerminal = async (withPasskey: boolean) => {
     setPhase('authenticating')
     setCloseReason(null)
     try {
-      const issued = await apiPost<TerminalTicketResponse>('/api/server/terminal', {
+      const passkey = withPasskey ? await askPasskey(await apiPost<RequestOptions>('/api/auth/passkeys/confirm', {})) : undefined
+      if (passkey === null) return setPhase('idle')
+      const issued = await apiPost<TerminalTicketResponse>('/api/server/terminal', passkey ? { passkey } : {
         password,
         ...(totpCode.trim() ? { totpCode: totpCode.trim() } : {}),
       })
@@ -317,7 +321,7 @@ export default function TerminalPage(props: WorkspacePageProps) {
                   className="flex flex-wrap items-end gap-4"
                   onSubmit={(e) => {
                     e.preventDefault()
-                    void handleOpenTerminal()
+                    if (password) void handleOpenTerminal(false)
                   }}
                 >
                   <Field className="max-w-md grow basis-64" label={t('auth.passwordLabel')} required>
@@ -358,6 +362,13 @@ export default function TerminalPage(props: WorkspacePageProps) {
                     >
                       {translate(locale, 'xwhmServer.terminal.openRootShell')}
                     </Button>
+                    {passkeysWork(context) && (
+                      <Button variant="secondary" leadingIcon={<KeyRound className="size-4" aria-hidden="true" />}
+                        disabled={phase === 'authenticating' || execution?.state !== 'available' || status?.session.open}
+                        onClick={() => void handleOpenTerminal(true)}>
+                        {translate(locale, 'xwhmServer.terminal.confirmWithPasskey')}
+                      </Button>
+                    )}
                     {status?.session.open && (
                       <Button variant="danger" onClick={() => void handleCloseRemoteSession()}>
                         {translate(locale, 'xwhmServer.terminal.closeExistingSession')}

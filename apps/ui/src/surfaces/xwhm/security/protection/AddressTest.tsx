@@ -67,6 +67,7 @@ export function AddressTest({ fw, locked, change, onRules }: {
       'blocked sign_in_ban': t('xwhmSecurity.protection.stepSignInBan'),
       'blocked flood_block': t('xwhmSecurity.protection.stepFloodBlock'),
       'blocked hand_block': t('xwhmSecurity.protection.stepHandBlock'),
+      'known bad_address': t('xwhmSecurity.protection.stepKnown'),
       'flood within': t('xwhmSecurity.protection.stepWithinLimits'),
       'flood trusted': t('xwhmSecurity.protection.stepNoLimits'),
       'country none': t('xwhmSecurity.protection.stepCountryAllowed'),

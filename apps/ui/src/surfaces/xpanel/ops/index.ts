@@ -14,7 +14,6 @@ import {
   WafPage,
 } from './SecurityPages.tsx'
 import {
-  AppInstallerPage,
   ApplicationsPage,
   CachePage,
   ContainersPage,
@@ -64,9 +63,8 @@ export const opsPages: Record<string, ComponentType<WorkspacePageProps>> = {
   'ssh-access': SshAccessPage,
   'virus-scanner': VirusScannerPage,
 
-  // Software (8)
+  // Software (7)
   php: PhpPage,
-  'app-installer': AppInstallerPage,
   applications: ApplicationsPage,
   containers: ContainersPage,
   cache: CachePage,

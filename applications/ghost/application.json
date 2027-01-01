@@ -1,0 +1,25 @@
+{
+  "id": "ghost",
+  "name": "Ghost",
+  "category": "blog",
+  "website": "https://ghost.org",
+  "license": "MIT",
+  "summary": {
+    "en": "Publishing for blogs, newsletters and paid memberships, with a clean editor. With its own MySQL.",
+    "ar": "منصة نشر للمدونات والنشرات البريدية والعضويات المدفوعة، بمحرر بسيط. مع قاعدة MySQL خاصة بها."
+  },
+  "kind": "container",
+  "port": 2368,
+  "memoryMb": 1024,
+  "secrets": ["DB_PASSWORD", "DB_ROOT_PASSWORD"],
+  "compose": "@compose.yaml",
+  "check": { "path": "/", "contains": "name=\"generator\" content=\"Ghost " },
+  "firstSteps": {
+    "en": "Open the address with /ghost at its end and create the owner. To send invitations and newsletters, add the mail settings of Ghost to the environment of the app service.",
+    "ar": "افتح العنوان مضافًا إليه ‎/ghost وأنشئ حساب المالك. لإرسال الدعوات والنشرات البريدية أضف إعدادات بريد Ghost إلى متغيرات البيئة للخدمة app."
+  },
+  "releases": [
+    { "version": "6.85.2", "images": { "IMAGE": "docker.io/library/ghost@sha256:34646fdc9991ab58ad74b0713bb9c1222d0af35fb656fe138a664658799a8fb1", "IMAGE_DB": "docker.io/library/mysql@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea" } },
+    { "version": "6.84.2", "images": { "IMAGE": "docker.io/library/ghost@sha256:9ee4a35ad3f199c3eadbf177d2c4bf377833020541aa2831eba46ca5d5b63382", "IMAGE_DB": "docker.io/library/mysql@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea" } }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "7c798bcca419d8b0e09c490f064a1eb686d035ef547b8741ba58aa259063bba7",
+  "at": "2026-12-31T18:28:40.293Z",
+  "seconds": 52,
+  "versions": [
+    "6.3.4",
+    "6.3.2"
+  ],
+  "stages": [
+    {
+      "stage": "install 6.3.2",
+      "seconds": 14
+    },
+    {
+      "stage": "write",
+      "seconds": 2
+    },
+    {
+      "stage": "back up",
+      "seconds": 11
+    },
+    {
+      "stage": "update to 6.3.4",
+      "seconds": 9
+    },
+    {
+      "stage": "restore",
+      "seconds": 8
+    },
+    {
+      "stage": "remove",
+      "seconds": 3,
+      "memoryMb": {
+        "all": 15,
+        "largest": 15
+      }
+    }
+  ],
+  "failure": null
+}

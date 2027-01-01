@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "f4d8e8b24271506ecd6e31aec751026f4c20357be93519f1869a8f495ddae80a",
+  "at": "2026-12-31T18:26:54.284Z",
+  "seconds": 197,
+  "versions": [
+    "7.2",
+    "7.1.5"
+  ],
+  "stages": [
+    {
+      "stage": "install 7.1.5",
+      "seconds": 81
+    },
+    {
+      "stage": "write",
+      "seconds": 3
+    },
+    {
+      "stage": "back up",
+      "seconds": 8
+    },
+    {
+      "stage": "update to 7.2",
+      "seconds": 43
+    },
+    {
+      "stage": "restore",
+      "seconds": 16
+    },
+    {
+      "stage": "remove",
+      "seconds": 18,
+      "memoryMb": {
+        "all": 477,
+        "largest": 277
+      }
+    }
+  ],
+  "failure": null
+}

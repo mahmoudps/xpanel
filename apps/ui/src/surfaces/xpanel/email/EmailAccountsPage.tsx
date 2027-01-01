@@ -1,4 +1,5 @@
 import {
+  Download,
   ExternalLink,
   HardDrive,
   KeyRound,
@@ -10,8 +11,10 @@ import {
   Send,
   Settings2,
   SlidersHorizontal,
+  Smartphone,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { ActionMenu } from '../../../components/ActionMenu.tsx'
@@ -50,6 +53,10 @@ import {
 } from './shared.tsx'
 import type { DomainItem, ServiceUserItem, WorkspacePageProps } from './types.ts'
 import { MailSendingBadge, MailSendingNotice, type MailSending } from '../../MailSending.tsx'
+import { AppPasswords } from '../../AppPasswords.tsx'
+import { MailImport } from '../../MailImport.tsx'
+import { MailSharing } from './MailSharing.tsx'
+import '../../mailbox-tools.ts'
 import './messages.ts'
 
 interface MailEndpoint {
@@ -126,6 +133,7 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
   const [statusFilter, setStatusFilter] = useState<string>('email')
   const [handoffBusyLogin, setHandoffBusyLogin] = useState<string | null>(null)
   const handedOff = Boolean(me?.impersonation)
+  const [tool, setTool] = useState<{ readonly kind: 'passwords' | 'sharing' | 'import'; readonly user: ServiceUserItem } | null>(null)
 
   // Create mailbox drawer
   const [createOpen, setCreateOpen] = useState(false)
@@ -537,6 +545,27 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
               label: t('xpanelEmail.emailAccounts.changePassword'),
               icon: <KeyRound className="size-4" />,
               onSelect: () => openEditDrawer(row, 'password'),
+            },
+            {
+              id: 'devices-passwords',
+              label: t('mailboxTools.appPasswords.title'),
+              icon: <Smartphone className="size-4" />,
+              disabled: !row.services.email,
+              onSelect: () => setTool({ kind: 'passwords', user: row }),
+            },
+            {
+              id: 'share',
+              label: t('mailboxTools.sharing.title'),
+              icon: <Users className="size-4" />,
+              disabled: !row.services.email,
+              onSelect: () => setTool({ kind: 'sharing', user: row }),
+            },
+            {
+              id: 'import-mail',
+              label: t('mailboxTools.mailImport.title'),
+              icon: <Download className="size-4" />,
+              disabled: !row.services.email,
+              onSelect: () => setTool({ kind: 'import', user: row }),
             },
             {
               id: 'toggle',
@@ -1036,6 +1065,24 @@ export function EmailAccountsPage(props: WorkspacePageProps) {
       </Drawer>
 
       <AddressImport open={importOpen} onOpenChange={setImportOpen} onImported={loadData} />
+
+      {tool?.kind === 'passwords' && (
+        <Drawer
+          open
+          onOpenChange={open => { if (!open) setTool(null) }}
+          title={t('mailboxTools.appPasswords.title')}
+          description={<LtrCode className="wrap-anywhere">{tool.user.login}</LtrCode>}
+          footer={<Button onClick={() => setTool(null)}>{t('common.close')}</Button>}
+        >
+          <AppPasswords userId={tool.user.id} />
+        </Drawer>
+      )}
+      {tool?.kind === 'sharing' && (
+        <MailSharing userId={tool.user.id} mailbox={tool.user.login} onClose={() => setTool(null)} />
+      )}
+      {tool?.kind === 'import' && (
+        <MailImport userId={tool.user.id} mailbox={tool.user.login} onClose={() => setTool(null)} />
+      )}
 
       {/* Delete Confirmation */}
       <ConfirmDialog

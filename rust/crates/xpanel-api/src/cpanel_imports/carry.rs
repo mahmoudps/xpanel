@@ -1630,6 +1630,7 @@ mod tests {
             fpm: crate::default_fpm_settings(),
             ini: BTreeMap::new(),
             disabled_functions: Vec::new(),
+            slow_log_seconds: None,
         };
         let site = json!({ "name": "a.test",
             "phpIni": { "upload_max_filesize": "512M", "post_max_size": "64M", "memory_limit": "4G" } });
@@ -1668,6 +1669,7 @@ mod tests {
                 fpm: crate::default_fpm_settings(),
                 ini: BTreeMap::new(),
                 disabled_functions: Vec::new(),
+                slow_log_seconds: None,
             };
             let mut report = Report::new("bob");
             let site = json!({ "name": "a.test", "phpWorkers": there });

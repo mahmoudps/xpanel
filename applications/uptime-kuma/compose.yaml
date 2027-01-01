@@ -1,0 +1,10 @@
+services:
+  app:
+    image: ${IMAGE}
+    restart: always
+    environment:
+      UPTIME_KUMA_DB_TYPE: sqlite
+    ports:
+      - "${BIND}:${HOST_PORT}:3001"
+    volumes:
+      - ./data:/app/data

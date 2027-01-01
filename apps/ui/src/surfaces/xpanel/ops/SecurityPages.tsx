@@ -17,6 +17,7 @@ import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
 import { Form } from '../../../components/Form.tsx'
 import { Card, CardBody, CardHeader } from '../../../components/Card.tsx'
+import { AiCrawlerNames, type AiCrawlerList } from '../../AiCrawlers.tsx'
 import { ConfirmDialog } from '../../../components/ConfirmDialog.tsx'
 import { DataTable, type DataTableColumn, type RowAction } from '../../../components/DataTable.tsx'
 import { Dialog } from '../../../components/Dialog.tsx'
@@ -48,6 +49,7 @@ import { JobProgress, RunningJobs } from '../../../components/ProgressMeter.tsx'
 import { ApiAccessPanel } from '../../ApiAccess.tsx'
 import { issuedToast, type IssuedCertificate } from '../../auto-ssl.ts'
 import { CertExpiry, useSslStore, type SslCertificateItem, type SslStoreView } from '../../SslStore.tsx'
+import { PasskeysPanel } from '../../Passkeys.tsx'
 import { ExternalIdentitiesPanel, SecurityQuestionsPanel, TwoFactorPanel } from '../../SignInSecurity.tsx'
 import './messages.ts'
 
@@ -808,6 +810,11 @@ function OwnerSecurity({ surface, section, page }: WorkspacePageProps) {
                 content: <TwoFactorPanel onChanged={load} />,
               },
               {
+                value: 'passkeys',
+                label: translate(locale, 'xpanelOps.security.passkeys'),
+                content: <PasskeysPanel />,
+              },
+              {
                 value: 'questions',
                 label: translate(locale, 'xpanelOps.security.securityQuestions'),
                 content: <SecurityQuestionsPanel totpEnabled={totpEnabled} />,
@@ -946,7 +953,14 @@ interface AccountWafView {
   } | null
   readonly clientMaxBodyMb: number
   readonly revision: string
-  readonly domains: readonly { readonly domain: string; readonly modsecurity: boolean }[]
+  readonly domains: readonly ProtectedDomain[]
+  readonly aiCrawlers: AiCrawlerList
+}
+
+interface ProtectedDomain {
+  readonly domain: string
+  readonly modsecurity: boolean
+  readonly blockAiCrawlers: boolean
 }
 
 export function WafPage({ surface, section, page }: WorkspacePageProps) {
@@ -983,7 +997,26 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
     },
   ], [data, locale, t])
 
-  const columns = useMemo<DataTableColumn<{ readonly domain: string; readonly modsecurity: boolean }>[]>(() => [
+  const save = async (row: ProtectedDomain, choice: { readonly modsecurity: boolean } | { readonly blockAiCrawlers: boolean }) => {
+    if (!data) return
+    setBusyDomain(row.domain)
+    try {
+      await apiPut<Omit<AccountWafView, 'live'>>('/api/account/sec/waf', { domain: row.domain, ...choice, expectedRevision: data.revision })
+      await load()
+      pushToast({ title: translate(locale, 'xpanelOps.security.wafSettingUpdated'), description: row.domain, tone: 'ok' })
+    } catch (err) {
+      pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
+    } finally {
+      setBusyDomain(null)
+    }
+  }
+
+  const choice = (row: ProtectedDomain, on: boolean, label: string, change: (on: boolean) => Parameters<typeof save>[1]) => (
+    <Switch checked={on} disabled={busyDomain !== null} label={`${label}: ${row.domain}`} labelHidden onCheckedChange={next => void save(row, change(next))} />
+  )
+  const wafLabel = translate(locale, 'xpanelOps.security.wafProtection')
+  const crawlersLabel = translate(locale, 'xpanelOps.security.blockAiCrawlers')
+  const columns: DataTableColumn<ProtectedDomain>[] = [
     {
       id: 'domain',
       header: translate(locale, 'xpanelOps.common.domain'),
@@ -991,43 +1024,8 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
       sortValue: r => r.domain,
       mobileRole: 'primary',
     },
-    {
-      id: 'status',
-      header: translate(locale, 'xpanelOps.security.wafProtection'),
-      cell: r => <StatusBadge tone={r.modsecurity ? 'ok' : 'neutral'} label={r.modsecurity ? t('common.enabled') : t('common.disabled')} />,
-      mobileRole: 'metric',
-    },
-  ], [locale, t])
-
-  const rowActions: readonly RowAction<{ readonly domain: string; readonly modsecurity: boolean }>[] = [
-    {
-      id: 'protection',
-      action: r => (
-        <Switch
-          checked={r.modsecurity}
-          disabled={busyDomain !== null}
-          label={r.modsecurity ? t('common.enabled') : t('common.disabled')}
-          labelHidden
-          onCheckedChange={async (checked) => {
-            if (!data) return
-            setBusyDomain(r.domain)
-            try {
-              await apiPut<Omit<AccountWafView, 'live'>>('/api/account/sec/waf', {
-                domain: r.domain,
-                modsecurity: checked,
-                expectedRevision: data.revision,
-              })
-              await load()
-              pushToast({ title: translate(locale, 'xpanelOps.security.wafSettingUpdated'), description: r.domain, tone: 'ok' })
-            } catch (err) {
-              pushToast({ title: formatApiError(err, t('states.errorDefaultBody')).message, tone: 'bad' })
-            } finally {
-              setBusyDomain(null)
-            }
-          }}
-        />
-      ),
-    },
+    { id: 'waf', header: wafLabel, mobileRole: 'detail', cell: r => choice(r, r.modsecurity, wafLabel, modsecurity => ({ modsecurity })) },
+    { id: 'crawlers', header: crawlersLabel, mobileRole: 'detail', cell: r => choice(r, r.blockAiCrawlers, crawlersLabel, blockAiCrawlers => ({ blockAiCrawlers })) },
   ]
 
   return (
@@ -1049,11 +1047,14 @@ export function WafPage({ surface, section, page }: WorkspacePageProps) {
           <DataTable
             rows={data.domains}
             columns={columns}
-            rowActions={rowActions}
             getRowId={r => r.domain}
             getRowLabel={r => r.domain}
           />
           <StatStrip items={stats} />
+          <Card>
+            <CardHeader title={translate(locale, 'xpanelOps.security.aiCrawlers')} subtitle={translate(locale, 'xpanelOps.security.aiCrawlersHint')} />
+            <CardBody className="@container/crawlers"><AiCrawlerNames list={data.aiCrawlers} /></CardBody>
+          </Card>
         </div>
       )}
     </OpsPageShell>

@@ -93,6 +93,14 @@ impl SiteFiles<'_> {
         argv
     }
 
+    /// Whether the site's folders hold no file; folders without one do not count, since the panel
+    /// itself makes the one a site serves.
+    pub async fn hold_nothing(&self, executor: &LinuxHostExecutor) -> Result<bool> {
+        let argv = self.find(&["!", "-type", "d", "-print", "-quit"]);
+        let found = executor.run_command_as(&argv, self.user).await?;
+        Ok(found.ok && found.stdout.is_empty())
+    }
+
     /// Refuses a site with a folder the account can neither empty nor open for itself.
     pub async fn check_can_empty(&self, executor: &LinuxHostExecutor) -> Result<()> {
         let uid = self.uid.to_string();
@@ -123,7 +131,7 @@ impl SiteFiles<'_> {
 
     /// Removes everything in the site's folders. A folder the account closed to itself, as some
     /// applications do with their settings, is opened first: its mode comes back with its files.
-    async fn empty(&self, executor: &LinuxHostExecutor) -> Result<()> {
+    pub async fn empty(&self, executor: &LinuxHostExecutor) -> Result<()> {
         let open = self.find(&[
             "-type",
             "d",

@@ -226,7 +226,7 @@ impl LifecycleClient {
             "lastUpgrade": last_upgrade,
             "trust": trust,
             "channel": crate::release_channel::view(
-                &crate::site_software::CatalogPaths::default(),
+                &crate::signed_files::CatalogPaths::default(),
                 &self.current_version,
                 &staged,
             ),

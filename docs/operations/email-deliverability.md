@@ -1,6 +1,6 @@
 # Checking email delivery settings in xPanel
 
-Open **Email → Deliverability** at `/email/deliverability`. Start with **Check domain** for one domain, select rows and choose **Check selected**, or choose **Check all domains**. The last option includes all hosted domains on the account, even when a filter is active. Opening the page loads the account inventory and any accessible DNS zones. Public DNS checks start only when requested.
+Open **Email → Deliverability** at `/email/deliverability`. The first tab, **DNS checks**, is described here; **Mail protection** and **Reports** are described in [mail tools](mail-tools.md). Start with **Check domain** for one domain, select rows and choose **Check selected**, or choose **Check all domains**. The last option includes all hosted domains on the account, even when a filter is active. Opening the page loads the account inventory and any accessible DNS zones. Public DNS checks start only when requested.
 
 ## Reading the results
 

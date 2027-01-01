@@ -576,6 +576,20 @@ pub fn cli_main() -> i32 {
             }
         };
     }
+    let serves: Option<fn() -> io::Result<()>> = match args.as_slice() {
+        [one] if one == "--footers" => Some(crate::footer::serve),
+        [one] if one == "--mail-tls" => Some(crate::mail_tls::serve),
+        _ => None,
+    };
+    if let Some(serve) = serves {
+        return match serve() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("xpanel-sendmail: {e}");
+                1
+            }
+        };
+    }
     let limit = size_limit(&fs::read_to_string(POSTFIX_MAIN).unwrap_or_default());
     let (code, text) = send_message(&args, &mut io::stdin().lock(), Path::new(SOCKET), limit);
     let _ = io::stderr().write_all(&text);

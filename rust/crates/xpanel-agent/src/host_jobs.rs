@@ -29,7 +29,7 @@ use xpanel_core::progress::{Progress, ProgressStep, StepState};
 use xpanel_core::{ErrorCode, Locale, Result, StoredMessage};
 use xpanel_db::repos::jobs::{SUMMARY_MESSAGE_KEY, recorded_log};
 
-use crate::error::xpanel_err;
+use crate::error::{account_busy, xpanel_err};
 use crate::executor::LinuxHostExecutor;
 use crate::ports::{AgentDbPort, BoxFuture, DurableJobRecord, is_valid_username, now_iso_utc};
 
@@ -41,6 +41,10 @@ pub const INTERRUPTED: &str = "interrupted by restart";
 pub const LOG_TAIL_BYTES: usize = 64 * 1024;
 /// Jobs that may wait in the queue; a full queue refuses new work instead of growing.
 const QUEUE_CAPACITY: usize = 16;
+/// Jobs that accounts start for themselves wait in a queue of their own, one of each account, and
+/// run this many at a time: the server's own work never waits for them.
+const ACCOUNT_QUEUE_CAPACITY: usize = 64;
+const ACCOUNT_WORKERS: usize = 3;
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// Noninteractive package manager environment (apt, needrestart, apt-listchanges).
 pub const PACKAGE_ENV: &[(&str, &str)] = &[
@@ -131,6 +135,8 @@ pub type Verify =
 
 /// Runs once the job left its steps, whatever their outcome.
 pub type After = Option<BoxFuture<'static, ()>>;
+
+type Queued = (String, JobPlan, After);
 
 pub struct JobPlan {
     pub kind: String,
@@ -303,13 +309,16 @@ struct Live {
     log: String,
     cancel: bool,
     transaction: Option<Transaction>,
+    /// The account that started it for itself.
+    own_of: Option<String>,
 }
 
 pub struct HostJobRunner {
     db: Arc<dyn AgentDbPort>,
-    tx: mpsc::Sender<(String, JobPlan, After)>,
+    tx: mpsc::Sender<Queued>,
+    accounts: mpsc::Sender<Queued>,
     live: Arc<Mutex<HashMap<String, Live>>>,
-    package_submission: tokio::sync::Mutex<()>,
+    submission: tokio::sync::Mutex<()>,
     fenced: Arc<dyn Fn() -> bool + Send + Sync>,
     locks: PackageLocks,
 }
@@ -351,7 +360,7 @@ impl HostJobRunner {
         self.live.lock().is_ok_and(|jobs| jobs.is_empty())
     }
 
-    /// Starts the single worker. `fenced` reports the lifecycle fence; a fenced runner starts
+    /// Starts the workers. `fenced` reports the lifecycle fence; a fenced runner starts
     /// no step.
     pub fn start(
         db: Arc<dyn AgentDbPort>,
@@ -367,28 +376,45 @@ impl HostJobRunner {
         fenced: Arc<dyn Fn() -> bool + Send + Sync>,
         locks: PackageLocks,
     ) -> Arc<Self> {
-        let (tx, mut rx) = mpsc::channel::<(String, JobPlan, After)>(QUEUE_CAPACITY);
+        let (tx, queue) = mpsc::channel(QUEUE_CAPACITY);
+        let (accounts, account_queue) = mpsc::channel(ACCOUNT_QUEUE_CAPACITY);
         let runner = Arc::new(Self {
             db,
             tx,
+            accounts,
             live: Arc::new(Mutex::new(HashMap::new())),
-            package_submission: tokio::sync::Mutex::new(()),
+            submission: tokio::sync::Mutex::new(()),
             fenced,
             locks,
         });
-        let worker = Arc::downgrade(&runner);
-        tokio::spawn(async move {
-            while let Some((id, plan, after)) = rx.recv().await {
-                let Some(runner) = worker.upgrade() else {
-                    break;
-                };
-                runner.execute(&id, plan, steps.as_ref()).await;
-                if let Some(after) = after {
-                    after.await;
-                }
-            }
-        });
+        runner.work(queue, &steps, 1);
+        runner.work(account_queue, &steps, ACCOUNT_WORKERS);
         runner
+    }
+
+    /// Runs what a queue brings, `workers` jobs at a time.
+    fn work(
+        self: &Arc<Self>,
+        queue: mpsc::Receiver<Queued>,
+        steps: &Arc<dyn StepRunner>,
+        workers: usize,
+    ) {
+        let queue = Arc::new(tokio::sync::Mutex::new(queue));
+        for _ in 0..workers {
+            let (runner, queue, steps) = (Arc::downgrade(self), queue.clone(), steps.clone());
+            tokio::spawn(async move {
+                loop {
+                    let next = queue.lock().await.recv().await;
+                    let (Some((id, plan, after)), Some(runner)) = (next, runner.upgrade()) else {
+                        break;
+                    };
+                    runner.execute(&id, plan, steps.as_ref()).await;
+                    if let Some(after) = after {
+                        after.await;
+                    }
+                }
+            });
+        }
     }
 
     /// Marks the jobs a previous agent process left queued or running as failed.
@@ -415,12 +441,29 @@ impl HostJobRunner {
         self.submit_then(plan, actor, None).await
     }
 
+    /// `submit` for work an account starts for itself: at most one of each account is queued or
+    /// running, apart from the server's own jobs.
+    pub async fn submit_own(&self, plan: JobPlan, actor: &str) -> Result<DurableJobRecord> {
+        let own_of = plan.account_id.clone();
+        self.enqueue(plan, actor, None, own_of).await
+    }
+
     /// `submit`, with work that must also follow a failed or cancelled job.
     pub async fn submit_then(
         &self,
         plan: JobPlan,
         actor: &str,
         after: After,
+    ) -> Result<DurableJobRecord> {
+        self.enqueue(plan, actor, after, None).await
+    }
+
+    async fn enqueue(
+        &self,
+        plan: JobPlan,
+        actor: &str,
+        after: After,
+        own_of: Option<String>,
     ) -> Result<DurableJobRecord> {
         if (self.fenced)() {
             return Err(xpanel_err(
@@ -430,26 +473,34 @@ impl HostJobRunner {
         }
         let transaction = Transaction::from_plan(&plan);
         // Keep the overlap check and the durable enqueue together across concurrent requests.
-        let _submission = if let Some(tx) = &transaction {
-            let guard = self.package_submission.lock().await;
-            if self
-                .live
-                .lock()
-                .expect("job map")
-                .values()
-                .filter_map(|live| live.transaction.as_ref())
-                .any(|active| active.overlaps(tx))
+        let _submission = if transaction.is_some() || own_of.is_some() {
+            Some(self.submission.lock().await)
+        } else {
+            None
+        };
+        {
+            let live = self.live.lock().expect("job map");
+            if let Some(tx) = &transaction
+                && live
+                    .values()
+                    .filter_map(|live| live.transaction.as_ref())
+                    .any(|active| active.overlaps(tx))
             {
                 return Err(xpanel_err(
                     ErrorCode::Conflict,
                     "a job for these packages is already queued or running",
                 ));
             }
-            Some(guard)
+            if own_of.is_some() && live.values().any(|live| live.own_of == own_of) {
+                return Err(account_busy());
+            }
+        }
+        let queue = if own_of.is_some() {
+            &self.accounts
         } else {
-            None
+            &self.tx
         };
-        let permit = self.tx.try_reserve().map_err(|_| {
+        let permit = queue.try_reserve().map_err(|_| {
             xpanel_err(
                 ErrorCode::ServiceUnavailable,
                 "the host job queue is full; no job was queued",
@@ -488,6 +539,7 @@ impl HostJobRunner {
             saved.id.clone(),
             Live {
                 transaction,
+                own_of,
                 ..Live::default()
             },
         );
@@ -811,6 +863,10 @@ impl HostJobRunner {
             }
         }
         let progress = if job.status == "succeeded" { 100 } else { 0 };
+        // Who reads that the job ended may start the account's next one at once.
+        if let Some(live) = self.live.lock().expect("job map").get_mut(id) {
+            live.own_of = None;
+        }
         self.save(&mut job, &rows, progress).await;
         self.live.lock().expect("job map").remove(id);
     }
@@ -1400,6 +1456,55 @@ mod tests {
             .map(|s| s.id.clone())
             .collect();
         assert_eq!(ids, ["a"]);
+    }
+
+    #[tokio::test]
+    async fn accounts_and_the_server_never_wait_for_each_other() {
+        let db = db();
+        let rec = Arc::new(RecordingRunner::default());
+        let runner = HostJobRunner::start(db.clone(), rec, Arc::new(|| false));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let held = |account: Option<&str>| {
+            let gate = gate.clone();
+            let mut plan = plan(vec![step("a")], vec![]);
+            plan.account_id = account.map(str::to_owned);
+            plan.verify = Some(Box::new(move || {
+                Box::pin(async move {
+                    gate.acquire().await.unwrap().forget();
+                    Ok(json!({}))
+                })
+            }));
+            plan
+        };
+        let own = |account: &str| {
+            let mut plan = plan(vec![step("b")], vec![]);
+            plan.account_id = Some(account.to_owned());
+            plan
+        };
+        let server = runner.submit(held(None), "root").await.unwrap();
+        // The server's worker is taken, and an account's own work runs all the same.
+        let [a1, a2, a3, a4] = [1, 2, 3, 4].map(|n| uuid::Uuid::from_u128(n).to_string());
+        let bob = runner.submit_own(own(&a1), "bob").await.unwrap();
+        assert_eq!(settle(&db, &bob.id).await.status, "succeeded");
+        gate.add_permits(1);
+        assert_eq!(settle(&db, &server.id).await.status, "succeeded");
+
+        // One job of each account at a time, and the server's work passes all of them.
+        let mut waiting = Vec::new();
+        for account in [&a1, &a2, &a3, &a4] {
+            let job = runner.submit_own(held(Some(account)), "bob").await;
+            waiting.push(job.unwrap());
+        }
+        let again = runner.submit_own(own(&a4), "bob").await.unwrap_err();
+        assert_eq!(again.code, account_busy().code);
+        let next = plan(vec![step("c")], vec![]);
+        let next = runner.submit(next, "root").await.unwrap();
+        assert_eq!(settle(&db, &next.id).await.status, "succeeded");
+        // They pass the gate in any order.
+        gate.add_permits(waiting.len());
+        for job in &waiting {
+            assert_eq!(settle(&db, &job.id).await.status, "succeeded");
+        }
     }
 
     impl HostJobRunner {

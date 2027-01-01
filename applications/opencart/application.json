@@ -1,0 +1,25 @@
+{
+  "id": "opencart",
+  "name": "OpenCart",
+  "category": "shop",
+  "website": "https://www.opencart.com",
+  "license": "GPL-3.0-or-later",
+  "summary": {
+    "en": "An online shop with products, orders, customers, coupons, payment and shipping methods, and several shops from one administration.",
+    "ar": "متجر إلكتروني يدير المنتجات والطلبات والعملاء والقسائم وطرق الدفع والشحن، ويمكن تشغيل أكثر من متجر من لوحة إدارة واحدة."
+  },
+  "kind": "site",
+  "php": { "minimum": "8.1", "maximum": "8.5", "extensions": ["curl", "gd", "mbstring", "mysqli", "openssl", "zip", "zlib"] },
+  "database": true,
+  "dataFolder": true,
+  "version": { "file": "index.php", "pattern": "^define\\('VERSION', '([^']+)'\\);" },
+  "adminPath": "manage/",
+  "check": { "path": "/", "contains": "wishlist-total" },
+  "cron": { "schedule": "15 * * * *", "script": "run-cron.php", "arguments": [] },
+  "releases": [
+    { "version": "4.1.0.4", "updatesFrom": "4.1.0.0", "archives": [{ "url": "https://github.com/opencart/opencart/releases/download/4.1.0.4/opencart-4.1.0.4.zip", "sha256": "cdef537f5a0a7e1b4ddbe16f589dd2e80b10150a09bfbe93ce76ef2d5c3218c0", "bytes": 32816480, "folder": "upload" }] },
+    { "version": "4.1.0.3", "archives": [{ "url": "https://github.com/opencart/opencart/releases/download/4.1.0.3/opencart-4.1.0.3.zip", "sha256": "a968864e2ae8a8dc227a85360d5dd0815ff4e56f8f748198bb83bed9a762e6a3", "bytes": 39517768, "folder": "upload" }] }
+  ],
+  "install": [{ "code": "@install.php" }],
+  "update": [{ "code": "@prepare.php" }, { "lay": { "except": [] } }, { "code": "@update.php" }]
+}

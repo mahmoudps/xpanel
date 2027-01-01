@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { IsolatedText } from '../../components/Bdi.tsx'
 import { Button } from '../../components/Button.tsx'
@@ -13,6 +13,8 @@ import { AuthFailure, AuthField, useAuthFields } from './AuthField.tsx'
 import { AuthLayout } from './AuthLayout.tsx'
 import { MfaChallenge } from './MfaChallenge.tsx'
 import { SecurityQuestionsChallenge } from './SecurityQuestionsChallenge.tsx'
+
+const OtherSignIn = lazy(() => import('./OtherSignIn.tsx'))
 
 interface PendingOidcResponse {
   readonly pending?: boolean
@@ -53,7 +55,7 @@ export function LoginPage() {
     externalSignIn?: boolean
     questions: readonly SecurityQuestionPrompt[]
   } | null>(null)
-  const [error, setError] = useState<{ message: string; unknownOutcome: boolean } | null>(null)
+  const [error, setError] = useState<unknown>(null)
 
   const handoffFailed = context.handoffFailed || searchParams.get('handoff') === 'failed'
   const external = searchParams.get('external')
@@ -111,10 +113,8 @@ export function LoginPage() {
           setMfaStep({ username: '', password: '', external: true })
         } else if (err instanceof ApiError && err.securityQuestions) {
           setQuestionStep({ username: '', password: '', externalSignIn: true, questions: err.securityQuestions })
-        } else if (err instanceof ApiError) {
-          setError({ message: err.message, unknownOutcome: err.unknownOutcome })
         } else {
-          setError({ message: t('states.errorDefaultBody'), unknownOutcome: false })
+          setError(err)
         }
       })
     return () => {
@@ -144,12 +144,9 @@ export function LoginPage() {
       } else if (err instanceof ApiError && err.securityQuestions) {
         setQuestionStep({ username: cleanUser, password, questions: err.securityQuestions })
         setPassword('')
-      } else if (err instanceof ApiError) {
-        setPassword('')
-        setError({ message: err.message, unknownOutcome: err.unknownOutcome })
       } else {
         setPassword('')
-        setError({ message: t('states.errorDefaultBody'), unknownOutcome: false })
+        setError(err)
       }
     } finally {
       setSubmitting(false)
@@ -222,25 +219,10 @@ export function LoginPage() {
           {submitting ? t('auth.signingIn') : t('auth.signInButton')}
         </Button>
 
-        {context.externalProviders.length > 0 && surface !== 'xmail' && (
-          <div className="grid gap-2 sm:gap-4">
-            <p className="flex items-center justify-center gap-3 text-center text-[13px] leading-(--ds-lh-13) text-muted">
-              <span className="grow border-t border-line" aria-hidden="true" />
-              {t('auth.orContinueWith')}
-              <span className="grow border-t border-line" aria-hidden="true" />
-            </p>
-            <div className="space-y-2">
-              {context.externalProviders.map((provider) => (
-                <a
-                  key={provider.id}
-                  href={`/api/auth/oidc/start?provider=${encodeURIComponent(provider.id)}`}
-                  className="ds-btn ds-btn--secondary ds-btn--lg w-full"
-                >
-                  <span>{t('auth.signInWithProvider', { provider: provider.label })}</span>
-                </a>
-              ))}
-            </div>
-          </div>
+        {(context.passkeys || context.externalProviders.length > 0) && (
+          <Suspense>
+            <OtherSignIn disabled={submitting} onSuccess={handleLoginSuccess} onError={setError} />
+          </Suspense>
         )}
       </form>
     </AuthLayout>

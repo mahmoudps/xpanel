@@ -566,7 +566,11 @@ enum Sends {
 
 /// Whether an expression takes every path, so that its first group is the path.
 fn whole_path(pattern: &str) -> bool {
-    let p = pattern.strip_prefix('^').unwrap_or(pattern);
+    // A path a certificate is proven with stays out of a redirect here too.
+    let pattern = pattern
+        .replace("(?!.well-known)", "")
+        .replace("(?!\\.well-known)", "");
+    let p = pattern.strip_prefix('^').unwrap_or(&pattern);
     let p = p.strip_suffix('$').unwrap_or(p);
     matches!(
         p,
@@ -1071,6 +1075,17 @@ fn header_of_nginx(d: &Directive) -> bool {
                 && !["no-store", "private"].iter().any(|w| value.contains(w)))
 }
 
+/// The endings `css|js|png` of a `location ~* \.(css|js|png)$`, which stands for every such file.
+fn file_endings(said: &str) -> Option<String> {
+    let pattern = said.strip_prefix("location ~")?;
+    let (before, ends) = pattern.trim_start_matches('*').rsplit_once(r"\.(")?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '|';
+    let ends = ends.strip_suffix(")$")?;
+    let any_case = if pattern.starts_with('*') { "?i:" } else { "" };
+    (matches!(before.trim(), "" | "^.+" | "^.*" | ".*") && ends.chars().all(plain))
+        .then(|| format!("{any_case}{ends}"))
+}
+
 /// A header of every answer as a line of an `.htaccess`, or None where a word would not stay one.
 fn header_line(name: &str, value: &str) -> Option<String> {
     let token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
@@ -1532,9 +1547,12 @@ impl<'a> Nginx<'a> {
         if header_of_nginx(d) {
             return;
         }
-        match header_line(d.arg(0), d.arg(1)).filter(|_| at.said.is_empty()) {
-            Some(line) => self.site.lines.push(line),
-            None => self.rest(at, &d.shown()),
+        match (header_line(d.arg(0), d.arg(1)), file_endings(&at.said)) {
+            (Some(line), _) if at.said.is_empty() => self.site.lines.push(line),
+            (Some(line), Some(ends)) => self.site.lines.push(format!(
+                "<FilesMatch \"\\.({ends})$\">\n<IfModule mod_headers.c>\n{line}\n</IfModule>\n</FilesMatch>"
+            )),
+            _ => self.rest(at, &d.shown()),
         }
     }
 
@@ -1832,6 +1850,20 @@ fn redirect(target: &str, code: &str, drop_query: bool, groups: Groups) -> Optio
     (!encoded).then(|| format!("RewriteRule ^ {to} [R={code},L{query}]"))
 }
 
+/// The rule that sends the visitors of `from` to `to`, the other one of a site's name and its `www`.
+fn name_rule(from: &str, to: &str, code: &str, keep_path: bool) -> Option<Vec<String>> {
+    if !matches!(code, "301" | "302" | "303" | "307" | "308") {
+        return None;
+    }
+    let to = match keep_path {
+        true => format!("{}$request_uri", to.trim_end_matches('/')),
+        false => to.to_owned(),
+    };
+    let asked = format!("^{}$", name_pattern(from));
+    let asked = condition("%{HTTP_HOST}", false, &asked, "NC")?;
+    rule_lines(vec![asked], redirect(&to, code, false, Groups::Plain)?)
+}
+
 /// A rule that answers with another path of the site.
 fn inside(target: &str, own_query: bool, last: &str) -> Option<String> {
     if !target.starts_with(['/', '$']) {
@@ -2010,6 +2042,22 @@ impl Site {
             });
         }
         self.rules[0].lines.extend(lines);
+    }
+
+    /// Leads the visitors of `from`, a name of the site, to `to`, another name of it, before any
+    /// other rule. False where no rule can say it.
+    pub(super) fn lead(&mut self, from: &str, to: &str, code: &str, keep_path: bool) -> bool {
+        let Some(lines) = name_rule(from, to, code, keep_path) else {
+            return false;
+        };
+        let (names, secure) = (self.names.clone(), self.secure);
+        let rule = Rules {
+            names,
+            secure,
+            lines,
+        };
+        self.rules.insert(0, rule);
+        true
     }
 
     /// Gives a site of one block the names it answers to in another form.
@@ -4715,6 +4763,7 @@ mod tests {
             "RedirectMatch 301 ^/(.*)$ https://a.example/$1",
             "RedirectMatch ^(.*)$ https://www.a.example$1",
             "RewriteRule ^(.*)$ https://%{SERVER_NAME}$1 [R=301,L]",
+            "RewriteRule ^/(?!.well-known)(.*)$ https://%{HTTP_HOST}/$1 [R]",
             "RewriteCond %{SERVER_NAME} =www.a.example [OR]\nRewriteCond %{SERVER_NAME} =a.example\n\
              RewriteRule ^ https://%{SERVER_NAME}%{REQUEST_URI} [END,NE,R=permanent]",
             "RewriteCond %{HTTPS} off\nRewriteRule ^ https://a.example%{REQUEST_URI} [R,L]",
@@ -4823,6 +4872,32 @@ mod tests {
                 "add_header X-Two a\nb",
                 "location ~ \\.php$: fastcgi_param KEY",
             ]
+        );
+    }
+
+    #[test]
+    fn a_header_of_some_kinds_of_file_arrives_and_one_of_a_folder_is_told() {
+        let site = nginx_one(
+            "server { server_name a.example;
+             location ~* ^.+\\.(css|woff2)$ { add_header Access-Control-Allow-Origin \"*\"; }
+             location ~ \\.(svg)$ { add_header X-One 1; }
+             location ~* ^/files/.+\\.(css)$ { add_header X-Two 2; } }",
+        );
+        let of = |ends: &str, header: &str| {
+            format!(
+                "<FilesMatch \"\\.({ends})$\">\n<IfModule mod_headers.c>\nHeader always set {header}\n</IfModule>\n</FilesMatch>"
+            )
+        };
+        assert_eq!(
+            site.lines,
+            [
+                of("?i:css|woff2", "Access-Control-Allow-Origin \"*\""),
+                of("svg", "X-One \"1\"")
+            ]
+        );
+        assert_eq!(
+            site.rest,
+            ["location ~* ^/files/.+\\.(css)$: add_header X-Two 2"]
         );
     }
 

@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use xpanel_core::{ErrorCode, Result, XpanelError};
+use xpanel_state::mail_access::ShareRights;
 
 use crate::crypto_util::base64_decode;
 use crate::error::{host_gated, xpanel_err_detail};
@@ -262,10 +263,7 @@ fn parse_status(row: &Map<String, Value>) -> Option<Status> {
 /// mailbox in use can be older or newer than its messages, and a status is answered from the index
 /// alone, so Dovecot reads the folders first.
 pub(crate) async fn count(executor: &LinuxHostExecutor, address: &str) -> Result<u64> {
-    let mailbox = Dovecot {
-        executor,
-        user: address.to_owned(),
-    };
+    let mailbox = Dovecot::of_user(executor, address.to_owned());
     let read = mailbox.argv(false, &["force-resync"], &["*"]);
     if !mailbox.succeeded(&read, None).await? {
         return Err(unchanged(
@@ -274,7 +272,7 @@ pub(crate) async fn count(executor: &LinuxHostExecutor, address: &str) -> Result
         ));
     }
     Ok(mailbox
-        .statuses()
+        .statuses(&[])
         .await?
         .iter()
         .map(|(_, status)| u64::from(status.messages))
@@ -285,6 +283,107 @@ pub(crate) async fn count(executor: &LinuxHostExecutor, address: &str) -> Result
 pub struct Dovecot<'a> {
     executor: &'a LinuxHostExecutor,
     user: String,
+    shared: SharedFolders,
+}
+
+/// The folders of other mailboxes that a mailbox sees. `doveadm` opens and changes a folder
+/// whatever the access rules say (only IMAP keeps to them), so webmail asks here first.
+#[derive(Debug, Clone, Default)]
+pub struct SharedFolders(Vec<SharedRule>);
+
+#[derive(Debug, Clone)]
+struct SharedRule {
+    owner: String,
+    /// Where the owner's mailbox stands among the folders.
+    top: String,
+    folder: Option<String>,
+    rights: ShareRights,
+    send_as: bool,
+}
+
+impl SharedFolders {
+    pub fn of<'s>(
+        mailbox: &str,
+        owners: impl IntoIterator<Item = (&'s str, &'s xpanel_state::MailAccess)>,
+    ) -> Self {
+        let seen = xpanel_state::mail_access::shared_with(mailbox, owners);
+        let rules = seen.iter().flat_map(|s| {
+            s.shares.iter().map(|share| SharedRule {
+                owner: s.owner.to_owned(),
+                top: format!("{}{}", xpanel_os::mail::SHARED_PREFIX, s.name),
+                folder: share.folder.clone(),
+                rights: share.rights,
+                send_as: share.send_as,
+            })
+        });
+        Self(rules.collect())
+    }
+
+    /// The owner of `folder`, `None` for a folder of the mailbox itself.
+    fn owner(&self, folder: &str) -> Option<&str> {
+        let rule = self.0.iter().find(|r| is_or_below(folder, &r.top))?;
+        Some(&rule.owner)
+    }
+
+    /// What the mailbox may do in `folder` of another one, `None` for nothing. No two shares cover
+    /// one folder, so the first rule that fits is the only one.
+    fn rights(&self, folder: &str) -> Option<ShareRights> {
+        let covers = |r: &&SharedRule| match r.folder.as_deref() {
+            None => is_or_below(folder, &r.top),
+            Some("INBOX") => folder == r.top,
+            Some(f) => is_or_below(folder, &format!("{}{DELIMITER}{f}", r.top)),
+        };
+        self.0.iter().find(covers).map(|r| r.rights)
+    }
+
+    fn shows(&self, folder: &str) -> bool {
+        self.owner(folder).is_none() || self.rights(folder).is_some()
+    }
+
+    fn readable(&self, folder: &str) -> Result<()> {
+        if self.shows(folder) {
+            return Ok(());
+        }
+        Err(unchanged(ErrorCode::NotFound, "folder not found"))
+    }
+
+    fn writable(&self, folder: &str) -> Result<()> {
+        self.readable(folder)?;
+        if self.owner(folder).is_none() || self.rights(folder) == Some(ShareRights::Write) {
+            return Ok(());
+        }
+        Err(xpanel_err_detail(
+            ErrorCode::Forbidden,
+            "this folder is shared with you for reading only",
+            &[
+                ("stateChanged", json!(false)),
+                ("reason", json!("shared_read_only")),
+            ],
+        ))
+    }
+
+    /// The mailboxes whose address this one may send with.
+    pub fn senders(&self) -> std::collections::BTreeSet<&str> {
+        let allowed = self.0.iter().filter(|r| r.send_as);
+        allowed.map(|r| r.owner.as_str()).collect()
+    }
+
+    /// The top of every shared tree and the folders shared alone.
+    pub fn roots(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .map(|r| match r.folder.as_deref() {
+                None | Some("INBOX") => r.top.clone(),
+                Some(f) => format!("{}{DELIMITER}{f}", r.top),
+            })
+            .collect()
+    }
+}
+
+fn is_or_below(folder: &str, top: &str) -> bool {
+    folder
+        .strip_prefix(top)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(DELIMITER))
 }
 
 impl<'a> Dovecot<'a> {
@@ -292,6 +391,16 @@ impl<'a> Dovecot<'a> {
         Self {
             executor,
             user: ctx.email.clone(),
+            shared: ctx.shared.clone(),
+        }
+    }
+
+    /// A hidden mail user of the server itself, which nobody shares anything with.
+    pub(crate) fn of_user(executor: &'a LinuxHostExecutor, user: String) -> Self {
+        Self {
+            executor,
+            user,
+            shared: SharedFolders::default(),
         }
     }
 
@@ -342,6 +451,7 @@ impl<'a> Dovecot<'a> {
     }
 
     pub async fn status(&self, folder: &str) -> Result<Status> {
+        self.shared.readable(folder)?;
         let rows = self
             .rows(
                 &self.argv(true, &["mailbox", "status"], &[STATUS_FIELDS, folder]),
@@ -374,11 +484,15 @@ impl<'a> Dovecot<'a> {
         Ok(status)
     }
 
-    pub async fn statuses(&self) -> Result<Vec<(String, Status)>> {
-        // With a pattern Dovecot names each row's folder itself; `mailbox` is no status field.
+    /// The state of the mailbox's own folders and of `shared`, those of others.
+    pub async fn statuses(&self, shared: &[&str]) -> Result<Vec<(String, Status)>> {
+        // With a pattern Dovecot names each row's folder itself; `mailbox` is no status field. The
+        // pattern does not reach the folders of others.
+        let mut args = vec![STATUS_FIELDS, "*"];
+        args.extend(shared);
         let rows = self
             .rows(
-                &self.argv(true, &["mailbox", "status"], &[STATUS_FIELDS, "*"]),
+                &self.argv(true, &["mailbox", "status"], &args),
                 LIST_OUTPUT_MAX,
             )
             .await?;
@@ -399,11 +513,34 @@ impl<'a> Dovecot<'a> {
         Ok(rows
             .iter()
             .filter_map(|r| r.get("mailbox")?.as_str().map(str::to_owned))
+            .filter(|f| self.shared.shows(f))
             .collect())
+    }
+
+    /// Ends what is signed in to the mailbox now. `doveadm` says 68 when there was nothing.
+    pub async fn end_connections(&self) -> Result<bool> {
+        let argv = [DOVEADM, "kick", &self.user].map(str::to_owned);
+        let out = self
+            .run(&argv, None, self.executor.max_output_bytes)
+            .await?;
+        Ok(out.ok || out.code == 68)
+    }
+
+    /// Lists the folders others share with the mailbox in its mail programs, which show only
+    /// subscribed ones.
+    pub async fn subscribe_shared(&self) -> Result<bool> {
+        let shared = self.shared.roots();
+        if shared.is_empty() {
+            return Ok(true);
+        }
+        let folders: Vec<&str> = shared.iter().map(String::as_str).collect();
+        self.succeeded(&self.argv(false, &["mailbox", "subscribe"], &folders), None)
+            .await
     }
 
     /// The UIDs of the folder's messages that match `query`, ascending.
     pub async fn search(&self, folder: &str, query: &[&str]) -> Result<Vec<u32>> {
+        self.shared.readable(folder)?;
         let mut args = vec!["mailbox", folder];
         args.extend_from_slice(query);
         let rows = self
@@ -422,6 +559,7 @@ impl<'a> Dovecot<'a> {
         uids: &[u32],
         max_output: usize,
     ) -> Result<Vec<Map<String, Value>>> {
+        self.shared.readable(folder)?;
         if uids.is_empty() {
             return Ok(Vec::new());
         }
@@ -448,6 +586,7 @@ impl<'a> Dovecot<'a> {
     }
 
     async fn set_flag(&self, folder: &str, uids: &[u32], flag: &str, on: bool) -> Result<bool> {
+        self.shared.writable(folder)?;
         let set = uid_set(uids);
         let verb = if on { "add" } else { "remove" };
         self.succeeded(
@@ -462,6 +601,8 @@ impl<'a> Dovecot<'a> {
     }
 
     async fn move_to(&self, folder: &str, uids: &[u32], target: &str) -> Result<bool> {
+        self.shared.writable(folder)?;
+        self.shared.writable(target)?;
         let set = uid_set(uids);
         self.succeeded(
             &self.argv(false, &["move"], &[target, "mailbox", folder, "uid", &set]),
@@ -470,7 +611,8 @@ impl<'a> Dovecot<'a> {
         .await
     }
 
-    async fn expunge(&self, folder: &str, uids: &[u32]) -> Result<bool> {
+    pub(crate) async fn expunge(&self, folder: &str, uids: &[u32]) -> Result<bool> {
+        self.shared.writable(folder)?;
         let set = uid_set(uids);
         self.succeeded(
             &self.argv(false, &["expunge"], &["mailbox", folder, "uid", &set]),
@@ -481,6 +623,7 @@ impl<'a> Dovecot<'a> {
 
     /// Stores a message in `folder` and finds it again by its Message-ID.
     async fn save(&self, folder: &str, raw: &[u8], message_id: &str) -> Result<Option<(u32, u32)>> {
+        self.shared.writable(folder)?;
         if !self
             .succeeded(&self.argv(false, &["save"], &["-m", folder]), Some(raw))
             .await?
@@ -506,7 +649,11 @@ impl<'a> Dovecot<'a> {
 
     /// One message's own fields, and the message byte for byte: Dovecot's JSON would put U+FFFD in the place of
     /// every letter that is not UTF-8.
-    async fn raw_message(&self, folder: &str, uid: u32) -> Result<(Map<String, Value>, Vec<u8>)> {
+    pub(crate) async fn raw_message(
+        &self,
+        folder: &str,
+        uid: u32,
+    ) -> Result<(Map<String, Value>, Vec<u8>)> {
         let missing = || unchanged(ErrorCode::NotFound, "message not found");
         let rows = self
             .fetch(
@@ -1039,6 +1186,7 @@ pub async fn read(dovecot: &Dovecot<'_>, ctx: &ResolvedMailbox, payload: &Value)
     let status = dovecot.status(&folder).await?;
     let (mut row, raw) = dovecot.raw_message(&folder, uid).await?;
     if !flag_set(&row).contains(&"\\Seen")
+        && dovecot.shared.writable(&folder).is_ok()
         && dovecot.set_flag(&folder, &[uid], "\\Seen", true).await?
         && let Some(flags) = dovecot.flags_of(&folder, uid).await?
     {
@@ -1686,6 +1834,13 @@ fn compose_identity(ctx: &ResolvedMailbox, body: &Value) -> Result<Option<Value>
     }
 }
 
+/// The address a message goes out with: the identity's, which is the mailbox's own or one that
+/// another mailbox lets it use.
+fn sender<'i>(ctx: &'i ResolvedMailbox, identity: &'i Option<Value>) -> &'i str {
+    let chosen = identity.as_ref().and_then(|i| i["email"].as_str());
+    chosen.unwrap_or(&ctx.email)
+}
+
 fn identity_fields(view: &mut Value, identity: &Option<Value>) {
     if let Some(i) = identity {
         view["identityId"] = i["id"].clone();
@@ -1764,7 +1919,8 @@ pub async fn send(
         .and_then(|i| i["replyTo"].as_str())
         .map(str::to_owned);
     let message_id = new_message_id(ctx);
-    let raw = build(&out, &name, &ctx.email, reply_to.as_deref(), &message_id)?;
+    let from = sender(ctx, &identity);
+    let raw = build(&out, &name, from, reply_to.as_deref(), &message_id)?;
     let rcpts: Vec<String> = out
         .to
         .iter()
@@ -1772,13 +1928,14 @@ pub async fn send(
         .chain(&out.bcc)
         .cloned()
         .collect();
-    hand_to_mta(executor, &ctx.email, &rcpts, &raw).await?;
+    hand_to_mta(executor, from, &rcpts, &raw).await?;
     let dovecot = Dovecot::new(executor, ctx);
     let saved = matches!(dovecot.save("Sent", &raw, &message_id).await, Ok(Some(_)));
     let mut view = json!({
         "mailbox": ctx.email,
         "messageId": format!("<{message_id}>"),
         "savedToSent": saved,
+        "sender": from,
     });
     identity_fields(&mut view, &identity);
     Ok(view)
@@ -1823,7 +1980,7 @@ pub async fn save_draft(
     let mut draft = out;
     // Bcc of a draft stays only in the stored copy, as mail clients keep it.
     let bcc = std::mem::take(&mut draft.bcc);
-    let mut raw = build(&draft, &name, &ctx.email, None, &message_id)?;
+    let mut raw = build(&draft, &name, sender(ctx, &identity), None, &message_id)?;
     if !bcc.is_empty() {
         let mut with_bcc = format!("Bcc: {}\r\n", bcc.join(", ")).into_bytes();
         with_bcc.append(&mut raw);
@@ -1876,6 +2033,7 @@ fn folder_view(
     all: &[String],
     subscribed: Option<&[String]>,
     status: Option<&Status>,
+    shared: &SharedFolders,
 ) -> Value {
     let (parent, leaf) = match folder.rsplit_once(DELIMITER) {
         Some((p, l)) => (Some(p), l),
@@ -1904,6 +2062,8 @@ fn folder_view(
         "children": children,
         "messages": status.map(|s| s.messages),
         "unseen": status.map(|s| s.unseen),
+        "sharedBy": shared.owner(folder),
+        "readOnly": shared.writable(folder).is_err(),
     })
 }
 
@@ -1913,14 +2073,16 @@ pub async fn folders_view(dovecot: &Dovecot<'_>, ctx: &ResolvedMailbox) -> Resul
     all.sort_by(|a, b| (a != "INBOX", a).cmp(&(b != "INBOX", b)));
     all.truncate(FOLDERS_MAX);
     let subscribed = dovecot.folders(true).await.ok();
-    let statuses = dovecot.statuses().await.ok();
+    let shared = all.iter().filter(|f| dovecot.shared.owner(f).is_some());
+    let shared: Vec<&str> = shared.map(String::as_str).collect();
+    let statuses = dovecot.statuses(&shared).await.ok();
     let folders: Vec<Value> = all
         .iter()
         .map(|f| {
             let status = statuses
                 .as_ref()
                 .and_then(|s| s.iter().find(|(n, _)| n == f).map(|(_, s)| s));
-            folder_view(f, &all, subscribed.as_deref(), status)
+            folder_view(f, &all, subscribed.as_deref(), status, &dovecot.shared)
         })
         .collect();
     Ok(json!({
@@ -1953,7 +2115,7 @@ pub async fn folder_change(
     let protected = || {
         xpanel_err_detail(
             ErrorCode::Conflict,
-            "system and special-use folders cannot be renamed or deleted",
+            "system folders and folders shared by others cannot be renamed or deleted",
             &[
                 ("stateChanged", json!(false)),
                 ("reason", json!("protected_folder")),
@@ -1980,6 +2142,7 @@ pub async fn folder_change(
             if is_system(&wire) {
                 return Err(protected());
             }
+            dovecot.shared.writable(&wire)?;
             let ran = dovecot
                 .succeeded(
                     &dovecot.argv(false, &["mailbox", "create"], &["-s", &wire]),
@@ -1990,7 +2153,7 @@ pub async fn folder_change(
         }
         "webmail.folders.rename" => {
             let from = existing("folder")?;
-            if is_system(&from) {
+            if is_system(&from) || dovecot.shared.owner(&from).is_some() {
                 return Err(protected());
             }
             let leaf = leaf_name(body.get("name").and_then(Value::as_str).unwrap_or(""))?;
@@ -2018,7 +2181,7 @@ pub async fn folder_change(
         }
         "webmail.folders.delete" => {
             let folder = existing("folder")?;
-            if is_system(&folder) {
+            if is_system(&folder) || dovecot.shared.owner(&folder).is_some() {
                 return Err(protected());
             }
             let messages = dovecot
@@ -2150,7 +2313,7 @@ pub fn criteria_query(
 
 /// The mailbox's storage: every folder's size and the quota Dovecot reports.
 pub async fn usage(dovecot: &Dovecot<'_>, ctx: &ResolvedMailbox) -> Result<Value> {
-    let mut statuses = dovecot.statuses().await?;
+    let mut statuses = dovecot.statuses(&[]).await?;
     statuses.sort_by(|a, b| (a.0 != "INBOX", &a.0).cmp(&(b.0 != "INBOX", &b.0)));
     let omitted = statuses.len().saturating_sub(FOLDERS_MAX);
     statuses.truncate(FOLDERS_MAX);
@@ -2350,6 +2513,52 @@ mod tests {
             "firstsaved",
         ];
         assert!(STATUS_FIELDS.split(' ').all(|f| KNOWN.contains(&f)));
+    }
+
+    #[test]
+    fn webmail_keeps_to_what_a_mailbox_shares() {
+        use xpanel_state::mail_access::{MailAccess, MailShare};
+        let share = |folder: Option<&str>, rights| MailShare {
+            id: "s1".into(),
+            with: "ann@a.test".into(),
+            folder: folder.map(str::to_owned),
+            rights,
+            send_as: false,
+        };
+        let some = MailAccess {
+            shares: vec![
+                share(Some("Orders"), ShareRights::Read),
+                share(Some("INBOX"), ShareRights::Write),
+            ],
+            ..Default::default()
+        };
+        let whole = MailAccess {
+            shares: vec![share(None, ShareRights::Write)],
+            ..Default::default()
+        };
+        let shared = SharedFolders::of(
+            "ann@a.test",
+            [("omar@a.test", &some), ("sales@a.test", &whole)],
+        );
+        for (folder, read, write) in [
+            ("INBOX", true, true),
+            ("Shared.mine", true, true),
+            ("Shared.omar", true, true),
+            ("Shared.omar.Orders", true, false),
+            ("Shared.omar.Orders.2026", true, false),
+            ("Shared.omar.Orders2", false, false),
+            ("Shared.omar.Private", false, false),
+            ("Shared.sales.Private", true, true),
+        ] {
+            assert_eq!(shared.readable(folder).is_ok(), read, "{folder}");
+            assert_eq!(shared.writable(folder).is_ok(), write, "{folder}");
+        }
+        assert_eq!(shared.owner("Shared.omar.Orders"), Some("omar@a.test"));
+        assert_eq!(shared.owner("Shared.mine"), None);
+        assert_eq!(
+            shared.roots(),
+            ["Shared.omar.Orders", "Shared.omar", "Shared.sales"]
+        );
     }
 
     #[test]

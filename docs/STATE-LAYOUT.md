@@ -59,7 +59,7 @@ server/
   enhancements.json                    account enhancements (was extended/plans/enhancements.json)
   <feature>/…                          every other server setting, one file per aggregate (security-tools/,
                                        backups/, panel/, mailx/, dns/, integrations.json, ddns.json,
-                                       hooks.json, host-scheduler.json, saved-commands.json, daemons.json,
+                                       hooks.json, applications.json, host-scheduler.json, saved-commands.json, daemons.json,
                                        linux-tools.json, frp.json, …)
 resellers/<username>/
   reseller.json                        the reseller
@@ -80,7 +80,7 @@ root's in `server/`, a reseller's in its folder, an account user's and a team me
 accounts/<username>/
   account.json                         the account (plan, owner, limits, status)
   cron.json                            cron jobs
-  runtime.json                         application processes, Python environments, containers (one revision)
+  runtime.json                         application processes, workers, Python environments, containers (one revision)
   domains/<domain>.json                the domain with its PHP settings and certificate reference
   userdata/<domain id>.json            the response headers and cache paths of the domain
   users/<id>.json                      service users (mail, FTP, WebDAV logins)
@@ -99,9 +99,10 @@ accounts/<username>/
   mail/<domain>/vacations/<mailbox>.json   a mailbox's vacation reply (address URI-encoded)
   mail/<domain>/mailboxes/<mailbox>/boxtrapper.json   a mailbox's BoxTrapper settings (address URI-encoded)
   mail/archive.json                    the archive policy of the account's domains
+  mail/domains.json                    what each mail domain publishes and adds: MTA-STS, reports, footer
   web/extras.json                      IP Blocker entries, redirects, error pages and MIME types
   web/apps.json                        installed applications listed by the panel
-  web/apps/<app id>.json               one installed application
+  web/apps/<app id>.json               records of an older panel, kept by a move and not read
   web/features/<name>.json             web feature records the panel reads (extras)
   edge/cache.json                      NGINX cache control and its purge epoch
   edge/leech.json                      Leech Protection folders
@@ -111,7 +112,7 @@ accounts/<username>/
   edge/arriving.json                   there on the copy a live transfer makes, until the switch
   git.json                             Git repositories, releases and webhooks
   team.json                            team members and their roles
-  staging.json                         staging copies of the account's sites
+  staging.json                         staging copies of the account's sites, and copies whose job runs
   announcement-dismissals.json         announcements the account dismissed
   zones/<zone>.json                    the account's DNS zones
   certificates/<id>.json               the account's certificates
@@ -140,8 +141,8 @@ response shapes did not change.
   through `state_store::write_state_setting`, the same lease. Not under the lease: run records and ledgers the agent
   alone writes from its own loops (alert state and deliveries, the dynamic DNS status, the SSH sign-in alarm cursor,
   webhook deliveries, the cursors of the server events, the AutoSSL run summary, the database quota locks, the mail
-  marketing run), and the root-only secrets the agent creates (`ddns.json`, the webhook signing key, the unsubscribe
-  key), whose write-intent pre-image would copy the secret into the lease journal.
+  marketing run), and the root-only secrets the agent creates (`ddns.json`, the webhook signing key, the push key of the
+  alerts, the unsubscribe key), whose write-intent pre-image would copy the secret into the lease journal.
 - A mutation holds the state writer lock (`flock`, fencing token) and records a write intent before it touches a file:
   the pre-image of every file it changes and the list of files it creates (`lock.rs`, `record_intent`). A failed write
   replays the intent; a crash leaves the intent, and the next lock holder replays it before anything else runs. Account
@@ -295,15 +296,21 @@ The choices of the sensors and the connections to Cloudflare are saved in `serve
 lies outside the state root: `/var/lib/xpanel/protection` holds an hourly history of 30 days and, under `sites/`, what
 each sensor measured. Both are readable by root alone, and a server without them starts to measure again.
 
-Three more tools keep their choices in the state root and their findings outside it, readable by root alone. A server
+These tools keep their choices in the state root and their findings outside it, readable by root alone. A server
 without the findings looks again. `/var/lib/xpanel/svc/reputation.json` holds the last answers of the block lists and the
 registries, and has no choices.
 
 | Choices | Findings and copies |
 |---|---|
 | `server/security-tools/site-cleaner.json` | `/var/lib/xpanel/svc/cleaner/`: one file for each account under `rows/`, and the sums of the publishers under `originals/`. What was taken out of a website lies in `.xpanel-quarantine/<id>` of its home for 30 days |
-| `server/repair-center.json` | `/var/lib/xpanel/svc/repair/`: what was found and done, and for 30 days what a repair changed |
+| `server/repair-center.json` | `/var/lib/xpanel/svc/repair/`: what was found and done, and for 30 days what a repair changed. `/var/lib/xpanel/svc/security-updates.json`: the last 30 runs of the daily security updates |
+| none | `/var/lib/xpanel/svc/system-files.json`: the system files that differ from their packages |
 | `server/panel/db-use.json` | `/var/lib/xpanel/svc/db-use.json`: what MariaDB counted until the last night |
+
+`/var/lib/xpanel/account-renames.json` is the journal of the changes of user names, readable by root alone: the names before
+and after, the step that may have begun and how it ended. It also tells which earlier names an account's backups carry, so
+every change stays in it as long as its account exists. While a name changes, the account's own file holds the new name and home in `homeMove`
+(`home` and `username`), and no other change of the account is accepted.
 
 Apache's main file is xPanel's on every system (`/etc/apache2/apache2.conf`, `/etc/httpd/conf/httpd.conf`), written
 by the installer: on Debian and Ubuntu it is the distribution's own without its comments, so its site folder is read
@@ -342,8 +349,8 @@ account log, by hand.
 | `held/<site>-<YYYY-MM-DD>.gz` | Counted site access logs, compressed, waiting for their copy into `~/logs` | `0700` root |
 
 `/var/log/xpanel/accounts` and each account folder are `0711` root: another account cannot list them, and the account
-can write only its PHP-FPM folder, which root reads only through logrotate as the account (`su <username>
-<username>`). A generation creates the folders of the parts it writes (`nginx` with the account's site files, `php-fpm`
+can write only its PHP-FPM folder. Root rotates it through logrotate as the account (`su <username>
+<username>`), and reads an error log there for the slow pages without following a link. A generation creates the folders of the parts it writes (`nginx` with the account's site files, `php-fpm`
 with each PHP-FPM instance, also named by the unit's `LogsDirectory=`); the agent's rotation creates `held` when it
 first holds an archive. Server-wide logs stay where they are: `/var/log/xpanel/nginx/{access,default.access,error,
 modsec_audit}.log`, `/var/log/xpanel/apache/*.log` (one file for every virtual host) and the Web Disk access log

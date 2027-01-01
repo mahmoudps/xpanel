@@ -512,6 +512,45 @@ fn desired_sql(
     Ok(converge_sql(&roles, &wanted))
 }
 
+/// Gives databases and roles their new names; one that has it already, or is not there, stays as it
+/// is. A database is renamed only while nobody is connected to it.
+pub(crate) async fn rename(
+    exec: &LinuxHostExecutor,
+    databases: &std::collections::BTreeMap<String, String>,
+    roles: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    if databases.is_empty() && roles.is_empty() {
+        return Ok(());
+    }
+    psql(exec, &rename_sql(databases, roles)).await.map(|_| ())
+}
+
+fn rename_sql(
+    databases: &std::collections::BTreeMap<String, String>,
+    roles: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut sql = String::new();
+    for (kind, catalog, column, names) in [
+        ("DATABASE", "pg_database", "datname", databases),
+        ("ROLE", "pg_roles", "rolname", roles),
+    ] {
+        for (from, to) in names {
+            let (from, to) = (lit(from), lit(to));
+            if kind == "DATABASE" {
+                sql += &format!(
+                    "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = {from};\n"
+                );
+            }
+            sql += &format!(
+                "SELECT format('ALTER {kind} %I RENAME TO %I', {from}, {to}) \
+                 WHERE EXISTS (SELECT 1 FROM {catalog} WHERE {column} = {from}) \
+                 AND NOT EXISTS (SELECT 1 FROM {catalog} WHERE {column} = {to})\n\\gexec\n"
+            );
+        }
+    }
+    sql
+}
+
 /// Drops every PostgreSQL database and role of a terminated account. Usernames hold no `_`,
 /// so the `<username>_` prefix belongs to this account alone.
 pub async fn drop_account(exec: &LinuxHostExecutor, username: &str) -> Result<()> {
@@ -679,6 +718,20 @@ mod tests {
         let (code, cut) = read(key, "echo 'SELECT 1;'; exit 3");
         assert_eq!(code, Some(3));
         assert!(cut.ends_with("SELECT 1;\n\n\\.\n\\unrestrict\n"), "{cut}");
+    }
+
+    #[test]
+    fn a_rename_asks_for_what_is_there_and_quotes_both_names() {
+        let one = |from: &str, to: &str| [(from.to_owned(), to.to_owned())].into();
+        let sql = rename_sql(&one("bob_shop", "rob_shop"), &one("bob_pg", "rob_pg"));
+        let lines: Vec<&str> = sql.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[0].contains("pg_terminate_backend"));
+        assert_eq!(
+            lines[3],
+            "SELECT format('ALTER ROLE %I RENAME TO %I', 'bob_pg', 'rob_pg') WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bob_pg') AND NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rob_pg')"
+        );
+        assert_eq!((lines[2], lines[4]), ("\\gexec", "\\gexec"));
     }
 
     #[test]

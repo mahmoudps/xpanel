@@ -1,0 +1,25 @@
+{
+  "id": "vaultwarden",
+  "name": "Vaultwarden",
+  "category": "security",
+  "website": "https://github.com/dani-garcia/vaultwarden",
+  "license": "AGPL-3.0-only",
+  "summary": {
+    "en": "Password manager server that works with the Bitwarden apps and browser extensions. It needs HTTPS.",
+    "ar": "خادم لإدارة كلمات المرور يعمل مع تطبيقات Bitwarden وإضافاتها للمتصفح. يتطلب عنوان HTTPS."
+  },
+  "kind": "container",
+  "port": 80,
+  "memoryMb": 256,
+  "secrets": ["ADMIN_TOKEN"],
+  "compose": "@compose.yaml",
+  "check": { "path": "/", "contains": "Vaultwarden Web" },
+  "firstSteps": {
+    "en": "Registration is closed. Open the address with /admin at its end, enter the ADMIN_TOKEN value of this application, and invite your e-mail address under Users. Then create your account at the address with that e-mail.",
+    "ar": "التسجيل مغلق. افتح العنوان مضافًا إليه ‎/admin، وأدخل قيمة ADMIN_TOKEN الخاصة بهذا التطبيق، ثم ادعُ بريدك الإلكتروني من صفحة Users. بعدها أنشئ حسابك من العنوان نفسه بهذا البريد."
+  },
+  "releases": [
+    { "version": "1.38.0", "images": { "IMAGE": "ghcr.io/dani-garcia/vaultwarden@sha256:56a42f2a8c00a9cdc4ba9e4bcbbe752799d2fa602544b380aa487ca1013ff950" } },
+    { "version": "1.37.5", "images": { "IMAGE": "ghcr.io/dani-garcia/vaultwarden@sha256:4fe17f415f90087377d37c755e0ea3cf189dcc6794e49cdd2a9adbb4937d9e1f" } }
+  ]
+}

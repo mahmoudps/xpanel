@@ -705,6 +705,9 @@ pub struct DatabaseRemoteAccessEntry {
 #[serde(rename_all = "camelCase")]
 pub struct HomeMove {
     pub to: String,
+    /// The account's other user name, while its name changes; no account can take it meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
     pub resume_status: AccountStatus,
     pub resume_reason: Option<String>,
     pub resume_suspended_at: Option<String>,
@@ -776,6 +779,10 @@ pub struct StoredAccount {
     pub suspend_locked: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_move: Option<HomeMove>,
+    /// The earlier user name while the change of it is still checked: the way back needs it, so no
+    /// other account can take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_username: Option<String>,
 }
 
 impl From<&StoredAccount> for Account {
@@ -868,6 +875,9 @@ pub struct PhpSettings {
     /// server kept them from it. An administrator frees one for the account.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_functions: Vec<String>,
+    /// A page that runs longer than this many seconds is named in the slow log; none is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow_log_seconds: Option<u32>,
 }
 
 /// What a site serves with, as the web configuration takes it.
@@ -1041,6 +1051,8 @@ pub struct StoredServiceUser {
     /// The second name this login has for FTP: the one it had on the server it came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ftp_login: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::MailAccess::is_empty")]
+    pub mail_access: crate::MailAccess,
 }
 
 /// The Web Disk server of one login and folder: the compiler names its socket with this id, and
@@ -2145,6 +2157,9 @@ pub struct SecWafSiteEntry {
     /// Whether the cookies of the site are protected; without one it follows the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cookies: Option<bool>,
+    /// Whether AI crawlers are kept out; without one it follows the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_ai_crawlers: Option<bool>,
 }
 
 impl SecWafSiteEntry {
@@ -2156,6 +2171,7 @@ impl SecWafSiteEntry {
             level: None,
             exceptions: Vec::new(),
             cookies: None,
+            block_ai_crawlers: None,
         }
     }
 
@@ -2175,9 +2191,18 @@ pub struct SecWafSites {
     /// The cookies of every site without a choice of its own are protected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cookies: bool,
+    /// Every site without a choice of its own keeps AI crawlers out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_ai_crawlers: bool,
 }
 
 impl SecWafSites {
+    pub fn blocks_ai_crawlers(&self, site: &str, account_id: &str) -> bool {
+        self.of(site, account_id)
+            .and_then(|own| own.block_ai_crawlers)
+            .unwrap_or(self.block_ai_crawlers)
+    }
+
     /// The entry of a site; one saved for the account that had the name before says nothing.
     pub fn of(&self, site: &str, account_id: &str) -> Option<&SecWafSiteEntry> {
         self.sites.get(site).filter(|s| s.account_id == account_id)
@@ -2460,13 +2485,9 @@ pub struct BackupSchedule {
     pub enabled: bool,
     pub frequency: String,
     /// `compressed`: one whole archive per account each run, compressed with `compress`.
-    /// `uncompressed`: the same as a plain `.tar`. `incremental`: a full archive on
-    /// `full_weekday`, then each run a differential archive of what changed since that full.
-    #[serde(default = "default_backup_kind")]
+    /// `uncompressed`: the same as a plain `.tar`.
+    #[serde(default = "default_backup_kind", deserialize_with = "backup_kind")]
     pub kind: String,
-    /// The UTC weekday of an incremental schedule's full archive, 0 Sunday to 6 Saturday.
-    #[serde(default)]
-    pub full_weekday: u8,
     /// Applies retention after every run, even when the account's archive or an upload failed;
     /// otherwise only after the account's archive was made and sent everywhere.
     #[serde(default)]
@@ -2476,6 +2497,10 @@ pub struct BackupSchedule {
     pub cron: Option<String>,
     /// Newest archives kept per account.
     pub retention_count: u32,
+    /// Newest archives kept per account on this server alone, when the destinations hold the rest;
+    /// 0 keeps here what the retention counts keep everywhere.
+    #[serde(default)]
+    pub local_count: u32,
     /// Additionally keeps the newest archive of each of the last N ISO weeks.
     #[serde(default)]
     pub retention_weekly: u32,
@@ -2502,6 +2527,17 @@ fn default_backup_kind() -> String {
     "compressed".to_owned()
 }
 
+/// A schedule saved as `incremental` makes whole archives: the repository of a destination keeps
+/// only what changed.
+fn backup_kind<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let kind = String::deserialize(from)?;
+    Ok(if kind == "incremental" {
+        default_backup_kind()
+    } else {
+        kind
+    })
+}
+
 fn default_backup_compress() -> String {
     "gzip".to_owned()
 }
@@ -2515,22 +2551,6 @@ fn default_true() -> bool {
 pub struct WebExtrasConfig {
     pub account_id: Id,
     pub ip_blocker: Vec<String>,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstalledAppRecord {
-    pub id: Id,
-    pub account_id: Id,
-    pub kind: String,
-    pub domain: String,
-    pub doc_root: String,
-    pub version: String,
-    pub auto_update: bool,
-    pub staging_domain: Option<String>,
-    pub last_staging_sync_at: Option<String>,
-    pub installed_at: String,
     pub updated_at: String,
 }
 

@@ -145,19 +145,22 @@ fn account_leftovers<'a>(
 
 /// How the name of each unit made for the account begins. A username holds no `-`, so none of them
 /// begins the name of another account's unit.
-fn unit_prefixes(username: &str) -> [String; 5] {
+pub(crate) fn unit_prefixes(username: &str) -> [String; 8] {
     [
         format!("xpanel-php-fpm-{username}-"),
         format!("xpanel-cron-{username}-"),
         format!("xpanel-caldav-{username}."),
         format!("xpanel-webdisk-{username}-"),
         format!("xpanel-webdiskd-{username}-"),
+        format!("xpanel-app-{username}-"),
+        format!("xpanel-appproxy-{username}-"),
+        format!("xpanel-worker-{username}-"),
     ]
 }
 
 /// When each persistent timer of the account last ran: systemd keeps it after the unit is gone, and
 /// a task of a new account of that name would start with it.
-fn timer_stamps(stamps: &Path, username: &str) -> Vec<String> {
+pub(crate) fn timer_stamps(stamps: &Path, username: &str) -> Vec<String> {
     let prefixes = unit_prefixes(username);
     std::fs::read_dir(stamps)
         .into_iter()
@@ -174,7 +177,7 @@ fn timer_stamps(stamps: &Path, username: &str) -> Vec<String> {
 
 /// What the host keeps per account name, outside its home: the mail file the system made with the
 /// user, the account's log folder (site and PHP-FPM logs, held archives) and its archive staging.
-fn account_leavings(username: &str) -> [(&'static str, String); 3] {
+pub(crate) fn account_leavings(username: &str) -> [(&'static str, String); 3] {
     // The system's name for it leads through a link on Enterprise Linux.
     let spool = std::fs::canonicalize("/var/mail").unwrap_or_else(|_| "/var/mail".into());
     [

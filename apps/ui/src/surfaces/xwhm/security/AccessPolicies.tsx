@@ -41,6 +41,24 @@ export function SmtpRestrictionCard() {
   )
 }
 
+/** Keeps accounts and their websites from the address where a cloud provider hands out the server's own keys. */
+export function CloudMetadataCard() {
+  const { locale } = useI18n()
+  return (
+    <PolicyCard<AppliedView>
+      endpoint="/api/server/sec/cloud-metadata"
+      title={translate(locale, 'xwhmSecurity.accessPolicies.cloudMetadata')}
+      subtitle={translate(locale, 'xwhmSecurity.accessPolicies.cloudMetadataHint')}
+      observed={(view) => <Application state={view.application} />}
+      fields={() => [{
+        id: 'enabled', kind: 'switch', initial: true,
+        label: translate(locale, 'xwhmSecurity.accessPolicies.blockCloudMetadata'),
+        hint: translate(locale, 'xwhmSecurity.accessPolicies.blockCloudMetadataHint'),
+      }]}
+    />
+  )
+}
+
 interface TracerouteView extends AppliedView {
   readonly tools: readonly { readonly path: string; readonly mode: string }[]
 }

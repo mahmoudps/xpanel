@@ -166,6 +166,24 @@ fn read(state: &AppState) -> Result<Ledger, ApiError> {
     signed.open(state.server_secret().as_bytes())
 }
 
+/// Signs the saved ledger with `new` when `old` signed it.
+pub(crate) fn sign_again(
+    store: &xpanel_state::StateStore,
+    old: &str,
+    new: &str,
+) -> xpanel_core::Result<()> {
+    let settings = store.server_settings();
+    let Some(saved) = settings.read_if_exists::<Signed>(FILE)? else {
+        return Ok(());
+    };
+    if let Ok(book) = saved.open(old.as_bytes())
+        && let Ok(signed) = Signed::seal(new.as_bytes(), &book)
+    {
+        settings.write_json(FILE, &signed)?;
+    }
+    Ok(())
+}
+
 impl Ledger {
     pub async fn load(state: &AppState) -> Result<Self, ApiError> {
         let state = state.clone();

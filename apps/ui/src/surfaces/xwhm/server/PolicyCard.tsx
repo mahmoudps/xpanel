@@ -20,6 +20,8 @@ interface PolicyCardProps<View extends PolicyView> {
   /** What the server reports now, beside the first field: the switch that decides it. */
   readonly observed?: (view: View) => ReactNode
   readonly actions?: (view: View, reload: () => Promise<void>) => ReactNode
+  /** What the settings did so far, under their card. */
+  readonly children?: (view: View) => ReactNode
 }
 
 const NO_VALUES: RecordValues = {}
@@ -82,26 +84,29 @@ export function PolicyCard<View extends PolicyView = PolicyView>(props: PolicyCa
   }
 
   return (
-    <Card>
-      <CardHeader title={props.title} subtitle={props.subtitle} actions={props.actions?.(data, reload)} />
-      <CardBody className="space-y-6">
-        <LiveFormNotice form={form} />
-        <div className="@container">
-          <div className="grid items-start gap-4 @min-[24rem]:grid-cols-2 @min-[48rem]:grid-cols-6">
-            {fields.map((field, index) => (
-              <Fragment key={field.id}>
-                <div className={SPANS[field.kind] ?? '@min-[48rem]:col-span-2'}>
-                  <RecordInput field={field} value={form.values[field.id] ?? field.initial} onChange={(value) => form.set(field.id, value)} />
-                </div>
-                {index === 0 && props.observed && <div className={`flex min-h-11 items-center ${HALF}`}>{props.observed(data)}</div>}
-              </Fragment>
-            ))}
+    <>
+      <Card>
+        <CardHeader title={props.title} subtitle={props.subtitle} actions={props.actions?.(data, reload)} />
+        <CardBody className="space-y-6">
+          <LiveFormNotice form={form} />
+          <div className="@container">
+            <div className="grid items-start gap-4 @min-[24rem]:grid-cols-2 @min-[48rem]:grid-cols-6">
+              {fields.map((field, index) => (
+                <Fragment key={field.id}>
+                  <div className={SPANS[field.kind] ?? '@min-[48rem]:col-span-2'}>
+                    <RecordInput field={field} value={form.values[field.id] ?? field.initial} onChange={(value) => form.set(field.id, value)} />
+                  </div>
+                  {index === 0 && props.observed && <div className={`flex min-h-11 items-center ${HALF}`}>{props.observed(data)}</div>}
+                </Fragment>
+              ))}
+            </div>
           </div>
-        </div>
-      </CardBody>
-      <CardFooter>
-        <Button variant="primary" loading={saving} disabled={!form.dirty} onClick={() => void save()}>{t('common.save')}</Button>
-      </CardFooter>
-    </Card>
+        </CardBody>
+        <CardFooter>
+          <Button variant="primary" loading={saving} disabled={!form.dirty} onClick={() => void save()}>{t('common.save')}</Button>
+        </CardFooter>
+      </Card>
+      {props.children?.(data)}
+    </>
   )
 }

@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "5925fad940dd880926bcd32f75d33ef75bc6afa1e9df492f09e654afeb83f564",
+  "at": "2027-01-01T04:14:17.123Z",
+  "seconds": 73,
+  "versions": [
+    "6.2.2",
+    "5.4.12"
+  ],
+  "stages": [
+    {
+      "stage": "start",
+      "seconds": 13
+    },
+    {
+      "stage": "install 5.4.12",
+      "seconds": 9
+    },
+    {
+      "stage": "sign in and write",
+      "seconds": 2
+    },
+    {
+      "stage": "back up",
+      "seconds": 1
+    },
+    {
+      "stage": "update to 6.2.2",
+      "seconds": 15
+    },
+    {
+      "stage": "restore",
+      "seconds": 8
+    },
+    {
+      "stage": "remove",
+      "seconds": 2
+    }
+  ],
+  "failure": null
+}

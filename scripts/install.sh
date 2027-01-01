@@ -584,6 +584,15 @@ assert_root_file() {
   assert_root_owned_path "$(dirname -- "$path")"
 }
 
+# A new server installs the security updates of its system each day. A server that is converted keeps its own habit
+# until its administrator chooses, and a choice already saved stays.
+choose_daily_security_updates() {
+  local file=/var/lib/xpanel/state/server/repair-center.json
+  if ((IN_PLACE_RUN)) || [[ -e "$file" ]]; then return 0; fi
+  printf '%s\n' '{"check":true,"updates":true,"folders":false,"space":false}' \
+    | runuser -u xpanel -- bash -c 'umask 0007; mkdir -p "${1%/*}" && cat > "$1"' _ "$file"
+}
+
 prepare_agent_state_directories() {
   local directory
   for directory in /var/lib/xpanel-agent /var/lib/xpanel-agent/host-operations /var/lib/xpanel-agent/operation-audit /var/lib/xpanel-agent/file-worker-incidents; do
@@ -611,7 +620,8 @@ assert_rust_runtime() {
     rust/bin/xpanel-list-gate \
     rust/bin/xpanel-host-task \
     rust/bin/xpanel-bind-guard \
-    rust/bin/xpanel-sendmail
+    rust/bin/xpanel-sendmail \
+    rust/bin/xpanel-file-rules
   do
     assert_root_file "$INSTALL_SOURCE_ROOT/$binary"
     [[ -x "$INSTALL_SOURCE_ROOT/$binary" ]] || die "The compiled $binary executable is not executable."
@@ -1704,6 +1714,17 @@ dnf_command() {
   return "$status"
 }
 
+# What was fetched ahead needs no network, and dnf's cache holds no list of a source that gave none. Whatever that lacks
+# comes the usual way, from the sources that answer: the sites stand still by now, so nothing is waited for long.
+dnf_with_fetched() {
+  if ((PACKAGES_FETCHED)); then
+    local PACKAGE_TRIES=3 answering='--setopt=*.skip_if_unavailable=1'
+    dnf_command -C "$answering" "$@" || dnf_command "$answering" "$@"
+  else
+    dnf_command "$@"
+  fi
+}
+
 # The apache2 and lighttpd packages start their daemon on port 80 as they install, where nginx, installed
 # in the same run, already listens: the daemon fails and stays failed. Each one that is not running is kept
 # masked through the package install, so it stays stopped until the agent writes its configuration. One
@@ -1959,17 +1980,6 @@ if [[ "$ADD_PHP_REPOSITORY" -eq 1 ]]; then
   fi
   exit 0
 fi
-
-# What was fetched ahead needs no network, and dnf's cache holds no list of a source that gave none. Whatever that lacks
-# comes the usual way, from the sources that answer: the sites stand still by now, so nothing is waited for long.
-dnf_with_fetched() {
-  if ((PACKAGES_FETCHED)); then
-    local PACKAGE_TRIES=3 answering='--setopt=*.skip_if_unavailable=1'
-    dnf_command -C "$answering" "$@" || dnf_command "$answering" "$@"
-  else
-    dnf_command "$@"
-  fi
-}
 
 # The package job of a conversion, while the old panel still serves its sites. For a panel that built its own servers, what
 # has no file, port or socket of it is installed: the package sources, the kernel's quota modules, the default PHP version
@@ -2392,6 +2402,7 @@ systemctl daemon-reload
 
 (umask 0007; runuser -u xpanel -- env XPANEL_DB_PATH=/var/lib/xpanel/control.db XPANEL_STATE_DIR=/var/lib/xpanel/state "$CTL_BIN" db migrate --db /var/lib/xpanel/control.db > /dev/null)
 chmod 0660 /var/lib/xpanel/control.db
+choose_daily_security_updates
 install -d -o root -g root -m 0755 /var/lib/xpanel-lifecycle
 prepare_agent_state_directories
 install -d -o root -g root -m 0700 /var/lib/xpanel-lifecycle/backups

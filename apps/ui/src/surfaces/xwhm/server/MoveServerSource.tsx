@@ -13,7 +13,7 @@ import { extractErrorInfo } from './shared.tsx'
 import './messages.ts'
 
 const PANELS: Readonly<Record<Exclude<SourcePanel, 'linux'>, string>> = {
-  cpanel: 'cPanel', xpanel: 'xPanel', directadmin: 'DirectAdmin', plesk: 'Plesk', hestia: 'HestiaCP', cyberpanel: 'CyberPanel', aapanel: 'aaPanel',
+  cpanel: 'cPanel', xpanel: 'xPanel', directadmin: 'DirectAdmin', plesk: 'Plesk', hestia: 'HestiaCP', cyberpanel: 'CyberPanel', aapanel: 'aaPanel', virtualmin: 'Virtualmin', cloudpanel: 'CloudPanel',
 }
 
 /** The command that prints on the source the fingerprint of the key it offered. */

@@ -482,7 +482,7 @@ pub(crate) fn restructure(ctx: &Ctx<'_>, record: &DatabaseMove, notes: &mut Note
 /// end and its table's move. A query that finds its table gone fails and says so.
 ///
 /// A move that fails is put back. What it moves is kept in [`RENAMES`] until then, so one that was
-/// cut off goes on when the same rename is asked again.
+/// cut off goes on when the same rename is asked again, and is put back when the opposite one is.
 pub(crate) fn rename(ops: &dyn Ops, from: &str, to: &str) -> Result<()> {
     validate(from, to)?;
     let _one = RENAMING.try_lock().map_err(|_| {
@@ -493,6 +493,20 @@ pub(crate) fn rename(ops: &dyn Ops, from: &str, to: &str) -> Result<()> {
     })?;
     let mut client = Client::new(ops)?;
     client.argv.push(LOCK_WAIT.to_owned());
+    let path = Path::new(RENAMES).join(format!("{to}.json"));
+    if let Ok(bytes) = std::fs::read(ops.path(&path)) {
+        let cut: DatabaseMove = serde_json::from_slice(&bytes).map_err(|_| broken(&path))?;
+        if cut.to == from {
+            let unfinished = state(&client, &cut)?.from.is_some();
+            if unfinished {
+                restore(&client, &cut)?;
+            }
+            std::fs::remove_file(ops.path(&path)).map_err(|e| unchangeable(&path, &e))?;
+            if unfinished {
+                return Ok(());
+            }
+        }
+    }
     let path = Path::new(RENAMES).join(format!("{from}.json"));
     let ended = || std::fs::remove_file(ops.path(&path)).map_err(|e| unchangeable(&path, &e));
     let record = match std::fs::read(ops.path(&path)) {
@@ -530,11 +544,7 @@ pub(crate) fn rename(ops: &dyn Ops, from: &str, to: &str) -> Result<()> {
     if now.from.is_some()
         && let Err(failure) = forward(&client, &record, &[], &now, true)
     {
-        let back = match untouched(&client, &record) {
-            Ok(None) => put_back(&client, &record),
-            done => done.map(drop),
-        };
-        return Err(match back {
+        return Err(match restore(&client, &record) {
             Ok(()) => {
                 ended()?;
                 failure
@@ -544,6 +554,14 @@ pub(crate) fn rename(ops: &dyn Ops, from: &str, to: &str) -> Result<()> {
     }
     client.exec(&xpanel_os::db::drop_database(from)?.join("\n"))?;
     ended()
+}
+
+/// The old database whole again and the new one gone, whatever a move had done.
+fn restore(client: &Client<'_>, record: &DatabaseMove) -> Result<()> {
+    match untouched(client, record) {
+        Ok(None) => put_back(client, record),
+        done => done.map(drop),
+    }
 }
 
 /// Leaves what a rename leaves that was cut off.

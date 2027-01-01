@@ -512,6 +512,7 @@ const KEPT = [
   { route: '/files/web-disk', signal: 'uneven-peers', size: 38, reason: 'the cards keep their order, and the scripts are the last and shortest' },
   { route: '/files/backup', signal: 'outer-gap', size: 246, reason: 'the list grows with the number of snapshots' },
   { route: '/server-information', signal: 'outer-gap', size: 300, reason: 'the cards keep their order, and three service tiles need more than half of a tablet' },
+  { route: '/software/php', signal: 'first-screen', size: 1297, reason: 'the version and the settings stand above the slow pages' },
   { route: '/software/packages', signal: 'first-screen', size: 652, reason: 'the number tiles and the package search stand above the table' },
   { route: '/whm/security/firewall', signal: 'outer-gap', size: 302, reason: 'a long list of blocked addresses scrolls beside the test of one address' },
   { route: '/whm/software/composer', signal: 'first-screen', size: 614, reason: 'the site is chosen above the packages it holds' },

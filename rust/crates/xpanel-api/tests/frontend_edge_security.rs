@@ -96,6 +96,7 @@ fn php() -> PhpSettings {
         },
         ini: BTreeMap::new(),
         disabled_functions: Vec::new(),
+        slow_log_seconds: None,
     }
 }
 

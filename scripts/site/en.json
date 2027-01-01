@@ -54,8 +54,8 @@
       "text": "Ubuntu, Debian, AlmaLinux, Rocky Linux and CentOS Stream."
     },
     "panels": {
-      "name": "6 panels to move from",
-      "text": "cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel and aaPanel."
+      "name": "8 panels to move from",
+      "text": "cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin and CloudPanel."
     },
     "included": {
       "name": "Protection included",
@@ -164,7 +164,7 @@
     "heading": "And the work of every day",
     "websites": {
       "name": "Websites",
-      "text": "PHP version for each website, Git repositories, trial copies of small websites, Node.js and Python applications."
+      "text": "PHP version for each website, WordPress tools, copies of a site to try changes on, Git, Node.js and Python applications."
     },
     "mail": {
       "name": "Mail",
@@ -180,7 +180,7 @@
     },
     "backups": {
       "name": "Backups",
-      "text": "Full and incremental, on S3 storage, SFTP or FTP. One file or one database can be restored alone."
+      "text": "Encrypted, and only what changed is sent, to S3 storage or SFTP. One file, one database or a whole server comes back."
     },
     "resellers": {
       "name": "Plans and resellers",
@@ -219,7 +219,7 @@
     "status": "state page",
     "replace": {
       "ask": "Can it take the place of the panel I have, on the same server?",
-      "answer": "For HestiaCP, CyberPanel, DirectAdmin and aaPanel yes, on the systems named on the {moving}. From cPanel and Plesk you move the accounts to a new server."
+      "answer": "For HestiaCP, CyberPanel, DirectAdmin and aaPanel yes, on the systems named on the {moving}. From cPanel, Plesk, Virtualmin and CloudPanel you move the accounts to a new server."
     },
     "moving": "moving page",
     "help": {
@@ -247,8 +247,8 @@
             "text": "Several versions side by side, with their own settings and extensions."
           },
           "i02": {
-            "name": "Staging copies",
-            "text": "For websites of up to 500 files: change a copy, see which files differ, then bring them over."
+            "name": "Copies of a site",
+            "text": "Copy a website with its databases, change the copy, refresh it, or push it to the live site. A push that fails puts the live site back."
           },
           "i03": {
             "name": "Deployment from Git",
@@ -256,7 +256,7 @@
           },
           "i04": {
             "name": "Applications",
-            "text": "Node.js, Python and Ruby programs with their own variables and log, once the server has the runtime."
+            "text": "Node.js, Python and Ruby programs, each with its version, variables, log, and workers that run without a port."
           },
           "i05": {
             "name": "Containers",
@@ -264,7 +264,7 @@
           },
           "i06": {
             "name": "App catalog",
-            "text": "The administrator can install WordPress, Gitea, n8n and three more, each in containers of its own."
+            "text": "A signed list of 19 applications. Accounts install WordPress, Joomla, Drupal, Nextcloud and others; the administrator runs those in containers."
           },
           "i07": {
             "name": "Redirects and rules",
@@ -273,6 +273,10 @@
           "i08": {
             "name": "Statistics",
             "text": "AWStats, Webalizer where the system has it, the access log as it grows, and the slowest pages of a website."
+          },
+          "i09": {
+            "name": "WordPress",
+            "text": "Versions, plugins, themes and people of every WordPress on one page, with one-click sign-in. An update that breaks the site goes back."
           }
         }
       },
@@ -343,6 +347,22 @@
           "i07": {
             "name": "Follow a message",
             "text": "Where it went, when, and what the other server answered."
+          },
+          "i08": {
+            "name": "Device passwords",
+            "text": "Each phone or mail program gets its own password, which you can revoke alone."
+          },
+          "i09": {
+            "name": "Shared mailboxes",
+            "text": "Give a colleague a folder or the whole mailbox, to read or to work in."
+          },
+          "i10": {
+            "name": "Import from another server",
+            "text": "Brings the folders of an old mailbox. A second run brings only what is new."
+          },
+          "i11": {
+            "name": "MTA-STS and reports",
+            "text": "A policy for encrypted delivery, and the DMARC and TLS reports of other servers as plain numbers."
           }
         }
       },
@@ -360,12 +380,12 @@
             "text": "FTP logins for single folders, and the account as a network drive."
           },
           "i03": {
-            "name": "Full and incremental",
-            "text": "A full archive, then only what changed."
+            "name": "Encrypted, and only what changed",
+            "text": "A remote destination keeps one encrypted store, and each run sends what is new. A recovery sheet you print opens it."
           },
           "i04": {
             "name": "Where they go",
-            "text": "A local disk, S3 storage, SFTP, rsync or FTP over TLS."
+            "text": "A local disk, S3 storage, SFTP, rsync, a restic REST server, or FTP over TLS."
           },
           "i05": {
             "name": "Restore a part",
@@ -373,7 +393,11 @@
           },
           "i06": {
             "name": "A lost server",
-            "text": "Accounts, settings and sign-ins can be brought back on a new server, step by step with the guide."
+            "text": "One command brings accounts, settings and sign-ins back on a new server, with a check before it and a report after it."
+          },
+          "i07": {
+            "name": "A standby server",
+            "text": "It follows a linked server and can take over its accounts and their DNS."
           }
         }
       },
@@ -440,6 +464,14 @@
           "i07": {
             "name": "Weekly report",
             "text": "If you switch it on, a letter to each customer with use, backups and what needs attention."
+          },
+          "i08": {
+            "name": "Another user name",
+            "text": "Rename an account after a plan that lists what changes. If a step fails, the old name comes back."
+          },
+          "i09": {
+            "name": "Billing systems",
+            "text": "Modules for FOSSBilling, WHMCS, Blesta and WiseCP. FOSSBilling ran on a real installation; the other three need a licence and ran against a stand-in."
           }
         }
       },
@@ -454,7 +486,7 @@
           },
           "i02": {
             "name": "Alerts",
-            "text": "By e-mail, SMS, Telegram, Slack, Discord or signed webhook."
+            "text": "By e-mail, SMS, Telegram, Slack, Discord, ntfy, in the browser, or by signed webhook."
           },
           "i03": {
             "name": "History",
@@ -466,7 +498,7 @@
           },
           "i05": {
             "name": "System updates",
-            "text": "Packages by hand. Security updates also at night, if you switch it on."
+            "text": "Security updates install themselves once a day at the hour you choose. The server never restarts by itself."
           },
           "i06": {
             "name": "Database, disk and mail repair",
@@ -475,6 +507,10 @@
           "i07": {
             "name": "Move between servers",
             "text": "Two linked xPanel servers pass on an account with a short stop at the end."
+          },
+          "i08": {
+            "name": "System files",
+            "text": "Each night the files of the system’s packages are compared with what the package manager recorded."
           }
         }
       },
@@ -528,7 +564,8 @@
       "points": {
         "a": "A change that locks you out is taken back by itself.",
         "b": "Refuse countries at the sign-in, or on the websites (HTTPS) too. The country is looked up on your own server.",
-        "c": "Test an address: the page names the gate that stops it."
+        "c": "Test an address: the page names the gate that stops it.",
+        "d": "See where each account’s programs connect to, and refuse what does not belong there."
       }
     },
     "websites": {
@@ -560,7 +597,7 @@
     },
     "people": {
       "name": "The people who sign in",
-      "text": "Authenticator codes for every portal, single sign-on for xPanel and xWHM, and an alarm you can switch on for SSH sign-ins. Who guesses passwords is locked out.",
+      "text": "Passkeys and authenticator codes for every portal, single sign-on for xPanel and xWHM, and an alarm you can switch on for SSH sign-ins. Who guesses passwords is locked out.",
       "points": {
         "a": "Open xWHM to chosen addresses only.",
         "b": "An audit log that shows when somebody changed an entry."
@@ -579,7 +616,7 @@
   },
   "moving": {
     "title": "Move your hosting accounts to xPanel",
-    "description": "How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel or aaPanel, what moves, and how each website is compared with its source.",
+    "description": "How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin or CloudPanel, what moves, and how each website is compared with its source.",
     "heading": "Move without guessing",
     "lead": "You can review each account before it is imported, and see how its website compares with its source afterwards.",
     "ways": {
@@ -587,7 +624,7 @@
       "copy": {
         "name": "To a new server",
         "text": "xPanel reads the old server over SSH and copies the accounts. The old one goes on serving until you switch.",
-        "from": "From cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel or a server without a panel"
+        "from": "From cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin, CloudPanel or a server without a panel"
       },
       "place": {
         "name": "On the same server",
@@ -645,17 +682,18 @@
     },
     "matrix": {
       "heading": "From which panel, on which system",
-      "lead": "In labs that reproduce real servers, ten websites of different kinds were moved from each panel and compared with their source.",
+      "lead": "In labs that reproduce real servers, ten or more websites of different kinds were moved from each panel and compared with their source.",
       "source": "From",
       "transfer": "To a new server",
       "inPlace": "On the same server",
       "yes": "Yes",
       "live": "Yes, while it runs",
       "planOnly": "Shows a plan only",
+      "no": "No",
       "none": "Not needed",
       "plain": "A server without a panel",
       "sibling": "Another xPanel server",
-      "note": "The {guide} names the versions that were converted.",
+      "note": "Virtualmin 8 and CloudPanel 2 were tried on Debian 12 alone. CloudPanel has no mail and no DNS to move. The {guide} names the versions that were converted.",
       "guide": "conversion guide"
     },
     "before": {
@@ -905,7 +943,7 @@
       },
       "backups": {
         "ask": "Where can backups go?",
-        "answer": "To a local disk, S3 storage, SFTP, rsync or FTP over TLS, in full or incremental. Single files, a small folder or one database can be restored alone."
+        "answer": "To a local disk, S3 storage, SFTP, rsync, a restic REST server or FTP over TLS. Remote copies are encrypted. Single files, a folder, one database or the whole server can be restored."
       }
     },
     "use": {

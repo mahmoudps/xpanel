@@ -376,6 +376,9 @@ pub struct PhpSettings {
     /// server kept them from it. An administrator frees one for the account.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_functions: Vec<String>,
+    /// A page that runs longer than this many seconds is named in the slow log; none is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow_log_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -822,6 +825,9 @@ pub struct WafSitePolicy {
     /// Browsers keep the cookies of the site from scripts and from the plain connection.
     #[serde(default)]
     pub guard_cookies: bool,
+    /// The crawlers of [`crate::ai_crawlers`] get no page of the site.
+    #[serde(default)]
+    pub blocks_ai_crawlers: bool,
     /// Only requests that come through the networks in front of the server are answered.
     #[serde(default)]
     pub only_through_front: bool,

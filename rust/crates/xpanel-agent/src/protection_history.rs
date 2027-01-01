@@ -20,13 +20,13 @@ const TOP: usize = 12;
 const ANSWER_ROWS: usize = 300;
 
 /// The gates of the firewall that refuse, in the order a connection meets them.
-pub const GATES: [&str; 4] = ["blocked", "flood", "country", "closed"];
+pub const GATES: [&str; 5] = ["blocked", "known", "flood", "country", "closed"];
 /// Connections that reached the firewall at all.
 pub const SEEN: &str = "seen";
 /// Requests to all websites.
 pub const REQUESTS: &str = "requests";
 /// What nginx refuses on its own: a visitor of the lists, one past a limit, one without a browser.
-pub const NGINX_GATES: [&str; 5] = ["listed", "held", "direct", "speed", "check"];
+pub const NGINX_GATES: [&str; 6] = ["listed", "held", "direct", "crawler", "speed", "check"];
 
 /// An address the firewall refused at one gate and port.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,11 +79,11 @@ impl WafHit {
     }
 }
 
-/// The gate a refusal of the web server counts under. Who is held off one site, or went round the
-/// server in front of it, is refused where the lists are.
+/// The gate a refusal of the web server counts under. Who is held off one site, went round the
+/// server in front of it, or is a crawler the site keeps out, is refused where the lists are.
 pub fn gate_of(kind: &str) -> &str {
     match kind {
-        "held" | "direct" => "listed",
+        "held" | "direct" | "crawler" => "listed",
         _ => kind,
     }
 }

@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use xpanel_acme::{AUTHORITY_HOST, Engine, Request, WebRoot};
 use xpanel_core::{AccountStatus, ErrorCode, Result, XpanelError};
+use xpanel_os::mail_domains::{MailDomains, policy_host};
 use xpanel_os::web::{
     DEFAULT_TLS_CERT, DEFAULT_TLS_KEY, XP_ACME_DIR, XP_SSL_DIR, cert_covers, pair_intact,
 };
@@ -21,6 +22,7 @@ use xpanel_state::autossl::{
     AUTOSSL_INTERVAL_MS, AUTOSSL_POLICY_FILE, AUTOSSL_RUN_FILE, AutoSslReason, next_run_ms,
     parse_iso_ms,
 };
+use xpanel_state::paths::AccountSetting;
 use xpanel_state::{
     AcmeChallenge, CertificateSource, Domain, DomainPatch, MutationOptions, NewCertificate,
     ServerIpEntry, StateStore, StateStoreConfig, StoredAccount, StoredCertificate,
@@ -630,8 +632,9 @@ enum Names {
     Request {
         names: Vec<String>,
         left_out: Vec<String>,
-        /// The name for mail programs, when it is among `names`.
-        mail: Option<String>,
+        /// Those of `names` that serve mail: the one mail programs are given, and the one that
+        /// serves the policy for incoming mail.
+        mail: Vec<String>,
     },
     /// The domain itself is not reached here, so the authority would refuse it.
     Skip(AutoSslReason, BTreeSet<IpAddr>),
@@ -640,7 +643,7 @@ enum Names {
 async fn names_to_request(
     host: &impl CertificateHost,
     domain: &Domain,
-    mail: Option<String>,
+    for_mail: Vec<String>,
     served_ips: &BTreeSet<IpAddr>,
 ) -> std::result::Result<Names, Refused> {
     match addresses(host, &domain.name).await? {
@@ -666,10 +669,12 @@ async fn names_to_request(
     // One that points elsewhere is another mail server's: nothing is missing here. A proxy in front
     // of sites passes no mail on.
     let here = |f: BTreeSet<IpAddr>| !f.is_empty() && f.is_subset(served_ips);
-    let mail = match mail {
-        Some(name) if addresses(host, &name).await?.is_some_and(here) => Some(name),
-        _ => None,
-    };
+    let mut mail = Vec::new();
+    for name in for_mail {
+        if addresses(host, &name).await?.is_some_and(here) {
+            mail.push(name);
+        }
+    }
     names.extend(mail.clone());
     Ok(Names::Request {
         names,
@@ -678,19 +683,32 @@ async fn names_to_request(
     })
 }
 
-/// `mail.<domain>`, the name mail programs are given, when the domain has mailboxes. None when it
-/// is a site of its own, which has a certificate of its own.
-fn mail_host(store: &StateStore, domain: &Domain) -> Result<Option<String>> {
+/// `mail.<domain>`, the name mail programs are given, when the domain has mailboxes, and
+/// `mta-sts.<domain>` while it publishes a policy for incoming mail. Without one that is a site of
+/// its own, which has a certificate of its own.
+fn mail_hosts(store: &StateStore, domain: &Domain) -> Result<Vec<String>> {
     let users = store.list_service_users(Some(&domain.account_id))?;
     let has_mailboxes = users.iter().any(|user| {
         let at = user.login.split_once('@');
         user.services.email && at.is_some_and(|(_, d)| d.eq_ignore_ascii_case(&domain.name))
     });
-    let name = format!("mail.{}", domain.name);
-    let asked = has_mailboxes
-        && xpanel_core::validation::validate_domain_name(&name).is_ok()
-        && store.get_domain(&name)?.is_none();
-    Ok(asked.then_some(name))
+    let saved: Option<MailDomains> =
+        store.read_account_setting(&domain.account_id, AccountSetting::MailDomains)?;
+    let has_policy = saved.is_some_and(|s| {
+        let set = s.domains.get(&domain.name.to_ascii_lowercase());
+        set.is_some_and(|d| d.tls.is_some())
+    });
+    let mut names = Vec::new();
+    names.extend(has_mailboxes.then(|| format!("mail.{}", domain.name)));
+    names.extend(has_policy.then(|| policy_host(&domain.name)));
+    let mut out = Vec::new();
+    for name in names {
+        let valid = xpanel_core::validation::validate_domain_name(&name).is_ok();
+        if valid && store.get_domain(&name)?.is_none() {
+            out.push(name);
+        }
+    }
+    Ok(out)
 }
 
 /// The AutoSSL certificate of a domain that lacks a name it should hold: the one for mail, or the
@@ -701,11 +719,11 @@ fn incomplete(
     domain: &Domain,
     certs: &[StoredCertificate],
 ) -> Result<Option<String>> {
-    let mail = format!("mail.{}", domain.name);
     let own = [
         domain.name.clone(),
         format!("www.{}", domain.name),
-        mail.clone(),
+        format!("mail.{}", domain.name),
+        policy_host(&domain.name),
         wildcard_of(&domain.name),
     ];
     let mut covering = certs.iter().filter(|c| covers(c, &domain.name));
@@ -721,7 +739,7 @@ fn incomplete(
         return Ok(None);
     }
     let lacks = (domain.wildcard && !has_wildcard(first, &domain.name))
-        || (!certs.iter().any(|c| covers(c, &mail)) && mail_host(store, domain)?.is_some());
+        || (mail_hosts(store, domain)?.iter()).any(|name| !certs.iter().any(|c| covers(c, name)));
     Ok(lacks.then(|| first.id.clone()))
 }
 
@@ -972,11 +990,9 @@ async fn issue_for(
     let served = served_ips(bound, &pool);
     let expected = public_ips(bound, &pool);
     let has = |name: &String| current.is_some_and(|c| covers(c, name));
-    let asked = names_to_request(host, domain, mail_host(store, domain)?, &served).await?;
-    let (mut names, mail) = match asked {
-        Names::Request { mail, .. }
-            if purpose == Purpose::MoreNames && mail.as_ref().is_none_or(has) =>
-        {
+    let asked = names_to_request(host, domain, mail_hosts(store, domain)?, &served).await?;
+    let (mut names, mut mail) = match asked {
+        Names::Request { mail, .. } if purpose == Purpose::MoreNames && mail.iter().all(has) => {
             return Ok(skipped_row(
                 &domain.name,
                 &acc.username,
@@ -1003,17 +1019,19 @@ async fn issue_for(
         }
     };
     crate::job_progress::phase("order");
-    let ordered = host.order(&names, None).await.map_err(Refused::from);
-    let issued = match (ordered, mail) {
-        // A name for mail that the authority does not reach must not cost the site its certificate.
-        (Err(Refused::Order(said)), Some(mail)) if purpose != Purpose::MoreNames => {
-            tracing::warn!(name = %mail, %said, "the certificate is requested without the name for mail");
-            names.retain(|n| *n != mail);
-            left_out.push(mail);
-            host.order(&names, None).await?
-        }
-        (ordered, _) => ordered?,
-    };
+    let mut ordered = host.order(&names, None).await.map_err(Refused::from);
+    // A name for mail that the authority does not reach must not cost the site its certificate, nor
+    // the policy name the mail programs theirs.
+    while purpose != Purpose::MoreNames
+        && let Err(Refused::Order(said)) = &ordered
+        && let Some(name) = mail.pop()
+    {
+        tracing::warn!(%name, %said, "the certificate is requested without a name for mail");
+        names.retain(|n| *n != name);
+        left_out.push(name);
+        ordered = host.order(&names, None).await.map_err(Refused::from);
+    }
+    let issued = ordered?;
     let http = AcmeChallenge::Http01;
     let mut row = serve(host, store, domain, acc, &id, names, http, &issued).await?;
     row["leftOut"] = json!(left_out);
@@ -1810,6 +1828,36 @@ mod tests {
         assert_eq!(row["outcome"], "issued");
         assert_eq!(row["names"], json!(["s000.test", "www.s000.test"]));
         assert_eq!(row["leftOut"], json!(["mail.s000.test"]));
+    }
+
+    #[tokio::test]
+    async fn a_domain_with_a_policy_gets_the_name_that_serves_it() {
+        let sites = MailSites::new(2, 1);
+        let account = "11111111-1111-4111-8111-111111111111";
+        let policy = json!({ "domains": { "s000.test": { "tls": { "mode": "testing", "maxAge": 86400 } } } });
+        sites
+            .store
+            .write_account_setting(account, AccountSetting::MailDomains, &policy)
+            .unwrap();
+        // Refused with the name of the policy: the mail programs still get theirs.
+        let host = FakeHost {
+            unreached: Some("mta-sts.s000.test"),
+            ..FakeHost::default()
+        };
+        let run = sites.run(&host).await;
+        let row = &run["results"][0];
+        assert_eq!(
+            row["names"],
+            json!(["s000.test", "www.s000.test", "mail.s000.test"])
+        );
+        assert_eq!(row["leftOut"], json!(["mta-sts.s000.test"]));
+        let run = sites.run(&FakeHost::default()).await;
+        let names = &run["results"][0]["names"];
+        assert_eq!(names[3], "mta-sts.s000.test", "{run}");
+        assert_eq!(
+            run["results"][1]["names"],
+            json!(["s001.test", "www.s001.test"])
+        );
     }
 
     #[tokio::test]

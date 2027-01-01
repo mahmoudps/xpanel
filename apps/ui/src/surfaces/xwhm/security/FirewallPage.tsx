@@ -1,4 +1,4 @@
-import { Ban, CheckCircle2, DoorOpen, Download, Gauge, Globe, Plus, RefreshCw, ShieldCheck, ShieldX, Upload } from 'lucide-react'
+import { Ban, CheckCircle2, DoorOpen, Download, Gauge, Globe, Lock, Plus, RefreshCw, ShieldAlert, ShieldCheck, Upload } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import {
   Bdi, Button, Column, Columns, RunningBadge, runningState, Segmented, StatusBadge, Tabs,
@@ -24,14 +24,16 @@ import type { Bans, Firewall, FirewallRule } from './protection/firewall.ts'
 import { FloodLimits, useFlood } from './protection/FloodLimits.tsx'
 import { GatePath } from './protection/GatePath.tsx'
 import { RANGES, stoppedBy, useHistory, useTab, withFilter, type History } from './protection/history.ts'
+import { KnownAddresses, useKnown } from './protection/KnownAddresses.tsx'
 import { portName, useNames } from './protection/names.ts'
+import { Outgoing } from './protection/Outgoing.tsx'
 import { RuleDrawer, Rules } from './protection/Rules.tsx'
 import { ConfirmationBand, SecurityPageShell } from './shared.tsx'
 import { readFirewall, type WorkspacePageProps } from './types.ts'
 
-const TABS = ['overview', 'rules', 'blocked', 'access', 'flood'] as const
+const TABS = ['overview', 'rules', 'blocked', 'known', 'access', 'flood', 'outgoing'] as const
 /** The gates that stop a connection, in the order it meets them. */
-const GATES = ['blocked', 'flood', 'country', 'closed'] as const
+const GATES = ['blocked', 'known', 'flood', 'country', 'closed'] as const
 
 /** The columns of the chart hold one number: what all gates stopped. */
 const summed = (history: History): History => ({
@@ -62,6 +64,7 @@ export function FirewallPage(props: WorkspacePageProps) {
     return { fw: fwRes.value, bans: bansRes.status === 'fulfilled' ? bansRes.value : null }
   }, { everyMs: 30_000 })
   const flood = useFlood()
+  const known = useKnown()
   const history = useHistory()
   const fw = data?.fw ?? null
   const kernel = readFirewall(fw?.observation)
@@ -92,6 +95,7 @@ export function FirewallPage(props: WorkspacePageProps) {
   const reached = whole && seen !== null ? Math.max(0, seen - stoppedBy(whole, GATES)) : null
   const gate = filters.find(filter => filter.field === 'gate' && !filter.not)?.value ?? null
   const sshPort = fw?.observation?.doors?.find(door => door.id === 'ssh')?.ports[0] ?? '22'
+  const closing = known.data?.sources.filter(source => source.mode === 'block').length ?? 0
   const top = (field: string) => shown?.top[field] ?? []
 
   const cards = (view: Firewall) => ({
@@ -107,6 +111,10 @@ export function FirewallPage(props: WorkspacePageProps) {
             note: blocked ? t('xwhmSecurity.protection.addressCount', { count: blocked.length }) : '—',
           },
           {
+            id: 'known', icon: <ShieldAlert className="size-5" />, name: names.gate('known'), count: whole?.totals.known ?? (whole ? 0 : null),
+            note: closing ? t('xwhmSecurity.protection.knownSources', { count: closing }) : t('xwhmSecurity.protection.off'), off: closing === 0,
+          },
+          {
             id: 'flood', icon: <Gauge className="size-5" />, name: names.gate('flood'), count: whole?.totals.flood ?? (whole ? 0 : null),
             note: kernel?.trafficLimits === false ? t('xwhmSecurity.protection.off') : t('xwhmSecurity.protection.tooFast'),
             off: kernel?.trafficLimits === false,
@@ -119,7 +127,7 @@ export function FirewallPage(props: WorkspacePageProps) {
             off: !view.countries,
           },
           {
-            id: 'closed', icon: <ShieldX className="size-5" />, name: names.gate('closed'), count: whole?.totals.closed ?? (whole ? 0 : null),
+            id: 'closed', icon: <Lock className="size-5" />, name: names.gate('closed'), count: whole?.totals.closed ?? (whole ? 0 : null),
             note: view.enabled ? t('xwhmSecurity.protection.noRuleOpens') : t('xwhmSecurity.protection.off'), off: !view.enabled,
           },
         ]}
@@ -286,6 +294,7 @@ export function FirewallPage(props: WorkspacePageProps) {
                 <BlockedTable rows={blocked} fw={fw} locked={locked} change={change} onBlock={() => setBlocking(true)} onReload={() => void reload()} />
               ),
             },
+            { value: 'known', label: t('xwhmSecurity.protection.tabKnown'), content: <KnownAddresses known={known} /> },
             {
               value: 'access',
               label: t('xwhmSecurity.protection.tabAccess'),
@@ -311,6 +320,7 @@ export function FirewallPage(props: WorkspacePageProps) {
               keep: true,
               content: <FloodLimits flood={flood} pending={pending !== null} change={change} onAttack={() => setAttackOpen(true)} />,
             },
+            { value: 'outgoing', label: t('xwhmSecurity.protection.tabOutgoing'), content: <Outgoing /> },
           ]}
         />
       )}

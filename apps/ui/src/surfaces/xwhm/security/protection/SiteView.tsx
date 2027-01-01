@@ -13,7 +13,7 @@ import { useChange } from './change.ts'
 import { useLevelNames } from './levels.ts'
 import { useNames } from './names.ts'
 import { allowing, byNeed, learned, type Found, type FrontView, type HeldVisitor, type Phase, type Sensor, type SensorEvent, type SensorView } from './site.ts'
-import { CookiesCard, ExceptionsCard, saveSite } from './SiteCards.tsx'
+import { CookiesCard, CrawlersCard, ExceptionsCard, saveSite } from './SiteCards.tsx'
 import { FrontCard } from './SiteFront.tsx'
 import { LEVELS, levelNow, ownLevel, type Level, type Mode, type SiteEntry, type SitesView } from './waf.ts'
 
@@ -104,6 +104,7 @@ export function SiteView({ site, account, entry, sites, mode, hasCloudflare, onB
         <Column>
           <FrontCard site={site} front={front} change={change} onChanged={() => void reload()} />
           {short && exceptions}
+          <CrawlersCard site={site} sites={sites} change={change} own={entry?.blockAiCrawlers} />
         </Column>
         <Column>
           {!short && exceptions}

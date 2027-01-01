@@ -1024,16 +1024,19 @@ fn assert_db_name_fits(name: &str) -> Result<()> {
 }
 
 /// A MariaDB user name the panel can hold: a database name's letters within the user length,
-/// and none of the accounts MariaDB and the panel make for themselves.
+/// and none of the accounts MariaDB and the panel make for themselves. Some panels name a user
+/// `shop@example.com`: both sides of the `@` follow the same rule.
 pub fn assert_mariadb_user_name(name: &str) -> Result<String> {
-    db_grant_pattern(name)?;
+    for part in name.splitn(2, '@') {
+        db_grant_pattern(part)?;
+    }
     if name.len() > DB_USER_MAX {
         return Err(validation_err(format!(
             "database user name exceeds {DB_USER_MAX} characters"
         )));
     }
     let low = name.to_ascii_lowercase();
-    if MARIADB_ACCOUNTS.contains(&low.as_str())
+    if MARIADB_ACCOUNTS.contains(&low.split('@').next().unwrap_or_default())
         || MARIADB_ACCOUNT_HEADS.iter().any(|h| low.starts_with(h))
         || low.ends_with(".definer")
     {
@@ -2315,20 +2318,29 @@ pub fn remi_sodium_module(version: &str) -> &'static str {
 }
 
 /// Where a version stands upstream on `today` (`YYYY-MM-DD`): `active`, `security-only` or
-/// `end-of-life`, with the two dates. `None` for a version the product does not know.
-pub fn php_lifecycle(version: &str, today: &str) -> Option<serde_json::Value> {
-    let (_, active_until, security_until) =
-        PHP_SUPPORT_ENDS.iter().find(|(v, _, _)| *v == version)?;
-    let state = if today <= *active_until {
+/// `end-of-life`, with the last day of each of the first two.
+pub fn upstream_support(
+    active_until: &str,
+    security_until: &str,
+    today: &str,
+) -> serde_json::Value {
+    let state = if today <= active_until {
         "active"
-    } else if today <= *security_until {
+    } else if today <= security_until {
         "security-only"
     } else {
         "end-of-life"
     };
-    Some(serde_json::json!({
+    serde_json::json!({
         "state": state, "activeUntil": active_until, "securityUntil": security_until,
-    }))
+    })
+}
+
+/// [`upstream_support`] of a PHP version; `None` for one the product does not know.
+pub fn php_lifecycle(version: &str, today: &str) -> Option<serde_json::Value> {
+    let (_, active_until, security_until) =
+        PHP_SUPPORT_ENDS.iter().find(|(v, _, _)| *v == version)?;
+    Some(upstream_support(active_until, security_until, today))
 }
 
 /// Every known PHP version with where it stands upstream on `today`, oldest first.
@@ -3552,6 +3564,7 @@ mod tests {
         assert!(db_grant_pattern(&format!("a_{}", "b".repeat(61))).is_ok());
         assert!(db_grant_pattern(&format!("a_{}", "b".repeat(62))).is_err());
         assert!(assert_mariadb_user_name(&"a".repeat(32)).is_ok());
+        assert!(assert_mariadb_user_name("shopdata@example.com").is_ok());
         for bad in [
             "root",
             "Mysql",
@@ -3561,6 +3574,10 @@ mod tests {
             "mysql.session",
             "xpsso-1-ab",
             "my-shop.definer",
+            "root@example.com",
+            "shop@",
+            "@example.com",
+            "a@b@c",
             &"a".repeat(33),
             &"a".repeat(40),
         ] {

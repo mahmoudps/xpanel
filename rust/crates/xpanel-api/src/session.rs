@@ -248,6 +248,7 @@ pub fn seal_secret_blob(
     plaintext: &[u8],
     server_secret: &str,
 ) -> Result<Vec<u8>, ApiError> {
+    debug_assert!(crate::key_change::covers(purpose_prefix));
     let key = aes_gcm_key(purpose_prefix, server_secret)?;
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|_| ApiError::unchanged(ErrorCode::ServiceUnavailable, "invalid AES key"))?;
@@ -466,6 +467,7 @@ pub fn impersonation_forbids_route(caller: &CallerContext, method: &Method, path
     if path.starts_with("/api/auth/api-tokens")
         || path.starts_with("/api/auth/security-questions")
         || path.starts_with("/api/auth/external-identities")
+        || path.starts_with("/api/auth/passkeys")
         || path == "/api/auth/sessions"
         || path.starts_with("/api/auth/sessions/")
         || path.starts_with("/api/account/team")

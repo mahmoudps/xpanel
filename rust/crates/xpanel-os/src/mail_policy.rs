@@ -1,6 +1,7 @@
-//! Server mail policy: the eleven saved sections of the WHM mail pages (inbound spam, greylisting,
+//! Server mail policy: the twelve saved sections of the WHM mail pages (inbound spam, greylisting,
 //! scanner startup, country filter, SMTP relay, BCC copies, bulk-sending limits, outbound holds,
-//! Postfix and Dovecot server settings, domain routing and extra main.cf parameters).
+//! Postfix and Dovecot server settings, domain routing, extra main.cf parameters and the encryption
+//! other domains ask for).
 //!
 //! Each section is saved as one file under `server/mailx/<section>.json`; a section without a
 //! file is not managed and its parameters keep the host value. The renderer turns the saved
@@ -15,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::RenderedFile;
 use crate::types::{DovecotSyntax, XpanelOsProfile};
 
-pub const SECTIONS: [&str; 11] = [
+pub const SECTIONS: [&str; 12] = [
     "spam",
     "relay",
     "bcc",
@@ -27,6 +28,7 @@ pub const SECTIONS: [&str; 11] = [
     "advanced",
     "greylist",
     "outbound",
+    "delivery",
 ];
 
 pub fn is_section(name: &str) -> bool {
@@ -74,6 +76,7 @@ pub fn defaults(section: &str) -> Value {
         "country" => json!({ "blocked": [] }),
         "advanced" => json!({ "postfix": {} }),
         "outbound" => json!({ "senders": [], "uids": [] }),
+        "delivery" => json!({ "mtaSts": false }),
         _ => Value::Null,
     }
 }
@@ -559,6 +562,10 @@ pub fn parse(section: &str, v: &Value) -> Checked<Value> {
                 return bad("host");
             }
             Ok(json!({ "enabled": enabled, "host": host, "port": port, "username": username }))
+        }
+        "delivery" => {
+            let r = exact(v, &["mtaSts"], "delivery")?;
+            Ok(json!({ "mtaSts": flag(&r["mtaSts"], "mtaSts")? }))
         }
         "bcc" => {
             let r = exact(v, &["alwaysBcc", "recipient", "sender"], "bcc")?;
@@ -1183,16 +1190,6 @@ pub fn render(
             "smtp_sasl_tls_security_options",
             "noanonymous".into(),
         );
-        // the relay requires TLS through its own policy entry; other destinations keep the global level
-        set(
-            "relay",
-            "smtp_tls_policy_maps",
-            if active {
-                format!("texthash:{maps}/relay_tls_policy")
-            } else {
-                String::new()
-            },
-        );
         let sasl = match (auth, relay["username"].as_str(), &policy.relay_password) {
             (true, Some(u), Some(p)) => vec![format!("{next} {u}:{p}")],
             _ => vec![],
@@ -1216,6 +1213,36 @@ pub fn render(
             0o640,
             "postfix",
         ));
+    }
+    // The relay requires TLS through its own policy entry, which is read first; other destinations
+    // follow the policy of their domain when the server asks for it, and else keep the global level.
+    let relay = policy.get("relay");
+    let delivery = policy.get("delivery");
+    for section in ["relay", "delivery"] {
+        if policy.get(section).is_none() {
+            continue;
+        }
+        let relayed = relay.is_some_and(|r| r["enabled"] == true && r["host"].is_string());
+        let asked = delivery.is_some_and(|d| d["mtaSts"] == true);
+        let tables = [
+            relayed.then(|| format!("texthash:{maps}/relay_tls_policy")),
+            asked.then(|| crate::mta_sts::POSTFIX_MAP.to_owned()),
+        ];
+        let tables: Vec<String> = tables.into_iter().flatten().collect();
+        set(section, "smtp_tls_policy_maps", tables.join(" "));
+    }
+    if delivery.is_some_and(|d| d["mtaSts"] == true) {
+        // A policy asks for a certificate that is trusted, and Postfix trusts nobody by itself.
+        let own = policy
+            .get("advanced")
+            .map(|a| &a["postfix"]["smtp_tls_CAfile"]);
+        if let Some(os) = dovecot.filter(|_| own.is_none_or(Value::is_null)) {
+            set(
+                "delivery",
+                "smtp_tls_CAfile",
+                os.trusted_authorities().into(),
+            );
+        }
     }
     // archive rules join the administrator's BCC tables and never override one of its rules
     let archiving = policy.archives.values().any(|a| {
@@ -1324,7 +1351,10 @@ pub fn render(
         set(
             "outbound",
             "smtpd_data_restrictions",
-            format!("check_sender_access texthash:{maps}/outbound_hold"),
+            // A sender can write any address of its own: the name it signed in with is held too.
+            format!(
+                "check_sender_access texthash:{maps}/outbound_hold, check_sasl_access regexp:{maps}/outbound_hold_login"
+            ),
         );
         set(
             "outbound",
@@ -1335,9 +1365,16 @@ pub fn render(
             format!("{PROGRAMS_CLEANUP} unix n - n - 0 cleanup"),
             format!("  -o header_checks=regexp:{maps}/outbound_hold_local"),
         ]);
-        let senders: Vec<String> = strs(&o["senders"])
-            .into_iter()
-            .map(|s| format!("{s} HOLD"))
+        let held = strs(&o["senders"]);
+        let senders: Vec<String> = held.iter().map(|s| format!("{s} HOLD")).collect();
+        // A login is looked up whole only, so a domain needs a pattern.
+        let logins: Vec<String> = held
+            .iter()
+            .map(|s| {
+                let whole = if s.contains('@') { "" } else { "[^@]+@" };
+                let name = s.replace('.', "\\.").replace('+', "\\+");
+                format!("/^{whole}{name}$/ HOLD")
+            })
             .collect();
         // pickup(8) adds this Received line, so a script's mail is held by its account UID, which a
         // sender cannot choose. Mail from another server can carry the same line: only what this
@@ -1352,6 +1389,13 @@ pub fn render(
             "outbound",
             format!("{maps}/outbound_hold"),
             &senders,
+            0o640,
+            "postfix",
+        ));
+        files.push(policy_file(
+            "outbound",
+            format!("{maps}/outbound_hold_login"),
+            &logins,
             0o640,
             "postfix",
         ));
@@ -2179,7 +2223,7 @@ mod tests {
 
     #[test]
     fn a_held_account_is_known_by_its_user_only_in_what_this_servers_programs_send() {
-        let held = json!({ "senders": ["shop.example"], "uids": [20002] });
+        let held = json!({ "senders": ["a.b+c@x.example", "shop.example"], "uids": [20002] });
         let p = policy(&[("outbound", held)]);
         let out = render(&p, "/etc/postfix/x", None, None, &BTreeMap::new());
         let settings: Vec<(&str, &str)> = out
@@ -2192,7 +2236,7 @@ mod tests {
             [
                 (
                     "smtpd_data_restrictions",
-                    "check_sender_access texthash:/etc/postfix/x/outbound_hold"
+                    "check_sender_access texthash:/etc/postfix/x/outbound_hold, check_sasl_access regexp:/etc/postfix/x/outbound_hold_login"
                 ),
                 (
                     "cleanup_service_name",
@@ -2211,7 +2255,11 @@ mod tests {
             let of = |f: &&PolicyFile| f.file.path.ends_with(name);
             &out.files.iter().find(of).unwrap().file.content
         };
-        assert!(table("/outbound_hold").ends_with("\nshop.example HOLD\n"));
+        assert!(table("/outbound_hold").ends_with("\na.b+c@x.example HOLD\nshop.example HOLD\n"));
+        assert!(
+            table("/outbound_hold_login")
+                .ends_with("\n/^a\\.b\\+c@x\\.example$/ HOLD\n/^[^@]+@shop\\.example$/ HOLD\n")
+        );
         assert!(
             table("/outbound_hold_local")
                 .ends_with("\n/^Received: by [^ ]+ \\(Postfix, from userid 20002\\)/ HOLD\n")

@@ -3,6 +3,7 @@ import { apiGet } from '../../../lib/api-client.ts'
 import { translate, useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { extractErrorInfo, formatCount, formatTimestamp } from './shared.tsx'
+import { SystemFiles } from './SystemFiles.tsx'
 import './messages.ts'
 
 interface ChangeLogView {
@@ -119,6 +120,7 @@ export function InstalledFiles() {
           )}
         </CardBody>
       </Card>
+      <SystemFiles />
       <DataTable
         rows={builds.modules}
         getRowId={(row) => row.id}

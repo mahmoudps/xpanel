@@ -1,6 +1,6 @@
 // The forms of the xWHM service, security and server pages in the built interface, on synthetic data offline: the
 // header saves only the form on the screen, every form has its own save, an edit outlives a change of the tab, a
-// firewall prefix list is never replaced unseen, the firewall and the WAF are set by dragging, levels and one press, websites are cleaned file by file, the server is repaired
+// firewall prefix list is never replaced unseen, the firewall and the WAF are set by dragging, levels and one press, outgoing connections are watched before they are refused, known attackers are refused list by list, a domain is proven, websites are cleaned file by file, the server is repaired
 // line by line and taken back, the block lists are asked on request and name each address they hold, the SSH form saves as one and asks before it closes a way in, the panel's certificate and a wildcard are ordered, every
 // changed page template is saved, the quotas start where the page says, an S3 key for backups is saved and cleared from
 // the screen, and a DNS report reads every zone.
@@ -12,7 +12,8 @@ import { completeReply } from './fixtures/reply-data.mjs'
 import { databaseUse, slowQueries } from './fixtures/database-use.mjs'
 import { repairView } from './fixtures/repair-center.mjs'
 import { mailQuality, reputation } from './fixtures/reputation.mjs'
-import { cleanerFile, cleanerSite, cleanerTrace, cleanerView } from './fixtures/site-cleaner.mjs'
+import { knownView, outgoingView } from './fixtures/outgoing.mjs'
+import { cleanerFile, cleanerRules, cleanerSite, cleanerTrace, cleanerView } from './fixtures/site-cleaner.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const dist = resolve(root, 'apps/ui/dist')
@@ -49,6 +50,7 @@ async function open(browser, language, width, replies = {}) {
     },
     'GET /api/auth/ui-preferences': { state: 'default', uiTheme: 'tools-grid', stylesheet: null, revision: 'offline' },
     // The declared replies leave out a card that every policy shares.
+    'GET /api/server/sec/cloud-metadata': { revision: revision('m'), policy: { enabled: true }, active: true, application: 'applied' },
     'GET /api/server/sec/traceroute': { revision: revision('t'), policy: { allowed: true }, application: 'applied', tools: [] },
     ...Object.fromEntries(Object.entries(headerAlertReplies).map(([path, value]) => [`GET ${path}`, value])),
     ...replies,
@@ -59,7 +61,7 @@ async function open(browser, language, width, replies = {}) {
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin !== origin) return route.abort()
-    if (/^\/(assets|fonts\/plex)\/[\w.-]+$/.test(url.pathname)) return route.fulfill({ path: resolve(dist, url.pathname.slice(1)) })
+    if (/^\/((assets|fonts\/plex)\/[\w.-]+|start\.js)$/.test(url.pathname)) return route.fulfill({ path: resolve(dist, url.pathname.slice(1)) })
     if (!url.pathname.startsWith('/api/')) return route.fulfill({ path: resolve(dist, 'index.html') })
     const key = `${request.method()} ${url.pathname}`
     if (request.method() !== 'GET') sent.push({ key, body: request.postDataJSON() })
@@ -85,9 +87,9 @@ const PAGES = {
   '/whm/services/ftp': [[true, APPLY], [false, null]],
   '/whm/security/ssh': [[true, APPLY], [false, null], [false, null], [false, null]],
   '/whm/security/waf': [[false, null], [false, null], [false, null], [false, null], [false, 'shell.save'], [false, 'shell.save']],
-  '/whm/security/isolation': [[false, null], [true, APPLY], [true, 'accountIsolation.saveDisabledFunctions'], [false, 'shell.save']],
+  '/whm/security/isolation': [[false, null], [true, APPLY], [true, 'accountIsolation.saveDisabledFunctions'], [false, 'shell.save'], [false, 'shell.save'], [false, null]],
   '/whm/security/panel-access': [[true, 'panelAccess.saveIpAllowlists'], [true, 'panelAccess.saveGateSettings'], [false, 'panelAddress.movePanel'], [false, null]],
-  '/whm/security/sign-in': [[true, APPLY], [false, null], [false, null]],
+  '/whm/security/sign-in': [[true, APPLY], [false, null], [false, null], [false, null]],
 }
 
 async function headerSavesTheFormOnTheScreen(browser, language, width) {
@@ -182,7 +184,7 @@ async function savedListIsNeverReplacedUnseen(browser, language, width) {
   const { state, replies } = firewall()
   const { context, page, sent } = await open(browser, language, width, replies)
   await page.goto(`${origin}/whm/security/firewall`)
-  await page.getByRole('main').getByRole('tab').nth(3).click()
+  await page.getByRole('main').getByRole('tab').nth(4).click()
   const name = page.getByLabel(text.listName)
   const entries = page.getByLabel(text.ipv4Ipv6AddressesCidrsOne)
   const save = page.getByRole('tabpanel').getByRole('button', { name: text.savePrefixList, exact: true })
@@ -223,7 +225,7 @@ async function savedListIsNeverReplacedUnseen(browser, language, width) {
   const tabs = page.getByRole('main').getByRole('tab')
   await tabs.nth(0).click()
   await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true')
-  await tabs.nth(3).click()
+  await tabs.nth(4).click()
   await expect(entries).toHaveValue('192.0.2.9')
   await page.getByRole('button', { name: prefixLists.editName.replace('{name}', 'partners'), exact: true }).click()
   await dialog.getByRole('button', { name: shell.discard, exact: true }).click()
@@ -318,7 +320,7 @@ function protection() {
       policy: { requestsPerSecond: null, burst: null, deniedResponse: 403, denyIps: [], denyPaths: [], denyUserAgents: [], modsecurity: true },
     },
     'GET /api/server/sec/waf-rules': { revision: revision('e'), policy: { engine: 'On', deployedEngine: 'On', staged: [], deployed: [] } },
-    'GET /api/server/sec/waf/sites': () => ({ json: { revision: revision('s'), policy: { sites: state.sites } } }),
+    'GET /api/server/sec/waf/sites': () => ({ json: { revision: revision('s'), policy: { sites: state.sites }, aiCrawlers: { blocked: [{ name: 'GPTBot', operator: 'OpenAI', page: null }], robotsOnly: ['Google-Extended'] } } }),
     'PUT /api/server/sec/waf/sites': (request) => {
       state.sites = request.postDataJSON().policy.sites
       return { json: {} }
@@ -594,14 +596,16 @@ async function s3KeyIsSaved(browser, language, width) {
   await page.goto(`${origin}/whm/backups/destinations`)
   await page.locator('.ds-page-head').getByRole('button', { name: shell.moreActions, exact: true }).click()
   await page.getByRole('menuitem', { name: text.credentialProfiles, exact: true }).click()
-  const form = page.getByRole('region', { name: text.s3KeyPair, exact: true })
-  const save = form.getByRole('button', { name: text.saveS3Key, exact: true })
+  const form = page.getByRole('dialog', { name: text.backupCredentialProfiles, exact: true })
+  await form.getByLabel(text.profileKind, { exact: true }).click()
+  await page.getByRole('option', { name: text.s3Option, exact: true }).click()
+  const save = form.getByRole('button', { name: text.saveProfile, exact: true })
   await expect(save).toBeDisabled()
   const fields = form.getByRole('textbox')
   await fields.nth(0).fill(saved.ref)
   await fields.nth(1).fill(saved.label)
   await fields.nth(2).fill(saved.accessKeyId)
-  const secret = form.getByLabel(text.secretAccessKey, { exact: true })
+  const secret = form.getByLabel(text.secretAccessKey)
   await expect(secret).toHaveAttribute('type', 'password')
   await secret.fill(saved.secretAccessKey)
   await save.click()
@@ -647,6 +651,7 @@ async function websitesAreCleaned(browser, language, width) {
       : { ...cleanerSite, domain: 'site-05.example', state: 'clean', found: [], honest: [], originals: [], last: null } }),
     'GET /api/server/sec/cleaner/file': request => ({ json: cleanerFile(new URL(request.url()).searchParams.get('id')) }),
     'GET /api/server/sec/cleaner/trace': cleanerTrace,
+    'GET /api/server/sec/cleaner/rules': cleanerRules,
     // As the server does: only the domains of one account come with the revision a change is made on.
     'GET /api/domains': request => ({ json: { ...(new URL(request.url()).search === '?workspace=1&accountId=a1' ? { revision: revision('d') } : {}), domains: [{ id: 'd1', accountId: 'a1', name: domain, kind: 'primary', site: { visitorLogOff: true, denyRules } }] } }),
   })
@@ -689,9 +694,71 @@ async function websitesAreCleaned(browser, language, width) {
 
   await press(text.checkNow)
   await expect.poll(() => last('POST /api/server/sec/cleaner/check')).toEqual({})
-  await press(text.nightWork)
-  await page.getByRole('dialog').getByRole('switch', { name: text.cleanNightly }).click()
-  await expect.poll(() => last('PUT /api/server/sec/cleaner')).toEqual({ policy: { nightly: true, clean: true }, expectedRevision: cleanerView.revision })
+  await press(text.whenChecked)
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('switch', { name: text.cleanNightly }).click()
+  await expect.poll(() => last('PUT /api/server/sec/cleaner')).toEqual({ policy: { nightly: true, clean: true, arrival: true }, expectedRevision: cleanerView.revision })
+  await dialog.getByRole('switch', { name: text.checkArrival }).click()
+  await expect.poll(() => last('PUT /api/server/sec/cleaner')).toEqual({ policy: { nightly: true, clean: false, arrival: false }, expectedRevision: cleanerView.revision })
+  await page.keyboard.press('Escape')
+
+  // The administrator's own rules are text that is saved as it stands.
+  await press(text.ownRules)
+  await dialog.getByRole('textbox', { name: text.rulesText }).fill('rule empty { condition: false }')
+  await dialog.getByRole('button', { name: TEXT[language].common.saveChanges, exact: true }).click()
+  await expect.poll(() => last('PUT /api/server/sec/cleaner/rules')).toEqual({ policy: { rules: 'rule empty { condition: false }' }, expectedRevision: cleanerRules.revision })
+  await expect(dialog).toHaveCount(0)
+  await context.close()
+}
+
+async function connectionsAreWatchedFirst(browser, language, width) {
+  const { protection: text, domainProof: proof } = TEXT[language]
+  const { context, page, sent } = await open(browser, language, width, {
+    ...protection(), 'GET /api/server/sec/outgoing': outgoingView, 'GET /api/server/sec/bad-addresses': knownView,
+    'GET /api/server/sec/domain-proof': { revision: revision('p'), policy: { mode: 'watch' }, unproven: [{ name: 'bank.example', account: 'cedar', at: new Date(now).toISOString(), added: true }] },
+  })
+  const main = page.getByRole('main')
+  const dialog = page.getByRole('dialog').or(page.getByRole('alertdialog'))
+  const last = key => sent.filter(one => one.key === key).at(-1)?.body
+  const outgoing = 'PUT /api/server/sec/outgoing'
+  await page.goto(`${origin}/whm/security/firewall?tab=outgoing`)
+
+  // A destination that a website needs is allowed from its own line.
+  await main.getByRole('row').filter({ hasText: '203.0.113.9' }).getByRole('button', { name: text.allow, exact: true }).click()
+  await dialog.getByRole('button', { name: text.allow, exact: true }).click()
+  await expect.poll(() => last(outgoing)).toEqual({
+    policy: { ...outgoingView.policy, allowed: [...outgoingView.policy.allowed, { address: '203.0.113.9', port: 5432, account: 'a1' }] },
+    expectedRevision: outgoingView.revision,
+  })
+  await expect(dialog).toHaveCount(0)
+
+  // Blocking says first how many connections of the accounts it holds for would have been refused.
+  await main.getByRole('radio', { name: new RegExp(`^${text.block}`) }).click()
+  await expect(dialog).toContainText('229')
+  await dialog.getByRole('button', { name: text.block, exact: true }).click()
+  await expect.poll(() => last(outgoing)?.policy.mode).toBe('block')
+  await expect(dialog).toHaveCount(0)
+
+  // A list that was not watched for a day cannot refuse yet; one that was can, and the way in stays open.
+  await main.getByRole('tab', { name: text.tabKnown, exact: true }).click()
+  const does = source => main.getByRole('group', { name: text.modeOfSource.replace('{source}', source), exact: true })
+  await expect(does('blocklist.de').getByRole('radio', { name: text.block, exact: true })).toBeDisabled()
+  await does(text.linkedServers).getByRole('radio', { name: text.block, exact: true }).click({ force: true })
+  await expect.poll(() => last('PUT /api/server/sec/bad-addresses')).toEqual({
+    policy: { ...knownView.policy, sources: { ...knownView.policy.sources, linked: 'block' } }, expectedRevision: knownView.revision,
+  })
+  await main.getByRole('button', { name: text.linkCrowdsec, exact: true }).click()
+  await dialog.getByLabel(text.crowdsecKey).fill('a-key-of-the-test')
+  await dialog.getByRole('button', { name: text.link, exact: true }).click()
+  await expect.poll(() => last('POST /api/server/sec/bad-addresses/crowdsec')).toEqual({ key: 'a-key-of-the-test', url: 'http://127.0.0.1:8080' })
+  await expect(dialog).toHaveCount(0)
+
+  // Who added a domain that is not proven is named, and the proof is asked for with one press.
+  await page.goto(`${origin}/whm/security/isolation`)
+  await main.getByRole('tab', { name: proof.title, exact: true }).click()
+  await expect(main.getByRole('row').filter({ hasText: 'bank.example' })).toContainText('cedar')
+  await main.getByRole('radio', { name: new RegExp(`^${proof.block}`) }).click()
+  await expect.poll(() => last('PUT /api/server/sec/domain-proof')).toEqual({ policy: { mode: 'block' }, expectedRevision: revision('p') })
   await context.close()
 }
 
@@ -859,6 +926,7 @@ try {
     await stackIsSavedByItsOwnButton(browser, language, width)
     await savedListIsNeverReplacedUnseen(browser, language, width)
     await protectionIsSetByHand(browser, language, width)
+    await connectionsAreWatchedFirst(browser, language, width)
     await websitesAreCleaned(browser, language, width)
     await serverIsRepaired(browser, language, width)
     await databasesAreLimited(browser, language, width)

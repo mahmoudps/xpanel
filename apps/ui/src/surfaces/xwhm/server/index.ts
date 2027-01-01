@@ -22,6 +22,8 @@ import type { WorkspacePageProps } from './shared.tsx'
 // Load the large workflows only when requested.
 const NotificationsPage = lazy(() => import('./NotificationsPage.tsx'))
 const AssistantPage = lazy(() => import('./AssistantPage.tsx'))
+const RecoveryPage = lazy(() => import('./RecoveryPage.tsx'))
+const StandbyPage = lazy(() => import('./StandbyPage.tsx'))
 const RestoreAccountsPage = lazy(() => import('./RestoreAccountsPage.tsx'))
 const RestoreFilesPage = lazy(() => import('./RestoreFilesPage.tsx'))
 const TransferToolPage = lazy(() => import('./TransferToolPage.tsx'))
@@ -53,6 +55,7 @@ export {
   NotificationsPage,
   PanelDataPage,
   PanelSettingsPage,
+  RecoveryPage,
   RestoreAccountsPage,
   RestoreFilesPage,
   ScheduledTasksPage,
@@ -61,6 +64,7 @@ export {
   ServerRolePage,
   ServerTuningPage,
   SetupServerPage,
+  StandbyPage,
   TerminalPage,
   TrustedProxiesPage,
   UpgradePage,
@@ -68,15 +72,17 @@ export {
 }
 
 export const whmServerPanelPages: Record<string, ComponentType<WorkspacePageProps>> = {
-  // Backups & Transfers (8)
+  // Backups & Transfers (10)
   backups: BackupsPage,
   'backup-destinations': BackupDestinationsPage,
   'restore-accounts': RestoreAccountsPage,
   'restore-files': RestoreFilesPage,
+  recovery: RecoveryPage,
   'transfer-tool': TransferToolPage,
   'move-server': MoveServerPage,
   'convert-addon': ConvertAddonPage,
   'server-migration': ServerMigrationPage,
+  standby: StandbyPage,
 
   // Server (11)
   terminal: TerminalPage,

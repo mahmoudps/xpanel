@@ -21,7 +21,7 @@ use crate::validate::{
     assert_php_version, assert_safe_abs_path, assert_served_name, assert_system_user,
     assert_web_directives, include_lines, ini_value, invalid, of_site, ols_value,
     php_function_switch, php_ini_scope, refuse_prefork, sanitize_php_ini, validate_apache_workers,
-    validate_domain_index_files, validate_fpm, validate_username,
+    validate_domain_index_files, validate_fpm, validate_username, validation_err,
 };
 use crate::web::{
     ACCOUNT_PAGE_ALIAS, AccountPageKind, SiteGroup, SiteMode, XP_APACHE_LOG_DIR,
@@ -214,6 +214,16 @@ pub fn php_isolation(
 /// The seconds after which a pool ends a page, where nothing else is said.
 pub const REQUEST_SECONDS: u32 = 300;
 
+/// PHP stops a page at [`REQUEST_SECONDS`], so a longer limit would name none.
+pub fn assert_slow_log_seconds(seconds: u32) -> Result<()> {
+    if (1..REQUEST_SECONDS).contains(&seconds) {
+        return Ok(());
+    }
+    Err(validation_err(
+        "the slow log limit is from 1 to 299 seconds",
+    ))
+}
+
 #[derive(Debug, Clone)]
 pub struct FpmIniDefault {
     pub key: String,
@@ -317,6 +327,16 @@ pub fn render_fpm_pool(
         sites => format!("; open_basedir is narrower for {}", sites.join(", ")),
     };
 
+    // The master names a slow page in its error log. The trace it would add to the slow log file
+    // needs `ptrace`, which the kernel refuses here to every program without that capability.
+    let slow_log = match domain_php.slow_log_seconds {
+        None => String::new(),
+        Some(seconds) => {
+            assert_slow_log_seconds(seconds)?;
+            format!("request_slowlog_timeout = {seconds}s\nslowlog = /dev/null")
+        }
+    };
+
     let mut lines = vec![
         format!("; Managed by xPanel: PHP {version} pool for {user}"),
         format!("[{user}]"),
@@ -337,6 +357,7 @@ pub fn render_fpm_pool(
         format!("ping.path = {FPM_PING_PATH}"),
         format!("pm.process_idle_timeout = {}s", w.process_idle_timeout_sec),
         format!("request_terminate_timeout = {terminate}s"),
+        slow_log,
         String::new(),
         format!("chdir = {}", account.home),
         "catch_workers_output = yes".to_string(),
@@ -1520,8 +1541,15 @@ pub fn share_php_pool(pools: &mut BTreeMap<String, PhpSettings>, site: PhpSettin
             pool.insert(site);
         }
         Entry::Occupied(mut pool) => {
-            if site.fpm.max_children > pool.get().fpm.max_children {
-                pool.get_mut().fpm = site.fpm;
+            let pool = pool.get_mut();
+            // PHP-FPM keeps one limit for a whole pool: the shortest names the pages of all.
+            pool.slow_log_seconds = pool
+                .slow_log_seconds
+                .into_iter()
+                .chain(site.slow_log_seconds)
+                .min();
+            if site.fpm.max_children > pool.fpm.max_children {
+                pool.fpm = site.fpm;
             }
         }
     }
@@ -2237,6 +2265,40 @@ mod ols_tests {
     }
 
     #[test]
+    fn a_pool_names_its_slow_pages_after_the_shortest_limit_of_its_sites() {
+        let site = |seconds: Option<u32>| {
+            let mut php = domain(
+                "d1",
+                "example.com",
+                DomainKind::Primary,
+                "/home/alice",
+                "8.3",
+            )
+            .php;
+            php.handler = PhpHandler::Fpm;
+            php.slow_log_seconds = seconds;
+            php
+        };
+        let pool = |limits: &[Option<u32>]| {
+            let mut pools = BTreeMap::new();
+            for limit in limits {
+                share_php_pool(&mut pools, site(*limit));
+            }
+            render_fpm_pool(
+                &alice(),
+                &pools["8.3"],
+                &debian(),
+                &FpmPoolOptions::default(),
+            )
+            .map(|f| f.content)
+        };
+        assert!(!pool(&[None, None]).unwrap().contains("slowlog"));
+        let shared = pool(&[None, Some(10), Some(3)]).unwrap();
+        assert!(shared.contains("\nrequest_slowlog_timeout = 3s\nslowlog = /dev/null\n"));
+        assert!(pool(&[Some(0)]).is_err() && pool(&[Some(REQUEST_SECONDS)]).is_err());
+    }
+
+    #[test]
     fn a_pools_socket_unit_names_its_folder_and_no_other_unit_does() {
         let paths = fpm_paths("alice", "8.3").unwrap();
         assert_eq!(paths.socket_unit, "xpanel-php-fpm-alice-8.3.socket");
@@ -2308,6 +2370,7 @@ mod ols_tests {
                 },
                 ini: BTreeMap::from([("memory_limit".to_string(), "256M".to_string())]),
                 disabled_functions: Vec::new(),
+                slow_log_seconds: None,
             },
             wildcard: false,
             wildcard_doc_root: None,
@@ -2811,6 +2874,39 @@ mod ols_tests {
         );
     }
 
+    #[test]
+    fn a_php_site_hands_one_exact_address_to_the_panel_without_the_visitors_cookies() {
+        let nginx = |site_type: SiteType| {
+            let mut domains = wildcard_domains();
+            domains.iter_mut().for_each(|d| d.site_type = site_type);
+            crate::web::render_nginx_site(
+                &AccountRenderExt {
+                    account: alice(),
+                    bandwidth_limited_month: None,
+                    extra_ips: Vec::new(),
+                },
+                &domains,
+                &settings(Engine::Apache),
+                &[],
+                &crate::web::NginxSiteOptions::default(),
+            )
+            .unwrap()
+        };
+        let address = format!("location = {} {{", crate::web::SITE_SIGN_IN_PATH);
+        let conf = nginx(SiteType::Php);
+        let (_, block) = conf.split_once(&address).expect(&conf);
+        let (block, _) = block.split_once('}').unwrap();
+        for line in [
+            "limit_req zone=xpanel_site_sign_in",
+            "proxy_set_header Cookie \"\";",
+            "proxy_set_header Authorization \"\";",
+        ] {
+            assert!(block.contains(line), "{line}: {block}");
+        }
+        assert!(block.contains(crate::web::SITE_SIGN_IN_ROUTE), "{block}");
+        assert!(!nginx(SiteType::Static).contains(&address));
+    }
+
     /// Certificates, logs, traffic, suspension and limits stay the parent's: nginx knows no folder.
     #[test]
     fn nginx_answers_a_wildcard_as_its_site_whatever_folder_it_has() {
@@ -3256,7 +3352,8 @@ listener xpanel-backend {{
         assert!(!bare.contains(to_https), "{bare}");
         // The names of one site share one server, with its folder.
         assert_eq!(bare.matches("listen 443 ").count(), 1, "{bare}");
-        assert_eq!(bare.matches("proxy_pass ").count(), 2, "{bare}");
+        let backend = "proxy_pass http://127.0.0.1:8080;";
+        assert_eq!(bare.matches(backend).count(), 2, "{bare}");
         // A server set to refuse HTTPS for a name without a certificate still does.
         assert!(!render(&[], true).contains("listen 443 "));
         let cert = Certificate {

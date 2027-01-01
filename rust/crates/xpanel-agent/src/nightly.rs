@@ -1,6 +1,6 @@
 //! Work that runs once per UTC day, after the 00:00 rollovers of bandwidth and logs: the background
-//! process killer, the saved traceroute access, the rule vendors' updates and the check of the
-//! installed release. A task that fails never stops the others.
+//! process killer, the saved traceroute access, the rule vendors' updates and the checks of the
+//! installed release and of the system's own files. A task that fails never stops the others.
 
 use std::fs;
 use std::io::Read;
@@ -127,7 +127,7 @@ fn check_release(root: &Path) -> PackageCheck {
     check
 }
 
-fn file_digest(path: &Path) -> Option<String> {
+pub(crate) fn file_digest(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     let (mut hash, mut chunk) = (Sha256::new(), vec![0u8; 64 * 1024]);
     loop {
@@ -179,6 +179,10 @@ pub(crate) async fn tick(state: &Arc<AgentAppState>) -> Result<String> {
     note("package check", package_check().await);
     note("repair center", crate::repair_areas::nightly(state).await);
     note("reputation", crate::reputation::nightly(state).await);
+    note("mail policies", crate::mail_domains::nightly(state).await);
+    note("mail reports", crate::mail_reports::nightly(state).await);
+    // The longest one goes last.
+    note("system files", crate::system_files::nightly(state).await);
     if failed.is_empty() {
         Ok("the nightly work is done".to_owned())
     } else {

@@ -15,10 +15,11 @@ use uuid::Uuid;
 use xpanel_core::protocol::{
     ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, AccountFileRequest, ArchiveExtraction, FileBytes,
     FileEntry, FileEntryKind, FileText, HelperErrorPayload, HelperResponseEnvelope,
-    HelperStdinPayload, HelperWorkerTelemetry, MAX_ARCHIVE_BYTES, MAX_BINARY_BYTES,
-    MAX_CONFINED_ACCOUNT_ID, MAX_COPY_BYTES, MAX_DIR_MODE, MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE,
-    MAX_HELPER_STDERR_BYTES, MAX_HELPER_STDIN_BYTES, MAX_HELPER_STDOUT_BYTES,
-    MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID, TrashItem,
+    HelperStdinPayload, HelperWorkerTelemetry, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES,
+    MAX_BINARY_BYTES, MAX_CONFINED_ACCOUNT_ID, MAX_COPY_BYTES, MAX_DIR_MODE,
+    MAX_EDIT_BYTES_CEILING, MAX_FILE_MODE, MAX_HELPER_STDERR_BYTES, MAX_HELPER_STDIN_BYTES,
+    MAX_HELPER_STDOUT_BYTES, MAX_LIST_ENTRIES_CEILING, MIN_CONFINED_ACCOUNT_ID, TrashItem,
+    file_worker_memory,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -319,7 +320,7 @@ fn protocol_v2_response_envelopes_and_error_payloads_match_contract() {
 }
 
 #[test]
-fn size_bounds_and_identity_limits_match_spec_4mib_128mib_512mib() {
+fn size_bounds_and_identity_limits_match_spec_4mib_128mib_2gib() {
     assert_eq!(ACCOUNT_FILE_HELPER_PROTOCOL_VERSION, 2);
     assert_eq!(MAX_HELPER_STDIN_BYTES, 4 * 1024 * 1024);
     assert_eq!(MAX_HELPER_STDOUT_BYTES, 4 * 1024 * 1024);
@@ -327,7 +328,10 @@ fn size_bounds_and_identity_limits_match_spec_4mib_128mib_512mib() {
     assert_eq!(MAX_EDIT_BYTES_CEILING, 1024 * 1024);
     assert_eq!(MAX_BINARY_BYTES, 2 * 1024 * 1024);
     assert_eq!(MAX_COPY_BYTES, 128 * 1024 * 1024);
-    assert_eq!(MAX_ARCHIVE_BYTES, 512 * 1024 * 1024);
+    assert_eq!(MAX_ARCHIVE_ENTRIES, 120_000);
+    assert_eq!(file_worker_memory(false), 64 * 1024 * 1024);
+    assert_eq!(file_worker_memory(true), 192 * 1024 * 1024);
+    assert_eq!(MAX_ARCHIVE_BYTES, 2 * 1024 * 1024 * 1024);
     assert_eq!(MIN_CONFINED_ACCOUNT_ID, 1000);
     assert_eq!(MAX_CONFINED_ACCOUNT_ID, 65_533);
     assert_eq!(MAX_FILE_MODE, 0o640);

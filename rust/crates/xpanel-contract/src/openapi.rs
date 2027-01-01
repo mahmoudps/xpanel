@@ -73,13 +73,19 @@ fn operation_object(op: &Operation, names: &[&str]) -> Value {
             p
         })
         .collect();
+    // The one reply a monitoring program reads, in its own format.
+    let (media_type, reply) = if op.path == "/api/metrics" {
+        ("application/openmetrics-text", json!({ "type": "string" }))
+    } else {
+        ("application/json", op.reply())
+    };
     let mut object = json!({
         "operationId": operation_id(op),
         "summary": op.summary,
         "tags": [op.module],
         "parameters": parameters,
         "responses": {
-            "200": { "description": "The result.", "content": { "application/json": { "schema": op.reply() } } },
+            "200": { "description": "The result.", "content": { media_type: { "schema": reply } } },
             "default": { "$ref": "#/components/responses/Problem" },
         },
         "security": [{ "bearerToken": if op.needs_no_scope() { vec![] } else { vec![op.scope.as_str()] } }],

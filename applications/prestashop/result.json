@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "c03c765ecace3c7396a246d06437de327053348d8d09833437e8b1b97ee0cb1e",
+  "at": "2027-01-01T04:22:33.931Z",
+  "seconds": 201,
+  "versions": [
+    "9.2.2",
+    "9.1.5"
+  ],
+  "stages": [
+    {
+      "stage": "start",
+      "seconds": 5
+    },
+    {
+      "stage": "install 9.1.5",
+      "seconds": 76
+    },
+    {
+      "stage": "sign in and write",
+      "seconds": 13
+    },
+    {
+      "stage": "back up",
+      "seconds": 2
+    },
+    {
+      "stage": "update to 9.2.2",
+      "seconds": 85
+    },
+    {
+      "stage": "restore",
+      "seconds": 11
+    },
+    {
+      "stage": "remove",
+      "seconds": 2
+    }
+  ],
+  "failure": null
+}

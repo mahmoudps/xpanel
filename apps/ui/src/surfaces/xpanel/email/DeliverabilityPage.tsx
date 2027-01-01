@@ -11,16 +11,20 @@ import { LiveReadState } from '../../../components/LiveReadState.tsx'
 import { Select } from '../../../components/Select.tsx'
 import { TableSkeleton } from '../../../components/Skeleton.tsx'
 import { StatusBadge, type StatusTone } from '../../../components/StatusBadge.tsx'
+import { Tabs } from '../../../components/Tabs.tsx'
 import { useToast } from '../../../components/Toast.tsx'
 import { ApiError, apiGet, apiPost } from '../../../lib/api-client.ts'
 import { formatDateTime } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
+import { MailProtection } from './MailProtection.tsx'
+import { MailReports } from './MailReports.tsx'
 import { EmailPageShell, getErrorDetail, LtrCode } from './shared.tsx'
 import type { DnsZoneItem, WorkspacePageProps } from './types.ts'
 import './messages.ts'
 
 const endpoint = '/api/account/mailx/deliverability'
+const views = ['dns', 'protection', 'reports'] as const
 const checks = ['spf', 'dkim', 'dmarc', 'ptr', 'mx'] as const
 type Check = typeof checks[number]
 type State = 'fail' | 'warn' | 'unknown' | 'pass'
@@ -314,12 +318,15 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
   const filter = filters.find(item => item.value === params.get('result')) ?? filters[0]!
   const multiple = rows.length > 1
   const checking = (row: Row) => progress?.batch.some(target => target.domain === row.domain && target.revision === row.revision) ?? false
-  const changeFilter = (value: string) => {
+  const choose = (name: string, value: string, usual: string) => {
     const next = new URLSearchParams(params)
-    if (value === 'all') next.delete('result')
-    else next.set('result', value)
+    if (value === usual) next.delete(name)
+    else next.set(name, value)
     setParams(next, { replace: true })
   }
+  const changeFilter = (value: string) => choose('result', value, 'all')
+  const view = views.find(name => name === params.get('view')) ?? 'dns'
+  const showView = (value: string) => choose('view', value, 'dns')
   const recommendation = (finding: Verdict) => {
     if (Object.hasOwn(guidance, finding.cause)) return t(guidance[finding.cause]!)
     return t('xpanelEmail.deliverability.noConclusiveResultCheckAgain')
@@ -407,10 +414,46 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
       className={notice.kind === 'error' ? 'text-warn wrap-anywhere' : 'text-ok wrap-anywhere'}>{notice.message}</p>
   )
   const retryMessage = t('xpanelEmail.deliverability.domainListCouldNotRefreshed')
+  const dnsChecks = loading ? <TableSkeleton rows={4} columns={4} /> : gated ? null : error || stale ? (
+    <ErrorState message={error?.message || retryMessage} onRetry={reload} />
+  ) : (
+    <div className="space-y-6">
+      {!active && message}
+      <DataTable
+        rows={rows.filter(filter.match)}
+        columns={columns}
+        rowActions={rowActions}
+        getRowId={row => row.domain}
+        selectable={multiple}
+        searchable={multiple}
+        scrollRegionLabel={t('xpanelEmail.deliverability.dnsChecks')}
+        bulkActions={bulkActions}
+        searchPlaceholder={t('xpanelEmail.deliverability.searchDomains')}
+        toolbarExtra={(multiple || filter.value !== 'all') &&
+          <>
+            <Select
+              ariaLabel={t('xpanelEmail.deliverability.filterResult')}
+              value={filter.value}
+              onValueChange={changeFilter}
+              options={filters.map(item => ({
+                value: item.value, label: item.label + ' (' + rows.filter(item.match).length + ')',
+              }))}
+            />
+            {filter.value !== 'all' && <Button size="sm" onClick={() => changeFilter('all')}>{t('common.clear')}</Button>}
+          </>
+        }
+        emptyTitle={rows.length ? t('states.noResultsTitle') : t('xpanelEmail.common.noHostedDomains')}
+        emptyDescription={rows.length ? t('xpanelEmail.deliverability.tryAnotherResultFilter') : t('xpanelEmail.deliverability.addDomainCheckDnsRecords')}
+      />
+      <p className="text-[13px] leading-(--ds-lh-13) text-muted">
+        {t('xpanelEmail.deliverability.dnsOnlyTlsSenderReputation')}
+      </p>
+    </div>
+  )
   return (
     <EmailPageShell
       {...props}
-      statusPill={gated ? <LiveReadState state="host-gated" detail={error.message} />
+      statusPill={view !== 'dns' ? false : gated ? <LiveReadState state="host-gated" detail={error.message} />
         : error || stale ? <LiveReadState state="unavailable" />
         : loading || (!multiple && !progress && !timedOut) ? false : (
         <span className="text-[13px] leading-(--ds-lh-13) text-text-2 tabular-nums" role="status" aria-atomic="true">
@@ -419,54 +462,23 @@ export function DeliverabilityPage(props: WorkspacePageProps) {
           {timedOut && <span className="text-warn">{multiple && ' · '}{t('xpanelEmail.deliverability.someLookupsTimedOut')}</span>}
         </span>
       )}
-      primaryAction={rows.length ? {
+      primaryAction={rows.length && view === 'dns' ? {
         label: multiple ? t('xpanelEmail.deliverability.checkAllDomains') : checkLabel,
         icon: <RefreshCw className={progress ? 'size-4 motion-safe:animate-spin' : 'size-4'} aria-hidden="true" />,
         disabled: busy,
         onClick: () => void checkDomains(rows),
       } : undefined}
-      secondaryActions={multiple && rows.some(row => row.canRepair) ? [{
+      secondaryActions={view === 'dns' && multiple && rows.some(row => row.canRepair) ? [{
         id: 'review', label: t('xpanelEmail.deliverability.reviewAllAvailableDnsChanges'),
         icon: <Wrench className="size-4" aria-hidden="true" />,
         disabled: busy, onSelect: () => review(rows),
       }] : []}
     >
-      {loading ? <TableSkeleton rows={4} columns={4} /> : gated ? null : error || stale ? (
-        <ErrorState message={error?.message || retryMessage} onRetry={reload} />
-      ) : (
-        <>
-          {!active && message}
-          <DataTable
-            rows={rows.filter(filter.match)}
-            columns={columns}
-            rowActions={rowActions}
-            getRowId={row => row.domain}
-            selectable={multiple}
-            searchable={multiple}
-            scrollRegionLabel={t('xpanelEmail.deliverability.dnsChecks')}
-            bulkActions={bulkActions}
-            searchPlaceholder={t('xpanelEmail.deliverability.searchDomains')}
-            toolbarExtra={(multiple || filter.value !== 'all') &&
-              <>
-                <Select
-                  ariaLabel={t('xpanelEmail.deliverability.filterResult')}
-                  value={filter.value}
-                  onValueChange={changeFilter}
-                  options={filters.map(item => ({
-                    value: item.value, label: item.label + ' (' + rows.filter(item.match).length + ')',
-                  }))}
-                />
-                {filter.value !== 'all' && <Button size="sm" onClick={() => changeFilter('all')}>{t('common.clear')}</Button>}
-              </>
-            }
-            emptyTitle={rows.length ? t('states.noResultsTitle') : t('xpanelEmail.common.noHostedDomains')}
-            emptyDescription={rows.length ? t('xpanelEmail.deliverability.tryAnotherResultFilter') : t('xpanelEmail.deliverability.addDomainCheckDnsRecords')}
-          />
-          <p className="text-[13px] leading-(--ds-lh-13) text-muted">
-            {t('xpanelEmail.deliverability.dnsOnlyTlsSenderReputation')}
-          </p>
-        </>
-      )}
+      <Tabs value={view} onValueChange={showView} items={[
+        { value: 'dns', label: t('xpanelEmail.deliverability.dnsTab'), content: dnsChecks },
+        { value: 'protection', label: t('xpanelEmail.mailProtection.title'), content: <MailProtection /> },
+        { value: 'reports', label: t('xpanelEmail.mailProtection.reports'), content: <MailReports onSettings={() => showView('protection')} /> },
+      ]} />
 
       <Drawer
         open={!!active}

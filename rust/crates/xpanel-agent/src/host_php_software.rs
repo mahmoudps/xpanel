@@ -168,10 +168,7 @@ pub async fn dispatch_software(
         "containers/policy" if method == "POST" => {
             crate::ctr_workspace::policy_save(state, actor, body).await
         }
-        "containers/policy" => crate::ctr_workspace::policy_view(state),
-        "containers/catalog" if method == "POST" => {
-            crate::ctr_workspace::catalog_import(state, body).await
-        }
+        "containers/policy" => crate::ctr_workspace::policy_view(state).await,
         "containers/action" if method == "POST" => {
             crate::ctr_workspace::host_action(state, actor, body).await
         }
@@ -188,7 +185,6 @@ pub async fn dispatch_software(
         "distro-packages/apply" if method == "POST" => {
             crate::host_packages::center_apply(state, body, actor).await
         }
-        "one-click" => handle_one_click(state, &q).await,
         _ => Err(xpanel_err(
             ErrorCode::NotFound,
             format!("software route /host/software/{subpath} not found"),
@@ -1071,66 +1067,6 @@ fn handle_deployments(state: &AgentAppState, account_opt: Option<&str>) -> Resul
         "accounts": accounts,
         "selected": selected,
     }))
-}
-
-/// The one-click install targets (every site), whether installs can run, and, for a selected
-/// `domainId` and optional `path`, that site's application target. The install itself is
-/// `POST /host/site-software/jobs`, which the API reaches after it prepared any database.
-async fn handle_one_click(state: &AgentAppState, q: &HashMap<String, String>) -> Result<Value> {
-    use crate::site_applications as apps;
-    let store = state.store.live();
-    let accounts = store.list_account_records()?;
-    let mut acc_map = HashMap::new();
-    for a in &accounts {
-        acc_map.insert(a.account.id.clone(), a.account.username.clone());
-    }
-    let domains = store.list_domains(None)?;
-    let targets: Vec<Value> = domains
-        .iter()
-        .filter(|d| !d.suspended)
-        .map(|d| {
-            let uname = acc_map.get(&d.account_id).cloned().unwrap_or_default();
-            json!({
-                "accountId": d.account_id,
-                "username": uname,
-                "domainId": d.id,
-                "domain": d.name,
-                "docRoot": d.served_folder(),
-            })
-        })
-        .collect();
-    let paths = crate::site_software::CatalogPaths::default();
-    let catalog_read = {
-        let paths = paths.clone();
-        tokio::task::spawn_blocking(move || crate::site_software::stored_catalog(&paths).is_ok())
-            .await
-            .unwrap_or(false)
-    };
-    let mut out = json!({
-        "state": "read",
-        "targets": targets,
-        "actions": { "deploy": catalog_read && apps::worker_available() },
-    });
-    if let Some(id) = q.get("domainId") {
-        let path = apps::read_path(q.get("path").map(String::as_str))?;
-        let domain = domains
-            .iter()
-            .find(|d| &d.id == id)
-            .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "the domain is not an account site"))?;
-        let acc = accounts
-            .iter()
-            .find(|a| a.account.id == domain.account_id)
-            .ok_or_else(|| xpanel_err(ErrorCode::NotFound, "the domain is not an account site"))?;
-        out["target"] = apps::target_view(
-            &apps::Runner::Account(Box::new(acc.clone())),
-            &paths,
-            acc,
-            domain,
-            &path,
-        )
-        .await;
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

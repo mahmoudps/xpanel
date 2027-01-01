@@ -30,7 +30,7 @@ export function SiteCard({ site, change, locked }: {
   const send = (path: string, body: object, done: string) =>
     change(() => apiPost(`/api/server/sec/cleaner/${path}`, { domain: site.domain, ...body }), done)
   const groups: readonly (readonly [string, readonly { readonly id: string; readonly path: string; readonly note: ReactNode }[]])[] = [
-    [t('xwhmSecurity.cleaner.groupFound'), found.map(file => ({ ...file, note: words.reason(file.reason) }))],
+    [t('xwhmSecurity.cleaner.groupFound'), found.map(({ rules, ...file }) => ({ ...file, note: <>{words.reason(file.reason)}{rules.length > 0 && <>: <Bdi>{rules.join(', ')}</Bdi></>}</> }))],
     [t('xwhmSecurity.cleaner.groupKept'), originals.map(kept => ({ ...kept, note: <DateCell>{formatTs(kept.at)}</DateCell> }))],
     [t('xwhmSecurity.cleaner.groupHonest'), honest.map(file => ({ ...file, note: words.reason(file.reason) }))],
   ]
@@ -168,6 +168,7 @@ function Found({ domain, file, locked, send }: {
         />
       : <p className="text-[14px] leading-(--ds-lh-14) text-text-2">{t('xwhmSecurity.cleaner.tooLarge')}</p>}
     <p className="text-[13px] leading-(--ds-lh-13) text-text-2">
+      {file.note && <><Bdi>{file.note}</Bdi>{' '}</>}
       {!file.certain && <strong className="font-semibold text-text">{t('xwhmSecurity.cleaner.lookYourself')} </strong>}
       {data?.problem ? words.problem(data.problem) : words.way(file.way)}{' '}
       {file.changedAt && <>{t('xwhmSecurity.cleaner.changedAt')} <DateCell>{formatTs(file.changedAt)}</DateCell></>}

@@ -2425,22 +2425,6 @@ fn parse_net_dev_has_counters(raw: &str) -> bool {
     valid_ifaces > 0
 }
 
-pub async fn read_monitoring_metrics(
-    metrics: &HostMetricsService,
-    executor: &LinuxHostExecutor,
-    store: &FileDesiredStateStore,
-) -> Result<serde_json::Value> {
-    let host = metrics.collect_once().await?;
-    let latency = metrics.latest_disk_latency().await;
-    let info = build_host_info(executor, store).await.ok();
-    Ok(serde_json::json!({
-        "observedAt": now_iso_millis_utc(),
-        "host": host,
-        "diskLatency": latency,
-        "info": info,
-    }))
-}
-
 pub async fn read_account_live_resources(
     executor: &LinuxHostExecutor,
     metrics: &HostMetricsService,

@@ -1,0 +1,14 @@
+services:
+  app:
+    image: ${IMAGE}
+    restart: always
+    environment:
+      GITEA__server__ROOT_URL: ${URL}/
+      GITEA__server__DISABLE_SSH: "true"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+    ports:
+      - "${BIND}:${HOST_PORT}:3000"
+    volumes:
+      # Not /data as a whole: the account of Gitea may not pass through a folder that only root enters.
+      - ./gitea:/data/gitea
+      - ./git:/data/git

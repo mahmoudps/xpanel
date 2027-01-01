@@ -29,7 +29,7 @@ const pages: readonly (readonly [route: string, Page: ComponentType<WorkspacePag
   ['/whm/server/networking', NetworkingPage, 'Add domain forward', 'forwards', ['interfaces', 'forwards', 'ddns', 'remote', 'frp']],
   ['/whm/server/upgrade', UpgradePage, 'Save update preferences', 'channel', ['releases', 'channel', 'upgrade', 'generations', 'changes', 'files']],
   ['/whm/panel/settings', PanelSettingsPage, 'Save panel settings', 'general', ['general', 'tls', 'tweaks']],
-  ['/whm/panel/whmcs', WhmcsPage, 'Save WHMCS settings', 'configuration', ['configuration', 'activity']],
+  ['/whm/panel/whmcs', WhmcsPage, 'Save billing settings', 'configuration', ['configuration', 'activity']],
 ]
 
 it.each(pages)('%s offers an action of one tab in the header only while that tab is open', (route, Page, action, own, tabs) => {

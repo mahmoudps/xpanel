@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "8a3538fa4bd8cdabc96f18a9145d7df98cca974346b25ec41b81021c1de4a2cd",
+  "at": "2027-01-01T04:19:12.397Z",
+  "seconds": 369,
+  "versions": [
+    "35.0.4",
+    "34.0.7"
+  ],
+  "stages": [
+    {
+      "stage": "start",
+      "seconds": 9
+    },
+    {
+      "stage": "install 34.0.7",
+      "seconds": 105
+    },
+    {
+      "stage": "sign in and write",
+      "seconds": 42
+    },
+    {
+      "stage": "back up",
+      "seconds": 3
+    },
+    {
+      "stage": "update to 35.0.4",
+      "seconds": 183
+    },
+    {
+      "stage": "restore",
+      "seconds": 14
+    },
+    {
+      "stage": "remove",
+      "seconds": 6
+    }
+  ],
+  "failure": null
+}

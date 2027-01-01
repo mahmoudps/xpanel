@@ -69,7 +69,7 @@ async function signIn(browser, product, port, language, theme) {
       if (['/login', '/login/team-password', '/account/password'].includes(pathname)) {
         return route.fulfill({ path: resolve(dist, 'index.html') })
       }
-      if (/^\/(assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(pathname)) {
+      if (/^\/((assets|fonts\/plex)\/[\w.-]+\.(js|css|woff2|svg|png)|start\.js)$/.test(pathname)) {
         return route.fulfill({ path: resolve(dist, pathname.slice(1)) })
       }
       if (pathname === '/api/auth/context') return route.fulfill({ json: auth })
@@ -197,8 +197,49 @@ async function signIn(browser, product, port, language, theme) {
   await context.close()
 }
 
+// A file the network drops while the page opens: the page loads itself again, and stops when it never comes.
+async function lostFile(browser, kind, drops) {
+  const context = await browser.newContext({ serviceWorkers: 'block' })
+  let dropped = 0
+  let opened = 0
+  await context.route('**/*', route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname === '/login') {
+      opened++
+      return route.fulfill({ path: resolve(dist, 'index.html') })
+    }
+    if (new RegExp(`^/assets/\\S+\\.${kind}$`).test(pathname) && dropped < drops) {
+      dropped++
+      return route.abort('internetdisconnected')
+    }
+    if (pathname.startsWith('/api/')) return route.fulfill({ status: 401, json: {} })
+    return route.fulfill({ path: resolve(dist, pathname.slice(1)) })
+  })
+  const page = await context.newPage()
+  await page.clock.install()
+  await page.goto('https://xpanel.invalid:2083/login')
+  // The pauses pass at once. A page that is being replaced refuses the call; the next round asks the new one.
+  const pass = () => page.clock.runFor(10_000).catch(() => {})
+  const ended = drops === Infinity
+    ? async () => { await pass(); return opened >= 6 }
+    : async () => { await pass(); return page.locator('#login-username').isVisible() }
+  await expect.poll(ended, { timeout: 20_000 }).toBe(true)
+  await page.waitForTimeout(1000)
+  const settled = opened
+  await page.waitForTimeout(1000)
+  assert.equal(opened, settled, `${kind}: the page keeps loading itself`)
+  // Besides the five tries, the started panel loads itself again for a stale build that misses the same file.
+  if (drops === Infinity) assert.ok(opened <= 9, `${kind} never comes, page opened ${opened} times`)
+  else assert.equal(opened, 2, `${kind} dropped ${dropped} times`)
+  await context.close()
+  console.log(`${kind} dropped ${dropped} times, page opened ${opened} times`)
+}
+
 const browser = await chromium.launch({ executablePath: chromium.executablePath() })
 try {
+  await lostFile(browser, 'js', 1)
+  await lostFile(browser, 'css', 1)
+  await lostFile(browser, 'css', Infinity)
   for (const [product, port] of [['xPanel', 2083], ['xWHM', 2087], ['xMail', 2096]]) {
     for (const language of ['en', 'ar']) {
       for (const theme of ['light', 'dark']) await signIn(browser, product, port, language, theme)

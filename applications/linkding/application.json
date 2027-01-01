@@ -1,0 +1,25 @@
+{
+  "id": "linkding",
+  "name": "linkding",
+  "category": "office",
+  "website": "https://linkding.link",
+  "license": "MIT",
+  "summary": {
+    "en": "Bookmark manager with tags, full search, notes, a browser extension and a REST API.",
+    "ar": "مدير للروابط المحفوظة، مع وسوم وبحث وملاحظات وإضافة للمتصفح وواجهة برمجية REST."
+  },
+  "kind": "container",
+  "port": 9090,
+  "memoryMb": 512,
+  "secrets": ["ADMIN_PASSWORD"],
+  "compose": "@compose.yaml",
+  "check": { "path": "/login/", "contains": "id_password" },
+  "firstSteps": {
+    "en": "Open the address and sign in as admin with the ADMIN_PASSWORD value of this application, then change the password in Settings. Visitors cannot register.",
+    "ar": "افتح العنوان وسجّل الدخول باسم admin وبقيمة ADMIN_PASSWORD الخاصة بهذا التطبيق، ثم غيّر كلمة المرور من الإعدادات. لا يستطيع الزوار إنشاء حسابات."
+  },
+  "releases": [
+    { "version": "1.47.0", "images": { "IMAGE": "ghcr.io/sissbruecker/linkding@sha256:e35cb50e0581178f245125ffaa909c565416c94c9f22ace305a7d234a4345522" } },
+    { "version": "1.46.2", "images": { "IMAGE": "ghcr.io/sissbruecker/linkding@sha256:0c0a9a04c7ebd644293c37f98710872fe7cdff0ea1ff7fd9be4d235e4c4678d2" } }
+  ]
+}

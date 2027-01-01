@@ -1,5 +1,6 @@
-import { Download, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
+import { Download, FileKey2, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router'
 import {
   ActionMenu,
   Bdi,
@@ -42,7 +43,10 @@ import { stateLabel } from '../../../lib/state-labels.ts'
 import { translate } from '../../../lib/i18n.tsx'
 import './messages.ts'
 
-type DestinationKind = 's3' | 'backblaze' | 'sftp' | 'rsync' | 'ftp' | 'local'
+type DestinationKind = 's3' | 'backblaze' | 'azure' | 'google' | 'rest' | 'sftp' | 'rsync' | 'ftp' | 'local'
+
+/** What a credential profile holds; an SSH key pair is made on the server. */
+type ProfileKind = 'ssh' | 's3' | 'azure' | 'google' | 'rest' | 'ftp'
 
 interface CredentialProfile {
   readonly ref: string
@@ -66,6 +70,8 @@ interface BackupDestinationRow {
   readonly credentialRef: string | null
   readonly state: 'active' | 'verified' | 'unverified' | 'unavailable'
   readonly effectiveActive: boolean
+  /** Its trial restore passed with the recovery key; one tested before the key gets plain archives. */
+  readonly encrypted: boolean
   readonly createdAt: string
 }
 
@@ -94,7 +100,16 @@ interface RetentionPreviewResponse {
   readonly rows: readonly RetentionRow[]
 }
 
-const DEST_KINDS: readonly DestinationKind[] = ['s3', 'backblaze', 'sftp', 'rsync', 'ftp', 'local']
+const DEST_KINDS: readonly DestinationKind[] = ['s3', 'backblaze', 'azure', 'google', 'rest', 'sftp', 'rsync', 'ftp', 'local']
+
+const PROFILE_KINDS: readonly (readonly [ProfileKind, string])[] = [
+  ['ssh', 'xwhmServer.backupDestinations.sshKeyOption'],
+  ['s3', 'xwhmServer.backupDestinations.s3Option'],
+  ['azure', 'xwhmServer.backupDestinations.azureOption'],
+  ['google', 'xwhmServer.backupDestinations.googleOption'],
+  ['rest', 'xwhmServer.backupDestinations.restOption'],
+  ['ftp', 'xwhmServer.backupDestinations.ftpOption'],
+]
 
 /** What a fetch of one archive answers; `proven` says its bytes match the checksum sent with it. */
 interface FetchedArchive {
@@ -104,10 +119,13 @@ interface FetchedArchive {
 /** The built-in profile of a local destination (a separate disk of this server). */
 const LOCAL_DISK_REF = 'local-disk'
 
-/** The endpoint a new destination of each kind starts from; a local disk has none. */
+/** The endpoint a new destination of each kind starts from; those without one have no field for it. */
 const DEFAULT_ENDPOINT: Record<DestinationKind, string> = {
   s3: 'https://s3.us-east-1.amazonaws.com',
   backblaze: 'https://s3.us-west-004.backblazeb2.com',
+  azure: '',
+  google: '',
+  rest: 'https://backup.example.com:8000',
   sftp: 'sftp://backup.example.com:22',
   rsync: 'ssh://backup.example.com:22',
   ftp: 'ftps://ftp.example.com:990',
@@ -116,6 +134,9 @@ const DEFAULT_ENDPOINT: Record<DestinationKind, string> = {
 
 function kindLabel(kind: DestinationKind, locale: LocaleCode): string {
   if (kind === 'local') return translate(locale, 'xwhmServer.backupDestinations.localDisk')
+  if (kind === 'azure') return translate(locale, 'xwhmServer.backupDestinations.azureKind')
+  if (kind === 'google') return translate(locale, 'xwhmServer.backupDestinations.googleKind')
+  if (kind === 'rest') return translate(locale, 'xwhmServer.backupDestinations.restKind')
   if (kind === 'backblaze') return 'Backblaze B2'
   if (kind === 'rsync') return 'rsync (SSH)'
   if (kind === 'ftp') return 'FTP (TLS)'
@@ -132,6 +153,7 @@ function stateTone(state: BackupDestinationRow['state']): 'ok' | 'warn' | 'info'
 export default function BackupDestinationsPage(props: WorkspacePageProps) {
   const { locale, t, pageTitle, breadcrumbs, capabilityState } = usePageIdentity(props)
   const { pushToast } = useToast()
+  const navigate = useNavigate()
 
   const { data: loaded, loading, error: loadError, reload: loadAll } = useLiveResource(async (signal) => {
     const lifecycle = await apiGet<DestinationLifecycleResponse>('/api/backups/workspace/destination-lifecycle', { signal })
@@ -164,16 +186,12 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
   const [drawerRevision, setDrawerRevision] = useState('')
 
   const [keyDialogOpen, setKeyDialogOpen] = useState(false)
-  const [keyRef, setKeyRef] = useState('')
-  const [keyLabel, setKeyLabel] = useState('')
+  const [profileKind, setProfileKind] = useState<ProfileKind>('ssh')
+  const [profileRef, setProfileRef] = useState('')
+  const [profileLabel, setProfileLabel] = useState('')
+  const [accessKeyId, setAccessKeyId] = useState('')
+  const [secret, setSecret] = useState('')
   const [createdKey, setCreatedKey] = useState<CredentialProfile | null>(null)
-  const [ftpRef, setFtpRef] = useState('')
-  const [ftpLabel, setFtpLabel] = useState('')
-  const [ftpPassword, setFtpPassword] = useState('')
-  const [s3Ref, setS3Ref] = useState('')
-  const [s3Label, setS3Label] = useState('')
-  const [s3KeyId, setS3KeyId] = useState('')
-  const [s3Secret, setS3Secret] = useState('')
 
   const [deleteTarget, setDeleteTarget] = useState<BackupDestinationRow | null>(null)
   const [profileDeleteTarget, setProfileDeleteTarget] = useState<CredentialProfile | null>(null)
@@ -322,67 +340,27 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     await loadAll()
   }
 
-  const handleCreateSshKey = async () => {
+  const handleCreateProfile = async () => {
     setSubmitting(true)
     try {
-      const res = await apiPost<{ profile: CredentialProfile }>('/api/backups/workspace/credentials', {
-        ref: keyRef.trim(),
-        label: keyLabel.trim(),
+      const { profile } = await apiPost<{ profile: CredentialProfile }>('/api/backups/workspace/credentials', {
+        ref: profileRef.trim(),
+        label: profileLabel.trim(),
+        ...(profileKind === 's3' ? { kind: 's3', accessKeyId: accessKeyId.trim(), secretAccessKey: secret.trim() } : {}),
+        ...(profileKind === 'azure' ? { accountKey: secret.trim() } : {}),
+        ...(profileKind === 'google' ? { serviceAccountKey: secret.trim() } : {}),
+        ...(profileKind === 'ftp' || profileKind === 'rest' ? { kind: profileKind, password: secret } : {}),
       })
-      setCreatedKey(res.profile)
-      setKeyRef('')
-      setKeyLabel('')
-      pushToast({ title: translate(locale, 'xwhmServer.backupDestinations.sshKeyCreated'), tone: 'ok' })
+      setCreatedKey(profile)
+      setProfileRef('')
+      setProfileLabel('')
+      setAccessKeyId('')
+      setSecret('')
+      pushToast({ title: t(profileKind === 'ssh' ? 'xwhmServer.backupDestinations.sshKeyCreated' : 'xwhmServer.backupDestinations.profileSaved'), tone: 'ok' })
       await loadAll()
     } catch (err) {
       const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.backupDestinations.generateSshKeyPair') }), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const handleCreateS3Key = async () => {
-    setSubmitting(true)
-    try {
-      await apiPost<{ profile: CredentialProfile }>('/api/backups/workspace/credentials', {
-        ref: s3Ref.trim(),
-        label: s3Label.trim(),
-        kind: 's3',
-        accessKeyId: s3KeyId.trim(),
-        secretAccessKey: s3Secret.trim(),
-      })
-      setS3Ref('')
-      setS3Label('')
-      setS3KeyId('')
-      setS3Secret('')
-      pushToast({ title: translate(locale, 'xwhmServer.backupDestinations.s3KeySaved'), tone: 'ok' })
-      await loadAll()
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.backupDestinations.saveS3Key') }), description: info.message, tone: 'bad' })
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const handleCreateFtpLogin = async () => {
-    setSubmitting(true)
-    try {
-      await apiPost<{ profile: CredentialProfile }>('/api/backups/workspace/credentials', {
-        ref: ftpRef.trim(),
-        label: ftpLabel.trim(),
-        kind: 'ftp',
-        password: ftpPassword,
-      })
-      setFtpRef('')
-      setFtpLabel('')
-      setFtpPassword('')
-      pushToast({ title: translate(locale, 'xwhmServer.backupDestinations.ftpLoginSaved'), tone: 'ok' })
-      await loadAll()
-    } catch (err) {
-      const info = extractErrorInfo(err, locale)
-      pushToast({ title: t('states.actionFailed', { action: t('xwhmServer.backupDestinations.saveFtpLogin') }), description: info.message, tone: 'bad' })
+      pushToast({ title: t('states.actionFailed', { action: t(profileKind === 'ssh' ? 'xwhmServer.backupDestinations.generateSshKeyPair' : 'xwhmServer.backupDestinations.saveProfile') }), description: info.message, tone: info.unknownOutcome ? 'warn' : 'bad' })
     } finally {
       setSubmitting(false)
     }
@@ -398,7 +376,7 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         <div className="space-y-0.5">
           <div className="font-semibold text-text">{row.name}</div>
           <div className="text-[12px] text-muted font-mono">
-            <Bdi>{row.endpoint}</Bdi>
+            <Bdi>{row.endpoint || [row.username, row.bucket].filter(Boolean).join('/') || row.pathPrefix}</Bdi>
           </div>
         </div>
       ),
@@ -423,7 +401,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
     {
       id: 'state',
       header: t('common.status'),
-      cell: row => <StatusBadge tone={stateTone(row.state)} label={stateLabel(locale, row.state)} />,
+      cell: row => (
+        <div className="space-y-1">
+          <StatusBadge tone={stateTone(row.state)} label={stateLabel(locale, row.state)} />
+          {row.effectiveActive && !row.encrypted && (
+            <span className="block text-[12px] text-warn">{t('xwhmServer.backupDestinations.notEncrypted')}</span>
+          )}
+        </div>
+      ),
       sortValue: row => row.state,
     },
   ], [locale, t])
@@ -487,6 +472,12 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
           onClick: openCreate,
         }}
         secondaryActions={[
+          {
+            id: 'recovery-sheet',
+            label: translate(locale, 'xwhmServer.backupDestinations.recoverySheet'),
+            icon: <FileKey2 className="size-4" />,
+            onSelect: () => void navigate('/whm/backups/recovery'),
+          },
           {
             id: 'credential-profiles',
             label: translate(locale, 'xwhmServer.backupDestinations.credentialProfiles'),
@@ -573,12 +564,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             )}
           </Field>
 
-          {kind !== 'local' && (
+          {DEFAULT_ENDPOINT[kind] && (
             <Field
               label={t('xwhmServer.backupDestinations.endpointLabel')}
               hint={kind === 'ftp'
                 ? translate(locale, 'xwhmServer.backupDestinations.ftpsUsesImplicitTlsFtp')
-                : undefined}
+                : kind === 'rest'
+                  ? translate(locale, 'xwhmServer.backupDestinations.restHint')
+                  : undefined}
               required
             >
               {({ id, describedBy }) => <Input id={id} technicalLtr value={endpoint} aria-describedby={describedBy} onChange={(e) => setEndpoint(e.target.value)} />}
@@ -611,8 +604,14 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
             </div>
           )}
 
-          {kind !== 'local' && kind !== 's3' && kind !== 'backblaze' && (
-            <Field label={translate(locale, 'xwhmServer.backupDestinations.username')} required>
+          {(kind === 'azure' || kind === 'google') && (
+            <Field label={t(kind === 'azure' ? 'xwhmServer.backupDestinations.container' : 'xwhmServer.backupDestinations.bucket')} required>
+              {({ id }) => <Input id={id} technicalLtr value={bucket} onChange={(e) => setBucket(e.target.value)} />}
+            </Field>
+          )}
+
+          {kind !== 'local' && kind !== 's3' && kind !== 'backblaze' && kind !== 'google' && (
+            <Field label={t(kind === 'azure' ? 'xwhmServer.backupDestinations.storageAccount' : 'xwhmServer.backupDestinations.username')} required>
               {({ id }) => <Input id={id} technicalLtr value={username} onChange={(e) => setUsername(e.target.value)} />}
             </Field>
           )}
@@ -653,69 +652,63 @@ export default function BackupDestinationsPage(props: WorkspacePageProps) {
         description={translate(locale, 'xwhmServer.backupDestinations.secretsStayServerNeverShown')}
       >
         <div className="space-y-6">
-          <section className="space-y-4" aria-labelledby="backup-ssh-key-heading">
-            <h3 id="backup-ssh-key-heading" className="text-[14px] font-semibold text-text">
-              {translate(locale, 'xwhmServer.backupDestinations.sshKeySftpRsync')}
-            </h3>
+          <div className="ds-form">
+            <Field label={t('xwhmServer.backupDestinations.profileKind')}>
+              {({ id }) => (
+                <Select
+                  id={id}
+                  value={profileKind}
+                  onValueChange={(next) => {
+                    setProfileKind(next as ProfileKind)
+                    setSecret('')
+                    setCreatedKey(null)
+                  }}
+                  options={PROFILE_KINDS.map(([value, key]) => ({ value, label: t(key) }))}
+                />
+              )}
+            </Field>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={translate(locale, 'xwhmServer.backupDestinations.profileReference')}>
-                {({ id }) => <Input id={id} technicalLtr value={keyRef} onChange={(e) => setKeyRef(e.target.value)} placeholder="sftp-primary" />}
+              <Field label={translate(locale, 'xwhmServer.backupDestinations.profileReference')} required>
+                {({ id }) => <Input id={id} technicalLtr value={profileRef} onChange={(e) => setProfileRef(e.target.value)} placeholder={`${profileKind}-offsite`} />}
               </Field>
-              <Field label={translate(locale, 'xwhmServer.common.label')}>
-                {({ id }) => <Input id={id} value={keyLabel} onChange={(e) => setKeyLabel(e.target.value)} placeholder={translate(locale, 'xwhmServer.backupDestinations.primaryOffsite')} />}
+              <Field label={translate(locale, 'xwhmServer.common.label')} required>
+                {({ id }) => <Input id={id} value={profileLabel} onChange={(e) => setProfileLabel(e.target.value)} placeholder={translate(locale, 'xwhmServer.backupDestinations.primaryOffsite')} />}
               </Field>
+              {profileKind === 's3' && (
+                <Field label={translate(locale, 'xwhmServer.backupDestinations.accessKeyId')} required>
+                  {({ id }) => <Input id={id} autoComplete="off" technicalLtr value={accessKeyId} onChange={(e) => setAccessKeyId(e.target.value)} />}
+                </Field>
+              )}
+              {profileKind !== 'ssh' && profileKind !== 'google' && (
+                <Field
+                  label={t(profileKind === 's3'
+                    ? 'xwhmServer.backupDestinations.secretAccessKey'
+                    : profileKind === 'azure' ? 'xwhmServer.backupDestinations.accountKey' : 'xwhmServer.common.password')}
+                  required
+                >
+                  {({ id }) => <Input id={id} type="password" autoComplete="new-password" technicalLtr value={secret} onChange={(e) => setSecret(e.target.value)} />}
+                </Field>
+              )}
             </div>
-            <Button variant="primary" loading={submitting} disabled={!keyRef.trim() || !keyLabel.trim()} onClick={() => void handleCreateSshKey()}>
-              {translate(locale, 'xwhmServer.backupDestinations.generateSshKeyPair')}
+            {profileKind === 'google' && (
+              <Field label={t('xwhmServer.backupDestinations.serviceAccountKey')} hint={t('xwhmServer.backupDestinations.serviceAccountHint')} required>
+                {({ id, describedBy }) => (
+                  <textarea id={id} aria-describedby={describedBy} rows={5} dir="ltr" autoComplete="off" spellCheck={false} value={secret} onChange={(e) => setSecret(e.target.value)} className="ds-input font-mono" />
+                )}
+              </Field>
+            )}
+            <Button
+              variant="primary"
+              loading={submitting}
+              disabled={!profileRef.trim() || !profileLabel.trim() || (profileKind !== 'ssh' && !secret.trim()) || (profileKind === 's3' && !accessKeyId.trim())}
+              onClick={() => void handleCreateProfile()}
+            >
+              {t(profileKind === 'ssh' ? 'xwhmServer.backupDestinations.generateSshKeyPair' : 'xwhmServer.backupDestinations.saveProfile')}
             </Button>
-
             {createdKey?.publicKey && (
               <CodeBlock title={createdKey.label} language="authorized_keys" wrap code={createdKey.publicKey} />
             )}
-          </section>
-
-          <section className="space-y-4" aria-labelledby="backup-ftp-login-heading">
-            <h3 id="backup-ftp-login-heading" className="text-[14px] font-semibold text-text">
-              {translate(locale, 'xwhmServer.backupDestinations.ftpLoginOverTlsOnly')}
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <Field label={translate(locale, 'xwhmServer.backupDestinations.profileReference')}>
-                {({ id }) => <Input id={id} technicalLtr value={ftpRef} onChange={(e) => setFtpRef(e.target.value)} placeholder="ftp-offsite" />}
-              </Field>
-              <Field label={translate(locale, 'xwhmServer.common.label')}>
-                {({ id }) => <Input id={id} value={ftpLabel} onChange={(e) => setFtpLabel(e.target.value)} placeholder={translate(locale, 'xwhmServer.backupDestinations.offsiteFtp')} />}
-              </Field>
-              <Field label={translate(locale, 'xwhmServer.common.password')}>
-                {({ id }) => <Input id={id} type="password" autoComplete="new-password" technicalLtr value={ftpPassword} onChange={(e) => setFtpPassword(e.target.value)} />}
-              </Field>
-            </div>
-            <Button variant="primary" loading={submitting} disabled={!ftpRef.trim() || !ftpLabel.trim() || !ftpPassword} onClick={() => void handleCreateFtpLogin()}>
-              {translate(locale, 'xwhmServer.backupDestinations.saveFtpLogin')}
-            </Button>
-          </section>
-
-          <section className="space-y-4" aria-labelledby="backup-s3-key-heading">
-            <h3 id="backup-s3-key-heading" className="text-[14px] font-semibold text-text">
-              {translate(locale, 'xwhmServer.backupDestinations.s3KeyPair')}
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label={translate(locale, 'xwhmServer.backupDestinations.profileReference')}>
-                {({ id }) => <Input id={id} technicalLtr value={s3Ref} onChange={(e) => setS3Ref(e.target.value)} placeholder="s3-offsite" />}
-              </Field>
-              <Field label={translate(locale, 'xwhmServer.common.label')}>
-                {({ id }) => <Input id={id} value={s3Label} onChange={(e) => setS3Label(e.target.value)} placeholder={translate(locale, 'xwhmServer.backupDestinations.offsiteS3')} />}
-              </Field>
-              <Field label={translate(locale, 'xwhmServer.backupDestinations.accessKeyId')}>
-                {({ id }) => <Input id={id} autoComplete="off" technicalLtr value={s3KeyId} onChange={(e) => setS3KeyId(e.target.value)} />}
-              </Field>
-              <Field label={translate(locale, 'xwhmServer.backupDestinations.secretAccessKey')}>
-                {({ id }) => <Input id={id} type="password" autoComplete="new-password" technicalLtr value={s3Secret} onChange={(e) => setS3Secret(e.target.value)} />}
-              </Field>
-            </div>
-            <Button variant="primary" loading={submitting} disabled={!s3Ref.trim() || !s3Label.trim() || !s3KeyId.trim() || !s3Secret.trim()} onClick={() => void handleCreateS3Key()}>
-              {translate(locale, 'xwhmServer.backupDestinations.saveS3Key')}
-            </Button>
-          </section>
+          </div>
 
           {credentials.length > 0 && (
             <Card flush>

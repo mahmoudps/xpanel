@@ -108,14 +108,23 @@ fn write_record(store: &StateStore, record: &SourceRecord) -> Result<()> {
 
 /// The account's live transfer mark (`AccountSetting::EdgeMoved`), read by the agent's compiler
 /// while the account is suspended: `ipv4` null while frozen, the destination's address once cut
-/// over.
+/// over. The closed copy a standby server keeps has it too, with the address of its primary.
 fn moved_rel(store: &StateStore, aid: &str) -> Result<Option<String>> {
     store.account_setting_path(aid, AccountSetting::EdgeMoved)
 }
 
-fn write_moved(store: &StateStore, aid: &str, ipv4: Option<&str>, hostname: &str) -> Result<()> {
+pub(crate) fn write_moved(
+    store: &StateStore,
+    aid: &str,
+    ipv4: Option<&str>,
+    hostname: &str,
+) -> Result<()> {
     let rel = moved_rel(store, aid)?
         .ok_or_else(|| refuse(ErrorCode::NotFound, "account not found", None))?;
+    // Two servers behind private addresses can have the same one: visitors sent to it come back
+    // here without end, so the account answers that it is moving instead.
+    let here = store.get_account_by_id(aid)?.map(|a| a.ipv4);
+    let ipv4 = ipv4.filter(|to| here.as_deref() != Some(to));
     store.write_setting_json(
         &rel,
         &json!({ "version": 1, "ipv4": ipv4, "hostname": hostname, "movedAt": xpanel_state::now_iso_utc() }),
@@ -123,7 +132,7 @@ fn write_moved(store: &StateStore, aid: &str, ipv4: Option<&str>, hostname: &str
     )
 }
 
-fn clear_moved(store: &StateStore, aid: &str) -> Result<()> {
+pub(crate) fn clear_moved(store: &StateStore, aid: &str) -> Result<()> {
     match moved_rel(store, aid)? {
         Some(rel) => store.remove_setting(&rel),
         None => Ok(()),
@@ -136,6 +145,32 @@ pub(crate) fn hold_copy(store: &StateStore, aid: &str) -> Result<()> {
     match store.account_setting_path(aid, AccountSetting::EdgeArriving)? {
         Some(rel) => store.write_setting_json(&rel, &json!({ "version": 1 }), 0o640),
         None => Err(refuse(ErrorCode::NotFound, "account not found", None)),
+    }
+}
+
+/// Refuses the sign-ins of an account whose copy is closed: another server serves it, with the
+/// second step and the sign-ins it has there.
+pub(crate) async fn assert_served_here(state: &AppState, account: Option<&str>) -> Api<()> {
+    let Some(id) = account.map(str::to_owned) else {
+        return Ok(());
+    };
+    let store = state.store.clone();
+    let closed = tokio::task::spawn_blocking(move || {
+        store.read_account_setting::<Value>(&id, AccountSetting::EdgeArriving)
+    });
+    let closed = closed.await.map_err(|_| {
+        ApiError::unchanged(
+            ErrorCode::ServiceUnavailable,
+            "the account could not be read",
+        )
+    })?;
+    match closed.map_err(api)? {
+        Some(_) => Err(api(refuse(
+            ErrorCode::Forbidden,
+            "another server still serves this account; sign in there",
+            Some("account_elsewhere"),
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -559,6 +594,15 @@ pub(crate) async fn peer(
         )
         .await;
     }
+    if out["stage"] == "cutover" {
+        // The other server may have taken the zones over at the members of the DNS cluster.
+        let zones = state.store.list_zones(Some(&acc.id)).map_err(api)?;
+        let zones: Vec<String> = zones.into_iter().map(|z| z.name).collect();
+        let (state, caller) = (state.clone(), caller.clone());
+        tokio::spawn(async move {
+            crate::routes::xwhm::take_over_zones(&state, &caller, &zones).await;
+        });
+    }
     Ok(out)
 }
 
@@ -594,18 +638,42 @@ pub(crate) async fn step(
     step: &str,
     body: Value,
 ) -> Api<Value> {
-    let reply = crate::server_nodes::call_node(
-        state,
-        node,
-        "POST",
-        &format!("/api/server/nodes/peer/live/{username}/{step}"),
-        Some(body),
-    )
-    .await?;
+    let reply = ask(state, node, username, step, body).await?;
     if !confirmed(step, &reply) {
         return Err(unconfirmed_step());
     }
     Ok(reply)
+}
+
+async fn ask(
+    state: &AppState,
+    node: &Value,
+    username: &str,
+    step: &str,
+    body: Value,
+) -> Api<Value> {
+    let path = format!("/api/server/nodes/peer/live/{username}/{step}");
+    crate::server_nodes::call_node(state, node, "POST", &path, Some(body)).await
+}
+
+/// Gives an account back to its source. `asked` says that an earlier request went out and its
+/// answer was never saved: a source that holds the account no more took it back then.
+pub(crate) async fn give_back(
+    state: &AppState,
+    node: &Value,
+    username: &str,
+    body: Value,
+    asked: bool,
+) -> Api<()> {
+    let reply = ask(state, node, username, "revert", body).await?;
+    if !given_back(&reply, asked) {
+        return Err(unconfirmed_step());
+    }
+    Ok(())
+}
+
+fn given_back(reply: &Value, asked: bool) -> bool {
+    confirmed("revert", reply) || (asked && reply["reverted"] == false)
 }
 
 /// How long a failed move goes on asking a source it cannot reach to open the account again.
@@ -945,6 +1013,15 @@ pub(crate) async fn revert_cutover(
 mod tests {
     use super::*;
     use xpanel_state::DnsRecordType;
+
+    #[test]
+    fn an_account_given_back_before_the_answer_was_saved_counts_as_given_back() {
+        let gone = json!({ "reverted": false });
+        assert!(!given_back(&gone, false) && given_back(&gone, true));
+        let taken = json!({ "reverted": true, "stage": "cutover" });
+        assert!(given_back(&taken, false) && given_back(&taken, true));
+        assert!(!given_back(&json!({}), true));
+    }
 
     #[test]
     fn live_transfer_steps_require_positive_evidence_before_advancing_or_removing_a_copy() {

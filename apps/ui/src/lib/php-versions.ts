@@ -13,14 +13,18 @@ export interface PhpVersionChoice {
   readonly lifecycle: PhpLifecycle | null
 }
 
-// `PHP 8.3`, followed by its support state once the version is past active support.
+// `Node.js 24`, followed by its support state once the version is past active support.
+export function versionLabel(locale: LocaleCode, name: string, lifecycle: PhpLifecycle | null | undefined): string {
+  const state = lifecycle?.state
+  return state && state !== 'active' ? `${name} (${stateLabel(locale, state)})` : name
+}
+
 export function phpVersionLabel(
   locale: LocaleCode,
   version: string,
   lifecycle: PhpLifecycle | null | undefined,
 ): string {
-  const state = lifecycle?.state
-  return state && state !== 'active' ? `PHP ${version} (${stateLabel(locale, state)})` : `PHP ${version}`
+  return versionLabel(locale, `PHP ${version}`, lifecycle)
 }
 
 // The choices of a version selector as the server reports them, newest first. The saved

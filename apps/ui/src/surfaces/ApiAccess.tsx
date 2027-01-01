@@ -29,8 +29,10 @@ import {
 import { ApiError, apiGet, apiPost } from '../lib/api-client.ts'
 import { isNetwork } from '../lib/form-rules.ts'
 import { formatDateTime } from '../lib/formatters.ts'
-import { useI18n } from '../lib/i18n.tsx'
+import { loadNamespace, useI18n } from '../lib/i18n.tsx'
 import { useLiveResource } from '../lib/live-resource.ts'
+
+await loadNamespace('apiTokens')
 
 /** The roles a token can carry, as `GET /api/auth/api-tokens` names them. */
 type TokenRole = 'root' | 'reseller' | 'user' | 'team' | 'mailbox'
@@ -92,15 +94,15 @@ export function ApiAccessPanel({
 
   const role = data?.role ?? null
   const createAction = {
-    label: t('apiAccess.create'),
+    label: t('apiTokens.create'),
     icon: <Plus className="size-4" aria-hidden="true" />,
     onClick: () => setOpen(true),
     disabled: loading || stale || !role || !canManage,
   }
-  const roleLabel = role ? t(`apiAccess.role.${role}`) : '—'
+  const roleLabel = role ? t(`apiTokens.role.${role}`) : '—'
   const roleNote = (
     <p className="min-w-0 max-w-md text-[13px] leading-(--ds-lh-13) text-text-2 wrap-anywhere">
-      {t('apiAccess.roleNote', { role: roleLabel })}
+      {t('apiTokens.roleNote', { role: roleLabel })}
     </p>
   )
   const sectionHeading = sectionTitle && <h2 className="text-[16px] font-semibold wrap-anywhere">{sectionTitle}</h2>
@@ -114,7 +116,7 @@ export function ApiAccessPanel({
   const canLimitDomains = role !== null && role !== 'mailbox'
 
   const grantOptions = useMemo(
-    () => (['none', 'read', 'write'] as const).map((g) => ({ value: g, label: t(`apiAccess.grant.${g}`) })),
+    () => (['none', 'read', 'write'] as const).map((g) => ({ value: g, label: t(`apiTokens.grant.${g}`) })),
     [t],
   )
 
@@ -144,12 +146,12 @@ export function ApiAccessPanel({
       setDomains('')
       setGrants({})
       setEverything(false)
-      pushToast({ tone: 'ok', title: t('apiAccess.created') })
+      pushToast({ tone: 'ok', title: t('apiTokens.created') })
       await reload()
     } catch (err) {
       pushToast({
         tone: err instanceof ApiError && err.unknownOutcome ? 'warn' : 'bad',
-        title: t('apiAccess.createFailed'),
+        title: t('apiTokens.createFailed'),
         description: err instanceof Error ? err.message : undefined,
       })
     } finally {
@@ -161,7 +163,7 @@ export function ApiAccessPanel({
     () => [
       {
         id: 'name',
-        header: t('apiAccess.column.name'),
+        header: t('apiTokens.column.name'),
         mobileRole: 'primary',
         sortValue: (row) => row.name,
         cell: (row) => (
@@ -173,29 +175,29 @@ export function ApiAccessPanel({
       },
       {
         id: 'state',
-        header: t('apiAccess.column.state'),
+        header: t('apiTokens.column.state'),
         mobileRole: 'metric',
         cell: (row) => (
           <StatusBadge
             tone={row.state === 'active' ? 'ok' : row.state === 'expired' ? 'warn' : 'bad'}
-            label={t(`apiAccess.state.${row.state}`)}
+            label={t(`apiTokens.state.${row.state}`)}
           />
         ),
       },
       {
         id: 'reach',
-        header: t('apiAccess.column.reach'),
+        header: t('apiTokens.column.reach'),
         cell: (row) => (
           <div className="text-[13px] text-text-2">
-            <div>{row.accounts.length ? t('apiAccess.reach.accounts', { count: row.accounts.length }) : roleLabel}</div>
-            {row.domains.length ? <div>{t('apiAccess.reach.domains', { count: row.domains.length })}</div> : null}
+            <div>{row.accounts.length ? t('apiTokens.reach.accounts', { count: row.accounts.length }) : roleLabel}</div>
+            {row.domains.length ? <div>{t('apiTokens.reach.domains', { count: row.domains.length })}</div> : null}
             {row.allowedIps.length ? <div className="font-mono text-[12px]"><Bdi>{row.allowedIps.join(', ')}</Bdi></div> : null}
           </div>
         ),
       },
       {
         id: 'lastUsed',
-        header: t('apiAccess.column.lastUsed'),
+        header: t('apiTokens.column.lastUsed'),
         mobileRole: 'secondary',
         cell: (row) => (
           <div className="text-[13px]">
@@ -206,7 +208,7 @@ export function ApiAccessPanel({
       },
       {
         id: 'expiresAt',
-        header: t('apiAccess.column.expires'),
+        header: t('apiTokens.column.expires'),
         cell: (row) => <DateCell>{row.expiresAt ? formatDateTime(row.expiresAt, locale) : '—'}</DateCell>,
       },
     ],
@@ -219,7 +221,7 @@ export function ApiAccessPanel({
       action: row => row.state === 'active' && canManage && (
         <Button size="sm" variant="ghost" onClick={() => setRevoking(row)}>
           <ShieldOff className="size-4 me-1" />
-          {t('apiAccess.revoke')}
+          {t('apiTokens.revoke')}
         </Button>
       ),
     },
@@ -228,12 +230,12 @@ export function ApiAccessPanel({
   const snippets = {
     curl: {
       language: 'Shell',
-      title: t('apiAccess.snippet.curl'),
+      title: t('apiTokens.snippet.curl'),
       code: ['curl -H "Authorization: Bearer $XPANEL_TOKEN" \\', `  "${origin}/api/access"`].join('\n'),
     },
     sdk: {
       language: 'TypeScript',
-      title: t('apiAccess.snippet.sdk'),
+      title: t('apiTokens.snippet.sdk'),
       code: [
         "import { createClient } from '@xpanel/sdk'",
         '',
@@ -251,7 +253,7 @@ export function ApiAccessPanel({
     },
     mcp: {
       language: 'JSON',
-      title: t('apiAccess.snippet.mcp'),
+      title: t('apiTokens.snippet.mcp'),
       code: JSON.stringify(
         { mcpServers: { xpanel: { type: 'http', url: `${origin}/api/mcp`, headers: { Authorization: 'Bearer ${XPANEL_TOKEN}' } } } },
         null,
@@ -260,7 +262,7 @@ export function ApiAccessPanel({
     },
     stdio: {
       language: 'Shell',
-      title: t('apiAccess.snippet.stdio'),
+      title: t('apiTokens.snippet.stdio'),
       code: surface === 'server' ? 'xpanel-mcp server' : 'xpanel-mcp account',
     },
   }
@@ -302,8 +304,8 @@ export function ApiAccessPanel({
               )}
             </>
           }
-          emptyTitle={t('apiAccess.emptyTitle')}
-          emptyDescription={t('apiAccess.emptyBody')}
+          emptyTitle={t('apiTokens.emptyTitle')}
+          emptyDescription={t('apiTokens.emptyBody')}
           scrollRegionLabel={sectionTitle ?? header?.title ?? t('apiAccess.title')}
         />
       )}
@@ -311,11 +313,11 @@ export function ApiAccessPanel({
 
       <Card>
         <CardHeader
-          title={t('apiAccess.connectTitle')}
-          subtitle={t('apiAccess.connectBody')}
+          title={t('apiTokens.connectTitle')}
+          subtitle={t('apiTokens.connectBody')}
           actions={
             <a className="text-[14px] text-accent underline underline-offset-2" href={openapi} target="_blank" rel="noreferrer">
-              {t('apiAccess.openapi')}
+              {t('apiTokens.openapi')}
             </a>
           }
         />
@@ -336,7 +338,7 @@ export function ApiAccessPanel({
       <Drawer
         open={open}
         onOpenChange={setOpen}
-        title={t('apiAccess.create')}
+        title={t('apiTokens.create')}
         footer={
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => setOpen(false)}>{t('common.cancel')}</Button>
@@ -350,37 +352,37 @@ export function ApiAccessPanel({
                 || Boolean(ips.trim() && splitList(ips).length === 0)}
               onClick={() => void create()}
             >
-              {t('apiAccess.createButton')}
+              {t('apiTokens.createButton')}
             </Button>
           </div>
         }
       >
         <div className="ds-form">
-          <p className="text-[14px] text-text-2">{t('apiAccess.roleNote', { role: roleLabel })}</p>
-          <Field label={t('apiAccess.field.name')} hint={t('apiAccess.field.nameHint')} required>
+          <p className="text-[14px] text-text-2">{t('apiTokens.roleNote', { role: roleLabel })}</p>
+          <Field label={t('apiTokens.field.name')} hint={t('apiTokens.field.nameHint')} required>
             {({ id }) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} placeholder="ci-deploy" technicalLtr />}
           </Field>
-          <Field label={t('apiAccess.field.expiry')} hint={t('apiAccess.field.expiryHint')} required>
+          <Field label={t('apiTokens.field.expiry')} hint={t('apiTokens.field.expiryHint')} required>
             {({ id }) => (
               <Input id={id} type="number" min={1} max={365} value={days} onChange={(e) => setDays(e.target.value)} technicalLtr />
             )}
           </Field>
-          <Field label={t('apiAccess.field.ips')} hint={t('apiAccess.field.ipsHint')} problem={splitList(ips).every(isNetwork) ? null : t('forms.network')}>
+          <Field label={t('apiTokens.field.ips')} hint={t('apiTokens.field.ipsHint')} problem={splitList(ips).every(isNetwork) ? null : t('forms.network')}>
             {({ id }) => <Input id={id} value={ips} onChange={(e) => setIps(e.target.value)} placeholder="198.51.100.10/32" technicalLtr />}
           </Field>
           {canLimitAccounts ? (
-            <Field label={t('apiAccess.field.accounts')} hint={t('apiAccess.field.accountsHint')}>
+            <Field label={t('apiTokens.field.accounts')} hint={t('apiTokens.field.accountsHint')}>
               {({ id }) => <Input id={id} value={accounts} onChange={(e) => setAccounts(e.target.value)} technicalLtr />}
             </Field>
           ) : null}
           {canLimitDomains ? (
-            <Field label={t('apiAccess.field.domains')} hint={t('apiAccess.field.domainsHint')}>
+            <Field label={t('apiTokens.field.domains')} hint={t('apiTokens.field.domainsHint')}>
               {({ id }) => <Input id={id} value={domains} onChange={(e) => setDomains(e.target.value)} placeholder="example.com" technicalLtr />}
             </Field>
           ) : null}
           <fieldset className="space-y-4">
-            <legend className="text-[14px] font-medium text-text-1">{t('apiAccess.field.scopes')}</legend>
-            <Switch checked={everything} onCheckedChange={setEverything} label={t('apiAccess.field.everything', { role: roleLabel })} />
+            <legend className="text-[14px] font-medium text-text-1">{t('apiTokens.field.scopes')}</legend>
+            <Switch checked={everything} onCheckedChange={setEverything} label={t('apiTokens.field.everything', { role: roleLabel })} />
             {everything ? null : (
               <div className="grid gap-2 sm:grid-cols-2">
                 {(data?.resources ?? []).map((resource) => (
@@ -406,14 +408,14 @@ export function ApiAccessPanel({
         onOpenChange={(next) => {
           if (!next) setSecret(null)
         }}
-        title={t('apiAccess.secretTitle')}
+        title={t('apiTokens.secretTitle')}
         footer={
           <Button variant="primary" onClick={() => setSecret(null)}>{t('common.close')}</Button>
         }
       >
         <div className="space-y-4 text-[14px]">
-          <p className="text-text-2">{t('apiAccess.secretBody')}</p>
-          {secret && <CodeBlock title={t('apiAccess.column.name')} language="Bearer" code={secret} />}
+          <p className="text-text-2">{t('apiTokens.secretBody')}</p>
+          {secret && <CodeBlock title={t('apiTokens.column.name')} language="Bearer" code={secret} />}
         </div>
       </Dialog>
 
@@ -424,14 +426,14 @@ export function ApiAccessPanel({
         onOpenChange={(next) => {
           if (!next) setRevoking(null)
         }}
-        title={t('apiAccess.revokeTitle')}
-        description={t('apiAccess.revokeBody', { name: revoking?.name ?? '' })}
-        confirmLabel={t('apiAccess.revoke')}
+        title={t('apiTokens.revokeTitle')}
+        description={t('apiTokens.revokeBody', { name: revoking?.name ?? '' })}
+        confirmLabel={t('apiTokens.revoke')}
         destructive
         onConfirm={async () => {
           if (!revoking) return
           await apiPost(`/api/auth/api-tokens/${encodeURIComponent(revoking.id)}/revoke`, {})
-          pushToast({ tone: 'ok', title: t('apiAccess.revoked') })
+          pushToast({ tone: 'ok', title: t('apiTokens.revoked') })
           await reload()
         }}
       />

@@ -1,0 +1,41 @@
+{
+  "passed": true,
+  "description": "14583f8b6954d8948db2ebafe11a9c4dcd1d22f7ec1da3e108c2988a711a4f69",
+  "at": "2026-12-31T17:53:40.535Z",
+  "seconds": 138,
+  "versions": [
+    "1.47.0",
+    "1.46.2"
+  ],
+  "stages": [
+    {
+      "stage": "install 1.46.2",
+      "seconds": 51
+    },
+    {
+      "stage": "write",
+      "seconds": 3
+    },
+    {
+      "stage": "back up",
+      "seconds": 3
+    },
+    {
+      "stage": "update to 1.47.0",
+      "seconds": 27
+    },
+    {
+      "stage": "restore",
+      "seconds": 18
+    },
+    {
+      "stage": "remove",
+      "seconds": 27,
+      "memoryMb": {
+        "all": 185,
+        "largest": 185
+      }
+    }
+  ],
+  "failure": null
+}

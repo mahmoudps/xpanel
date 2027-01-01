@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { allowing, byNeed, learned, type Found } from './site.ts'
-import { exceptionFor, isField, levelNow, withLevel, type SitesView } from './waf.ts'
+import { exceptionFor, isField, levelNow, withLevel } from './waf.ts'
 
 const DAY = 86_400_000
 const found = (over: Partial<Found>): Found => ({
@@ -19,12 +19,12 @@ describe('the level of a website', () => {
   })
 
   it('changes without losing the exceptions and the cookies of the website', () => {
-    const sites = { 'a.example': { accountId: 'a', modsecurity: true, level: 'strict' as const, cookies: false, exceptions: [{ rule: 1 }] } }
+    const sites = { 'a.example': { accountId: 'a', modsecurity: true, level: 'strict' as const, cookies: false, blockAiCrawlers: true, exceptions: [{ rule: 1 }] } }
     const site = [{ name: 'a.example', accountId: 'a' }]
     expect(withLevel(sites, site, 'adaptive')).toEqual({
-      'a.example': { accountId: 'a', modsecurity: true, level: 'adaptive', cookies: false, exceptions: [{ rule: 1 }] },
+      'a.example': { accountId: 'a', modsecurity: true, level: 'adaptive', cookies: false, blockAiCrawlers: true, exceptions: [{ rule: 1 }] },
     })
-    expect(withLevel(sites, site, null)).toEqual({ 'a.example': { accountId: 'a', modsecurity: true, cookies: false, exceptions: [{ rule: 1 }] } })
+    expect(withLevel(sites, site, null)).toEqual({ 'a.example': { accountId: 'a', modsecurity: true, cookies: false, blockAiCrawlers: true, exceptions: [{ rule: 1 }] } })
     // Another account has the name now, so nothing of the entry counts.
     expect(withLevel(sites, [{ name: 'a.example', accountId: 'b' }], null)).toEqual({})
   })
@@ -32,7 +32,7 @@ describe('the level of a website', () => {
 
 describe('an exception', () => {
   it('holds for its page and its field only', () => {
-    const sites = { revision: '', policy: { sites: { 'a.example': { accountId: 'a', modsecurity: true, exceptions: [{ rule: 5, path: '/cart', field: 'ARGS:note' }] } } } } as SitesView
+    const sites = { revision: '', policy: { sites: { 'a.example': { accountId: 'a', modsecurity: true, exceptions: [{ rule: 5, path: '/cart', field: 'ARGS:note' }] } } } }
     const hit = { site: 'a.example', rule: 5, path: '/cart/add', field: 'ARGS:note' }
     expect(exceptionFor(sites, hit)).not.toBeNull()
     expect(exceptionFor(sites, { ...hit, field: 'ARGS:name' })).toBeNull()

@@ -198,12 +198,13 @@ Server status.
 | Security | 8 | Web application firewall (`waf`) | `/security/waf` | security |
 | Software | 1 | Packages & modules (`packages`) | `/software/packages` | software |
 | Software | 2 | App catalog (`app-installer`) | `/software/installer` | software |
-| Software | 3 | Optimize website (`optimize-website`) | `/software/optimize` | software |
-| Software | 4 | Applications (`applications`) | `/software/apps` | software |
-| Software | 5 | PHP (`php`) | `/software/php` | software |
-| Software | 6 | Containers (`containers`) | `/software/containers` | software |
-| Software | 7 | Redis & Memcached (`cache`) | `/software/cache` | software |
-| Software | 8 | .htaccess editor (`htaccess`) | `/software/htaccess` | software |
+| Software | 3 | WordPress (`wordpress`) | `/software/wordpress` | software |
+| Software | 4 | Optimize website (`optimize-website`) | `/software/optimize` | software |
+| Software | 5 | Applications (`applications`) | `/software/apps` | software |
+| Software | 6 | PHP (`php`) | `/software/php` | software |
+| Software | 7 | Containers (`containers`) | `/software/containers` | software |
+| Software | 8 | Redis & Memcached (`cache`) | `/software/cache` | software |
+| Software | 9 | .htaccess editor (`htaccess`) | `/software/htaccess` | software |
 | Advanced | 1 | Terminal (`terminal`) | `/advanced/terminal` | advanced |
 | Advanced | 2 | Cron jobs (`cron`) | `/advanced/cron` | advanced |
 | Advanced | 3 | Network tools (`network-tools`) | `/advanced/network-tools` | advanced |
@@ -267,7 +268,7 @@ page. Site health and Resources & quotas move from General to Metrics, where sit
 | Domains | Redirects | Redirects |
 | Domains | Zone Editor | Zone editor |
 | Domains | Dynamic DNS | Dynamic DNS |
-| Domains | WordPress Management | Not provided as a page; WordPress installs through App catalog and Applications |
+| Domains | WordPress Management | WordPress |
 | Metrics | Visitors, Errors, Raw Access | Site logs |
 | Metrics | Site Quality Monitoring | Site health |
 | Metrics | Bandwidth | Traffic & bandwidth |
@@ -352,6 +353,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Backup | 2 | Backup destinations (`backup-destinations`) | `/whm/backups/destinations` | backups |
 | Backup | 3 | Restore accounts (`restore-accounts`) | `/whm/backups/restore` | backups |
 | Backup | 4 | Restore files (`restore-files`) | `/whm/backups/files` | backups |
+| Backup | 5 | Recovery (`recovery`) | `/whm/backups/recovery` | backups |
 | Clusters | 1 | DNS cluster (`dns-cluster`) | `/whm/dns/cluster` | domains |
 | Server status | 1 | Server dashboard (`dashboard`) | `/whm?view=overview` | home |
 | Server status | 2 | Apache status (`web-status`) | `/whm/services/web-status` | services |
@@ -367,6 +369,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Transfers | 2 | Transfer tool (`transfer-tool`) | `/whm/transfers` | backups |
 | Transfers | 3 | Move a server (`move-server`) | `/whm/move-server` | backups |
 | Transfers | 4 | Server migration (`server-migration`) | `/whm/transfers/server` | backups |
+| Transfers | 5 | Standby server (`standby`) | `/whm/transfers/standby` | backups |
 | Themes | 1 | Branding & themes (`branding`) | `/whm/panel/branding` | panel |
 | Packages | 1 | Plans (`plans`) | `/whm/plans` | accounts |
 | Packages | 2 | Feature lists (`feature-lists`) | `/whm/plans/features` | accounts |
@@ -386,7 +389,7 @@ media, web-application selectors) are not part of the base product and have no x
 | IP functions | 1 | IP addresses (`ip-addresses`) | `/whm/server/ips` | server |
 | Software | 1 | PHP versions and handlers (`php`) | `/whm/software/php` | software |
 | Software | 2 | Software center (`software-catalog`) | `/whm/software/catalog` | software |
-| Software | 3 | Catalog settings (`site-software`) | `/whm/software/site-software` | software |
+| Software | 3 | App catalog (`site-software`) | `/whm/software/site-software` | software |
 | Software | 4 | Module installers (`module-installers`) | `/whm/software/modules` | software |
 | Software | 5 | System updates (`system-updates`) | `/whm/software/updates` | software |
 | Software | 6 | App runtimes (`app-runtimes`) | `/whm/software/runtimes` | software |
@@ -424,7 +427,7 @@ media, web-application selectors) are not part of the base product and have no x
 | Development | 1 | API & integrations (`api-tokens`) | `/whm/panel/api-tokens` | panel |
 | Development | 2 | Developer tools (`developer-tools`) | `/whm/panel/developer` | panel |
 | Plugins | 1 | Integrations (`integrations`) | `/whm/panel/integrations` | panel |
-| Plugins | 2 | WHMCS (`whmcs`) | `/whm/panel/whmcs` | panel |
+| Plugins | 2 | Billing systems (`whmcs`) | `/whm/panel/whmcs` | panel |
 | Plugins | 3 | Add-on services (`addon-services`) | `/whm/software/addon-services` | software |
 
 ## Reference server-panel sections → xWHM
@@ -452,15 +455,15 @@ media, web-application selectors) are not part of the base product and have no x
 | DNS Functions (zones, zone templates, email DNS records, park a domain, domain forwarding) | Domains, DNS zones, Cloudflare & DNS providers |
 | Database Services (databases, users, access hosts, profiles, repair, processes, upgrade, phpMyAdmin) | Databases, Database users, phpMyAdmin, Database processes, Database tuning, Database servers, Database upgrade, Redis, MongoDB |
 | IP Functions | IP addresses |
-| Software (Perl modules, distro packages, module installers, PHP manager and INI editor, NGINX manager, system update, web server build) | PHP versions and handlers, Software center, Catalog settings, Module installers, System updates, App runtimes, Containers, Container engine, Application deployments, Go & Java projects, Composer diagnostics; NGINX: Service configuration → NGINX reverse proxy |
+| Software (Perl modules, distro packages, module installers, PHP manager and INI editor, NGINX manager, system update, web server build) | PHP versions and handlers, Software center, App catalog, Module installers, System updates, App runtimes, Containers, Container engine, Application deployments, Go & Java projects, Composer diagnostics; NGINX: Service configuration → NGINX reverse proxy |
 | Email (deliverability, country and domain filters, greylisting, delivery reports, queue, troubleshooter, mailbox conversion and repair, spam daemon, statistics, relayers) | Mail queue, Delivery reports, Mail monitor, Mail routing, SMTP relay, Outbound mail routing, Inbound spam protection, Mail quality, Mailbox maintenance, Mail BCC copies, Mail campaigns & automation |
 | System Health (process killer, process manager, disk usage, running processes) | Server health, Alerts, Repair center, Processes, Disk usage, Resource limits, Performance history, Traffic monitor, IO monitor, Logs, Benchmark |
-| Panel (product section: change log, customization, site software, plugins, news, upgrade) | Upgrade, Announcements; customization: Themes → Branding & themes; site software: Software → Catalog settings; plugins: Plugins |
+| Panel (product section: change log, customization, site software, plugins, news, upgrade) | Upgrade, Announcements; customization: Themes → Branding & themes; site software: Software → App catalog; plugins: Plugins |
 | SSL/TLS (CSR, install, AutoSSL, SSL hosts, storage, configuration) | SSL/TLS, Install a certificate |
 | Market | Not provided |
 | Restart Services | Services (restart actions) |
 | Development (API documentation, API tokens, hooks, plugin generator) | API & integrations, Developer tools |
-| Plugins | Integrations, WHMCS, Add-on services |
+| Plugins | Integrations, Billing systems, Add-on services |
 
 ## Placement of every xMail page (webmail, `:2096`)
 

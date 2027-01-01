@@ -90,7 +90,7 @@ fn server_info() -> Value {
     json!({
         "name": "xpanel",
         "title": "xPanel",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": xpanel_os::panel_release::version(),
         "description": "Manage this hosting server through its API, within the access of your credential.",
     })
 }

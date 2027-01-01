@@ -6,7 +6,7 @@ Decided 2026-11-06. The owner asked for the most efficient safe design, measured
 
 - Archives come from the account, so they are untrusted and are never parsed as root.
   The confined file worker already runs as the account UID. It runs in a transient service:
-  `MemoryMax=64M`, `MemorySwapMax=0`, `TasksMax=1` and `CPUQuota=100%`.
+  `MemoryMax=64M` (192M for archives), `MemorySwapMax=0`, `TasksMax=1` and `CPUQuota=100%`.
   Every path goes through `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`.
 - `TasksMax=1` lets the worker run only its own process. It cannot fork `tar`, `gzip` or `unzip`.
 - The install has no `-dev` packages, so no zlib, bzip2, zstd or libarchive headers.
@@ -73,7 +73,7 @@ soname (`dlopen`) after it drops to the account UID. Its own small tar (ustar, p
 (stored, deflate, zip64 sizes) code wraps them.
 
 - Efficiency: this has the same codec cost as the best candidate, because the codec dominates and is the same
-  library. It also has the lowest peak RSS (1.8 to 8.3 MiB), so it fits the 64 MiB worker with wide margin.
+  library. It also has the lowest peak RSS (1.8 to 8.3 MiB), so it fits its worker with wide margin.
 - Node zlib would parse untrusted data in the root agent, needs 73 to 94 MiB, and cannot use `openat2`.
 - System tools need `TasksMax` above 1 to fork their compressor. bzip2, zip and unzip are missing on a stock
   Ubuntu 22.04 image, and the zstd CLI peaks at 51.5 MiB.
@@ -104,14 +104,15 @@ and a single .gz, .bz2 or .zst file (decompressed beside its name).
   encrypted and multi-volume archives; unknown zip methods.
 - Modes are clamped to the 0640 file and 0750 folder ceilings, with owner read/write kept.
   Setuid, setgid, sticky and execute bits never survive. Archive owners are ignored.
-- Bombs: 10,000 entries; 512 MiB of content, or the plan disk quota if that is smaller; more than 250 times
+- Bombs: 120,000 entries; 2 GiB of content, or the plan disk quota if that is smaller; more than 250 times
   expansion once past 16 MiB; zip sizes declared up front and enforced exactly with CRC; overlapping zip entries
   refused; zstd window at most 16 MiB; kernel quota (`EDQUOT`) refuses and cleans up.
 - Compress reads only account-owned regular files and folders. Like copy, it refuses links and special files.
-- Archive operations get a 120 s worker. At most 2 run at once on a host (`archive_capacity_busy`), so browsing
-  keeps free worker slots. The agent socket for the account file route waits 150 s.
-  512 MiB is the limit because bzip2 -9 runs at about 11 MiB/s on the core above. A slower 1 vCPU host must
-  still finish within the worker budget.
+- Archive operations run as a job in a worker of their own, with 15 minutes and 192 MiB of memory. At most 2 run
+  at once on a host (`archive_capacity_busy`), so browsing keeps free worker slots.
+  The limits were 10,000 entries and 512 MiB until 2027-01-01. Seven of the eight PHP applications of the
+  application list hold more: Moodle brings 78,598 entries and Nextcloud 763 MiB. bzip2 -9 runs at about
+  11 MiB/s on the core above, so a slower 1 vCPU host still finishes 2 GiB within the worker budget.
 
 ## Not done
 

@@ -4,12 +4,13 @@
 //! a host name is resolved once, every answer is checked, and one checked literal is used.
 //! Missing programs and output that does not parse are refused, never synthesized.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::{Value, json};
+use xpanel_core::validation::is_public;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 
 use crate::executor::LinuxHostExecutor;
@@ -172,68 +173,6 @@ pub fn query(request: &Request) -> Value {
         Request::Dns { name, rtype } => json!({ "name": name, "type": rtype }),
         Request::Ping { host } | Request::Traceroute { host } => json!({ "host": host }),
         Request::Port { host, port } => json!({ "host": host, "port": port }),
-    }
-}
-
-fn in_net(ip: IpAddr, net: IpAddr, prefix: u32) -> bool {
-    match (ip, net) {
-        (IpAddr::V4(a), IpAddr::V4(n)) => {
-            let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
-            u32::from(a) & mask == u32::from(n) & mask
-        }
-        (IpAddr::V6(a), IpAddr::V6(n)) => {
-            let mask = u128::MAX.checked_shl(128 - prefix).unwrap_or(0);
-            u128::from(a) & mask == u128::from(n) & mask
-        }
-        _ => false,
-    }
-}
-
-/// Outside every loopback, private, link-local, shared, documentation, multicast and reserved
-/// range (RFC 6890 special-purpose registries); an IPv4-mapped address never is.
-pub fn is_public(ip: IpAddr) -> bool {
-    const V4: [([u8; 4], u32); 15] = [
-        ([0, 0, 0, 0], 8),
-        ([10, 0, 0, 0], 8),
-        ([100, 64, 0, 0], 10),
-        ([127, 0, 0, 0], 8),
-        ([169, 254, 0, 0], 16),
-        ([172, 16, 0, 0], 12),
-        ([192, 0, 0, 0], 24),
-        ([192, 0, 2, 0], 24),
-        ([192, 88, 99, 0], 24),
-        ([192, 168, 0, 0], 16),
-        ([198, 18, 0, 0], 15),
-        ([198, 51, 100, 0], 24),
-        ([203, 0, 113, 0], 24),
-        ([224, 0, 0, 0], 4),
-        ([240, 0, 0, 0], 4),
-    ];
-    const V6: [(u128, u32); 13] = [
-        (0, 96),
-        (0x0064_ff9b_0000_0000_0000_0000_0000_0000, 96),
-        (0x0064_ff9b_0001_0000_0000_0000_0000_0000, 48),
-        (0x0100_0000_0000_0000_0000_0000_0000_0000, 64),
-        (0x2001_0000_0000_0000_0000_0000_0000_0000, 23),
-        (0x2001_0db8_0000_0000_0000_0000_0000_0000, 32),
-        (0x2002_0000_0000_0000_0000_0000_0000_0000, 16),
-        (0x3fff_0000_0000_0000_0000_0000_0000_0000, 20),
-        (0x5f00_0000_0000_0000_0000_0000_0000_0000, 16),
-        (0xfc00_0000_0000_0000_0000_0000_0000_0000, 7),
-        (0xfe80_0000_0000_0000_0000_0000_0000_0000, 10),
-        (0xfec0_0000_0000_0000_0000_0000_0000_0000, 10),
-        (0xff00_0000_0000_0000_0000_0000_0000_0000, 8),
-    ];
-    match ip {
-        IpAddr::V4(_) => !V4
-            .iter()
-            .any(|(n, p)| in_net(ip, IpAddr::V4(Ipv4Addr::from(*n)), *p)),
-        IpAddr::V6(v6) => {
-            v6.to_ipv4_mapped().is_none()
-                && !V6
-                    .iter()
-                    .any(|(n, p)| in_net(ip, IpAddr::V6(Ipv6Addr::from(*n)), *p))
-        }
     }
 }
 
@@ -679,32 +618,6 @@ mod tests {
 
     #[test]
     fn only_public_answers_are_targets() {
-        for addr in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "172.16.0.1",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "0.0.0.0",
-            "192.0.2.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "::1",
-            "::",
-            "fe80::1",
-            "fd00::1",
-            "2001:db8::1",
-            "::ffff:8.8.8.8",
-            "64:ff9b::808:808",
-            "2002::1",
-            "ff02::1",
-        ] {
-            assert!(!is_public(ip(addr)), "{addr}");
-        }
-        for addr in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "203.0.114.9"] {
-            assert!(is_public(ip(addr)), "{addr}");
-        }
         assert_eq!(choose_target(&[]), Target::Unresolved);
         assert_eq!(
             choose_target(&[ip("8.8.8.8"), ip("10.0.0.1")]),

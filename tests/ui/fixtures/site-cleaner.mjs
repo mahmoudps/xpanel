@@ -1,4 +1,4 @@
-// What the site cleaner answers: 44 websites, one of them with four findings of every way to clean.
+// What the site cleaner answers: 44 websites, one of them with four findings of every way to clean and one of the administrator's own rules.
 const DAY = 86_400_000
 const now = new Date('2026-12-30T10:00:00Z').getTime()
 const at = (days, time = '02:14:00') => `${new Date(now - days * DAY).toISOString().slice(0, 10)}T${time}Z`
@@ -12,17 +12,19 @@ const clean = Array.from({ length: 37 }, (_, n) => [`site-${String(n + 1).padSta
 const FOUND = [0, 1, 0, 0, 2, 0, 0, 0, 5, 3, 0, 0, 1, 0, 0, 0, 0, 9, 4, 0, 0, 2, 0, 0, 0, 1, 0, 0, 3, 6]
 
 export const cleanerView = {
-  revision: 'a'.repeat(64), policy: { nightly: true, clean: false }, work: null, checkedAt: at(0), nextAt: '2026-12-31T02:00:00Z',
+  revision: 'a'.repeat(64), policy: { nightly: true, clean: false, arrival: true }, work: null, checkedAt: at(0), nextAt: '2026-12-31T02:00:00Z',
+  arrival: { state: 'watching', reason: null, since: at(4), files: 3120, missedAt: null },
   sites: [...clean, ...named].map(site),
   days: FOUND.map((found, n) => ({ day: at(29 - n).slice(0, 10), found, cleaned: Math.min(found, 3) })),
 }
 
-const found = (id, path, reason, way, certain = true) => ({ id, path, reason, certain, way, line: 3, bytes: 4096, changedAt: at(3), foundAt: at(2) })
+const found = (id, path, reason, way, certain = true) => ({ id, path, reason, certain, way, line: 3, bytes: 4096, changedAt: at(3), foundAt: at(2), rules: [], note: null })
 export const cleanerSite = {
   domain: 'news.cedar.example', account: 'cedar', state: 'infected', checkedAt: at(0), fullAt: at(3), files: 12480, failed: null,
   found: [
     found('f1', 'wp-content/uploads/2026/12/image.php', 'picture-program', 'taken'), found('f2', 'wp-includes/load.php', 'core-changed', 'original'),
     found('f3', 'index.php', 'hidden-code', 'cut'), found('f4', 'wp_options', 'database-script', 'script', false),
+    { ...found('f5', 'tools/mailer.txt', 'own-rule', 'taken', false), rules: ['bulk_mailer'], note: 'Sends mail to a list' },
   ],
   honest: [{ id: 'h1', path: 'tools/export.php', reason: 'hidden-code', at: at(9, '11:20:00'), actor: 'root' }],
   originals: [
@@ -37,6 +39,10 @@ const lines = (texts, marked = []) => ({ first: 1, of: texts.length + 34, lines:
 export const cleanerFile = id => {
   const { path, reason, certain, way } = cleanerSite.found.find(file => file.id === id) ?? cleanerSite.found[0]
   return { id, path, reason, certain, way, now: lines(source, [2]), ...(way === 'taken' ? {} : { after: lines(source.filter((_, n) => n !== 2)) }) }
+}
+
+export const cleanerRules = {
+  revision: 'r'.repeat(64), policy: { rules: 'rule bulk_mailer {\n  strings: $a = "BULK-LIST"\n  condition: $a\n}\n' }, names: ['bulk_mailer'], available: true,
 }
 
 export const cleanerTrace = {

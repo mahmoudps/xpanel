@@ -29,8 +29,8 @@ use crate::ctr_compose::{
     stack_ports, stack_units, stack_volumes,
 };
 use crate::ctr_policy::{
-    CtrPolicy, REGISTRIES_CONF, assert_trusted_image, check_feed_url, import_catalog,
-    is_trusted_image, parse_policy, policy_revision, read_catalog, read_policy, write_policy,
+    CtrPolicy, REGISTRIES_CONF, assert_trusted_image, is_trusted_image, parse_policy,
+    policy_revision, read_policy, write_policy,
 };
 use crate::dns_host::HostRun;
 use crate::error::{xpanel_err, xpanel_err_detail};
@@ -38,7 +38,6 @@ use crate::executor::{CommandResult, LinuxHostExecutor};
 use crate::host_jobs::{JobPlan, JobStep, Verify};
 use crate::ports::{AccountRecord, LiveEventScope, StateSnapshot, now_iso_millis_utc, now_iso_utc};
 use crate::routes::AgentAppState;
-use crate::site_software::{CatalogPaths, now_ms, read_trust};
 
 pub const DOCKER: &str = "/usr/bin/docker";
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
@@ -1311,7 +1310,8 @@ fn stack_rows(
                         "restart": st.restart.get(&s.name).copied().unwrap_or(s.restart).as_str() })
                 })
                 .collect();
-            json!({ "name": st.name, "app": st.app, "enabled": st.enabled, "yaml": st.yaml,
+            json!({ "name": st.name, "app": st.app, "appVersion": crate::ctr_apps::version_of(st),
+                "enabled": st.enabled, "yaml": st.yaml,
                 "envKeys": parse_stack_env(&st.env).map(|e| e.into_keys().collect::<Vec<_>>()).unwrap_or_default(),
                 "notes": st.notes, "folder": stack_folder(&acc.account.home, &st.name), "networks": st.networks,
                 "updatedAt": st.updated_at, "services": services })
@@ -1813,24 +1813,24 @@ pub async fn search_view(
     Ok(json!({ "registry": registry, "results": results }))
 }
 
-// ---------------------------------------------------------------- policy and catalog
+// ---------------------------------------------------------------- policy
 
 /// `GET /host/software/containers/policy`.
-pub fn policy_view(state: &AgentAppState) -> Result<Value> {
+pub async fn policy_view(state: &AgentAppState) -> Result<Value> {
     let policy = read_policy(state.store.root_dir())?;
-    let paths = CatalogPaths::default();
-    let catalog = read_catalog(&paths, now_ms());
+    let index = crate::app_index::read().await;
     Ok(json!({
         "revision": policy_revision(&policy),
         "registries": policy.registries,
         "templates": policy.templates,
-        "apps": catalog.apps.iter().map(|a| json!({ "id": a.id, "name": a.name, "description": a.description, "version": a.version, "port": a.port })).collect::<Vec<_>>(),
-        "catalog": catalog.facts(),
-        "feedUrl": policy.feed_url,
+        "apps": index.iter().flat_map(|i| &i.applications)
+            .filter(|a| matches!(a.kind, crate::app_index::Kind::Container(_)))
+            .map(crate::app_index::Application::view).collect::<Vec<_>>(),
+        "indexRead": index.is_some(),
         "publicPorts": policy.public_ports,
         "configPath": REGISTRIES_CONF,
         "stackPath": "~/containers/<stack>",
-        "actions": { "save": true, "importCatalog": read_trust(&paths.keys).state == "configured" },
+        "actions": { "save": true },
     }))
 }
 
@@ -1933,53 +1933,7 @@ pub async fn policy_save(state: &AgentAppState, actor: &str, body: &Value) -> Re
             return Err(undone(reconcile_ok(state, actor, None).await, None));
         }
     }
-    policy_view(state)
-}
-
-/// `POST /host/software/containers/catalog` `{envelope, url}`: import one signed feed, pasted
-/// or fetched over https; the signature is checked before anything is stored.
-pub async fn catalog_import(state: &AgentAppState, body: &Value) -> Result<Value> {
-    let o = body
-        .as_object()
-        .filter(|o| exact(o, &["envelope", "url"]))
-        .filter(|o| o["envelope"].is_string() != o["url"].is_string())
-        .filter(|o| {
-            (o["envelope"].is_null() || o["envelope"].is_string())
-                && (o["url"].is_null() || o["url"].is_string())
-        })
-        .ok_or_else(|| {
-            unchanged(
-                ErrorCode::Validation,
-                "one signed envelope or one feed URL is required",
-                None,
-            )
-        })?;
-    let text = match o["url"].as_str() {
-        None => o["envelope"].as_str().unwrap_or_default().to_owned(),
-        Some(url) => {
-            check_feed_url(url)?;
-            let unreachable = || {
-                unchanged(
-                    ErrorCode::ServiceUnavailable,
-                    "the catalog feed could not be read",
-                    Some("catalog_unreachable"),
-                )
-            };
-            match crate::alerts::https_get_bounded(&state.executor, url, 25, 1024 * 1024).await {
-                Ok((200, body)) => body,
-                _ => return Err(unreachable()),
-            }
-        }
-    };
-    import_catalog(&CatalogPaths::default(), &text, now_ms())?;
-    if let Some(url) = o["url"].as_str() {
-        let root = state.store.root_dir().to_path_buf();
-        let _guard = WRITES.lock().await;
-        let mut policy = read_policy(&root)?;
-        policy.feed_url = Some(url.to_owned());
-        write_policy(&root, &policy)?;
-    }
-    policy_view(state)
+    policy_view(state).await
 }
 
 // ---------------------------------------------------------------- operations
@@ -2107,6 +2061,7 @@ fn op_request(body: &Value) -> Result<(String, String, Map<String, Value>)> {
                 "version",
                 "bind",
                 "port",
+                "url",
                 "memoryMb",
                 "cpuPercent",
             ],
@@ -2119,9 +2074,11 @@ fn op_request(body: &Value) -> Result<(String, String, Map<String, Value>)> {
                 && a.get("port")
                     .and_then(Value::as_u64)
                     .is_some_and(|p| (1024..=65535).contains(&p))
+                && nullable("url", 255)
                 && limit("memoryMb", 1_048_576)
                 && limit("cpuPercent", 100_000),
         ),
+        "app.update" | "app.secrets" => shape(&["name"], name("name")),
         "container.commit" => shape(&["id", "tag"], id && t("tag", 255)),
         _ => false,
     };
@@ -2302,14 +2259,17 @@ async fn save_stack(
             None,
         ));
     }
+    let yaml = input.yaml;
     let record = StackRecord {
         name: input.name.clone(),
-        yaml: input.yaml,
+        yaml: yaml.clone(),
         env,
         notes: input.notes,
-        app: input
-            .app
-            .or_else(|| current.as_ref().and_then(|c| c.app.clone())),
+        // With a compose file changed by hand the stack is the person's own, not an application.
+        app: input.app.or_else(|| {
+            let of = current.as_ref().filter(|c| c.yaml == yaml)?;
+            of.app.clone()
+        }),
         enabled: current.as_ref().is_none_or(|c| c.enabled),
         updated_at: now_iso_utc(),
         restart: current
@@ -2365,6 +2325,182 @@ async fn save_stack(
     }
     saved?;
     Ok(current.is_some())
+}
+
+/// `http://` or `https://` and a host, with nothing the environment of a stack would read otherwise.
+fn is_address(url: &str) -> bool {
+    let rest = (url.strip_prefix("https://")).or_else(|| url.strip_prefix("http://"));
+    rest.is_some_and(|rest| {
+        rest.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && (rest.bytes()).all(|b| b.is_ascii_alphanumeric() || b".-:/_~".contains(&b))
+    })
+}
+
+/// Runs `argv` on the files of the account's containers, whose owners only its namespace knows.
+async fn in_store(acc: &AccountRecord, argv: &[&str]) -> bool {
+    let limit = std::time::Duration::from_secs(CONTAINER_START_SECS);
+    let patient = LinuxHostExecutor::with_limits(CONTAINER_START_SECS * 1000, MAX_OUTPUT);
+    match in_namespace(acc, &strings(argv), limit) {
+        Ok(argv) => matches!(patient.run_command(&argv).await, Ok(done) if done.ok),
+        Err(_) => false,
+    }
+}
+
+/// The data of a removed application stays, and a new installation makes passwords of its own that
+/// do not open it.
+fn free_of_data(folder: &str) -> Result<()> {
+    let empty = match std::fs::read_dir(folder) {
+        Ok(mut inside) => inside.next().is_none(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if empty {
+        return Ok(());
+    }
+    Err(unchanged(
+        ErrorCode::Conflict,
+        format!(
+            "{folder} holds the data of an earlier application; choose another name, or move or remove that folder first"
+        ),
+        Some("application_data_left"),
+    ))
+}
+
+/// Moves an application to the newest release of the index. Its folder is copied while it stands
+/// still; when it does not answer afterwards, the folder and the stack are put back.
+async fn update_app(
+    state: &AgentAppState,
+    actor: &str,
+    snapshot: &StateSnapshot,
+    acc: &AccountRecord,
+    policy: &CtrPolicy,
+    st: &StackRecord,
+) -> Result<()> {
+    let id = st.app.as_deref().unwrap_or_default();
+    let (about, app) = crate::ctr_apps::find(id).await?;
+    let release = crate::ctr_apps::update_of(&app, st)?;
+    let env =
+        crate::ctr_apps::environment(&app, release, parse_stack_env(&st.env)?, || random_hex(18))?;
+    let images: Vec<String> = release.images.values().cloned().collect();
+    for image in &images {
+        assert_trusted_image(policy, image)?;
+    }
+    if !st.enabled {
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "start the application first, so that the update can be checked",
+            Some("application_stopped"),
+        ));
+    }
+    let folder = stack_folder(&acc.account.home, &st.name);
+    let copy = stack_folder(&acc.account.home, &format!(".{}-before-update", st.name));
+    if std::fs::symlink_metadata(&copy).is_ok() {
+        return Err(unchanged(
+            ErrorCode::Conflict,
+            format!(
+                "an interrupted update left the data of the application in {copy}; look at it and remove it first"
+            ),
+            Some("application_copy_left"),
+        ));
+    }
+    pull_missing(state, acc, &images).await?;
+    let units = stack_units(&acc.account.username, st);
+    let stop = || async {
+        for unit in units.iter().rev() {
+            systemctl(state, "stop", unit).await?;
+        }
+        Ok::<_, XpanelError>(())
+    };
+    let start = || async {
+        for unit in &units {
+            systemctl(state, "start", unit).await?;
+        }
+        Ok::<_, XpanelError>(())
+    };
+    // An application that keeps nothing has no folder.
+    let keeps = std::fs::symlink_metadata(&folder).is_ok();
+    let copied = stop().await.is_ok()
+        && (!keeps
+            || in_store(
+                acc,
+                &["/usr/bin/cp", "-a", "--reflink=auto", "--", &folder, &copy],
+            )
+            .await);
+    if !copied {
+        in_store(acc, &["/usr/bin/rm", "-rf", "--", &copy]).await;
+        start().await?;
+        return Err(unchanged(
+            ErrorCode::PreconditionFailed,
+            "the data of the application could not be copied, so nothing was changed; look at the room left in the account",
+            Some("application_not_copied"),
+        ));
+    }
+    let input = StackInput {
+        name: st.name.clone(),
+        yaml: app.compose.clone(),
+        env: Some(env),
+        notes: st.notes.clone(),
+        app: st.app.clone(),
+        limits: None,
+    };
+    let port = stack_ports(st).first().map(|p| p.host);
+    let done = async {
+        save_stack(state, actor, snapshot, acc, policy, input).await?;
+        start().await?;
+        match port {
+            Some(port) if !crate::ctr_apps::answers(&acc.account.username, &about, port).await => {
+                Err(xpanel_err(
+                    ErrorCode::PreconditionFailed,
+                    "the application does not answer after its update",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+    .await;
+    let Err(failed) = done else {
+        in_store(acc, &["/usr/bin/rm", "-rf", "--", &copy]).await;
+        return Ok(());
+    };
+    let before = st.clone();
+    let back = async {
+        stop().await.ok()?;
+        let moved = !keeps
+            || in_store(acc, &["/usr/bin/rm", "-rf", "--", &folder]).await
+                && in_store(acc, &["/usr/bin/mv", "-T", "--", &copy, &folder]).await;
+        moved.then_some(())?;
+        save_runtime(state, actor, acc, |r| {
+            let mut next = r.clone();
+            if let Some(s) = next.stacks.iter_mut().find(|s| s.name == before.name) {
+                *s = before;
+            }
+            Ok(next)
+        })
+        .await
+        .ok()?;
+        start().await.ok()
+    }
+    .await;
+    Err(match back {
+        Some(()) => unchanged(
+            failed.code,
+            format!(
+                "{} was not updated: {}; it is as it was before",
+                about.name, failed.message
+            ),
+            Some("application_put_back"),
+        ),
+        None => xpanel_err_detail(
+            failed.code,
+            format!(
+                "{} was not updated: {}; its data from before is in {copy} or {folder}",
+                about.name, failed.message
+            ),
+            &[
+                ("stateChanged", json!(true)),
+                ("reason", json!("application_not_put_back")),
+            ],
+        ),
+    })
 }
 
 /// What one container needs of the plan's processes: a web server under load, Podman's own threads
@@ -3298,13 +3434,18 @@ async fn direct_op(
             Ok(done)
         }
         "app.install" => {
-            let catalog = read_catalog(&CatalogPaths::default(), now_ms());
-            let app = catalog
-                .apps
+            let (_, app) = crate::ctr_apps::find(&s("app")).await?;
+            let version = s("version");
+            let release = app
+                .releases
                 .iter()
-                .find(|x| x.id == s("app"))
+                .find(|r| r.version == version)
                 .ok_or_else(|| {
-                    unchanged(ErrorCode::NotFound, "this app is not in the catalog", None)
+                    unchanged(
+                        ErrorCode::NotFound,
+                        "this version is not in the index of this server",
+                        Some("application_version_unknown"),
+                    )
                 })?;
             let name = s("name");
             if reg.stacks.iter().any(|x| x.name == name) {
@@ -3314,40 +3455,31 @@ async fn direct_op(
                     None,
                 ));
             }
-            let version = s("version");
-            if !version
-                .bytes()
-                .next()
-                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
-                || !version
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-            {
-                return Err(unchanged(
-                    ErrorCode::Validation,
-                    "the version must be a plain image tag",
-                    None,
-                ));
-            }
-            let mut secrets = Vec::new();
-            for k in &app.secrets {
-                secrets.push((k.clone(), random_hex(18)?));
-            }
-            let port = a["port"]
-                .as_u64()
-                .and_then(|p| u16::try_from(p).ok())
-                .unwrap_or(0);
+            free_of_data(&stack_folder(&acc.account.home, &name))?;
+            let (bind, port) = (s("bind"), a["port"].to_string());
+            let url = match a["url"].as_str().map(|url| url.trim_end_matches('/')) {
+                None | Some("") if bind == "127.0.0.1" => format!("http://127.0.0.1:{port}"),
+                None | Some("") => format!("http://{}:{port}", acc.account.primary_domain),
+                Some(url) if is_address(url) => url.to_owned(),
+                Some(_) => {
+                    return Err(unchanged(
+                        ErrorCode::Validation,
+                        "the address must start with http:// or https:// and name a host",
+                        None,
+                    ));
+                }
+            };
+            let place = [("BIND", bind), ("HOST_PORT", port), ("URL", url)]
+                .map(|(k, v)| (k.to_owned(), v))
+                .into();
             let input = StackInput {
                 name,
-                yaml: app.yaml.clone(),
-                env: Some(crate::ctr_policy::install_env(
-                    &version,
-                    &s("bind"),
-                    port,
-                    &secrets,
-                )),
+                yaml: app.compose.clone(),
+                env: Some(crate::ctr_apps::environment(&app, release, place, || {
+                    random_hex(18)
+                })?),
                 notes: String::new(),
-                app: Some(app.id.clone()),
+                app: Some(s("app")),
                 limits: Some(StackLimits {
                     memory_mb: a["memoryMb"].as_u64(),
                     cpu_percent: a["cpuPercent"].as_u64(),
@@ -3361,7 +3493,20 @@ async fn direct_op(
                 )?;
                 assert_process_room(services.len(), acc.effective_resources(plan).max_processes)?;
             }
+            let secrets = crate::ctr_apps::secrets(&app, input.env.as_deref().unwrap_or_default())?;
             save_stack(state, actor, snapshot, acc, policy, input).await?;
+            Ok(json!({ "op": op, "changed": true, "secrets": secrets }))
+        }
+        "app.secrets" => {
+            let st = stack_of(reg, &s("name"))?;
+            let id = st.app.as_deref().unwrap_or_default();
+            let (_, app) = crate::ctr_apps::find(id).await?;
+            let secrets = crate::ctr_apps::secrets(&app, &st.env)?;
+            Ok(json!({ "op": op, "changed": false, "secrets": secrets }))
+        }
+        "app.update" => {
+            let st = stack_of(reg, &s("name"))?;
+            update_app(state, actor, snapshot, acc, policy, st).await?;
             Ok(done)
         }
         "stack.start" | "stack.stop" => {
@@ -3495,6 +3640,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_application_is_not_installed_over_the_data_of_an_earlier_one() {
+        let home = crate::test_dir::TestDir::new("xpanel-app-data");
+        let folder = home.join("ghost");
+        let asked = || free_of_data(folder.to_str().unwrap());
+        assert!(asked().is_ok());
+        std::fs::create_dir(&folder).unwrap();
+        assert!(asked().is_ok());
+        std::fs::create_dir(folder.join("database")).unwrap();
+        assert_eq!(
+            asked().unwrap_err().detail["reason"],
+            json!("application_data_left")
+        );
+    }
+
+    #[test]
     fn a_refused_container_says_what_podman_said() {
         // Newest line first, as the journal is read.
         let log = "exit code: 127\nError: unable to start container \"web\": no such image\nError: older\n";
@@ -3562,32 +3722,37 @@ mod tests {
 
     #[test]
     fn an_app_is_refused_in_a_plan_that_cannot_hold_its_containers() {
-        let containers = |id: &str| {
-            let app = crate::ctr_policy::bundled_apps()
-                .into_iter()
-                .find(|a| a.id == id)
-                .unwrap();
-            let secrets: Vec<_> = app
-                .secrets
-                .iter()
-                .map(|k| (k.clone(), "x".into()))
-                .collect();
-            let env = crate::ctr_policy::install_env("1", "127.0.0.1", 20080, &secrets);
-            parse_compose_services("shop", &app.yaml, &env)
-                .unwrap()
-                .len()
-        };
-        let wordpress = containers("wordpress");
-        let refused = assert_process_room(wordpress, Limit::Bounded(64)).unwrap_err();
+        let refused = assert_process_room(2, Limit::Bounded(64)).unwrap_err();
         assert_eq!(refused.code, ErrorCode::LimitExceeded);
         assert!(
             refused
                 .message
                 .contains("at least 128 processes; this plan allows 64")
         );
-        assert!(assert_process_room(wordpress, Limit::Bounded(128)).is_ok());
-        assert!(assert_process_room(wordpress, Limit::Unlimited).is_ok());
-        assert!(assert_process_room(containers("adminer"), Limit::Bounded(64)).is_ok());
+        assert!(assert_process_room(2, Limit::Bounded(128)).is_ok());
+        assert!(assert_process_room(2, Limit::Unlimited).is_ok());
+        assert!(assert_process_room(1, Limit::Bounded(64)).is_ok());
+    }
+
+    #[test]
+    fn the_address_of_an_application_is_a_web_address() {
+        for good in [
+            "https://notes.example",
+            "http://10.0.0.5:20080",
+            "https://a.example/notes",
+        ] {
+            assert!(is_address(good), "{good}");
+        }
+        for bad in [
+            "notes.example",
+            "https://",
+            "ftp://a.example",
+            "https://a b",
+            "https://a\nB=1",
+            "https://$x",
+        ] {
+            assert!(!is_address(bad), "{bad}");
+        }
     }
 
     #[test]
@@ -3880,7 +4045,7 @@ mod tests {
             .is_err()
         );
         assert!(op_request(&req(json!({ "op": "registry.login", "host": "ghcr.io", "username": "u", "password": "" }))).is_err());
-        assert!(op_request(&req(json!({ "op": "app.install", "app": "gitea", "name": "git", "version": "1.22", "bind": "10.0.0.1", "port": 3000, "memoryMb": null, "cpuPercent": null }))).is_err());
+        assert!(op_request(&req(json!({ "op": "app.install", "app": "gitea", "name": "git", "version": "1.22", "bind": "10.0.0.1", "port": 3000, "url": null, "memoryMb": null, "cpuPercent": null }))).is_err());
         assert!(op_request(&req(json!({ "op": "container.run", "image": "x" }))).is_err());
         assert!(op_request(&json!({ "account": "alice", "expectedRevision": "x", "action": { "op": "image.prune" } })).is_err());
         for (opt, ok) in [

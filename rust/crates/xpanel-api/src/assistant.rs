@@ -366,6 +366,7 @@ fn operations() -> impl Iterator<Item = &'static Operation> {
                             | "/api/server/configuration-health"
                             | "/api/server/tuning"
                             | "/api/server/services/package-check"
+                            | "/api/server/services/system-files"
                     ) | (
                         "POST",
                         "/api/server/search-index/rebuild"

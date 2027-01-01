@@ -28,7 +28,7 @@ use crate::host_jobs::{JobPlan, JobStep};
 use crate::lifecycle_client::MIN_UPGRADE_FREE_BYTES;
 use crate::routes::AgentAppState;
 use crate::schedulers::iso;
-use crate::site_software::{
+use crate::signed_files::{
     CatalogPaths, RELEASE_KEYS, read_floor_at, read_trust, verified_payload, write_atomic,
 };
 use crate::state_store::{atomic_write_json, read_json_if_exists};
@@ -512,7 +512,7 @@ fn steps(release: &IndexedRelease, folder: &Path) -> Vec<JobStep> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::site_software::tests::{sandbox, signer};
+    use crate::signed_files::tests::{sandbox, signer};
     use ed25519_dalek::{Signer, SigningKey};
     use std::os::unix::fs::PermissionsExt;
     use time::macros::datetime;

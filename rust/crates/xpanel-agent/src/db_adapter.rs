@@ -286,6 +286,16 @@ impl AgentDbPort for SqliteAgentDb {
         })
     }
 
+    fn login_exists(&self, username: &str) -> BoxFuture<'_, Result<bool>> {
+        let (db, username) = (self.db.clone(), username.to_owned());
+        run_blocking(move || Ok(principals::find_principal_by_username(&db, &username)?.is_some()))
+    }
+
+    fn rename_account_login(&self, account_id: &str, to: &str) -> BoxFuture<'_, Result<()>> {
+        let (db, id, to) = (self.db.clone(), account_id.to_owned(), to.to_owned());
+        self.run_write(move || principals::rename_account_principal(&db, &id, &to))
+    }
+
     fn latest_active_generation(&self) -> BoxFuture<'_, Result<Option<ConfigGenerationRecord>>> {
         let db = self.db.clone();
         run_blocking(move || Ok(generations::latest_active_generation(&db)?.map(map_gen)))
@@ -503,6 +513,11 @@ impl AgentDbPort for SqliteAgentDb {
         let db = self.db.clone();
         let id = id.to_string();
         run_blocking(move || Ok(jobs::get_durable_job(&db, &id)?.map(map_durable_job)))
+    }
+
+    fn take_sign_ins(&self, lost: PathBuf) -> BoxFuture<'_, Result<()>> {
+        let db = self.db.clone();
+        run_blocking(move || db.take_sign_ins(&lost))
     }
 
     fn copy_database(&self, to: PathBuf) -> BoxFuture<'_, Result<()>> {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Writes the lists and license texts of THIRD-PARTY-NOTICES.md.
 //   node scripts/third-party-notices.mjs write    after a dependency changed: reads the crates cargo fetched and one build of the interface
-//   node scripts/third-party-notices.mjs check    the lists name what Cargo.lock and pnpm-lock.yaml hold
+//   node scripts/third-party-notices.mjs check    the lists name what the lock files hold
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,6 +10,9 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const FILE = join(ROOT, 'THIRD-PARTY-NOTICES.md')
+/** The workspace, and the program that is built apart from it. */
+const CARGO = ['.', 'rust/file-rules']
+const ROLES = ['runtime', 'build only', 'tests only', 'not built on Linux']
 const LINUX = 'x86_64-unknown-linux-gnu'
 const TEXT_NAME = /^(li[cs]en[cs]e|copying|copyright|notice|unlicen[cs]e)/i
 const byName = (a, b) => a.name.localeCompare(b.name, 'en') || a.version.localeCompare(b.version, 'en', { numeric: true })
@@ -28,8 +31,8 @@ export function listed(notices, heading) {
 }
 
 /** What the lists of the notices leave out, or name although it is gone. */
-export function staleEntries(notices, cargoLock, pnpmLock) {
-  const crates = lockedCrates(cargoLock)
+export function staleEntries(notices, cargoLocks, pnpmLock) {
+  const crates = [...new Set(cargoLocks.flatMap(lockedCrates))]
   const named = listed(notices, '## 2. Rust crates')
   const packages = listed(notices, '## 3. npm packages')
   return [
@@ -50,8 +53,8 @@ function licenseTexts(folder, depth = 3) {
   })
 }
 
-function crates() {
-  const read = (...more) => JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', ...more], { cwd: ROOT, maxBuffer: 1 << 28 }))
+function cratesOf(folder) {
+  const read = (...more) => JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', ...more], { cwd: join(ROOT, folder), maxBuffer: 1 << 28 }))
   const all = read()
   const linux = read('--filter-platform', LINUX)
   const nodes = new Map(linux.resolve.nodes.map((node) => [node.id, node]))
@@ -73,12 +76,23 @@ function crates() {
     name: crate.name, version: crate.version, license: crate.license ?? 'see the text', repository: crate.repository,
     role: runtime.has(crate.id) ? 'runtime' : built.has(crate.id) ? 'build only' : nodes.has(crate.id) ? 'tests only' : 'not built on Linux',
     texts: licenseTexts(dirname(crate.manifest_path)),
-  })).sort(byName)
+  }))
+  return { members: members.size, list }
+}
+
+function crates() {
+  const parts = CARGO.map(cratesOf)
+  const named = new Map()
+  for (const crate of parts.flatMap(({ list }) => list)) {
+    const known = named.get(`${crate.name} ${crate.version}`)
+    if (!known || ROLES.indexOf(crate.role) < ROLES.indexOf(known.role)) named.set(`${crate.name} ${crate.version}`, crate)
+  }
+  const list = [...named.values()].sort(byName)
   // A package published without its text takes the one of a package from the same repository.
   for (const crate of list.filter(({ texts, repository }) => texts.length === 0 && repository)) {
     crate.texts = list.find(({ texts, repository }) => texts.length > 0 && repository === crate.repository)?.texts ?? []
   }
-  return { members: members.size, list }
+  return { members: parts.reduce((sum, { members }) => sum + members, 0), list }
 }
 
 function npmPackages() {
@@ -135,9 +149,9 @@ function write() {
   })
   const escape = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const out = [
-    old.slice(0, old.indexOf('\n## 1. ') + 1).replace(/^Generated from .*$/m, 'Generated from `Cargo.lock` and `pnpm-lock.yaml` with `node scripts/third-party-notices.mjs write`. Run it again whenever dependencies change; a test compares the lists.'),
+    old.slice(0, old.indexOf('\n## 1. ') + 1).replace(/^Generated from .*$/m, 'Generated from `Cargo.lock`, `rust/file-rules/Cargo.lock` and `pnpm-lock.yaml` with `node scripts/third-party-notices.mjs write`. Run it again whenever dependencies change; a test compares the lists.'),
     table(part(1, 2), mpl),
-    table(part(2, 3), crateRows).replace(/^`Cargo\.lock` lists .*$/m, `\`Cargo.lock\` lists ${list.length} external crates besides the ${members} xPanel workspace crates. On Linux, ${count('runtime')} are runtime dependencies (compiled into the binaries or used by them), ${count('build only')} are used only when building, ${count('tests only')} only by tests, and ${count('not built on Linux')} are only for other operating systems or WebAssembly and are not built for Linux. All are listed below.`),
+    table(part(2, 3), crateRows).replace(/^(?:`Cargo\.lock` lists|The two `Cargo\.lock` files list) .*$/m, `The two \`Cargo.lock\` files list ${list.length} external crates besides the ${members} xPanel crates. On Linux, ${count('runtime')} are runtime dependencies (compiled into the binaries or used by them), ${count('build only')} are used only when building, ${count('tests only')} only by tests, and ${count('not built on Linux')} are only for other operating systems or WebAssembly and are not built for Linux. All are listed below.`),
     table(part(3, 4), npmRows).replace(/list \d+ npm packages/, `list ${npm.length} npm packages`),
     part(4, 5).replace(/\[text \d+\]\(#text-\d+\)/, `[text ${notice}](#text-${notice})`).replace(/(SIL Open Font License 1\.1: )\[text \d+\]\(#text-\d+\)/, `$1[text ${license}](#text-${license})`),
     part(5, 7),
@@ -153,7 +167,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const command = process.argv[2]
   if (command === 'write') write()
   else if (command === 'check') {
-    const stale = staleEntries(...[FILE, join(ROOT, 'Cargo.lock'), join(ROOT, 'pnpm-lock.yaml')].map((path) => readFileSync(path, 'utf8')))
+    const read = (...path) => readFileSync(join(ROOT, ...path), 'utf8')
+    const stale = staleEntries(readFileSync(FILE, 'utf8'), CARGO.map((folder) => read(folder, 'Cargo.lock')), read('pnpm-lock.yaml'))
     for (const entry of stale) console.error(entry)
     if (stale.length > 0) process.exitCode = 1
     else console.log('the third-party notices name every locked crate and package')
