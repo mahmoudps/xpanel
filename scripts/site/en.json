@@ -138,6 +138,15 @@
     "heading": "New in the last two releases",
     "all": "All releases",
     "later": {
+      "version": "0.1.288",
+      "date": "2027-01-01",
+      "items": {
+        "a": "Before converting a Debian or Ubuntu server, xPanel checks which packages need replacements",
+        "b": "The installer downloads and verifies those packages while your services are still running",
+        "c": "If the removal plan changes or dependencies are broken, the conversion stops before taking services offline"
+      }
+    },
+    "earlier": {
       "version": "0.1.287",
       "date": "2027-01-01",
       "items": {
@@ -146,17 +155,6 @@
         "c": "Bulk cache changes apply to all selected accounts together",
         "d": "Dismissing one announcement keeps other dismissals intact",
         "e": "Monitoring reports missing or incomplete samples as unavailable"
-      }
-    },
-    "earlier": {
-      "version": "0.1.286",
-      "date": "2027-01-01",
-      "items": {
-        "a": "Encrypted backups with deduplication in restic repositories",
-        "b": "A lost server comes back with one command",
-        "c": "A standby server that takes over the accounts",
-        "d": "Every WordPress of an account on one page",
-        "e": "Sign in with your fingerprint, face or a security key"
       }
     }
   },
