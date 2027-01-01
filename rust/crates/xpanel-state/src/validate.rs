@@ -3686,6 +3686,35 @@ pub fn checksum_state_tree(tree: &StateSnapshot) -> String {
     sha256_hex(&json)
 }
 
+/// The API and the nginx compiler must agree on every stored cache key. Only an absent
+/// file gets the server default. A disabled cache can have no epoch until it is enabled.
+pub fn edge_cache_setting<'a>(
+    account_id: &str,
+    saved: &'a serde_json::Value,
+) -> Result<(bool, Option<&'a str>)> {
+    let invalid = || {
+        XpanelError::new(
+            ErrorCode::Validation,
+            format!("saved cache settings of account {account_id} are invalid"),
+        )
+    };
+    let enabled = saved["enabled"].as_bool().ok_or_else(invalid)?;
+    let epoch = match saved.get("epoch") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|s| {
+                    (1..=16).contains(&s.len())
+                        && s.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                })
+                .ok_or_else(invalid)?,
+        ),
+    };
+    Ok((enabled, epoch))
+}
+
 pub fn panel_config_revision(namespace: &str, raw: &serde_json::Value) -> String {
     #[derive(Serialize)]
     struct RevPayload<'a> {

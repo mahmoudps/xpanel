@@ -1061,15 +1061,27 @@ pub fn write_setting_under<T: Serialize + ?Sized>(
     value: &T,
     mode: u32,
 ) -> Result<()> {
-    let target = confined_state_path(lease.lock.state_dir(), rel)?;
-    if target.exists() {
-        lease.record_intent("write-setting", Vec::new(), &[rel])?;
-    } else {
-        lease.record_intent("write-setting", vec![rel.to_owned()], &[])?;
+    write_settings_under(lease, &[(rel, value)], mode)
+}
+
+/// Journal a batch of settings together. A missing file has an absent pre-image, so recovery
+/// removes it and restores all the existing files if any write fails before the commit.
+pub fn write_settings_under<T: Serialize + ?Sized>(
+    lease: &mut FileWriterLease,
+    settings: &[(&str, &T)],
+    mode: u32,
+) -> Result<()> {
+    if settings.is_empty() {
+        return Ok(());
     }
-    if let Err(err) = lease.write_state_json(&target, value, mode) {
-        let _ = lease.rollback_intent();
-        return Err(err);
+    let paths: Vec<_> = settings.iter().map(|(rel, _)| *rel).collect();
+    lease.record_intent("write-setting", Vec::new(), &paths)?;
+    for (rel, value) in settings {
+        let target = confined_state_path(lease.lock.state_dir(), rel)?;
+        if let Err(err) = lease.write_state_json(&target, *value, mode) {
+            lease.rollback_intent()?;
+            return Err(err);
+        }
     }
     lease.commit_authority(false, None, BTreeMap::new(), BTreeMap::new())?;
     Ok(())

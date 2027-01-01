@@ -10,7 +10,7 @@ use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_state::validate::panel_config_revision;
-use xpanel_state::{StateStore, format_iso_utc};
+use xpanel_state::{StateStore, WriterLease, format_iso_utc};
 
 const REL: &str = "accounts/announcements.json";
 const SEVERITIES: [&str; 3] = ["info", "warning", "maintenance"];
@@ -222,8 +222,10 @@ fn record_of(raw: &Value) -> Option<Map<String, Value>> {
     Some(out)
 }
 
+type Notices = Vec<Map<String, Value>>;
+
 /// The saved list, newest first; `None` when the file is not a list this module wrote.
-fn saved_list(raw: Option<&Value>) -> Option<Vec<Map<String, Value>>> {
+fn saved_list(raw: Option<&Value>) -> Option<Notices> {
     let Some(raw) = raw else {
         return Some(Vec::new());
     };
@@ -379,6 +381,7 @@ pub fn change(store: &StateStore, actor: &str, change: Change<'_>, body: &Value)
         .filter(|r| r.len() == 64 && r.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| invalid("the observed announcements revision is required"))?;
 
+    let mut lease = store.acquire_writer_lease()?;
     let raw = read(store)?;
     if revision(raw.as_ref()) != expected {
         return Err(refused(
@@ -449,15 +452,17 @@ pub fn change(store: &StateStore, actor: &str, change: Change<'_>, body: &Value)
         }
     };
     let next = json!({ "announcements": list });
-    store.server_settings().write_json(REL, &next)?;
+    store
+        .server_settings()
+        .write_json_under(&mut lease, REL, &next)?;
+    lease.release()?;
     let mut out = view_of(store, Some(&next), now)?;
     out["changed"] = json!(changed);
     Ok(out)
 }
 
-/// `GET /api/account/announcements`: the live announcements addressed to this account that it
-/// has not dismissed, without their audience.
-pub fn for_account(store: &StateStore, account_id: &str) -> Result<Value> {
+/// Listing and dismissing use the same audience and schedule checks.
+fn addressed_notices(store: &StateStore, account_id: &str) -> Result<(String, Notices)> {
     let account = store
         .get_account_by_id(account_id)?
         .ok_or_else(|| refused(ErrorCode::NotFound, "account not found"))?;
@@ -467,17 +472,6 @@ pub fn for_account(store: &StateStore, account_id: &str) -> Result<Value> {
             "announcements could not be verified",
         )
     })?;
-    let dismissed = store
-        .read_json_value(&xpanel_state::paths::account_setting(
-            &account.username,
-            xpanel_state::paths::AccountSetting::AnnouncementDismissals,
-        ))?
-        .unwrap_or_else(|| json!({ "dismissedIds": [] }));
-    let is_dismissed = |id: &Value| {
-        dismissed["dismissedIds"]
-            .as_array()
-            .is_some_and(|ids| ids.contains(id))
-    };
     let now = OffsetDateTime::now_utc();
     let addressed = |a: &Value| match a["kind"].as_str() {
         Some("all") => true,
@@ -491,9 +485,68 @@ pub fn for_account(store: &StateStore, account_id: &str) -> Result<Value> {
             .is_some_and(|n| n.iter().any(|u| u == account.username.as_str())),
         _ => false,
     };
+    let path = xpanel_state::paths::account_setting(
+        &account.username,
+        xpanel_state::paths::AccountSetting::AnnouncementDismissals,
+    );
+    let live = list
+        .into_iter()
+        .filter(|r| phase(r, now) == "live" && addressed(&r["audience"]))
+        .collect();
+    Ok((path, live))
+}
+
+fn dismissals(store: &StateStore, path: &str) -> Result<Vec<String>> {
+    let Some(saved) = store.read_json_value(path)? else {
+        return Ok(Vec::new());
+    };
+    let invalid = || {
+        refused(
+            ErrorCode::ServiceUnavailable,
+            "announcements could not be verified",
+        )
+    };
+    saved["dismissedIds"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|id| {
+            id.as_str()
+                .filter(|s| is_uuid(s))
+                .map(str::to_owned)
+                .ok_or_else(invalid)
+        })
+        .collect()
+}
+
+pub fn dismiss(store: &StateStore, account_id: &str, id: &str) -> Result<Value> {
+    let mut lease = store.acquire_writer_lease()?;
+    let (path, list) = addressed_notices(store, account_id)?;
+    if !list.iter().any(|r| r["id"] == id) {
+        return Err(refused(ErrorCode::NotFound, "announcement not found"));
+    }
+    let mut ids = dismissals(store, &path)?;
+    if !ids.iter().any(|saved| saved == id) {
+        ids.push(id.to_owned());
+        xpanel_state::lock::write_setting_under(
+            &mut lease,
+            &path,
+            &json!({ "dismissedIds": ids }),
+            0o600,
+        )?;
+    }
+    lease.release()?;
+    Ok(json!({ "dismissedIds": ids }))
+}
+
+/// `GET /api/account/announcements`: the live announcements addressed to this account that it
+/// has not dismissed, without their audience.
+pub fn for_account(store: &StateStore, account_id: &str) -> Result<Value> {
+    let (path, list) = addressed_notices(store, account_id)?;
+    let ids = dismissals(store, &path)?;
     let items: Vec<Value> = list
         .iter()
-        .filter(|r| phase(r, now) == "live" && addressed(&r["audience"]) && !is_dismissed(&r["id"]))
+        .filter(|r| !ids.iter().any(|id| r["id"] == *id))
         .map(|r| {
             json!({
                 "id": r["id"], "severity": r["severity"], "title": r["title"], "body": r["body"],
@@ -520,6 +573,70 @@ mod tests {
         .as_object()
         .cloned()
         .unwrap()
+    }
+
+    #[test]
+    fn dismissals_are_scoped_idempotent_and_keep_concurrent_changes() {
+        use crate::transfer_runs::tests::{add_account, ready_for_accounts, scratch};
+        use xpanel_state::paths::AccountSetting::AnnouncementDismissals;
+        let (_dir, store, _db) = scratch();
+        ready_for_accounts(&store);
+        let alice = add_account(&store, "alice");
+        let bob = add_account(&store, "bob");
+        let publish = || {
+            let mut fields = input();
+            fields.insert(
+                "audience".into(),
+                json!({"kind":"accounts","usernames":["alice"]}),
+            );
+            fields.insert("startsAt".into(), json!("2020-01-01T00:00:00.000Z"));
+            fields.insert(
+                "expectedRevision".into(),
+                view(&store).unwrap()["revision"].clone(),
+            );
+            let made = change(&store, "root", Change::Create, &Value::Object(fields)).unwrap();
+            made["changed"].as_str().unwrap().to_owned()
+        };
+        let ids = [publish(), publish()];
+        assert_eq!(
+            dismiss(&store, &bob, &ids[0]).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert!(
+            store
+                .read_account_setting::<Value>(&bob, AnnouncementDismissals)
+                .unwrap()
+                .is_none()
+        );
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            for id in &ids {
+                threads.spawn(|| {
+                    barrier.wait();
+                    dismiss(&store, &alice, id).unwrap();
+                });
+            }
+        });
+        let again = dismiss(&store, &alice, &ids[0]).unwrap();
+        assert_eq!(again["dismissedIds"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            for_account(&store, &alice).unwrap()["announcements"],
+            json!([])
+        );
+        let bad = json!({"dismissedIds":false});
+        store
+            .write_account_setting(&alice, AnnouncementDismissals, &bad)
+            .unwrap();
+        assert_eq!(
+            dismiss(&store, &alice, &ids[0]).unwrap_err().code,
+            ErrorCode::ServiceUnavailable
+        );
+        assert_eq!(
+            store
+                .read_account_setting::<Value>(&alice, AnnouncementDismissals)
+                .unwrap(),
+            Some(bad)
+        );
     }
 
     #[test]

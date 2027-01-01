@@ -1639,10 +1639,7 @@ pub fn classify_ip(ip_str: &str) -> AddressClass {
 /// A public address of another network, the only kind an outbound fetch may be pinned to: an
 /// IPv4-mapped IPv6 address never is one, whatever the address inside it.
 pub fn is_public_address(ip: &std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() => false,
-        _ => classify_ip(&ip.to_string()) == AddressClass::Public,
-    }
+    xpanel_core::validation::is_public(*ip) && classify_ip(&ip.to_string()) == AddressClass::Public
 }
 
 pub fn canonical_ipv4(v: &str, what: &str) -> Result<String> {
@@ -3450,6 +3447,23 @@ pub fn to_systemd_io_device(d: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outbound_addresses_exclude_every_reserved_network() {
+        for net in xpanel_core::validation::networks_not_public() {
+            assert!(!is_public_address(&net.network()), "{net}");
+        }
+        for address in [
+            "192.0.0.8",
+            "192.88.99.17",
+            "2001:1::1",
+            "100::a",
+            "5f00::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!is_public_address(&address.parse().unwrap()), "{address}");
+        }
+    }
 
     #[test]
     fn a_site_may_send_its_pages_without_a_character_set() {

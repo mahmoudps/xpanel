@@ -51,7 +51,7 @@ The two `Cargo.lock` files list 570 external crates besides the 19 xPanel crates
 | `age-core` | 0.13.0 | MIT OR Apache-2.0 | runtime | the package holds no text |
 | `aho-corasick` | 1.1.5 | Unlicense OR MIT | runtime | [13](#text-13), [14](#text-14), [15](#text-15) |
 | `allocator-api2` | 0.2.22 | MIT OR Apache-2.0 | runtime | [16](#text-16), [5](#text-5) |
-| `ammonia` | 4.2.8 | MIT OR Apache-2.0 | runtime | [6](#text-6), [17](#text-17) |
+| `ammonia` | 4.2.9 | MIT OR Apache-2.0 | runtime | [6](#text-6), [17](#text-17) |
 | `android_system_properties` | 0.1.7 | MIT OR Apache-2.0 | not built on Linux | [18](#text-18), [19](#text-19) |
 | `annotate-snippets` | 0.12.18 | MIT OR Apache-2.0 | runtime | [20](#text-20), [21](#text-21) |
 | `anstyle` | 1.0.15 | MIT OR Apache-2.0 | runtime | [6](#text-6), [21](#text-21) |
@@ -1198,7 +1198,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### Text 6
 
-Used by: `adler32furious 0.1.2`, `ammonia 4.2.8`, `anstyle 1.0.15`, `base32 0.5.1`, `cobs 0.3.0`, `crc32fast 1.5.6`, `fallible-iterator 0.3.0`, `fallible-streaming-iterator 0.1.9`, `hex 0.4.3`, `jni-sys 0.4.1`, `jni-sys-macros 0.4.1`, `sirocco 0.4.3`
+Used by: `adler32furious 0.1.2`, `ammonia 4.2.9`, `anstyle 1.0.15`, `base32 0.5.1`, `cobs 0.3.0`, `crc32fast 1.5.6`, `fallible-iterator 0.3.0`, `fallible-streaming-iterator 0.1.9`, `hex 0.4.3`, `jni-sys 0.4.1`, `jni-sys-macros 0.4.1`, `sirocco 0.4.3`
 
 <pre>
 Apache License
@@ -2050,7 +2050,7 @@ END OF TERMS AND CONDITIONS
 
 ### Text 17
 
-Used by: `ammonia 4.2.8`
+Used by: `ammonia 4.2.9`
 
 <pre>
 Copyright (c) 2015-2022 The ammonia Developers

@@ -9882,17 +9882,7 @@ fn dispatch_store_mutate(
         "announcements.dismiss" => {
             let aid = req_str_param(params, "accountId", "accountId is required")?;
             let id = req_str_param(params, "id", "announcement id is required")?;
-            let setting = xpanel_state::paths::AccountSetting::AnnouncementDismissals;
-            let mut cur = store
-                .read_account_setting(aid, setting)?
-                .unwrap_or_else(|| json!({ "dismissedIds": [] }));
-            if let Some(arr) = cur.get_mut("dismissedIds").and_then(Value::as_array_mut)
-                && !arr.iter().any(|v| v.as_str() == Some(id))
-            {
-                arr.push(Value::String(id.to_owned()));
-            }
-            store.write_account_setting(aid, setting, &cur)?;
-            Ok(cur)
+            announcements::dismiss(store, aid, id)
         }
         "server.announcements.create" => announcements::change(
             store,

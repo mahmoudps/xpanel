@@ -1,4 +1,4 @@
-const MODEL = {"releasesUrl":"https://github.com/mahmoudps/xpanel/releases","phpVersions":[{"version":"5.6","aptOnly":true},{"version":"7.0","aptOnly":true},{"version":"7.1","aptOnly":true},{"version":"7.2","aptOnly":true},{"version":"7.3","aptOnly":true},{"version":"7.4","aptOnly":false},{"version":"8.0","aptOnly":false},{"version":"8.1","aptOnly":false},{"version":"8.2","aptOnly":false},{"version":"8.3","aptOnly":false},{"version":"8.4","aptOnly":false},{"version":"8.5","aptOnly":false},{"version":"8.6","aptOnly":false}],"defaultPhp":"8.3","engines":[{"engine":"apache","mpm":"itk"}],"defaultEngine":"apache"}
+const MODEL = {"releasesUrl":"https://github.com/mahmoudps/xpanel/releases","excludedNetworks":[[[[0,0,0,0],8],[[10,0,0,0],8],[[100,64,0,0],10],[[127,0,0,0],8],[[169,254,0,0],16],[[172,16,0,0],12],[[192,0,0,0],24],[[192,88,99,0],24],[[192,168,0,0],16],[[198,18,0,0],15],[[224,0,0,0],4],[[240,0,0,0],4]],[[[0,0,0,0,0,0,0,0],96],[[0,0,0,0,0,65535,0,0],96],[[100,65435,0,0,0,0,0,0],96],[[100,65435,1,0,0,0,0,0],48],[[256,0,0,0,0,0,0,0],64],[[8193,0,0,0,0,0,0,0],23],[[8194,0,0,0,0,0,0,0],16],[[24320,0,0,0,0,0,0,0],16],[[64512,0,0,0,0,0,0,0],7],[[65152,0,0,0,0,0,0,0],10],[[65216,0,0,0,0,0,0,0],10],[[65280,0,0,0,0,0,0,0],8]]],"phpVersions":[{"version":"5.6","aptOnly":true},{"version":"7.0","aptOnly":true},{"version":"7.1","aptOnly":true},{"version":"7.2","aptOnly":true},{"version":"7.3","aptOnly":true},{"version":"7.4","aptOnly":false},{"version":"8.0","aptOnly":false},{"version":"8.1","aptOnly":false},{"version":"8.2","aptOnly":false},{"version":"8.3","aptOnly":false},{"version":"8.4","aptOnly":false},{"version":"8.5","aptOnly":false},{"version":"8.6","aptOnly":false}],"defaultPhp":"8.3","engines":[{"engine":"apache","mpm":"itk"}],"defaultEngine":"apache"}
 const buildCommand = function buildCommand(model, choices) {
   // The management hostname follows install.sh: lowercase labels, at most 248 characters, or the IPv4 address of a
   // server without a domain, which a conversion does not take. A certificate follows `xpanel-ctl tls plan`: also no
@@ -10,7 +10,7 @@ const buildCommand = function buildCommand(model, choices) {
   const publicHostname = (value) => hostname(value) && !reserved.some((suffix) => value.endsWith(suffix))
   const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
   const ipv6 = (value) => {
-    if (!value.includes(':') || value.includes('%')) return null
+    if (!value.includes(':') || !/^[0-9a-fA-F:.]+$/.test(value)) return null
     let host
     try { host = new URL(`http://[${value}]/`).hostname.slice(1, -1) } catch { return null }
     const [head, tail = ''] = host.split('::')
@@ -20,18 +20,15 @@ const buildCommand = function buildCommand(model, choices) {
     return [...left, ...Array(fill).fill('0'), ...right].map((part) => parseInt(part, 16))
   }
   const publicAddress = (value) => {
-    if (ipv4.test(value)) {
-      const [a, b] = value.split('.').map(Number)
-      return !(a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224)
-    }
-    const seg = ipv6(value)
-    if (!seg || seg.length !== 8) return false
-    const unspecified = seg.every((s) => s === 0)
-    const loopback = seg.slice(0, 7).every((s) => s === 0) && seg[7] === 1
-    const mapped = seg.slice(0, 5).every((s) => s === 0) && seg[5] === 0xffff
-    return !(unspecified || loopback || mapped || (seg[0] & 0xfe00) === 0xfc00 || (seg[0] & 0xffc0) === 0xfe80 ||
-      (seg[0] & 0xff00) === 0xff00)
+    const v4 = ipv4.test(value)
+    const parts = v4 ? value.split('.').map(Number) : ipv6(value)
+    if (!parts) return false
+    const width = v4 ? 8 : 16
+    return !model.excludedNetworks[v4 ? 0 : 1].some(([network, prefix]) =>
+      network.every((part, i) => {
+        const bits = Math.min(width, Math.max(0, prefix - i * width))
+        return (part >> (width - bits)) === (parts[i] >> (width - bits))
+      }))
   }
   const path = /^\/[A-Za-z0-9._/-]{1,255}$/
   const version = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/

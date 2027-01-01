@@ -148,6 +148,11 @@ response shapes did not change.
   replays the intent; a crash leaves the intent, and the next lock holder replays it before anything else runs. Account
   create and delete, domain renames, account moves, generation rollback and mail routing changes each use one intent
   across all their files, so they either complete or leave every file as it was.
+- A batch of nginx cache changes checks every account revision under one writer lock and journals all changed
+  settings together. A purge or re-enable advances the cache key even within a millisecond or after a clock
+  correction. The API and compiler use the same validator for the saved setting.
+- Announcement edits and dismissals read and write under the same writer lock. An account can dismiss only
+  an active announcement addressed to it. Repeating a dismissal leaves other dismissals in place.
 - Per-file revisions are the sha256 of the saved content; a route that receives an `expectedRevision` that no longer
   matches answers 409. Mail routing revisions are computed over the records, not the file bytes, so they did not change
   with the move.

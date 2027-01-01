@@ -173,6 +173,42 @@ fn sample_scram() -> String {
     )
 }
 
+#[test]
+fn a_failed_batch_restores_existing_settings_and_removes_new_ones() {
+    let dir = TempStateDir::new();
+    let store = StateStore::from_root(dir.path());
+    let [first, second, third] = ["alice", "bob", "carol"]
+        .map(|name| paths::account_setting(name, AccountSetting::EdgeCache));
+    let old = serde_json::json!({ "enabled": true });
+    store.write_setting_json(&first, &old, 0o600).unwrap();
+    let before = store.authority().unwrap().revision;
+    // JSON can encode the empty map, but the third setting has an array as an object key.
+    let valid = BTreeMap::new();
+    let invalid = BTreeMap::from([(vec![1, 2], 3)]);
+    let writes = [
+        (first.as_str(), &valid),
+        (&second, &valid),
+        (&third, &invalid),
+    ];
+    {
+        let mut lease = store.acquire_writer_lease().unwrap();
+        assert!(xpanel_state::lock::write_settings_under(&mut lease, &writes, 0o600).is_err());
+    }
+    assert_eq!(store.read_json_value(&first).unwrap(), Some(old));
+    assert_eq!(store.read_json_value(&second).unwrap(), None);
+    assert_eq!(store.read_json_value(&third).unwrap(), None);
+    assert_eq!(store.authority().unwrap().revision, before);
+    let mut lease = store.acquire_writer_lease().unwrap();
+    xpanel_state::lock::write_settings_under(&mut lease, &writes[..2], 0o600).unwrap();
+    for path in [first, second] {
+        assert_eq!(
+            store.read_json_value(&path).unwrap(),
+            Some(serde_json::json!({}))
+        );
+    }
+    assert_eq!(store.authority().unwrap().revision, before);
+}
+
 /// With no shared IPv4 in the pool an account without an address is refused, never given one.
 #[test]
 fn an_account_is_refused_before_the_server_settings_and_without_an_address() {

@@ -156,11 +156,16 @@ fn www_of(name: &str) -> Option<String> {
     if is_domain_name(&w) { Some(w) } else { None }
 }
 
+/// A configured name owns its www address unless that name has a site of its own.
+pub fn domain_names(name: &str, declared: &BTreeSet<String>) -> Vec<String> {
+    match www_of(name) {
+        Some(w) if !declared.contains(&w) => vec![name.to_owned(), w],
+        _ => vec![name.to_owned()],
+    }
+}
+
 fn names_for(d: &Domain, declared: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
-    let names = match www_of(&d.name) {
-        Some(w) if !declared.contains(&w) => vec![d.name.clone(), w],
-        _ => vec![d.name.clone()],
-    };
+    let names = domain_names(&d.name, declared);
     let wildcards = if d.wildcard {
         vec![format!("*.{}", d.name)]
     } else {
@@ -169,11 +174,14 @@ fn names_for(d: &Domain, declared: &BTreeSet<String>) -> (Vec<String>, Vec<Strin
     (names, wildcards)
 }
 
-fn joins_parent(d: &Domain) -> bool {
-    d.kind == DomainKind::Alias && d.redirect.is_none() && !d.suspended
+pub fn group_sites(account: &Account, domains: &[Domain]) -> Result<Vec<SiteGroup>> {
+    group_sites_at(account, domains, now_epoch_millis())
 }
 
-pub fn group_sites(account: &Account, domains: &[Domain]) -> Result<Vec<SiteGroup>> {
+fn group_sites_at(account: &Account, domains: &[Domain], now: i64) -> Result<Vec<SiteGroup>> {
+    let joins_parent = |d: &Domain| {
+        d.kind == DomainKind::Alias && d.redirect.is_none() && !d.suspended && !expired(d, now)
+    };
     assert_account(account)?;
     for d in domains {
         assert_domain_belongs(account, d).map_err(|e| of_site(&d.name, e))?;
@@ -267,16 +275,16 @@ pub enum SiteMode {
     Upstream,
 }
 
+fn expired(d: &Domain, now: i64) -> bool {
+    d.expires_at
+        .as_deref()
+        .is_some_and(|exp| !matches!(parse_iso_millis(exp), Some(at) if at > now))
+}
+
 pub fn is_site_suspended(account: &Account, d: &Domain, now_ms: Option<i64>) -> bool {
-    if account.status != AccountStatus::Active || d.suspended {
-        return true;
-    }
-    if let Some(exp) = &d.expires_at {
-        let now = now_ms.unwrap_or_else(now_epoch_millis);
-        !matches!(parse_iso_millis(exp), Some(at) if at > now)
-    } else {
-        false
-    }
+    account.status != AccountStatus::Active
+        || d.suspended
+        || expired(d, now_ms.unwrap_or_else(now_epoch_millis))
 }
 
 pub fn site_mode(account: &Account, d: &Domain, now_ms: Option<i64>) -> SiteMode {
@@ -3099,7 +3107,11 @@ pub fn render_nginx_site(
     certs_input: &[Certificate],
     opts: &NginxSiteOptions,
 ) -> Result<String> {
-    let groups = group_sites(&account.account, domains)?;
+    let groups = group_sites_at(
+        &account.account,
+        domains,
+        opts.now_ms.unwrap_or_else(now_epoch_millis),
+    )?;
     let bind_of = |g: &SiteGroup| -> (Option<String>, Option<String>) {
         let (v4, v6) = resolve_domain_effective_ips(&g.main, &account.account);
         (

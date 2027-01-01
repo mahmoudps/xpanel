@@ -952,10 +952,21 @@ fn build(
         let settings = php(&p["php"]);
         versions.insert(settings.version.clone());
         let (pid, _) = domains[&primary].clone();
+        let invalid = || precondition(format!("the domain {primary} cannot be created here"));
         store.update_domain(
             &pid,
             &DomainPatch {
                 doc_root: Some(root.clone()),
+                suspended: p
+                    .get("suspended")
+                    .map(|v| serde_json::from_value(v.clone()))
+                    .transpose()
+                    .map_err(|_| invalid())?,
+                expires_at: p
+                    .get("expiresAt")
+                    .map(|v| serde_json::from_value(v.clone()))
+                    .transpose()
+                    .map_err(|_| invalid())?,
                 site_type: serde_json::from_value(p["siteType"].clone()).ok(),
                 upstream: Some(p["upstream"].as_str().map(str::to_owned)),
                 redirect: Some(serde_json::from_value(p["redirect"].clone()).ok().flatten()),
@@ -1001,8 +1012,7 @@ fn build(
         raw.insert("wildcardDocRoot".into(), json!(wildcard_doc_root(&d)?));
         raw.insert("php".into(), json!(settings));
         raw.insert("certificateId".into(), Value::Null);
-        raw.insert("suspended".into(), json!(false));
-        raw.insert("expiresAt".into(), Value::Null);
+        raw.entry("suspended").or_insert(json!(false));
         let new: NewDomain = serde_json::from_value(Value::Object(raw))
             .map_err(|_| precondition(format!("the domain {name} cannot be created here")))?;
         let created = store.create_domain(&new, &opts)?;
@@ -2966,6 +2976,14 @@ pub(crate) mod tests {
             .unwrap();
     }
 
+    pub(crate) fn add_account(store: &StateStore, user: &str) -> String {
+        let made = import_account(store, &json!({
+            "source": user, "target": user, "plan": "moved", "createPlan": true,
+            "bundle": { "account": { "primaryDomain": format!("{user}.example.test") }, "plan": source_plan() }
+        })).unwrap();
+        made["account"]["id"].as_str().unwrap().to_owned()
+    }
+
     #[test]
     fn the_tasks_of_a_live_copy_wait_for_the_switch() {
         let (_dir, store, _db) = scratch();
@@ -3276,6 +3294,58 @@ pub(crate) mod tests {
                 let held = new.get_service_user_by_login(&login).unwrap().unwrap();
                 assert_eq!(held.ftp_login.as_deref(), name, "{target} {login}");
             }
+        }
+    }
+
+    #[test]
+    fn a_move_keeps_domain_suspension_and_expiry_independent_of_the_account() {
+        let expiry = "2026-01-01T00:00:00.000Z";
+        let mut params = json!({
+            "source": "shop", "target": "shop", "plan": "moved", "createPlan": true,
+            "dedicatedIpv4": false, "droppedDomains": [],
+            "bundle": {
+                "account": { "home": "/home/shop", "primaryDomain": "shop.example.test" },
+                "plan": source_plan(),
+                "domains": [
+                    { "name": "shop.example.test", "docRoot": "/home/shop/public_html", "kind": "primary",
+                      "suspended": true, "expiresAt": expiry },
+                    { "name": "alias.example.test", "docRoot": "/home/shop/public_html", "kind": "alias",
+                      "parent": "shop.example.test", "siteType": "php", "wildcard": false,
+                      "pathQuotaMb": xpanel_core::Limit::Unlimited, "suspended": true, "expiresAt": expiry }
+                ]
+            }
+        });
+        let (_dir, old, _db) = scratch();
+        ready_for_accounts(&old);
+        import_account(&old, &params).unwrap();
+        params["bundle"] = source_bundle(&old, "shop").unwrap();
+        params["target"] = json!("shop2");
+        let (_dir, new, _db) = scratch();
+        ready_for_accounts(&new);
+        import_account(&new, &params).unwrap();
+        let site = new.get_domain("shop.example.test").unwrap().unwrap();
+        let alias = new.get_domain("alias.example.test").unwrap().unwrap();
+        assert_eq!(alias.parent_id.as_ref(), Some(&site.id));
+        for domain in [site, alias] {
+            assert!(domain.suspended, "{}", domain.name);
+            assert_eq!(domain.expires_at.as_deref(), Some(expiry));
+        }
+    }
+
+    #[test]
+    fn malformed_domain_restrictions_leave_no_imported_account() {
+        for (field, invalid) in [("suspended", json!("false")), ("expiresAt", json!(1))] {
+            let (_dir, store, _db) = scratch();
+            ready_for_accounts(&store);
+            let mut domain = json!({ "name": "shop.example.test", "docRoot": "/home/shop/public_html", "kind": "primary" });
+            domain[field] = invalid;
+            let params = json!({
+                "source": "shop", "target": "shop", "plan": "moved", "createPlan": true,
+                "bundle": { "account": { "home": "/home/shop", "primaryDomain": "shop.example.test" },
+                    "plan": source_plan(), "domains": [domain] }
+            });
+            assert!(import_account(&store, &params).is_err());
+            assert!(store.get_account("shop").unwrap().is_none());
         }
     }
 

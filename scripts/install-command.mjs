@@ -63,6 +63,21 @@ export function parserOptions(source) {
   return [...options].sort()
 }
 
+/** Read the same address prefixes as the native installer. Refuse an incomplete table at build time. */
+function excludedNetworks(root) {
+  const source = readFileSync(join(root, 'rust/crates/xpanel-core/src/validation.rs'), 'utf8')
+  return [4, 6].map((version) => {
+    const table = source.match(new RegExp(`const NOT_PUBLIC_V${version}:[^\\n]+; (\\d+)\\] = \\[([\\s\\S]*?)\\n\\];`))
+    const rows = [...(table?.[2] ?? '').matchAll(/\(\[([\da-fx, ]+)\], (\d+)\)/g)]
+    if (!rows.length || rows.length !== Number(table[1])) throw new Error('incomplete address table')
+    return rows.map(([, parts, prefix]) => {
+      const blocks = parts.split(',').map(Number)
+      if (blocks.length !== (version === 4 ? 4 : 8) || !blocks.every(Number.isInteger)) throw new Error('invalid address table')
+      return [blocks, Number(prefix)]
+    })
+  })
+}
+
 /** What install.sh accepts, read from its source: PHP versions, the default ones and the web engine. */
 export function readInstallerModel(root = ROOT) {
   const installer = readFileSync(join(root, 'scripts/install.sh'), 'utf8')
@@ -76,6 +91,7 @@ export function readInstallerModel(root = ROOT) {
   const enterpriseLinux = remi[1].split(' ')
   return {
     releasesUrl: RELEASES_URL,
+    excludedNetworks: excludedNetworks(root),
     installerOptions: parserOptions(installer),
     bootstrapOptions: parserOptions(bootstrap),
     // Ubuntu, Debian and Enterprise Linux 8 build every version; 9 and 10 the newer Remi ones.
@@ -112,7 +128,7 @@ export function buildCommand(model, choices) {
   const publicHostname = (value) => hostname(value) && !reserved.some((suffix) => value.endsWith(suffix))
   const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
   const ipv6 = (value) => {
-    if (!value.includes(':') || value.includes('%')) return null
+    if (!value.includes(':') || !/^[0-9a-fA-F:.]+$/.test(value)) return null
     let host
     try { host = new URL(`http://[${value}]/`).hostname.slice(1, -1) } catch { return null }
     const [head, tail = ''] = host.split('::')
@@ -122,18 +138,15 @@ export function buildCommand(model, choices) {
     return [...left, ...Array(fill).fill('0'), ...right].map((part) => parseInt(part, 16))
   }
   const publicAddress = (value) => {
-    if (ipv4.test(value)) {
-      const [a, b] = value.split('.').map(Number)
-      return !(a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224)
-    }
-    const seg = ipv6(value)
-    if (!seg || seg.length !== 8) return false
-    const unspecified = seg.every((s) => s === 0)
-    const loopback = seg.slice(0, 7).every((s) => s === 0) && seg[7] === 1
-    const mapped = seg.slice(0, 5).every((s) => s === 0) && seg[5] === 0xffff
-    return !(unspecified || loopback || mapped || (seg[0] & 0xfe00) === 0xfc00 || (seg[0] & 0xffc0) === 0xfe80 ||
-      (seg[0] & 0xff00) === 0xff00)
+    const v4 = ipv4.test(value)
+    const parts = v4 ? value.split('.').map(Number) : ipv6(value)
+    if (!parts) return false
+    const width = v4 ? 8 : 16
+    return !model.excludedNetworks[v4 ? 0 : 1].some(([network, prefix]) =>
+      network.every((part, i) => {
+        const bits = Math.min(width, Math.max(0, prefix - i * width))
+        return (part >> (width - bits)) === (parts[i] >> (width - bits))
+      }))
   }
   const path = /^\/[A-Za-z0-9._/-]{1,255}$/
   const version = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/

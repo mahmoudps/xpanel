@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
-use xpanel_core::{DomainKind, ErrorCode, Result, XpanelError};
+use xpanel_core::{ErrorCode, Result, XpanelError};
 use xpanel_os::web::XP_NGINX_CACHE_DIR;
 
 use crate::error::xpanel_err_detail;
@@ -137,9 +137,10 @@ fn empty(cache: &Path, wanted: &[Wanted]) -> Vec<usize> {
 /// Every name the account's sites answer to.
 fn sites(store: &FileDesiredStateStore, account_id: &str) -> Result<BTreeSet<String>> {
     let domains = store.list_domains(Some(account_id))?;
-    Ok((domains.iter())
-        .filter(|d| d.kind != DomainKind::Alias)
-        .flat_map(|d| crate::site_copy::names(&domains, d))
+    let declared: BTreeSet<_> = domains.into_iter().map(|d| d.name).collect();
+    Ok(declared
+        .iter()
+        .flat_map(|name| xpanel_os::web::domain_names(name, &declared))
         .collect())
 }
 
