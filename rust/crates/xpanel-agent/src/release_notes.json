@@ -1,5 +1,11 @@
 [
   {
+    "version": "0.1.288",
+    "notes": [
+      "Before a conversion on Debian or Ubuntu, the installer checks which packages will leave and downloads any replacements the remaining services need. If the plan changes or a dependency is broken, the old services stay up."
+    ]
+  },
+  {
     "version": "0.1.287",
     "notes": [
       "Moving an account preserves each domain's suspension and expiry. An expired alias no longer joins an active website.",

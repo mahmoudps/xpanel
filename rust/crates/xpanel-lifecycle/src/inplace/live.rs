@@ -402,6 +402,16 @@ impl Parts for Live {
             "--packages-download"
         };
         let php = sites_php(host, plan)?;
+        // Ask apt to remove the same direct targets as the cutover. The snapshot also
+        // covers the dependants the solver chose to remove with them.
+        let direct: Vec<_> = plan
+            .retired
+            .packages
+            .iter()
+            .filter(|name| gone.contains(name))
+            .cloned()
+            .collect();
+        let remove = format!("--packages-remove={}", direct.join(","));
         let packages = format!("--packages-gone={}", gone.join(","));
         let sources: Vec<_> = (plan.retired.package_sources.iter())
             .map(|p| p.to_string_lossy())
@@ -416,7 +426,7 @@ impl Parts for Live {
         let installer = self.installer();
         let installer_args = options(&plan.detection, installer_args);
         let mut argv = self.installer_argv(&installer, false, &installer_args);
-        argv.extend([job, &php, &packages, &sources, &paths]);
+        argv.extend([job, &php, &remove, &packages, &sources, &paths]);
         run_ok(host, &argv).map(|_| ())
     }
 
@@ -1053,6 +1063,7 @@ mod tests {
         let live = Live::new("/opt/xpanel/releases/1.0.0".into());
         let args = vec!["--with-mail".to_owned()];
         let gone = ["old-web".to_owned(), "old-mail".to_owned()];
+        plan.retired.packages = vec!["old-web".into(), "not-installed".into()];
         plan.retired.package_sources = vec!["/etc/apt/sources.list.d/old.list".into()];
         plan.retired.paths = vec!["/etc/dovecot".into(), "/usr/local/old".into()];
         live.packages_ahead(&fx, &plan, &args, &gone).unwrap();
@@ -1060,11 +1071,12 @@ mod tests {
         live.closing_note(&fx, &args, "later").unwrap();
         let calls = fx.calls();
         let after = [
+            "--packages-remove=old-web",
             "--packages-gone=old-web,old-mail",
             "--sources-gone=/etc/apt/sources.list.d/old.list",
             "--paths-gone=/etc/dovecot",
         ];
-        let at = calls[0].len() - 4;
+        let at = calls[0].len() - after.len() - 1;
         assert_eq!(calls[0][at - 1], "--packages-ahead");
         assert_eq!(calls[0][at + 1..], after);
         let list = calls[0][at].strip_prefix("--sites-php=").unwrap();
