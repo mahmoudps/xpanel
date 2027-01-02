@@ -38,6 +38,9 @@ function heldDaemons(active) {
   return out.stdout.trim().split('\n').filter(Boolean)
 }
 
+/** How every package is installed: a settings file of the server stays, and a missing one is laid down. */
+const installDebs = source.match(/^install_debs\(\) \{\n[\s\S]*?\n\}\n/m)?.[0]
+
 test('the package install holds back the daemons that do not run yet', { skip: process.platform !== 'linux' }, () => {
   assert.ok(held, 'package_held_daemons is missing from install.sh')
   // A fresh install: apache2 would start on port 80, which nginx already holds, and stay failed.
@@ -45,7 +48,8 @@ test('the package install holds back the daemons that do not run yet', { skip: p
   // A resumed install: the running apache2 stays free, so a package upgrade restarts it.
   assert.deepEqual(heldDaemons(['apache2.service', 'redis-server.service']), ['lighttpd.service'])
   // The mask is lifted before a failed install stops the script.
-  assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n(?:\s*#.*\n)*\s*package_status=0\n\s*UCF_FORCE_CONFFMISS=1 apt_get install -y --no-install-recommends (?:-o Dpkg::Options::=--force-conf(?:def|old|miss) ){3}\\\n\s*"\$\{PACKAGES\[@\]\}" \|\| package_status=\$\?\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*\(\(package_status == 0\)\) \|\| die /)
+  assert.match(source, /mapfile -t held_daemons < <\(package_held_daemons\)\n.*mask --runtime -- "\$\{held_daemons\[@\]\}".*\n(?:\s*#.*\n)*\s*package_status=0\n\s*install_debs "\$\{PACKAGES\[@\]\}" \|\| package_status=\$\?\n.*unmask --runtime -- "\$\{held_daemons\[@\]\}".*\n\s*\(\(package_status == 0\)\) \|\| die /)
+  assert.match(installDebs, /UCF_FORCE_CONFFMISS=1 apt_get install -y --no-install-recommends (?:-o Dpkg::Options::=--force-conf(?:def|old|miss) ){3}"\$@"\n/)
 })
 
 test('a new server-wide Redis stays off, and one the server had before stays as it was', { skip: process.platform !== 'linux' }, () => {
@@ -285,14 +289,13 @@ download_debs install -y --no-install-recommends one two`], { encoding: 'utf8' }
 })
 
 test('the downloads of the installation go at its end, and what the server had in the cache stays', { skip: process.platform !== 'linux' }, (t) => {
-  const installing = source.match(/^ {2}UCF_FORCE_CONFFMISS=1 apt_get install -y --no-install-recommends (?:-o Dpkg[\s\S]*?)(?=^ {2}if \(\(new_redis\)\))/m)?.[0]
+  const installing = source.match(/^ {2}install_debs "\$\{PACKAGES[\s\S]*?(?=^ {2}if \(\(new_redis\)\))/m)?.[0]
   assert.ok(installing, 'install.sh does not end its package installs before it looks at Redis')
   // The PHP versions of the sites come second, and their settings may have left with the old panel too.
-  const installs = installing.match(/^ +UCF_FORCE_CONFFMISS=1 apt_get install .*--force-confmiss /gm)
-  assert.equal(installs?.length, 2)
+  assert.equal(installing.match(/^ +install_debs /gm)?.length, 2)
   // Nothing brings a package after its folder is gone.
   const rest = source.slice(source.indexOf(installing) + installing.length).split('\nelse\n', 2)[1]
-  assert.doesNotMatch(rest, /apt_get /)
+  assert.doesNotMatch(rest, /apt_get |install_debs /)
   const cache = mkdtempSync(join(tmpdir(), 'xpanel-archives-'))
   t.after(() => rmSync(cache, { recursive: true, force: true }))
   mkdirSync(join(cache, 'archives'))
@@ -307,6 +310,7 @@ apt-get() {
 }
 PACKAGES=(nginx) held_daemons=() package_status=0
 ${waiting.replace('/var/cache/apt/xpanel-install', join(cache, 'xpanel-install'))}
+${installDebs}
 ${installing}`], { encoding: 'utf8' })
   const left = () => ['archives/before.deb', 'xpanel-install/nginx.deb'].map((file) => existsSync(join(cache, file)))
   // One that is run again finds what arrived.
