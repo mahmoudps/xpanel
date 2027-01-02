@@ -1075,7 +1075,7 @@ export async function runSpaSmoke({
       // Navigate to a DataTable list route and verify thead <= 290px Y-budget + axe-core
       await page.goto(`${targetOrigin}${routes.list}?lang=en&theme=light`, { waitUntil: 'networkidle' })
       if (mailAvailability && (await mailAvailability.verify()).includes('/api/webmail/contacts')) {
-        await page.locator('main [role="status"]').filter({ hasText: 'Host-gated' }).first().waitFor()
+        await page.locator('main [role="status"]').filter({ hasText: 'Not available on this server' }).first().waitFor()
         assert.equal(await page.locator('main table').count(), 0)
         assert.ok(await page.getByRole('button', { name: 'Add contact' }).isDisabled())
         await page.locator('.ds-page-head').getByRole('button', { name: 'More actions' }).click()

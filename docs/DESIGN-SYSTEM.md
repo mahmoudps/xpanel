@@ -141,7 +141,7 @@ A page is read by someone with a task. What needs action comes first with its re
 
 ### 4.4 Above-the-Fold Y-Budget (`1440x900`)
 - **Single-Band Page Header:** Breadcrumb + `h1` + status pill + 1 primary CTA + secondary `ActionMenu`. Never repeat `h1` inside a nested card heading above the workspace, and never stack static informational banners above primary KPIs or tables.
-  - A host-gated read (the API answers `ENGINE_UNAVAILABLE` or `PRECONDITION_FAILED`) is a state, not an error: the status pill reads `Host-gated` and names what is missing as its detail. The error banner stays for real failures.
+  - A host-gated read (the API answers `ENGINE_UNAVAILABLE` or `PRECONDITION_FAILED`) is a state, not an error: the status pill reads `Not available on this server` and names what is missing as its detail. The error banner stays for real failures.
   - While the server does not answer a read of the page, a `Verified` pill reads `Unavailable` (`PageHeader` follows the page's `useLiveResource` reads). A lost read is tried again by itself after 3 seconds, then later each time up to a minute; a refused one is not.
   - A view of what changes without an event reads at its own interval (`everyMs` of `useLiveResource`), and a switch on the header's status line pauses it.
   - A page-wide scope (a time window) sits on the header's status line; a create form opens in a `Dialog` or `Drawer` from the primary CTA; a per-table scope (domain, account) and its filters sit in the table's attached toolbar, where each control sizes to its content.

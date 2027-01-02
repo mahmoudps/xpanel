@@ -306,7 +306,7 @@ export default function SetupServerPage(props: WorkspacePageProps) {
               {
                 id: 'quotas',
                 label: translate(locale, 'xwhmServer.setupServer.filesystemQuotas'),
-                value: !wizardInfo ? t('states.unavailable') : wizardInfo.quotaInitialized ? t('states.verified') : t('states.hostGated'),
+                value: !wizardInfo ? t('states.unavailable') : wizardInfo.quotaInitialized ? t('states.verified') : t('common.disabled'),
                 badge: wizardInfo
                   ? {
                       tone: wizardInfo.quotaInitialized ? 'ok' : 'warn',
