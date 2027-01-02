@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,11 +30,53 @@ const OFFER_POLL: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 30 }
 
 /// The old server's settings its data and the sites depend on: read before xPanel's
 /// (`90-xpanel-mysql.cnf`), and after or beside the package's own, which name none of them.
-fn settings_file(packager: Packager) -> &'static str {
+pub(super) fn settings_file(packager: Packager) -> &'static str {
     match packager {
         Packager::Apt => "/etc/mysql/mariadb.conf.d/80-previous-server.cnf",
         Packager::Dnf => "/etc/my.cnf.d/80-previous-server.cnf",
     }
+}
+
+/// The plan reserves this name. A retry can reuse the same contents without opening a
+/// pre-existing file for writing or changing its permissions.
+fn write_settings(host: &dyn Host, packager: Packager, text: &str) -> Result<()> {
+    let path = Path::new(settings_file(packager));
+    let real = host.path(path);
+    let context = || format!("write {}", path.display());
+    let parent = path.parent().expect("settings folder");
+    if parent.ancestors().any(|dir| host.path(dir).is_symlink()) {
+        return Err(LifecycleError::prerequisite(
+            "INPLACE_DATABASE_SETTINGS",
+            format!("a symbolic link leads to {}", parent.display()),
+        ));
+    }
+    let missing = !host.path(parent).exists();
+    let (dir, entry) =
+        safe_path::entry(&real, true).map_err(|e| LifecycleError::io(context(), e))?;
+    if missing {
+        fs::set_permissions(safe_path::at(&dir), fs::Permissions::from_mode(0o755))
+            .map_err(|e| LifecycleError::io(context(), e))?;
+    }
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(entry)
+    {
+        Ok(file) => file,
+        Err(e)
+            if e.kind() == ErrorKind::AlreadyExists
+                && safe_path::read(&real, text.len() as u64 + 1)
+                    .is_ok_and(|bytes| bytes == text.as_bytes()) =>
+        {
+            return Ok(());
+        }
+        Err(e) => return Err(LifecycleError::io(context(), e)),
+    };
+    file.write_all(text.as_bytes())
+        .and_then(|_| file.set_permissions(fs::Permissions::from_mode(0o644)))
+        .and_then(|_| file.sync_all())
+        .map_err(|e| LifecycleError::io(context(), e))
 }
 
 /// The server program of the packages: Debian's and MariaDB's own, and Enterprise Linux's; then
@@ -426,7 +470,7 @@ pub fn take(
         }
         text.push_str(&format!("{name} = {value}\n"));
     }
-    write_public(host, settings_file(packager), &text)?;
+    write_settings(host, packager, &text)?;
     match packager {
         Packager::Apt => Ok(()),
         Packager::Dnf => read_settings_folder(host),
@@ -603,6 +647,33 @@ mod tests {
         // An odd size of memory still gives whole MiB.
         let (taken, ..) = settings(&rows, 2972 * MIB);
         assert_eq!(taken["tmp_table_size"], (46 * MIB).to_string());
+    }
+
+    #[test]
+    fn previous_settings_never_overwrite_another_file_or_follow_a_link() {
+        for packager in [Packager::Apt, Packager::Dnf] {
+            let fx = Fixture::new();
+            let name = settings_file(packager);
+            fx.file(name, "administrator");
+            let path = fx.path(Path::new(name));
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(write_settings(&fx, packager, "new").is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), "administrator");
+            let target = fx.path(Path::new("/other"));
+            fs::rename(&path, &target).unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            for text in ["new", "administrator"] {
+                assert!(write_settings(&fx, packager, text).is_err());
+            }
+            assert_eq!(fs::read_to_string(&target).unwrap(), "administrator");
+            assert_eq!(
+                fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            fs::remove_file(&target).unwrap();
+            assert!(write_settings(&fx, packager, "new").is_err());
+            assert!(!target.exists());
+        }
     }
 
     #[test]

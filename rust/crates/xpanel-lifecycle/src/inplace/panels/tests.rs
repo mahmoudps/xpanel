@@ -1648,6 +1648,77 @@ fn a_directadmin_plan_moves_what_was_compiled_and_nothing_a_package_brought() {
 }
 
 #[test]
+fn directadmin_database_overrides_leave_distribution_and_local_settings_in_place() {
+    let mut fx = directadmin_server();
+    let socket = "/etc/mysql/conf.d/directadmin-socket.cnf";
+    let infile = "/etc/mysql/mariadb.conf.d/directadmin-infile.cnf";
+    let owned = "/etc/mysql/conf.d/directadmin-package.cnf";
+    let local = "/etc/mysql/conf.d/local.cnf";
+    let dir = "/etc/mysql/conf.d/directadmin-folder.cnf";
+    let link = "/etc/mysql/conf.d/directadmin-link.cnf";
+    fx.file("/etc/os-release", "ID=ubuntu\nVERSION_ID=24.04\n")
+        .file(socket, "[client]\nsocket=/var/lib/mysql/mysql.sock\n")
+        .file(infile, "[mysqld]\nlocal-infile=0\n")
+        .file(owned, "[client]\n")
+        .file(local, "[mysqld]\n")
+        .dir(dir);
+    std::os::unix::fs::symlink("local.cnf", fx.path(Path::new(link))).unwrap();
+    fx.answer(
+        &["dpkg-query", "-W", "-f=${db-fsys:Files}"],
+        &format!("{owned}\n/usr/bin/rsync\n"),
+    );
+    let detection = detect(&fx).unwrap();
+    let packager = Packager::of(&detection.os.id).unwrap();
+    assert_eq!(packager, Packager::Apt);
+    let built = detection.built_database.as_ref().unwrap();
+    for (db, replaced) in [(Some(built), true), (None, false)] {
+        let mut retired = Retired::default();
+        directadmin::built(&fx, packager, db, &mut retired, &mut Vec::new()).unwrap();
+        for path in [socket, infile, owned, local, dir, link] {
+            assert_eq!(
+                retired.paths.contains(&PathBuf::from(path)),
+                replaced && [socket, infile].contains(&path),
+                "{path}"
+            );
+        }
+    }
+    assert_reads(&fx.calls());
+}
+
+#[test]
+fn directadmin_refuses_to_replace_an_existing_database_settings_file() {
+    let fx = directadmin_server();
+    let settings = built::settings_file(Packager::Dnf);
+    fx.file(settings, "[mysqld]\n");
+    let d = detect(&fx).unwrap();
+    let plan = plan(&fx, &d, &with_mariadb(), &[]).unwrap();
+    assert!(
+        plan.refusals
+            .iter()
+            .any(|r| r.subject.as_deref() == Some(settings) && r.code == "panel-shape-unsupported")
+    );
+    assert_reads(&fx.calls());
+}
+
+#[test]
+fn directadmin_never_collects_database_settings_through_a_linked_folder() {
+    let fx = directadmin_server();
+    fx.file("/srv/mysql/conf.d/directadmin-socket.cnf", "[client]\n");
+    std::os::unix::fs::symlink("../srv/mysql", fx.path(Path::new("/etc/mysql"))).unwrap();
+    let d = detect(&fx).unwrap();
+    let plan = plan(&fx, &d, &with_mariadb(), &[]).unwrap();
+    assert!(plan.refusals.iter().any(|r| r.code == "panel-shape-unsupported" && r.message.contains("/etc/mysql/conf.d")));
+    assert!(
+        !plan
+            .retired
+            .paths
+            .iter()
+            .any(|path| path.starts_with("/etc/mysql"))
+    );
+    assert_reads(&fx.calls());
+}
+
+#[test]
 fn the_servers_own_address_is_kept_when_only_directadmin_gives_it() {
     let fx = directadmin_server();
     let kept = || {
