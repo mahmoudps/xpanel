@@ -517,6 +517,28 @@ pub(super) fn note_large_uploads(read: &mut ReadResult, limit_mb: u64) {
     ));
 }
 
+/// The `config.php` of a Moodle whose new folders carry no set-group-ID bit: its own default has it,
+/// and a program of an account may not set that bit here, so Moodle could make no folder.
+pub(super) fn moodle_folders(text: &[u8]) -> Option<Vec<u8>> {
+    static SAID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^([ \t]*\$CFG->directorypermissions[ \t]*=[ \t]*0)[1-7]([0-7]{3}[ \t]*;)")
+            .expect("static regex")
+    });
+    static SETUP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^[ \t]*require(?:_once)?[^\n]*/lib/setup\.php").expect("static regex")
+    });
+    static SETS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^[ \t]*\$CFG->directorypermissions[ \t]*=").expect("static regex")
+    });
+    let at = SETUP.find(text)?.start();
+    if SETS.is_match(text) {
+        let here = SAID.replace_all(text, &b"${1}${2}"[..]);
+        return (here != text).then(|| here.into_owned());
+    }
+    let (before, after) = text.split_at(at);
+    Some([before, b"$CFG->directorypermissions = 0777;\n", after].concat())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -528,6 +550,23 @@ mod tests {
             Outcome::Guarded(g) => g,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_folders_moodle_makes_get_no_group_bit() {
+        let here = |text: &str| {
+            moodle_folders(text.as_bytes()).map(|text| String::from_utf8(text).unwrap())
+        };
+        let setup = "require_once(__DIR__ . '/lib/setup.php');\n";
+        let said = |mode: &str| format!("<?php\n$CFG->directorypermissions = {mode};\n{setup}");
+        assert_eq!(here(&said("02770")), Some(said("0770")));
+        assert_eq!(here(&said("0770")), None);
+        let hint = "<?php\n//   $CFG->directorypermissions = 02777;\n";
+        assert_eq!(
+            here(&format!("{hint}{setup}")),
+            Some(format!("{hint}$CFG->directorypermissions = 0777;\n{setup}"))
+        );
+        assert_eq!(here("<?php $CFG = 1;"), None, "no Moodle");
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {

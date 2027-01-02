@@ -1200,6 +1200,15 @@ pub const XWHMAPI_COMMANDS: &[CliCommand] = &[
     ),
     c(
         "dns-zone",
+        "compare-provider",
+        Get,
+        "/api/dns/zones/{zone}/provider-records",
+        Some("zone"),
+        &[],
+        "Show who answers for a zone on the internet, and which of its records are missing there",
+    ),
+    c(
+        "dns-zone",
         "compare-mail-provider",
         Post,
         "/api/dns/zones/{zone}/mail-provider",
@@ -3061,6 +3070,15 @@ pub const XUAPI_COMMANDS: &[CliCommand] = &[
         Some("zone"),
         &[],
         "Show a DNS zone as a zone file",
+    ),
+    c(
+        "dns-zone",
+        "compare-provider",
+        Get,
+        "/api/dns/zones/{zone}/provider-records",
+        Some("zone"),
+        &[],
+        "Show who answers for a zone on the internet, and which of its records are missing there",
     ),
     c(
         "dns-zone",

@@ -87,9 +87,13 @@ export interface AdminPreferencesData {
   readonly revision?: string
 }
 
+export type MissingService = 'mail' | 'ftp' | 'dns'
+
 export interface AuthMeResponse {
   readonly disabledPages?: readonly string[]
   readonly disabledFeatures?: readonly string[] | null
+  /** The services this server was installed without. */
+  readonly missingServices?: readonly MissingService[]
   readonly entryPoint?: Surface
   readonly surface?: Surface
   readonly home?: string

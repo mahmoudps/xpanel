@@ -145,6 +145,9 @@ server {
 the panel
 === home/shop/htdocs/shop.example/public/index.php
 <?php
+=== home/shop/htdocs/shop.example/public/.htaccess
+DirectoryIndex index.php
+Options -Indexes
 === home/shop-dev/.profile
 umask 022
 === home/blog/htdocs/blog.example/index.php

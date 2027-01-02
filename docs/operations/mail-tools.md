@@ -67,6 +67,24 @@ record as added, replaced or unchanged before anything is saved; other records s
 senders. This server then sends the domain's mail to the provider. Undo puts back the former records and routing. The
 mailboxes here and their messages stay. No DMARC record is added.
 
+## Records for another DNS provider
+
+**Zone editor → Records for your DNS provider**, xWHM **DNS zones → Record editor**, or `xuapi dns-zone compare-provider`.
+Every zone lists what its DNS provider needs, signing keys and the names of mail programs included, as a text to send to
+whoever keeps the domain. When another server answers for the zone, the editor says so and names it, and each record is
+compared with the answer of that server:
+
+| Part | Meaning |
+|---|---|
+| Add now | Missing there; adding it changes nothing that works |
+| Change when the website or mail moves here | Something else is there, or mail is still received elsewhere |
+| Behind Cloudflare | Cloudflare answers with its own address, so the one behind it cannot be seen |
+| Not checked | No answer in time, or beyond the first 200 names |
+
+An SPF record that also names other senders counts as there, and so does any DMARC policy. Nothing is changed at the
+provider, and reading the list leaves no audit entry. Nothing is said when the name servers cannot be reached. A
+subdomain zone is compared at the provider of its domain.
+
 ## Encryption other domains ask for
 
 **xWHM → Mail server → Secure delivery**, or `xwhmapi mail-tls enable|disable|policies|check`. Postfix asks for the

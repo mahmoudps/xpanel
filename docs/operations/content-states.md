@@ -11,8 +11,8 @@ A table announces loading once. Its placeholders describe the layout and carry n
 counts or progress. An empty view shows the supplied explanation and available
 actions. A filtered table can offer **Clear all** without creating records.
 
-**Host-gated** identifies a missing prerequisite. Read the detail before trying
-another operation. A failed read can offer **Retry**. An **Outcome unverified**
+**Not available on this server** identifies a missing prerequisite. Read the detail
+before trying another operation. A failed read can offer **Retry**. An **Outcome unverified**
 warning means the server did not confirm the result. Inspect the current state before
 repeating a change. If the page itself cannot render, **Reload page** opens it again
 and unsaved edits may be lost.

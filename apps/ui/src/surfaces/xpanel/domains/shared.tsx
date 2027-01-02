@@ -1,6 +1,6 @@
 import { Check, Copy } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Button, Field, useToast, type BreadcrumbItem } from '../../../components/index.ts'
+import { Button, Field, useToast, type BreadcrumbItem, type ButtonSize, type ButtonVariant } from '../../../components/index.ts'
 import { ApiError } from '../../../lib/api-client.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import type { DomainKind, SiteType, WorkspacePageProps } from './types.ts'
@@ -72,7 +72,14 @@ export function parseApiError(error: unknown, fallbackMessage: string): ParsedAp
   }
 }
 
-export function CopyTextButton({ value, label }: { readonly value: string; readonly label?: string }) {
+export function CopyTextButton({ value, label, what, variant = 'secondary', size = 'sm' }: {
+  readonly value: string
+  readonly label?: string
+  /** What is copied, for a screen reader, where several such buttons stand together. */
+  readonly what?: string
+  readonly variant?: ButtonVariant
+  readonly size?: ButtonSize
+}) {
   const { t } = useI18n()
   const { pushToast } = useToast()
   const [copied, setCopied] = useState(false)
@@ -90,8 +97,9 @@ export function CopyTextButton({ value, label }: { readonly value: string; reado
 
   return (
     <Button
-      variant="secondary"
-      size="sm"
+      variant={variant}
+      size={size}
+      aria-label={what && `${t(copied ? 'xpanelDomains.common.copied' : 'xpanelDomains.common.copy')} ${what}`}
       leadingIcon={copied ? <Check className="size-3.5 text-ok" /> : <Copy className="size-3.5" />}
       onClick={() => {
         void handleCopy()

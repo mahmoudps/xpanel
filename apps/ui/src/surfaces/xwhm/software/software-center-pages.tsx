@@ -47,6 +47,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   developer: 'xwhmSoftware.softwareCenter.categoryLabels.developer',
   media: 'xwhmSoftware.softwareCenter.categoryLabels.media',
   security: 'xwhmSoftware.softwareCenter.categoryLabels.security',
+  server: 'xwhmSoftware.softwareCenter.categoryLabels.server',
   utilities: 'xwhmSoftware.softwareCenter.categoryLabels.utilities',
 }
 const RUNTIME_NAMES: Record<string, string> = { go: 'Go', java: 'Java', nodejs: 'Node.js', perl: 'Perl', php: 'PHP', python: 'Python' }
@@ -56,7 +57,7 @@ function categoryLabel(locale: 'en' | 'ar', code: string): string {
   return key ? translate(locale, key) : RUNTIME_NAMES[code] ?? stateLabel(locale, code)
 }
 
-const CATALOG_FILTER_CATEGORIES = ['cache', 'media', 'security', 'developer', 'utilities'] as const
+const CATALOG_FILTER_CATEGORIES = ['server', 'cache', 'media', 'security', 'developer', 'utilities'] as const
 
 type CenterPageKind = 'catalog' | 'runtime' | 'module'
 
@@ -69,6 +70,8 @@ interface SoftwareComponentRow {
   readonly phpVersion: string | null
   readonly packages: readonly string[]
   readonly state: 'installed' | 'partial' | 'absent' | 'unavailable'
+  /** A part of the panel once it is installed: no removal. */
+  readonly permanent: boolean
   // The package job working on the row now; its meter shows above the table.
   readonly activeJob: { readonly id: string; readonly phase: string } | null
   readonly installed: readonly { readonly name: string; readonly versions: readonly string[] }[]
@@ -305,7 +308,7 @@ export function ComponentTable({
             {translate(locale, 'xwhmSoftware.common.install')}
           </Button>
         )
-        return r.state === 'installed' && (
+        return r.state === 'installed' && !r.permanent && (
           <Button size="sm" variant="danger" disabled={busy || !canManage} onClick={() => onAction('remove', r.id)}>
             {translate(locale, 'xwhmSoftware.common.remove')}
           </Button>

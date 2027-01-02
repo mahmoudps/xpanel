@@ -238,6 +238,10 @@ pub fn router() -> Router<AppState> {
             get(dns_zone_file_get).post(dns_zone_file_preview),
         )
         .route(
+            "/api/dns/zones/{zone_name}/provider-records",
+            get(dns_provider_records_get),
+        )
+        .route(
             "/api/dns/zones/{zone_name}/mail-provider",
             put(dns_mail_provider_apply).post(dns_mail_provider_preview),
         )
@@ -5306,6 +5310,34 @@ async fn dns_dnssec_post(
                 .insert("verificationRequired".into(), Value::Bool(true));
             e
         })?;
+    Ok(json_response(res))
+}
+
+async fn dns_provider_records_get(
+    State(state): State<AppState>,
+    Path(zone_name): Path<String>,
+    headers: HeaderMap,
+    meta: Option<Extension<RequestMeta>>,
+) -> Result<Response, ApiError> {
+    require_any_entry_point(&state, &[EntryPoint::Xpanel, EntryPoint::Xwhm])?;
+    let zone = normalize_domain_name(&zone_name)?;
+    let caller = state
+        .authenticate_request(&headers, meta.as_deref())
+        .await?;
+    let _ = authorize_dns_zone_access(
+        &state,
+        &caller,
+        &zone,
+        "dns.provider_records.read",
+        &["dns-zone-manager"],
+        None,
+        false,
+    )
+    .await?;
+    let path = format!("/host/dns/provider-records/{zone}");
+    let res = state
+        .forward_agent_json(Some(&caller), Method::GET, &path, None)
+        .await?;
     Ok(json_response(res))
 }
 

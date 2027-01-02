@@ -965,11 +965,17 @@ pub fn token_domain_target<'a>(pathname: &'a str, method: &str) -> Option<&'a st
         | ("GET", ["", "api", "account", "logs", id, "access" | "error"])
         | ("GET", ["", "api", "account", "logs", id, "access", "download"])
         | ("GET", ["", "api", "analytics", "websites", id])
-        | ("GET", ["", "api", "dns", "zones", id, "dnssec" | "zone-file"])
-            if !id.is_empty() =>
-        {
-            Some(*id)
-        }
+        | (
+            "GET",
+            [
+                "",
+                "api",
+                "dns",
+                "zones",
+                id,
+                "dnssec" | "provider-records" | "zone-file",
+            ],
+        ) if !id.is_empty() => Some(*id),
         _ => None,
     }
 }
@@ -2463,7 +2469,9 @@ pub fn policy_for_request(pathname: &str, method: &str) -> Result<RoutePolicy> {
     }
     static DNS_ZONEFILE_POL: OnceLock<Regex> = OnceLock::new();
     if DNS_ZONEFILE_POL
-        .get_or_init(|| Regex::new(r"^/api/dns/zones/[^/]+/zone-file$").expect("valid re"))
+        .get_or_init(|| {
+            Regex::new(r"^/api/dns/zones/[^/]+/(provider-records|zone-file)$").expect("valid re")
+        })
         .is_match(pathname)
     {
         return Ok(p(

@@ -739,6 +739,7 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     || head.starts_with("PUT /host/security-tools/")
                     || head.starts_with("GET /host/monitoring/metrics ")
                     || head.starts_with("POST /host/dns/dnssec/")
+                    || head.starts_with("GET /host/dns/provider-records/")
                     || head.starts_with("GET /host/dns-tools/")
                     || head.contains(" /host/dns-ops/")
                     || head.starts_with("POST /host/server/resolvers/apply ")
@@ -1032,6 +1033,8 @@ fn spawn_state_apply_stub(sock: PathBuf, db: Arc<Db>) {
                     } else if head.starts_with("POST /host/dns/dnssec/") {
                         // The key store after a rollover start: the old CSK and the new one.
                         r#"{"view":{"zone":"alice.example.test","store":"ready","served":true,"signing":"signed","nsec":{"mode":"nsec","optOut":false,"narrow":false},"keys":[{"id":1,"type":"CSK","active":true,"published":true,"bits":256,"algorithm":"ECDSAP256SHA256","tag":11111,"ds":[],"dnskey":null},{"id":2,"type":"CSK","active":false,"published":true,"bits":256,"algorithm":"ECDSAP256SHA256","tag":22222,"ds":[],"dnskey":null}],"publication":"current","dnskeyTtl":3600,"observedAt":"2026-12-16T00:00:00Z"},"addedKeyIds":[2]}"#
+                    } else if head.starts_with("GET /host/dns/provider-records/") {
+                        r#"{"zone":"alice.example.test","providerZone":"example.test","nameServers":["ada.ns.provider.test"],"elsewhere":true,"connected":false,"records":[{"name":"alice.example.test","type":"MX","records":[{"priority":10,"content":"mail.alice.example.test"}],"state":"differs","when":"move","published":["5 mx1.other.test"]},{"name":"mail.alice.example.test","type":"A","records":[{"priority":null,"content":"203.0.113.10"}],"state":"missing","when":"now","published":[]}]}"#
                     } else if head.starts_with("GET /host/dns-ops/lookup?") {
                         r#"{"name":"panel.example.test","state":"answered","addresses":["203.0.113.10"]}"#
                     } else if head.contains(" /host/dns-ops/cleanup ") {
@@ -18520,6 +18523,47 @@ async fn dns_zone_file_exports_the_published_zone_and_previews_an_import_without
         matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
         "{st}"
     );
+}
+
+#[tokio::test]
+async fn the_records_for_a_dns_provider_are_read_by_the_owner_and_leave_no_audit_entry() {
+    let fix = setup_fixture(MfaRuntimeMode::Disabled).await;
+    let alice_id = test_store(&fix).get_account("alice").unwrap().unwrap().id;
+    seed_zone(&fix, "alice.example.test", Some(&alice_id), json!([]));
+    seed_zone(&fix, "foreign.example.test", None, json!([]));
+    let router = build_router(fix.base_state.with_entry_point(EntryPoint::Xpanel));
+    let (_, cookie, _, _) = login_portal(&router, EntryPoint::Xpanel, "alice", TEST_PASSWORD).await;
+    let cookie = cookie.unwrap();
+    let read = async |zone: &str| {
+        let path = format!("/api/dns/zones/{zone}/provider-records");
+        authed_request(
+            &router,
+            EntryPoint::Xpanel,
+            Method::GET,
+            &path,
+            &cookie,
+            None,
+            None,
+        )
+        .await
+    };
+    let (st, out) = read("alice.example.test").await;
+    assert_eq!(st, StatusCode::OK, "{out}");
+    let out = data(out);
+    assert_eq!(out["elsewhere"], true);
+    assert_eq!(out["records"][0]["when"], "move");
+    let log = agent_log(&fix);
+    assert!(
+        log.contains("GET /host/dns/provider-records/alice.example.test"),
+        "{log}"
+    );
+    // Another account's zone stays closed, and the agent is not asked about it.
+    let (st, _) = read("foreign.example.test").await;
+    assert!(
+        matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        "{st}"
+    );
+    assert!(!agent_log(&fix).contains("provider-records/foreign"));
 }
 
 #[tokio::test]

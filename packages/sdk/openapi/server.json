@@ -18674,6 +18674,162 @@
         "x-xpanel-scope": "dns:write"
       }
     },
+    "/api/dns/zones/{zoneName}/provider-records": {
+      "get": {
+        "operationId": "dns_provider_records_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "zoneName",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "connected": {
+                      "type": "boolean"
+                    },
+                    "elsewhere": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "nameServers": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "providerZone": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "records": {
+                      "items": {
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "published": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "records": {
+                            "items": {
+                              "properties": {
+                                "content": {
+                                  "type": "string"
+                                },
+                                "priority": {
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "content",
+                                "priority"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "state": {
+                            "examples": [
+                              "differs",
+                              "missing",
+                              "proxied",
+                              "same",
+                              "unchecked"
+                            ],
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "when": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "published",
+                          "records",
+                          "state",
+                          "type",
+                          "when"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "zone": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "connected",
+                    "elsewhere",
+                    "nameServers",
+                    "providerZone",
+                    "records",
+                    "zone"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The result."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": [
+              "dns:read"
+            ]
+          }
+        ],
+        "summary": "Dns: provider records get",
+        "tags": [
+          "dns"
+        ],
+        "x-xpanel-effect": "read",
+        "x-xpanel-features": [
+          "dns-zone-manager"
+        ],
+        "x-xpanel-function": {
+          "fn": "provider_records_get",
+          "module": "dns"
+        },
+        "x-xpanel-idempotent": true,
+        "x-xpanel-reseller-acl": "manage-dns",
+        "x-xpanel-roles": [
+          "root",
+          "reseller"
+        ],
+        "x-xpanel-scope": "dns:read"
+      }
+    },
     "/api/dns/zones/{zoneName}/zone-file": {
       "get": {
         "operationId": "dns_zone_file_get",
@@ -95549,6 +95705,9 @@
                             ],
                             "type": "string"
                           },
+                          "permanent": {
+                            "type": "boolean"
+                          },
                           "phpVersion": {
                             "type": [
                               "string",
@@ -95595,6 +95754,7 @@
                           "name",
                           "packages",
                           "page",
+                          "permanent",
                           "phpVersion",
                           "requiredBy",
                           "requires",

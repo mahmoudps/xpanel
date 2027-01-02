@@ -249,7 +249,7 @@
     "applyHostProxyButton": "تطبيق على الخادم",
     "hostObservationActivation": "مراقبة الخادم والتفعيل",
     "applyReady": "جاهز للتطبيق",
-    "hostGated": "مقيد بالخادم",
+    "hostGated": "غير متاح على هذا الخادم",
     "observationState": "حالة المراقبة",
     "verifiedHost": "متحقق منه على الخادم",
     "activeHeader": "الترويسة النشطة",

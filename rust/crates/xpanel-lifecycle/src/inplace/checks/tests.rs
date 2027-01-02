@@ -934,6 +934,18 @@ fn a_suspended_site_is_judged_by_whether_it_stays_closed() {
 }
 
 #[test]
+fn a_site_its_old_server_failed_to_serve_is_better_off_here() {
+    use super::{Change, change};
+    for failed in ["500", "502", "521", "526"] {
+        let was = format!("{failed} after 0 redirects");
+        let now = change("site", &was, "200 after 0 redirects", false);
+        assert!(matches!(now, Change::Fine), "{was}");
+        let now = change("site", "200 after 0 redirects", &was, false);
+        assert!(matches!(now, Change::Differs), "{was}");
+    }
+}
+
+#[test]
 fn before_the_cutover_each_site_mailbox_and_database_is_probed_as_the_old_panel_serves_it() {
     let mut fx = Fixture::new();
     fx.file("/usr/bin/mariadb", "")
@@ -1619,6 +1631,8 @@ fn certificate_names_and_dates_are_read_as_openssl_prints_them() {
             vec!["SELECT".to_owned(), "INSERT".to_owned()]
         ))
     );
+    let single = "GRANT SELECT ON `bob_db`.`t` TO `u`@`localhost`";
+    assert_eq!(parse_grant(single), None, "no right on the database");
     assert_eq!(
         privileges(&["select".to_owned(), "ALL".to_owned(), "SELECT".to_owned()]),
         "ALL PRIVILEGES, SELECT"

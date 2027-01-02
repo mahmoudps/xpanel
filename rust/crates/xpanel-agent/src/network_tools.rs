@@ -319,7 +319,7 @@ pub fn parse_traceroute(stdout: &str, target: IpAddr) -> Option<Value> {
 }
 
 /// The text of a TXT answer: its quoted strings joined, escapes decoded.
-fn txt_text(rdata: &str) -> String {
+pub(crate) fn txt_text(rdata: &str) -> String {
     let mut out = Vec::new();
     let mut chars = rdata.chars().peekable();
     let mut quoted = false;

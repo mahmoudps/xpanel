@@ -23,6 +23,7 @@ use crate::error::{host_gated, xpanel_err};
 use crate::executor::LinuxHostExecutor;
 use crate::host_jobs::{JobPlan, JobStep, PACKAGE_ENV};
 use crate::ports::now_iso_millis_utc;
+use crate::release_packages::INSTALLER;
 use crate::routes::AgentAppState;
 
 const CONF: [&str; 4] = [
@@ -437,12 +438,58 @@ const MODSECURITY: &str = "modsecurity";
 const RABBITMQ: &str = "rabbitmq-server";
 const PODMAN: &str = "podman";
 const RSPAMD: &str = "rspamd";
+/// The services a server can be installed without: `(entry, packages, option of the installer)`. They
+/// become part of the panel's own stack, so nothing takes them off again.
+const SERVICES: [(&str, &[PackageRole], &str); 2] = [
+    (
+        "mail",
+        &[
+            PackageRole::Postfix,
+            PackageRole::Opendkim,
+            PackageRole::Dovecot,
+        ],
+        "--add-service=mail",
+    ),
+    ("ftp", &[PackageRole::Ftp], "--add-service=ftp"),
+];
+
+fn service(id: &str) -> Option<&'static (&'static str, &'static [PackageRole], &'static str)> {
+    SERVICES.iter().find(|(name, ..)| *name == id)
+}
+
 const MODSECURITY_IN_USE: &str =
     "nginx uses ModSecurity now; turn it off on the firewall page, then remove it";
 
 /// The shipped reviewed catalog: distribution repository names only, never caller input. A name
 /// that describes rather than names a product is a `msgid`, served in the reader's language.
 const CATALOG: &[Component] = &[
+    // The packages of both come from the system's profile (`SERVICES`).
+    component!(
+        "mail",
+        "catalog",
+        "server",
+        msgid("Mail service"),
+        "Mailboxes, sending and receiving: Postfix, Dovecot and OpenDKIM.",
+        &[],
+        None,
+        120,
+        60,
+        &["postfix.service", "dovecot.service", "opendkim.service"],
+        &[]
+    ),
+    component!(
+        "ftp",
+        "catalog",
+        "server",
+        msgid("FTP service"),
+        "File transfer accounts: Pure-FTPd.",
+        &[],
+        None,
+        10,
+        2,
+        &["pure-ftpd.service"],
+        &[]
+    ),
     component!(
         "memcached",
         "catalog",
@@ -1022,7 +1069,10 @@ fn catalog_rows(profile: &XpanelOsProfile, php_versions: &[String]) -> Vec<Row> 
             description: c.description,
             php_version: None,
             // A system whose archive builds no nginx connector has no ModSecurity role: not offered.
-            packages: if c.id == MODSECURITY {
+            packages: if let Some((_, roles, _)) = service(c.id) {
+                let names = roles.iter().flat_map(|role| profile.role_packages(*role));
+                Some(names.cloned().collect())
+            } else if c.id == MODSECURITY {
                 Some(profile.role_packages(PackageRole::Modsecurity).to_vec())
                     .filter(|names| !names.is_empty())
             } else {
@@ -1079,13 +1129,15 @@ fn row_view(row: &Row, installed: Option<&BTreeMap<String, String>>) -> Value {
         (None, _) => "unavailable",
         (_, 0) => "absent",
         (_, n) if n == count => "installed",
+        // The installer adds what is missing of a service as a whole.
+        _ if service(&row.id).is_some() => "absent",
         _ => "partial",
     };
     json!({
         "id": row.id, "page": row.page, "category": row.category, "name": row.name,
         "description": row.description, "phpVersion": row.php_version,
         "packages": row.packages.clone().unwrap_or_default(), "state": state,
-        "needsReview": state == "partial", "installed": present, "candidates": Value::Null,
+        "permanent": service(&row.id).is_some(), "needsReview": state == "partial", "installed": present, "candidates": Value::Null,
         "services": row.services, "requires": row.requires, "conflicts": [], "requiredBy": [],
         "estimate": { "memoryMb": row.memory_mb, "diskMb": row.disk_mb },
     })
@@ -1358,8 +1410,21 @@ fn center_steps(
             StoredMessage::new("Remove the packages", json!({})),
         )
     };
-    let argv = center_argv(profile.family, install, names);
-    let mut steps = vec![JobStep::new(id, title, argv, 1800).with_env(PACKAGE_ENV)];
+    // A service comes with the settings and open ports a new server gets, from the one place that has them.
+    let (services, plain): (Vec<_>, Vec<_>) = ids.iter().partition(|id| service(id).is_some());
+    let mut steps = Vec::new();
+    if !plain.is_empty() {
+        let argv = center_argv(profile.family, install, names);
+        steps.push(JobStep::new(id, title, argv, 1800).with_env(PACKAGE_ENV));
+    }
+    for (name, _, option) in services.iter().filter_map(|id| service(id)) {
+        steps.push(JobStep::new(
+            &format!("add-{name}"),
+            StoredMessage::new("Install the packages", json!({})),
+            owned(&["/bin/bash", INSTALLER, option]),
+            1800,
+        ));
+    }
     if !install && ids.iter().any(|id| id == PODMAN) {
         let systemctl = |id, title, verb, units| {
             JobStep::new(
@@ -1432,7 +1497,7 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
     }
     let executor = state.executor.clone();
     let edge = want_installed && ids.iter().any(|id| id == MODSECURITY);
-    let mail = names.iter().any(|n| n == RSPAMD);
+    let settings = names.iter().any(|n| n == RSPAMD) || ids.iter().any(|id| service(id).is_some());
     let after = (state.clone(), actor.to_owned());
     let plan = JobPlan {
         kind: format!("packages.{}", preview.action),
@@ -1451,7 +1516,7 @@ pub async fn center_apply(state: &AgentAppState, body: &Value, actor: &str) -> R
                 if edge {
                     crate::waf_vendors::start_engine(&state, &actor).await?;
                 }
-                if mail {
+                if settings {
                     crate::mail_policy::follow_filter(&state, &actor).await?;
                 }
                 Ok(seen)
@@ -2993,6 +3058,40 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_missing_service_is_added_by_the_installer_and_stays() {
+        for os in [
+            noble(),
+            os(SupportedOsId::Debian, "13"),
+            os(SupportedOsId::Rocky, "9.5"),
+        ] {
+            for (id, _, option) in SERVICES {
+                let row = catalog_rows(&os, &[]).into_iter().find(|r| r.id == id);
+                let row = row.unwrap();
+                let names = row.packages.clone().unwrap();
+                // A mail server that only sends has Postfix alone: the rest is still to come.
+                let some = BTreeMap::from([(names[0].clone(), "1".to_owned())]);
+                let all = names.iter().map(|n| (n.clone(), "1".to_owned())).collect();
+                let state = |installed| row_view(&row, Some(installed))["state"].clone();
+                let partly = if names.len() == 1 {
+                    "installed"
+                } else {
+                    "absent"
+                };
+                assert_eq!(state(&some), partly, "{id}");
+                assert_eq!(state(&all), "installed", "{id}");
+                assert!(names.iter().all(|n| protected(&os).contains(n)), "{id}");
+                let steps = center_steps(&os, true, &[id.to_owned()], &names).unwrap();
+                let argv: Vec<_> = steps.iter().map(|s| s.argv.clone()).collect();
+                assert_eq!(argv, [owned(&["/bin/bash", INSTALLER, option])], "{id}");
+            }
+        }
+        let both = owned(&["memcached", "ftp"]);
+        let steps = center_steps(&noble(), true, &both, &owned(&["memcached", "pure-ftpd"]));
+        let ids: Vec<String> = steps.unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["install-packages", "add-ftp"]);
     }
 
     #[test]

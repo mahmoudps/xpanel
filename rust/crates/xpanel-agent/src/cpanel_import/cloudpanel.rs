@@ -331,6 +331,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn records_that_cannot_be_read_say_why() {
+        let dir = server();
+        std::fs::write(dir.join("home/clp/htdocs/app/data/db.sq3"), "no database").unwrap();
+        let said = recorded_facts("cloudpanel", &dir, "list", &ANSWERS, "");
+        let Err(e) = Server::parse(&said) else {
+            panic!("{said}")
+        };
+        let e = e.to_string();
+        assert!(e.ends_with("to their end: file is not a database"), "{e}");
+    }
+
+    #[test]
     fn a_site_of_cloudpanel_arrives_with_its_tasks_and_what_it_leaves_is_named() {
         let dir = server();
         let said = recorded_facts("cloudpanel", &dir, "whole", &ANSWERS, "");
@@ -360,6 +372,20 @@ pub(crate) mod tests {
         // The name `www1` in its configuration is the panel's own.
         assert_eq!(plan["domains"].as_array().unwrap().len(), 1);
         assert!(files.contains_key("htdocs/shop.example/public/index.php"));
+        // Its web server read no `.htaccess`, and answered a folder with either page.
+        let rules = &files["htdocs/shop.example/public/.htaccess"];
+        let rules = String::from_utf8(rules.clone()).unwrap();
+        let index = rules.lines().filter(|l| l.starts_with("DirectoryIndex"));
+        assert!(
+            index
+                .clone()
+                .all(|l| l == "DirectoryIndex index.php index.html"),
+            "{rules}"
+        );
+        assert!(
+            index.count() > 0 && rules.contains("Options -Indexes"),
+            "{rules}"
+        );
         assert_eq!(plan["databases"][0]["sourceName"], "shop_live");
         assert_eq!(
             plan["dbUsers"][0]["authString"],

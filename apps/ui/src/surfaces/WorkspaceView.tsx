@@ -1,8 +1,10 @@
 import { createElement, lazy, type ComponentType, type LazyExoticComponent } from 'react'
 import { ErrorState } from '../components/ErrorState.tsx'
+import { useAuth } from '../lib/auth-context.tsx'
 import { useI18n } from '../lib/i18n.tsx'
 import { PageReadsContext, usePageReads } from '../lib/page-reads.ts'
 import type { RoutePageDef, RouteSectionDef, Surface } from '../lib/types.ts'
+import { missingService, ServiceMissing } from './ServiceMissing.tsx'
 
 export interface WorkspaceViewProps {
   readonly surface: Surface
@@ -312,6 +314,7 @@ export function hasWorkspaceView(surface: Surface, pageId: string): boolean {
 export default function WorkspaceView({ surface, section, page }: WorkspaceViewProps) {
   const { t } = useI18n()
   const reads = usePageReads()
+  const missing = missingService(useAuth().me?.missingServices, surface, section.id, page.id)
   const Component = PAGE_COMPONENTS[`${surface}:${page.id}`]
   if (!Component) {
     return (
@@ -324,7 +327,9 @@ export default function WorkspaceView({ surface, section, page }: WorkspaceViewP
   return (
     <div className="contents" data-ds-template={page.template}>
       <PageReadsContext value={reads}>
-        <Component surface={surface} section={section} page={page} />
+        {missing && <ServiceMissing service={missing} surface={surface} />}
+        {/* Nothing of a mailbox can be read without the mail service; the other pages still show what is saved. */}
+        {!(missing && surface === 'xmail') && <Component surface={surface} section={section} page={page} />}
       </PageReadsContext>
     </div>
   )

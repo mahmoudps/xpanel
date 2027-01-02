@@ -2085,6 +2085,16 @@ fn store_home(
     body: &mut impl Read,
     sink: Option<&mut Sink>,
 ) -> Result<()> {
+    if e.kind == Kind::File
+        && replaced.is_none()
+        && e.size <= HTACCESS_CAP
+        && e.rel.rsplit('/').next() == Some("config.php")
+    {
+        let mut own = Vec::new();
+        body.read_to_end(&mut own).map_err(unreadable)?;
+        let here = php_directives::moodle_folders(&own).unwrap_or_else(|| own.clone());
+        return store_home(s, e, link, Some(here), &mut own.as_slice(), sink);
+    }
     if e.kind == Kind::File && e.rel.ends_with(source_php::PHTML) {
         let folder = (source_php::PHTML, parent_dir(e.rel));
         *s.phtml.entry(folder).or_default() += 1;
@@ -3763,7 +3773,9 @@ fn granted_db_users(
             );
             continue;
         };
-        if g.table != "*" {
+        // Where the database stays in its place, the conversion gives these rights back itself.
+        let single = g.table != "*";
+        if single && s.sql.get(database).is_none_or(|sql| sql.live.is_none()) {
             s.warn(
                 "grant-dropped",
                 format!(
@@ -3783,7 +3795,7 @@ fn granted_db_users(
             );
         }
         let mut privileges: Vec<String> = Vec::new();
-        let named = g.privileges.iter().filter(|p| *p != "USAGE");
+        let named = g.privileges.iter().filter(|p| *p != "USAGE" && !single);
         for p in named.filter(|p| !not_for_sites(p)) {
             match xpanel_os::db::normalize_privileges(Some(std::slice::from_ref(p))) {
                 Ok(list) => privileges.extend(list.into_iter().map(str::to_owned)),
@@ -3794,7 +3806,7 @@ fn granted_db_users(
                 ),
             }
         }
-        if privileges.is_empty() {
+        if privileges.is_empty() && !single {
             continue;
         }
         // cPanel grants each user the server's own name and address beside localhost; here the
@@ -3828,6 +3840,7 @@ fn granted_db_users(
             u.2.push(host);
         }
         match u.3.iter_mut().find(|(d, _)| *d == db) {
+            _ if single => {}
             Some((_, existing)) => existing.extend(privileges),
             None => u.3.push((db, privileges)),
         }

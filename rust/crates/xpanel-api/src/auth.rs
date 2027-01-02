@@ -1095,6 +1095,13 @@ async fn caller_to_me_json(
             state.hub.record_feature_read(aid, disabled.as_deref());
             obj.insert("disabledFeatures".to_owned(), json!(disabled));
         }
+        // A build that runs outside an installation serves no mail, FTP or DNS of its own.
+        if xpanel_os::panel_release::installed().is_some() {
+            obj.insert(
+                "missingServices".to_owned(),
+                json!(xpanel_os::systemd::missing_services()),
+            );
+        }
         if crate::ops_assistant::enabled(state, caller) {
             obj.insert("opsAssistant".into(), Value::Bool(true));
         }

@@ -417,5 +417,41 @@
       "remove": "Remove",
       "keep": "Unchanged"
     }
+  },
+  "providerRecords": {
+    "drawer": "Records for your DNS provider",
+    "title": "Another server answers for this domain",
+    "body": "Its name servers are {servers}. A record you save here works only after it is added there too.",
+    "missing": "{count, plural, one {# record is} other {# records are}} not there yet.",
+    "connected": "The domain is connected to Cloudflare: the server administrator can change its records in xWHM.",
+    "show": "Show the records",
+    "again": "Check again",
+    "copyAll": "Copy the list",
+    "messageTitle": "DNS records for {domain}",
+    "introElsewhere": "The DNS of this domain is at {servers}. Add the records there, or send this list to whoever manages it, then check again.",
+    "introHere": "This server answers for the domain. To move its DNS to another provider, such as Cloudflare: turn off DNSSEC here if it is on and wait a day, add all these records at the new provider, then change the name servers where the domain was bought.",
+    "introUnknown": "No name server of this domain could be reached. These are all the records it needs at its DNS provider.",
+    "proxyNote": "At Cloudflare, choose “DNS only” for the names used by mail. Only a website works behind its proxy.",
+    "there": "{count, plural, one {# other record is} other {# other records are}} already there.",
+    "allThere": "{count, plural, one {The record is} other {All # records are}} already there. Nothing is left to do.",
+    "part": {
+      "now": "Add now",
+      "move": "Change when the website or mail moves here",
+      "proxied": "Behind Cloudflare",
+      "unchecked": "Not checked",
+      "all": "All records"
+    },
+    "partNote": {
+      "now": "They change nothing that works today.",
+      "move": "Leave them as they are until the move. From then on, visitors and mail come to this server.",
+      "proxied": "Cloudflare hides the address behind them. Each one should have this value there.",
+      "unchecked": "The provider did not answer for them in time. Compare them yourself, or check again.",
+      "all": "Add each one as it stands here."
+    },
+    "type": "Type",
+    "name": "Name",
+    "value": "Value",
+    "priority": "Priority",
+    "published": "There now"
   }
 }
