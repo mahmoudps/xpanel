@@ -138,23 +138,23 @@
     "heading": "New in the last two releases",
     "all": "All releases",
     "later": {
+      "version": "0.1.289",
+      "date": "2027-01-02",
+      "items": {
+        "a": "A server that runs CloudPanel 2.5 on Ubuntu 24.04 can be converted in place, with a way back",
+        "b": "The plan names first what the sites use there and do not get here",
+        "c": "A site whose link names its current release stays on that link after a transfer",
+        "d": "A transfer from nginx brings every certificate that is picked by the name a visitor asks for",
+        "e": "A rule that sends one address elsewhere no longer counts as a redirect of the whole site"
+      }
+    },
+    "earlier": {
       "version": "0.1.288",
       "date": "2027-01-01",
       "items": {
         "a": "Before converting a Debian or Ubuntu server, xPanel checks which packages need replacements",
         "b": "The installer downloads and verifies those packages while your services are still running",
         "c": "If the removal plan changes or dependencies are broken, the conversion stops before taking services offline"
-      }
-    },
-    "earlier": {
-      "version": "0.1.287",
-      "date": "2027-01-01",
-      "items": {
-        "a": "An account move keeps suspended domains offline and preserves expiry dates",
-        "b": "Matching domain aliases stay separate when you publish a staging site",
-        "c": "Bulk cache changes apply to all selected accounts together",
-        "d": "Dismissing one announcement keeps other dismissals intact",
-        "e": "Monitoring reports missing or incomplete samples as unavailable"
       }
     }
   },
