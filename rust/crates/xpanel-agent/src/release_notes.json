@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.1.292",
+    "notes": [
+      "A conversion keeps the rights a database user has on single tables and routines. Until now the user lost them, and a site whose user has no right on the whole database failed after the conversion.",
+      "A conversion adds the old server's PHP settings to a scheduled task only where the task runs PHP itself. A task that hands the path of PHP to a script got words in the middle of its arguments and failed.",
+      "A Moodle site makes its folders after a conversion: the conversion takes the set-group-ID bit, which a program of an account may not set here, out of its directorypermissions.",
+      "After a conversion from nginx, a folder opens with the pages it opened with before, also where the site's .htaccess names fewer of them.",
+      "A site that a service in front of it, such as Cloudflare, could not reach before a conversion and that answers after it no longer fails the last check.",
+      "The conversion says which changes of the installer are left also when it ran with --keep-php-functions."
+    ]
+  },
+  {
     "version": "0.1.291",
     "notes": [
       "Converting a DirectAdmin server retires unowned CustomBuild database override files cleanly and reserves the replacement database settings path so retries do not overwrite it.",
