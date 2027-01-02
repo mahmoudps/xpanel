@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use xpanel_core::Result;
 use xpanel_lifecycle::inplace::model::{Host, Panel};
 use xpanel_lifecycle::inplace::panels::panel_name;
+use xpanel_os::validate::sanitize_php_ini;
 
 use super::formats::{
     Entry, Origin, Source, WEBMAIL, Walk, add_domain, add_wildcard, add_wildcard_name, crypt_hash,
@@ -1799,19 +1800,25 @@ fn finish(
     s.cron = Some(cron.unwrap_or_else(|| d.cron.clone()));
     name_the_rest(s, d);
     let mut written = BTreeSet::new();
+    let mut php_ini = BTreeMap::new();
     let places = places(&domains);
     for site in &d.sites {
         let folder = join(place, &site.root);
+        let mut its = site.site();
+        if !only_named {
+            php_ini.insert(site.name.clone(), take_php_ini(&mut its));
+        }
         if only_named || !written.insert(folder.clone()) {
-            for (code, message) in site.site().named(&site.name) {
+            for (code, message) in its.named(&site.name) {
                 w.s.warn(code, message, None);
             }
-            w.s.applications.site(&site.name, &site.site());
+            w.s.applications.site(&site.name, &its);
         } else {
             let users = |file: &str| texts.get(file).cloned();
-            carry(&mut w, &site.name, &folder, &site.site(), &places, &users)?;
+            carry(&mut w, &site.name, &folder, &its, &places, &users)?;
         }
     }
+    w.own_php(&domains, |name| php_ini.get(name));
     w.release_htaccess()?;
     w.dns_leftovers(
         &kept.zones,
@@ -1861,7 +1868,22 @@ fn finish(
             mail_route::leave_to_dns(&mut read.plan, listed);
         }
     }
+    for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
+        let ini = d["name"].as_str().and_then(|name| php_ini.get(name));
+        super::own_php_ini(d, ini.into_iter().flatten());
+    }
     Ok(read)
+}
+
+/// Takes out of `site` the PHP settings the panel keeps for a site. In its folder they would go
+/// with the next release that is put there.
+fn take_php_ini(site: &mut Site) -> BTreeMap<String, String> {
+    let kept =
+        |one: &(String, String)| sanitize_php_ini(&BTreeMap::from([one.clone()]), None).is_ok();
+    let all = std::mem::take(&mut site.php_values);
+    let (own, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(kept);
+    site.php_values = rest;
+    own.into_iter().collect()
 }
 
 /// The FTP server's own logins, each on the account's main domain unless it names one of its own.
@@ -2490,10 +2512,10 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
         );
         assert_eq!(plan["cronJobs"].as_array().unwrap().len(), 1);
         let htaccess = String::from_utf8(files["public_html/public/.htaccess"].clone()).unwrap();
-        assert!(
-            htaccess.contains("/index.php") && htaccess.contains("300M"),
-            "{htaccess}"
-        );
+        assert!(htaccess.contains("/index.php"), "{htaccess}");
+        // A new release of the site does not take its PHP settings away.
+        assert!(!htaccess.contains("php_value"), "{htaccess}");
+        assert_eq!(shop["phpIni"], json!({ "memory_limit": "300M" }));
         assert!(files.contains_key("public_html/.env"));
         let c = codes(plan);
         for code in [

@@ -328,7 +328,9 @@ What is different afterwards, besides section 4:
   in `/etc/cron.d` that names the login is skipped by cron: the plan names each one. Give it the new login and folder, then
   enable it. Do the same for whatever deploys to the old folder from outside.
 - `/etc/nginx` leaves with CloudPanel. The rules in a site's own configuration, and in files it includes, come along as far
-  as the account's report names them.
+  as the account's report names them. Apache, which serves the sites here, also reads the `.htaccess` files among the
+  site's files, which nginx never did: look at each site after the conversion.
+- The PHP limits of a site are in its PHP settings in the panel, over the values of the old `php.ini`.
 - The cache of Varnish is off, and nginx passes every visitor to the site itself.
 - Extra SSH users of a site are not taken over; the plan names them.
 - The database server stays as CloudPanel set it up, with its data in `/home/mysql`.

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use xpanel_core::Result;
 
@@ -888,10 +888,24 @@ impl<'a> Place<'a> {
     }
 
     /// Conditions that leave out the requests this place would match and another location of
-    /// `block` answers: a longer path below it and, for the whole site, every expression.
+    /// `block` answers: a longer path below it and, for the whole site, every expression. An
+    /// expression comes after every exact path, `location = /index.php` beside `location ~ \.php$`.
     fn others(&self, d: &'a Directive, block: &'a [Directive]) -> Option<Vec<String>> {
-        let Self::Prefix(here) = self else {
-            return Some(Vec::new());
+        let here = match self {
+            Self::Prefix(here) => here,
+            Self::Pattern(p, any_case) => {
+                let own = RegexBuilder::new(p).case_insensitive(*any_case).build();
+                let exact = block.iter().filter(|x| x.name == "location").map(Self::of);
+                return exact
+                    .filter(|x| match x {
+                        // What cannot be read here may match.
+                        Self::Exact(path) => own.as_ref().map_or(true, |own| own.is_match(path)),
+                        _ => false,
+                    })
+                    .map(|x| x.test(true))
+                    .collect();
+            }
+            Self::Exact(_) | Self::Named(_) => return Some(Vec::new()),
         };
         let whole = *here == "/";
         let within = if whole { d.block() } else { &[] };
@@ -1133,6 +1147,8 @@ fn stock_include(path: &str) -> bool {
     .any(|start| name.starts_with(start))
 }
 
+const PASSES_SIGN_IN: &str = "CGIPassAuth On";
+
 struct Nginx<'a> {
     site: Site,
     source: &'a Source<'a>,
@@ -1244,6 +1260,13 @@ impl<'a> Nginx<'a> {
         }
     }
 
+    /// nginx hands a visitor's `Authorization` to PHP, and Apache keeps it back unless told.
+    fn sign_in(&mut self, at: &At<'_>) {
+        if at.inside.is_none() && !self.site.lines.iter().any(|l| l == PASSES_SIGN_IN) {
+            self.site.lines.push(PASSES_SIGN_IN.to_owned());
+        }
+    }
+
     /// Adds one rule for the requests that come to `at`, or names `d` for the review.
     fn rule(
         &mut self,
@@ -1332,6 +1355,7 @@ impl<'a> Nginx<'a> {
                 "charset" if own_file => self.site.lines.extend(charset_line(d.arg(0))),
                 "fastcgi_pass" => {
                     self.php(at, d.args.iter().find_map(|a| php_of(a)));
+                    self.sign_in(at);
                 }
                 "fastcgi_param" if stock_param(d.arg(0)) => {}
                 // What one folder's programs get is no setting of the site.
@@ -1350,7 +1374,11 @@ impl<'a> Nginx<'a> {
                     }
                 }
                 "include" => {
-                    self.php(at, d.args.first().and_then(|a| enabled_php(a)));
+                    let php = d.args.first().and_then(|a| enabled_php(a));
+                    if php.is_some() {
+                        self.sign_in(at);
+                    }
+                    self.php(at, php);
                     if !stock_include(d.arg(0)) {
                         self.rest(at, &d.shown());
                     }
@@ -2240,6 +2268,8 @@ pub(super) fn carry(
     let lines: Vec<String> = site
         .htaccess()
         .into_iter()
+        // A site without files has no program to sign in to.
+        .filter(|line| line != PASSES_SIGN_IN || w.holds_any(folder))
         .filter(|line| {
             // A panel names its error pages for every site, whether they are there or not.
             let page = line
@@ -2472,7 +2502,8 @@ fn pass_by(names: &[&str], count: usize) -> Vec<String> {
 
 /// The lines of an `.htaccess` that say something of the site, as the review shows them.
 fn told_lines(lines: &[String]) -> impl Iterator<Item = String> {
-    let said = |l: &&str| !l.starts_with(['<', '#']) && *l != "RewriteEngine On";
+    let said =
+        |l: &&str| !l.starts_with(['<', '#']) && !["RewriteEngine On", PASSES_SIGN_IN].contains(l);
     lines
         .iter()
         .flat_map(|l| l.lines())
@@ -4236,6 +4267,36 @@ mod tests {
                 .iter()
                 .any(|l| l.starts_with("DirectoryIndex"))
         );
+    }
+
+    #[test]
+    fn an_exact_path_is_asked_before_an_expression_that_matches_it() {
+        let site = nginx_one(
+            "server { server_name a.example; root /srv/a/public;
+             location / { try_files $uri /index.php?$query_string; }
+             location = /index.php { fastcgi_pass unix:/run/php/php8.3-fpm.sock; }
+             location = /health { return 204; }
+             location ~ \\.php$ { return 404; }
+             location ~ (?<!x)\\.phtml$ { return 404; } }",
+        );
+        assert_eq!(
+            site.rewrites(),
+            [
+                "RewriteCond %{REQUEST_URI} \\.php$",
+                "RewriteCond %{REQUEST_URI} !^/index\\.php$",
+                "RewriteRule ^ - [R=404,L]",
+                "RewriteCond %{REQUEST_URI} (?<!x)\\.phtml$",
+                "RewriteCond %{REQUEST_URI} !^/index\\.php$",
+                "RewriteCond %{REQUEST_URI} !^/health$",
+                "RewriteRule ^ - [R=404,L]",
+                "RewriteCond %{REQUEST_FILENAME} !-f",
+                "RewriteCond %{REQUEST_FILENAME} !-d",
+                "RewriteRule ^ /index.php [L]",
+            ]
+        );
+        // PHP gets a visitor's sign-in, as it did from nginx, and no notice says so.
+        assert!(site.htaccess().contains(&PASSES_SIGN_IN.to_owned()));
+        assert_eq!(told_lines(&[PASSES_SIGN_IN.to_owned()]).count(), 0);
     }
 
     #[test]

@@ -396,7 +396,8 @@ pub(crate) mod tests {
         ] {
             assert!(!whole.contains(own), "{own} in {whole}");
         }
-        assert!(whole.contains("display_errors") && whole.contains("memory_limit"));
+        assert_eq!(shop["phpIni"]["memory_limit"], "512M");
+        assert_eq!(shop["phpIni"]["display_errors"], "off");
 
         let blog = of("blog").0.plan;
         // Its record allows a cache, which its configuration does not lead to.
