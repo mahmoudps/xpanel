@@ -3,7 +3,7 @@
 > Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.
 
 - License: AGPL-3.0, free of charge, without a limit on accounts
-- Newest release: 0.1.288 (2027-01-01)
+- Newest release: 0.1.289 (2027-01-02)
 - Systems: Ubuntu 22.04, 24.04, 26.04; Debian 12, 13; AlmaLinux 8, 9, 10; Rocky Linux 8, 9, 10; CentOS Stream 9, 10; x86_64
 - Moves accounts from: cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, CloudPanel, Virtualmin, and Linux servers without a panel
 - Portals: xPanel for account owners (port 2083), xWHM for the administrator and resellers (2087), xMail for mailboxes (2096)
