@@ -4543,10 +4543,24 @@ fn select_certificates(
             .iter()
             .find(|(_, _, spki)| *spki == cert.public_key_sha256);
         if cert.not_after.as_str() <= now_iso {
+            // The archive may index certificates by a digest unrelated to the site.
+            // Limit the notice to the account's own names, including wildcard matches.
+            let sites: Vec<_> = domains
+                .iter()
+                .filter(|d| crate::ssl_store::names_cover(&names, &d.name))
+                .map(|d| d.name.as_str())
+                .collect();
+            let sites = if sites.is_empty() {
+                names.join(", ")
+            } else {
+                sites.join(", ")
+            };
             s.warn(
                 "ssl-cert-expired",
-                format!("{path} has expired; AutoSSL will issue a new certificate"),
-                None,
+                format!(
+                    "The certificate for {sites} has expired. AutoSSL will issue a new certificate."
+                ),
+                Some(&path),
             );
             // Kept in cPanel's own store, where no site is served from.
             if matched.is_none() || path.starts_with("sslcerts/") {
@@ -8610,7 +8624,7 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
     fn an_expired_certificate_is_carried_only_for_a_domain_no_newer_one_names() {
         let mut s = ReadState::default();
         for (file, names, days) in [
-            ("old", vec!["bob.example"], 1),
+            ("old", vec!["bob.example", "shop.example"], 1),
             ("new", vec!["bob.example", "shop.example"], 30),
             ("shop", vec!["shop.example"], 1),
             // It signed itself, so the server's own names in it are nobody's.
@@ -8656,6 +8670,28 @@ GRANT SELECT ON `bob\\_wp`.* TO 'bob_ro'@'192.0.2.5';\n";
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap();
         let (kept, left) = select_certificates(&mut s, &domains, &in_ten_days);
+        for (file, sites) in [
+            ("old.crt", "bob.example, shop.example"),
+            ("blog.crt", "blog.example"),
+            ("sslcerts/kept.crt", "kept.example"),
+        ] {
+            let warning = s
+                .warnings
+                .iter()
+                .find(|notice| notice["code"] == "ssl-cert-expired" && notice["path"] == file)
+                .expect("the warning identifies its source file");
+            assert_eq!(
+                warning["message"],
+                format!(
+                    "The certificate for {sites} has expired. AutoSSL will issue a new certificate."
+                )
+            );
+        }
+        assert!(
+            !s.warnings
+                .iter()
+                .any(|w| w["code"] == "ssl-cert-expired" && w["path"] == "new.crt")
+        );
         let mut kept: Vec<_> = kept.iter().filter_map(|c| c.domain.as_deref()).collect();
         kept.sort_unstable();
         assert_eq!(kept, ["blog.example", "bob.example"]);

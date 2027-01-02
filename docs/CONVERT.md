@@ -126,10 +126,11 @@ run: give it to the unit of [section 3](#3-convert) with
   or panel port, and names that program.
 - Afterwards it asks each site over HTTP and HTTPS again. A worse HTTPS answer fails the run where a certificate of the
   site's own named it, valid or expired; the old panel's default certificate is no site's own. An expired certificate
-  the site was served with is therefore carried as it is; the report names it, the panel shows it as expired, and
-  AutoSSL renews it. A site that is served another certificate than before
-  fails the run where the one before was valid and named the site, whoever signed it: a proxy in front of the site may ask
-  for exactly that one. One that had expired or named another site is named in the plan (`certificate-not-trusted`), and
+  the site was served with is carried unchanged. The expiry warning names the sites covered by the certificate
+  and records the source file separately. The panel shows the expiry and AutoSSL renews the certificate.
+  If a site serves a different certificate after conversion, the run fails when the original was valid and named
+  the site, regardless of who signed it. A proxy in front of the site may require that exact certificate.
+  The plan flags a certificate that expired or named another site (`certificate-not-trusted`), and
   its change is a warning. A domain no certificate names answers
   HTTPS with the server's own certificate, which browsers warn about, and a site that redirected to HTTPS answers over
   HTTP without the redirect; the plan and the report name it. AutoSSL starts as soon as the checks have passed, and the

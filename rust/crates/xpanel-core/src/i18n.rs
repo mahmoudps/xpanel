@@ -1888,6 +1888,15 @@ mod error_message_tests {
     }
 
     #[test]
+    fn expired_certificate_notice_preserves_site_names_in_arabic() {
+        let t = translator(Locale::Ar);
+        let english = "The certificate for 123.example, shop.example has expired. AutoSSL will issue a new certificate.";
+        let text = t.translation(english).expect("translated expiry warning");
+        assert!(text.contains("انتهت صلاحية"));
+        assert!(text.contains("\u{2066}123.example, shop.example\u{2069}"));
+    }
+
+    #[test]
     fn a_path_in_an_arabic_sentence_keeps_its_ends() {
         let t = translator(Locale::Ar);
         let said = |value: &str| {
