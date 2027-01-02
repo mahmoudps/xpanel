@@ -545,6 +545,10 @@ pub fn build_router(state: Arc<AgentAppState>) -> Router {
         )
         .route("/host/dns-tools/{tool}", get(host_dns_tools_handler))
         .route("/host/dns/dnssec/{zone}", post(host_dnssec_handler))
+        .route(
+            "/host/dns/provider-records/{zone}",
+            get(host_provider_records_handler),
+        )
         .route("/host/dns-ops/lookup", get(host_dns_lookup_handler))
         .route(
             "/host/dns-ops/cleanup",
@@ -8457,6 +8461,51 @@ async fn host_dns_tools_handler(
     Ok(json_response(StatusCode::OK, &out.map_err(fail)?))
 }
 
+/// A zone of this server answers its account's owner, its reseller and root.
+async fn assert_zone_caller(
+    state: &AgentAppState,
+    caller: &AgentCallerIdentity,
+    zone: &str,
+    uri: &Uri,
+    op: &str,
+) -> RouteResult<()> {
+    let fail = |e| RouteError::from_err(e, uri);
+    let missing = || fail(xpanel_err(ErrorCode::NotFound, "zone not found"));
+    if !dns_host::is_zone(zone) {
+        return Err(fail(xpanel_err(
+            ErrorCode::Validation,
+            "a lowercase zone name is required",
+        )));
+    }
+    let zones = state.store.list_dns_zones(None).map_err(fail)?;
+    let stored = zones.into_iter().find(|z| z.name == zone);
+    match stored.ok_or_else(missing)?.account_id.as_deref() {
+        None => assert_root_caller(caller, state.db.as_ref(), uri.path()).await,
+        Some(id) => {
+            let acc = state.store.get_account(id).map_err(fail)?;
+            let acc = acc.ok_or_else(missing)?;
+            assert_account_caller(caller, &acc, state.db.as_ref(), op).await
+        }
+    }
+    .map_err(fail)
+}
+
+/// Who answers for a zone on the internet, and each record of the zone beside that answer.
+async fn host_provider_records_handler(
+    State(state): State<Arc<AgentAppState>>,
+    peer: Option<Extension<VerifiedRequestPeer>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(zone): Path<String>,
+) -> RouteResult<Response> {
+    let _permit = acquire_inflight(&state, &uri).await?;
+    let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
+    assert_zone_caller(&state, &caller, &zone, &uri, "dns.provider_records").await?;
+    let out = crate::provider_records::read(state.as_ref(), &zone).await;
+    let out = out.map_err(|e| RouteError::from_err(e, &uri))?;
+    Ok(json_response(StatusCode::OK, &out))
+}
+
 /// One zone's DNSSEC keys through pdnsutil: the zone's account owner, its reseller or root.
 async fn host_dnssec_handler(
     State(state): State<Arc<AgentAppState>>,
@@ -8469,32 +8518,8 @@ async fn host_dnssec_handler(
     let _permit = acquire_inflight(&state, &uri).await?;
     let fail = |e| RouteError::from_err(e, &uri);
     let caller = require_caller(&state, peer.as_deref(), &headers, &uri).await?;
-    if !dns_host::is_zone(&zone) {
-        return Err(fail(xpanel_err(
-            ErrorCode::Validation,
-            "a lowercase zone name is required",
-        )));
-    }
+    assert_zone_caller(&state, &caller, &zone, &uri, "dns.dnssec").await?;
     let request = dns_host::parse_dnssec_request(&parse_json_value(&body, &uri)?).map_err(fail)?;
-    let stored = state
-        .store
-        .list_dns_zones(None)
-        .map_err(fail)?
-        .into_iter()
-        .find(|z| z.name == zone)
-        .ok_or_else(|| fail(xpanel_err(ErrorCode::NotFound, "zone not found")))?;
-    match stored.account_id.as_deref() {
-        None => assert_root_caller(&caller, state.db.as_ref(), uri.path()).await,
-        Some(id) => {
-            let acc = state
-                .store
-                .get_account(id)
-                .map_err(fail)?
-                .ok_or_else(|| fail(xpanel_err(ErrorCode::NotFound, "zone not found")))?;
-            assert_account_caller(&caller, &acc, state.db.as_ref(), "dns.dnssec").await
-        }
-    }
-    .map_err(fail)?;
     // One DNSSEC change at a time on this host, so a check and its change never interleave.
     static CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = CHANGES.lock().await;

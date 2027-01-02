@@ -1004,6 +1004,12 @@ pub const XUAPI_FUNCTIONS: &[CliApiFunction] = &[
     ),
     f(
         "dns",
+        "provider_records_get",
+        GET,
+        "/api/dns/zones/{zoneName}/provider-records",
+    ),
+    f(
+        "dns",
         "zone_file_get",
         GET,
         "/api/dns/zones/{zoneName}/zone-file",
@@ -2776,6 +2782,12 @@ pub const XWHMAPI_FUNCTIONS: &[CliApiFunction] = &[
         "mail_provider_preview",
         POST,
         "/api/dns/zones/{zoneName}/mail-provider",
+    ),
+    f(
+        "dns",
+        "provider_records_get",
+        GET,
+        "/api/dns/zones/{zoneName}/provider-records",
     ),
     f(
         "dns",

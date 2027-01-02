@@ -71,7 +71,13 @@ const READS: &[(&str, &[&str])] = &[
     ("databases", &["list", "remote_hosts_get"]),
     (
         "dns",
-        &["dnssec_get", "templates_get", "zone_file_get", "zones_get"],
+        &[
+            "dnssec_get",
+            "provider_records_get",
+            "templates_get",
+            "zone_file_get",
+            "zones_get",
+        ],
     ),
     ("domains", &["custom_config_get", "list"]),
     ("events", &["recent"]),

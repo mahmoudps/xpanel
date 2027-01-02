@@ -1,4 +1,4 @@
-import { FileCode2, Plus, RefreshCw, ShieldCheck, Trash2, Wrench } from 'lucide-react'
+import { ClipboardList, FileCode2, Plus, RefreshCw, ShieldCheck, Trash2, Wrench } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bdi } from '../../../components/Bdi.tsx'
 import { Button } from '../../../components/Button.tsx'
@@ -36,7 +36,9 @@ import {
   type WorkspacePageProps,
 } from './shared.tsx'
 import { stateLabel } from '../../../lib/state-labels.ts'
+import { ProviderRecords } from '../../xpanel/domains/ProviderRecords.tsx'
 import { RECORD_TYPES, TTL_MAX, VALUE_EXAMPLE, type DnsRecordType } from '../../xpanel/domains/types.ts'
+import '../../xpanel/domains/messages.ts'
 import './messages.ts'
 
 interface DnsRecordRow {
@@ -184,6 +186,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
 
   // Zone file export/import dialog
   const [zoneFileOpen, setZoneFileOpen] = useState(false)
+  const [recordsOpen, setRecordsOpen] = useState(false)
   const [zoneFileText, setZoneFileText] = useState('')
   const [zoneFilePreview, setZoneFilePreview] = useState<ZoneFilePreview | null>(null)
   const [zoneFileBusy, setZoneFileBusy] = useState(false)
@@ -657,6 +660,7 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
   const editorTab = (
     <div className="space-y-4">
       <LiveFormNotice form={zoneForm} />
+      {selectedZone && <ProviderRecords key={selectedZone.name} zone={selectedZone.name} open={recordsOpen} onOpenChange={setRecordsOpen} />}
       {/* Stays after the toast is gone: records are a draft until the zone is saved. */}
       <p role="status" className="text-[13px] leading-(--ds-lh-13) text-text-2 empty:hidden">
         {selectedZone && (zoneForm.dirty
@@ -691,6 +695,9 @@ export default function DnsZonesPage({ surface, section, page }: WorkspacePagePr
             </Button>
             <Button variant="secondary" size="sm" leadingIcon={<FileCode2 className="size-4" />} disabled={!selectedZone} onClick={() => void openZoneFileModal()}>
               {translate(locale, 'xwhmMail.dnsZones.zoneFile')}
+            </Button>
+            <Button variant="secondary" size="sm" leadingIcon={<ClipboardList className="size-4" />} disabled={!selectedZone} onClick={() => setRecordsOpen(true)}>
+              {translate(locale, 'xpanelDomains.providerRecords.drawer')}
             </Button>
             <Button variant="primary" size="sm" loading={savingZone} disabled={!selectedZone} onClick={() => void handleSaveZone()}>
               {translate(locale, 'xwhmMail.dnsZones.saveZone')}

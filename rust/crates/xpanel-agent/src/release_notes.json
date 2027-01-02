@@ -7,10 +7,12 @@
       "A Moodle site makes its folders after a conversion: the conversion takes the set-group-ID bit, which a program of an account may not set here, out of its directorypermissions.",
       "After a conversion from nginx, a folder opens with the pages it opened with before, also where the site's .htaccess names fewer of them.",
       "A site that a service in front of it, such as Cloudflare, could not reach before a conversion and that answers after it no longer fails the last check.",
+      "A site that allows a larger uploaded file than a whole request no longer stops a transfer or the conversion of its server. PHP took no file above its request, and the site keeps that size.",
       "Reading a CloudPanel server waits up to a minute while CloudPanel writes to its own database, and says why when it cannot be read. Until now a busy server could refuse a whole plan for one account.",
       "The conversion says which changes of the installer are left also when it ran with --keep-php-functions.",
       "The Software center adds the mail service or the FTP service to a server that was installed or converted without it: the packages, the settings of a new install and the open ports in ufw or firewalld. Mailboxes and FTP accounts that are already saved start to work.",
-      "A page that needs a service this server does not have says so in one plain notice: which service is missing and who installs it. Until now xMail showed the name of a missing program twice, under the heading Host-gated."
+      "A page that needs a service this server does not have says so in one plain notice: which service is missing and who installs it. Until now xMail showed the name of a missing program twice, under the heading Host-gated.",
+      "Every zone lists its records for the DNS provider of the domain, with a text to send to whoever keeps it. When another server answers for the domain, such as Cloudflare, the zone editor says so and compares each record: what can be added at once, and what moves the website or the mail. xuapi dns-zone compare-provider answers the same."
     ]
   },
   {

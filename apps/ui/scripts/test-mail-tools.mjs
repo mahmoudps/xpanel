@@ -18,11 +18,13 @@ const fixture = `
   import { BrowserRouter } from 'react-router'
   import { I18nProvider, loadCatalog, resolveInitialLocale } from './lib/i18n.tsx'
   import { ToastProvider } from './components/Toast.tsx'
+  import { AuthProvider } from './lib/auth-context.tsx'
   import { AppPasswords } from './surfaces/AppPasswords.tsx'
   import { MailImport } from './surfaces/MailImport.tsx'
   import { MailSharing } from './surfaces/xpanel/email/MailSharing.tsx'
   import { DeliverabilityPage } from './surfaces/xpanel/email/DeliverabilityPage.tsx'
   import { ZoneEditorPage } from './surfaces/xpanel/domains/ZoneEditorPage.tsx'
+  import DnsZonesPage from './surfaces/xwhm/mail/DnsZonesPage.tsx'
   import { SecureDelivery } from './surfaces/xwhm/mail/SecureDelivery.tsx'
   import './tokens/tokens.css'
 
@@ -32,6 +34,7 @@ const fixture = `
   const shown = {
     mail: <DeliverabilityPage {...at('deliverability', 'email')} />,
     zone: <ZoneEditorPage {...at('zone-editor', 'domains')} />,
+    zones: <AuthProvider><DnsZonesPage {...at('dns-zones', 'dns')} surface="xwhm" /></AuthProvider>,
     passwords: <AppPasswords userId="u1" />,
     sharing: <MailSharing userId="u1" mailbox="sales@harbor.example" onClose={close} />,
     importing: <MailImport userId="u1" mailbox="sales@harbor.example" onClose={close} />,
@@ -68,6 +71,7 @@ const domains = [
 const source = (address, name, here, passed, failed, held = 0, refused = 0) => ({ address, name, here, messages: passed + failed, passed, failed, held, refused })
 const held = (domain, mode, mx) => ({ domain, mode, mx, fetchedAt: '2026-12-31T08:00:00Z', endsAt: '2027-01-07T08:00:00Z', valid: true })
 const record = (id, name, type, content, priority = null) => ({ id, zone: 'harbor.example', name, type, ttl: 3600, content, priority })
+const set = (name, type, content, { priority = null, ...rest } = {}) => ({ name, type, records: [{ priority, content }], state: 'missing', when: 'now', published: [], ...rest })
 const replies = {
   'GET /api/account/mailx/domains': {
     context: { username: 'harbor' }, revision: 'r1', limits: { minAge: 86400, maxAge: 31557600, footer: 4000 }, domains,
@@ -96,7 +100,22 @@ const replies = {
   'GET /api/service-users/u1/import-mail': { job: null },
   'POST /api/service-users/u1/import-mail/check': { folders: [{ folder: 'INBOX', messages: 1240 }, { folder: 'Sent', messages: 512 }, { folder: 'Invoices 2025', messages: 88 }] },
   'GET /api/dns/zones': { zones: [{ name: 'harbor.example', serial: 7, revision: 'z1', records: [record('a', '@', 'A', '192.0.2.10'), record('m', '@', 'MX', 'mail.harbor.example', 10)] }] },
+  'GET /api/auth/context': { branding: {} },
+  'GET /api/auth/me': { principal: { kind: 'reseller', username: 'harbor' } },
+  'GET /api/accounts': { accounts: [{ id: 'a1', username: 'harbor' }] },
   'GET /api/domains': { domains: [{ name: 'harbor.example' }] },
+  'GET /api/dns/zones/harbor.example/provider-records': {
+    zone: 'harbor.example', providerZone: 'harbor.example', nameServers: ['ada.ns.cloudflare.com', 'bob.ns.cloudflare.com'], elsewhere: true, connected: false,
+    records: [
+      set('harbor.example', 'A', '192.0.2.10', { state: 'proxied', when: null, published: ['104.21.5.5', '172.67.8.9'] }),
+      set('mail.harbor.example', 'A', '192.0.2.10'),
+      set('key202701._domainkey.harbor.example', 'TXT', `v=DKIM1; k=rsa; p=${'MIGfMA0GCSq'.repeat(32)}`),
+      set('www.harbor.example', 'CNAME', 'harbor.example', { state: 'same', when: null }),
+      set('harbor.example', 'MX', 'mail.harbor.example', { priority: 10, state: 'differs', when: 'move', published: ['5 mx1.old-host.example', '10 mx2.old-host.example'] }),
+      set('harbor.example', 'TXT', 'v=spf1 ip4:192.0.2.10 ~all', { state: 'differs', when: 'move', published: ['v=spf1 include:_spf.old-host.example ~all'] }),
+      set('_imaps._tcp.harbor.example', 'SRV', '1 993 mail.harbor.example', { priority: 0, when: 'move' }),
+    ],
+  },
   'POST /api/dns/zones/harbor.example/mail-provider': {
     zone: 'harbor.example', domain: 'harbor.example', revision: 'z1', routing: { before: 'local', after: 'remote' },
     changes: [
@@ -109,8 +128,8 @@ const replies = {
   'GET /api/server/mail-tls-policies': { listening: true, total: 2, policies: [held('gmail.example', 'enforce', ['mx1.gmail.example', '*.mx.gmail.example']), held('post.example', 'testing', ['mx.post.example'])] },
 }
 const press = (page, name) => page.getByRole('button', { name, exact: true }).first().click()
-const words = { en: { settings: 'Settings', provider: 'Mail provider', compare: 'Compare records', check: 'Check and show folders', share: 'Share with a colleague' },
-  ar: { settings: 'الإعدادات', provider: 'مزود البريد', compare: 'مقارنة السجلات', check: 'فحص وعرض المجلدات', share: 'مشاركة مع زميل' } }
+const words = { en: { settings: 'Settings', provider: 'Mail provider', records: 'Show the records', editor: 'Record editor', compare: 'Compare records', check: 'Check and show folders', share: 'Share with a colleague' },
+  ar: { settings: 'الإعدادات', provider: 'مزود البريد', records: 'عرض السجلات', editor: 'محرر السجلات', compare: 'مقارنة السجلات', check: 'فحص وعرض المجلدات', share: 'مشاركة مع زميل' } }
 const scenes = [
   ['protection', 'show=mail&view=protection'],
   ['protection-settings', 'show=mail&view=protection', page => page.locator('tbody tr').first().getByRole('button').last().click()],
@@ -126,6 +145,15 @@ const scenes = [
     await page.locator('input[type="password"]').fill('synthetic')
     await press(page, say.check)
     await page.locator('input[type="checkbox"]').first().waitFor()
+  }],
+  ['zone-elsewhere', 'show=zone', (page, say) => page.getByRole('button', { name: say.records, exact: true }).waitFor()],
+  ['zone-records', 'show=zone', async (page, say) => {
+    await press(page, say.records)
+    await page.locator('[role="dialog"] li').first().waitFor()
+  }],
+  ['zones-elsewhere', 'show=zones', async (page, say) => {
+    await page.getByRole('tab', { name: say.editor }).click()
+    await page.getByRole('button', { name: say.records, exact: true }).waitFor()
   }],
   ['provider', 'show=zone', async (page, say) => {
     const item = page.getByRole('menuitem', { name: say.provider, exact: true })

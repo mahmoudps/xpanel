@@ -152,7 +152,7 @@ fn holds(answer: &[u8], text: &str) -> bool {
 }
 
 /// `dig` with the resolver of this server, which follows the delegation, or at one name server.
-fn dig(server: Option<IpAddr>, name: &str, kind: &str) -> Vec<String> {
+pub(crate) fn dig(server: Option<IpAddr>, name: &str, kind: &str) -> Vec<String> {
     let mut argv = dig_argv(name, kind);
     match server {
         Some(server) => argv[1] = format!("@{server}"),
@@ -221,6 +221,14 @@ pub(crate) async fn find_zone(host: &impl ZoneHost, domain: &Domain) -> Result<Z
     )))
 }
 
+/// The first name server and the contact a start of authority names: they tell one server's zone
+/// from another's of the same name.
+pub(crate) fn authority(out: &CommandResult) -> Option<Vec<String>> {
+    let (_, answers) = parse_dig(out, "SOA");
+    let names = answers.first()?.get(..2)?;
+    Some(names.iter().map(|name| bare(name)).collect())
+}
+
 /// A zone of this server that the internet is really sent to: a name server of it answers with the
 /// same start of authority as this server does.
 async fn hosted_zone(
@@ -234,10 +242,6 @@ async fn hosted_zone(
         let owner = zone.account_id.as_deref();
         zone.replica.is_none() && owner.is_none_or(|id| id == domain.account_id)
     });
-    let authority = |out: &CommandResult| {
-        let (_, answers) = parse_dig(out, "SOA");
-        answers.first().and_then(|a| a.get(..2).map(<[_]>::to_vec))
-    };
     if own && let Some(mine) = authority(&host.run(dig_argv(name, "SOA")).await) {
         for server in &servers {
             for address in reachable(host, store, server).await? {
@@ -260,7 +264,7 @@ async fn hosted_zone(
 
 /// The addresses of a name server as this server reaches them: behind 1:1 NAT its own public one
 /// may not lead back here.
-async fn reachable(
+pub(crate) async fn reachable(
     host: &impl ZoneHost,
     store: &StateStore,
     server: &str,

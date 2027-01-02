@@ -167,6 +167,7 @@ mod process_killer;
 mod process_log;
 mod protection;
 pub mod protection_history;
+mod provider_records;
 mod public_fetch;
 pub mod reconciler;
 pub mod recovery;

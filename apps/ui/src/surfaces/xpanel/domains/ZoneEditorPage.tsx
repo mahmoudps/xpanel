@@ -1,4 +1,4 @@
-import { Mail, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { ClipboardList, Mail, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import {
@@ -25,6 +25,7 @@ import { formatDuration, formatNumber } from '../../../lib/formatters.ts'
 import { useI18n } from '../../../lib/i18n.tsx'
 import { useLiveResource } from '../../../lib/live-resource.ts'
 import { MailProviderDrawer } from './MailProviderDrawer.tsx'
+import { ProviderRecords } from './ProviderRecords.tsx'
 import { parseApiError, useDomainHeader } from './shared.tsx'
 import type {
   DnsRecordItem,
@@ -124,6 +125,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
   const [deleteRecordTargets, setDeleteRecordTargets] = useState<readonly DnsRecordItem[] | null>(null)
   const [deleteZoneOpen, setDeleteZoneOpen] = useState(false)
   const [providerOpen, setProviderOpen] = useState(false)
+  const [recordsOpen, setRecordsOpen] = useState(false)
 
   const activeZone = useMemo(
     () => zones.find(z => z.name === selectedZoneName) ?? null,
@@ -394,6 +396,13 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
         }}
         secondaryActions={[
           {
+            id: 'provider-records',
+            label: t('xpanelDomains.providerRecords.drawer'),
+            icon: <ClipboardList className="size-4" />,
+            disabled: !activeZone,
+            onSelect: () => setRecordsOpen(true),
+          },
+          {
             id: 'mail-provider',
             label: t('xpanelDomains.mailProvider.title'),
             icon: <Mail className="size-4" />,
@@ -431,6 +440,7 @@ export function ZoneEditorPage(props: WorkspacePageProps) {
           {domainsError && (
             <ErrorState tone="warn" title={t('states.partialDataTitle')} message={domainsError} onRetry={loadAll} />
           )}
+          {activeZone && <ProviderRecords key={activeZone.name} zone={activeZone.name} open={recordsOpen} onOpenChange={setRecordsOpen} />}
           <DataTable
             rows={filteredRecords}
             columns={columns}
