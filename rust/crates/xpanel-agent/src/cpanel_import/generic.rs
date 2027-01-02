@@ -960,7 +960,8 @@ impl Server {
             let socket = socket.map(|s| found.upstreams.get(&s).cloned().unwrap_or(s));
             if let Some(pool) = socket.and_then(|s| self.pool(&s)) {
                 site.php = Some(pool.version.clone());
-                site.php_values.extend(pool.values.iter().cloned());
+                // Pool values are defaults; per-site fastcgi_param PHP_VALUE overrides them.
+                site.php_values.splice(0..0, pool.values.iter().cloned());
                 site.php_pool = pool.allows;
             } else if web.apache && site.php.is_none() {
                 site.php.clone_from(&web.module);
@@ -1131,9 +1132,33 @@ fn name_programs(all: &mut [Directive], upstreams: &BTreeMap<String, String>) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhpLocation {
+    Main,
+    InternalMain,
+    Sub,
+}
+
 /// The socket or the address that runs the PHP files of a block.
 fn socket(block: &[Directive]) -> Option<String> {
+    socket_in(block, PhpLocation::Main)
+        .or_else(|| socket_in(block, PhpLocation::InternalMain))
+        .or_else(|| socket_in(block, PhpLocation::Sub))
+}
+
+fn socket_in(block: &[Directive], tier: PhpLocation) -> Option<String> {
     block.iter().find_map(|d| {
+        if d.name == "location" {
+            let kind = php_location_kind(d);
+            let allowed = match tier {
+                PhpLocation::Main => kind == PhpLocation::Main,
+                PhpLocation::InternalMain => kind != PhpLocation::Sub,
+                PhpLocation::Sub => true,
+            };
+            if !allowed {
+                return None;
+            }
+        }
         let to = match d.name.as_str() {
             "fastcgi_pass" => d.args.first(),
             "sethandler" | "proxypassmatch" => d
@@ -1142,8 +1167,39 @@ fn socket(block: &[Directive]) -> Option<String> {
                 .find(|a| a.contains("unix:") || a.contains("fcgi://")),
             _ => None,
         };
-        to.map(|t| spot(t)).or_else(|| socket(d.block()))
+        to.map(|t| spot(t)).or_else(|| socket_in(d.block(), tier))
     })
+}
+
+/// Classifies an nginx `location` as the site's direct main PHP handler, an `internal` root
+/// front-controller (such as Symfony's `location ~ ^/index\.php(/|$) { internal; ... }`), or a
+/// non-root sub-application / helper entrypoint.
+fn php_location_kind(d: &Directive) -> PhpLocation {
+    let is_internal = d.block().iter().any(|x| x.name == "internal");
+    let (modifier, raw) = match (d.arg(0), d.arg(1)) {
+        ("=" | "^~" | "~" | "~*", p) => (d.arg(0), p),
+        (p, _) if p.starts_with("~*") => ("~*", &p[2..]),
+        (p, _) if p.starts_with(['~', '=']) => (&p[..1], &p[1..]),
+        (p, _) if p.starts_with("^~") => ("^~", &p[2..]),
+        (p, _) => ("", p),
+    };
+    let is_main = match modifier {
+        "=" => raw == "/index.php",
+        "~" | "~*" => {
+            let trimmed = raw.trim_start_matches('^').trim_start_matches('/');
+            let has_subdir = trimmed
+                .split(".php")
+                .next()
+                .is_some_and(|before| before.contains('/'));
+            raw.contains(".php") && !has_subdir
+        }
+        _ => raw == "/" || raw == "/index.php",
+    };
+    match (is_main, is_internal) {
+        (true, false) => PhpLocation::Main,
+        (true, true) => PhpLocation::InternalMain,
+        (false, _) => PhpLocation::Sub,
+    }
 }
 
 /// A socket or an address in one form, however a web server or PHP-FPM writes it.
@@ -2773,5 +2829,111 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
         let refused = named_file(&Machine, &link).unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(named_file(&Machine, &host.0.join("etc/ssl/a.pem")).is_ok());
+    }
+
+    #[test]
+    fn site_socket_ignores_internal_sub_app_and_fastcgi_php_value_beats_pool_defaults() {
+        let conf = "server {
+            listen 8080;
+            server_name dev.example;
+            root /home/devuser/htdocs/dev.example;
+            location = /_sub_front_controller {
+                internal;
+                fastcgi_pass unix:/run/php/sub-fpm.sock;
+            }
+            location ~ \\.php$ {
+                fastcgi_pass 127.0.0.1:19008;
+                fastcgi_param PHP_VALUE \"memory_limit=512M;\nupload_max_filesize=64M;\nmax_execution_time=60;\";
+            }
+        }";
+        let plain = web_config::Source {
+            include: &|_| None,
+            own: &|_| false,
+        };
+        let hosts = web_config::nginx(conf, &plain);
+        let server_block = hosts[0].block();
+        assert_eq!(socket(server_block).as_deref(), Some("127.0.0.1:19008"));
+
+        // Verify pool values are prepended so per-site fastcgi_param PHP_VALUE takes precedence.
+        let mut server = Server::default();
+        server.pools.push(Pool {
+            version: "8.4".to_owned(),
+            listen: "127.0.0.1:19008".to_owned(),
+            values: vec![
+                ("memory_limit".to_owned(), "256M".to_owned()),
+                ("display_errors".to_owned(), "off".to_owned()),
+            ],
+            allows: PhpPool::default(),
+        });
+        server.pools.push(Pool {
+            version: "8.4".to_owned(),
+            listen: "/run/php/sub-fpm.sock".to_owned(),
+            values: vec![
+                ("memory_limit".to_owned(), "128M".to_owned()),
+                ("max_execution_time".to_owned(), "120".to_owned()),
+            ],
+            allows: PhpPool::default(),
+        });
+        let web = Web {
+            apache: false,
+            files: vec![(
+                "/etc/nginx/sites-enabled/dev.conf".to_owned(),
+                conf.to_owned(),
+            )],
+            run: Vec::new(),
+            module: None,
+        };
+        let blocks = server.blocks(&web, &mut BTreeSet::new(), &mut Vec::new());
+        let ini: BTreeMap<_, _> = blocks[0].site.php_values.iter().cloned().collect();
+        assert_eq!(ini.get("memory_limit").map(String::as_str), Some("512M"));
+        assert_eq!(
+            ini.get("upload_max_filesize").map(String::as_str),
+            Some("64M")
+        );
+        assert_eq!(
+            ini.get("max_execution_time").map(String::as_str),
+            Some("60")
+        );
+        assert_eq!(ini.get("display_errors").map(String::as_str), Some("off"));
+
+        // Symfony / Drupal `internal` root front-controller and PATH_INFO patterns beat internal helpers and subdirectory PHP blocks,
+        // and PHP_VALUE inside an exact non-root helper does not leak into site.php_values.
+        let symfony_conf = "server {
+            listen 8080;
+            server_name symfony.example;
+            root /srv/symfony/public;
+            location = /_sub_front_controller {
+                internal;
+                fastcgi_pass unix:/run/php/sub-fpm.sock;
+                fastcgi_param PHP_VALUE \"memory_limit=64M;\";
+            }
+            location ~ ^/pma/(.+\\.php)$ {
+                fastcgi_pass unix:/run/php/pma.sock;
+            }
+            location ~ blog/.*\\.php$ {
+                fastcgi_pass unix:/run/php/blog.sock;
+            }
+            location ~ ^/index\\.php(/|$) {
+                fastcgi_pass 127.0.0.1:19008;
+                internal;
+            }
+        }";
+        let sf_hosts = web_config::nginx(symfony_conf, &plain);
+        assert_eq!(
+            socket(sf_hosts[0].block()).as_deref(),
+            Some("127.0.0.1:19008")
+        );
+        let sf_web = Web {
+            apache: false,
+            files: vec![(
+                "/etc/nginx/sites-enabled/sf.conf".to_owned(),
+                symfony_conf.to_owned(),
+            )],
+            run: Vec::new(),
+            module: None,
+        };
+        let sf_blocks = server.blocks(&sf_web, &mut BTreeSet::new(), &mut Vec::new());
+        let sf_ini: BTreeMap<_, _> = sf_blocks[0].site.php_values.iter().cloned().collect();
+        assert_eq!(sf_ini.get("memory_limit").map(String::as_str), Some("256M"));
     }
 }

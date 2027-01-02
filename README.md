@@ -113,7 +113,7 @@ Each portal is served on its own HTTPS origin and host name. Sessions are bound 
 | **Security** | nftables firewall with confirm-or-revert changes; ban lists; SSH auto-ban; per-source traffic limits; SSH login alarm and a sign-in policy that refuses lock-out; per-account IP blocker; ModSecurity WAF with vendor rule sets, where the system packages the module for nginx (not Ubuntu 22.04 or Enterprise Linux 8 and 10); access-log security analysis; optional TOTP two-factor sign-in; security questions for sign-in from new addresses; OpenID Connect sign-in; scoped API tokens with call limits and idempotency keys; panel access allowlists and entrance controls; account scans with quarantine once ClamAV is installed; a site cleaner that finds harmful code and brings back the original of WordPress and of plugins from its directory; compiler access control; fork-bomb protection; works with SELinux enforcing on Enterprise Linux |
 | **Backups** | Each scheduled run writes a complete archive with gzip, zstd or no compression. Encrypted restic repositories on a separate disk, S3, Azure, Google Cloud, REST, SFTP or rsync receive only new data blocks. FTP over TLS receives the entire encrypted archive. Keep the recovery key for either format. Restore files, databases, websites or accounts through the panel or `xuapi`. One command restores a lost server on an empty one and reports differences. A standby server can take over accounts and DNS from a linked server. |
 | **Operations and monitoring** | Server health report; alerts by email, SMS, Telegram, Slack, Discord or signed webhook; performance history and daily process log; the slowest pages of a site in Metrics; alerts that name an application or container that stopped and can start it; traffic monitor; service manager and service watchdog, which starts a service again if you allow it, with PHP-FPM guardian; logs and log cleanup; a repair center for databases, packages, files, DNS, disk space, websites and mail, with undo for some of its repairs; configuration drift detection; configuration as code; configuration cluster that pushes portable settings to linked servers; scheduled tasks with triggers and inbound webhooks; lifecycle hooks; OS updates; Linux tools (time zone, swap, hosts, RAM disks); NFS file sharing; frp tunnels; rootless containers and compose stacks; application runtimes for Python and Node.js accounts |
-| **Automation** | HTTP API for each portal with OpenAPI documents; `xuapi` and `xwhmapi` command line; TypeScript and Python SDKs; MCP server over stdio and HTTP; API shell in the panel; WHMCS provisioning endpoint; optional server assistant that connects to Anthropic Claude, OpenAI, DeepSeek or Google Gemini with the operator's own key |
+| **Automation** | HTTP API for each portal with OpenAPI documents; `xuapi` and `xwhmapi` command line; TypeScript and Python SDKs; MCP server over stdio and HTTP; API shell in the panel; billing modules for WHMCS, FOSSBilling, Blesta and WiseCP; optional server assistant that connects to Anthropic Claude, OpenAI, DeepSeek or Google Gemini with the operator's own key |
 | **Interface and branding** | English and Arabic with right-to-left layout; uploaded translations for the messages of the server; light and dark modes; tools-grid home page with search; command palette; installable color themes; custom logo and favicon; bilingual notification templates, among them an optional weekly report to each customer; announcements |
 
 ## xPanel and cPanel / WHM: a factual comparison
@@ -163,13 +163,13 @@ flowchart LR
   agent --> host
 ```
 
-- **Rust workspace:** 17 crates covering the API, the root agent, lifecycle and upgrades, state, the database, OS profiles, command-line clients, the MCP server and confined helpers.
+- **Rust workspace:** 18 crates covering the API, the root agent, lifecycle and upgrades, state, the database, OS profiles, ACME certificates, command-line clients, the MCP server and confined helpers.
 - **Storage:** plain state files for hosting configuration, and bundled SQLite for identities, sessions, two-factor secrets, API tokens, jobs and the audit log.
 - **Supported systems:** Ubuntu 22.04, 24.04 and 26.04 LTS; Debian 12 and 13; AlmaLinux and Rocky Linux 8, 9 and 10; CentOS Stream 9 and 10.
 - **Details:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 <details>
-<summary><b>The 17 Rust crates</b></summary>
+<summary><b>The 18 Rust crates</b></summary>
 
 | Crate | Role |
 |---|---|
@@ -190,6 +190,7 @@ flowchart LR
 | `xpanel-peer-identity` | Local-socket ownership and peer verification |
 | `xpanel-setup` | The setup page a new server serves while xPanel is installed on it |
 | `xpanel-apache-https` | Apache module that passes on HTTPS as nginx received it and enforces the file rights of the site's account |
+| `xpanel-acme` | ACME client for site and panel certificates (Let's Encrypt) |
 
 </details>
 

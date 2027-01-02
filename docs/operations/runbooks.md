@@ -29,7 +29,7 @@ No credential values belong in commands, process arguments, examples, logs, or r
 | Confined host programs | `/usr/local/sbin/xpanel-sieve-execute/{xpanel-boxtrapper,xpanel-list-gate}`, `/usr/local/sbin/xpanel-host-task` | Compiled Rust host programs (`rust/crates/xpanel-host-programs`) |
 | Account backup work/download roots | `/var/lib/xpanel/backups/work`, `/var/lib/xpanel/backups/downloads` | Bounded backup staging paths; a plan does not prove a connected production executor |
 
-`xpanel-ctl` (`rust/crates/xpanel-lifecycle/src/bin/xpanel_ctl.rs`) implements `version`, `status`, `doctor`, `install`, `adopt`, `update`, `upgrade`, `rollback-release`, `recover`, `uninstall`, `verify-install-source`, `verify-install-ready`, `releases prune`, `tls <plan|configure|prepare|verify|renew|reset-access>`, `release <package|verify|...>`, `kernel-package`, `quota-setup` and `db migrate`. Changes default to `--plan`; native effects require `--apply --yes` and the actual privileged prerequisites. Account and server API automation from the shell uses `xuapi` and `xwhmapi` (`rust/crates/xpanel-cli`), and operator lifecycle transitions run via [operations](../OPERATIONS.md#upgrades).
+`xpanel-ctl` (`rust/crates/xpanel-lifecycle/src/bin/xpanel_ctl.rs`) implements `version`, `status`, `doctor`, `install`, `adopt`, `update`, `upgrade`, `rollback-release`, `recover`, `uninstall`, `verify-install-source`, `verify-install-ready`, `releases prune`, `tls <plan|apply|renew|status|verify|access>`, `keys change`, `inplace <command...>`, `release <package|verify|...>`, `kernel-package`, `quota-setup` and `db migrate`. Changes default to `--plan`; native effects require `--apply --yes` and the actual privileged prerequisites. Account and server API automation from the shell uses `xuapi` and `xwhmapi` (`rust/crates/xpanel-cli`), and operator lifecycle transitions run via [operations](../OPERATIONS.md#upgrades).
 
 Authenticated artifact inputs are supplied together as `--artifact FILE --sha256 HEX --signing-key FILE --key-id ID`; the signing key stays in a protected file. Source/readiness diagnostics additionally require `--artifact-dir DIR`. Optional dependency receipts are diagnostic input, not authority to apply. Source verification alone returns `SOURCE_PROOF_IS_NOT_RUNTIME_READINESS` with `installReady: false`. A plan, imported receipt or available CLI does not establish installed/native readiness. See the [database transaction contract](../DB-TRANSACTIONS.md) and [management TLS lifecycle](../../deploy/nginx/README.md#management-tls-lifecycle).
 
@@ -95,7 +95,7 @@ Targets: A26-A28, A59.
 - Artifact/installed entrypoint hashes match; API runs as non-root, agent separately as root; no development dependency substitution.
 - `control.db` is `0660 xpanel:xpanel`; secret/config files follow protected source policy; runtime socket identity/modes match the units and kernel peer checks.
 - Start only after the reviewed prerequisites are satisfied; independently probe health, authentication denial, services, reboot recovery, and actual tenant UID/cgroup/quotas. Enabling systemd units or successful dry-run output does not close A26-A28.
-- Installer source parses Ubuntu 22.04/24.04 and Enterprise Linux 8/9/10 family plans, while the privileged Apache-itk requirement can reject a plan. No broader distribution/architecture qualification is implied.
+- Installer source parses Ubuntu 22.04/24.04/26.04, Debian 12/13, and Enterprise Linux 8/9/10 family plans, while the privileged Apache-itk requirement can reject a plan. No broader distribution/architecture qualification is implied.
 
 ## Account workflow availability
 
@@ -171,7 +171,7 @@ Targets: A25, A47-A48.
 
 1. For control-plane recovery, quiesce writers or use a reviewed consistent snapshot/SQLite-backup mechanism. Preserve `/var/lib/xpanel/control.db` together with the authoritative `/var/lib/xpanel/state`, required generations, `/etc/xpanel`, relevant managed-service configuration, exact release identity, and native build inputs. Do not copy a live SQLite file alone and ignore its WAL.
 2. Store protected recovery copies outside the failure domain. Select an operator-approved destination; no universal control-plane backup directory is defined by the source.
-3. For account backups, inspect `rust/crates/xpanel-agent/src/backups.rs`: work and download defaults are `/var/lib/xpanel/backups/work` and `/var/lib/xpanel/backups/downloads`; account-directory and remote destinations have separate contracts. Validate actual streaming, per-account identity, SQL dumps, mail parts, manifest hashes, and cleanup.
+3. For account and encrypted repository backups, use the panel backup pages, `xuapi backup`, or `xwhmapi` backup/standby operations (see [operations](../OPERATIONS.md)). Work and download defaults in `rust/crates/xpanel-agent/src/backups.rs` are `/var/lib/xpanel/backups/work` and `/var/lib/xpanel/backups/downloads`; account-directory and remote destinations (including encrypted restic repositories and FTP over TLS) have separate contracts. Validate actual streaming, per-account identity, SQL dumps, mail parts, manifest hashes, and cleanup.
 4. Inspect the deployed API/worker integration before use. A destination/schedule/snapshot metadata record or client-supplied fixture content is not a completed backup. The production capture path must reject a missing confined snapshot executor. Keep unsupported capture/upload/encryption claims blocked.
 
 ### Verification Oracle
@@ -196,7 +196,7 @@ Targets: A25, A49-A50.
 1. Authenticate and inspect the archive before extraction: paths, links, entry/byte limits, component hashes, overwrite diff, account identities, and consistency policy. Reject traversal, symlinks, bombs, corruption, and wrong keys before live effects.
 2. Restore the control plane as a consistent set using the reviewed external backup procedure, preserving identity DB/sealing material and revocation state. Do not use `reindex` as password/MFA recovery.
 3. Restore account components only through approved confinement/identity adapters and a reversible overwrite plan. Validate UID/GID remapping, SQL/mail/DNS content and unrelated-account preservation. If the connected executor is absent, stop with blocked status; do not write tenant files directly as API/root fallback.
-4. Rebuild only the derived index when appropriate (`xpanel-db::repos::reindex`), then reconcile (`xwhmapi server reconcile`) through the authenticated agent after reviewing the desired/live diff. Keep the source VM unavailable during full disaster recovery testing.
+4. For lost-server recovery on an empty host, check the backup destination with `xwhmapi server restore-check <destination>` before running `xwhmapi server restore <plan>` and reviewing `xwhmapi server restore-report` (see [operations](../OPERATIONS.md)), then apply the saved configuration (`xwhmapi config apply`) through the authenticated agent after reviewing `xwhmapi config check`. Keep the source VM unavailable during full disaster recovery testing.
 
 ### Verification Oracle
 
@@ -302,7 +302,7 @@ Targets: A14, A20-A25; F01.
 
 2. Compare installed units, `SO_PEERCRED` peer identity, helper identity/hash (`xpanel-account-files`, `xpanel-terminal-pty`), dedicated groups, DB accessibility, credential-file permissions, and expected runtime paths. Never print credential files or widen the socket to world access.
 3. Preserve the interrupted transaction journal and generation evidence. Agent startup runs recovery; independently examine the result because startup alone does not certify successful recovery.
-4. Repair the diagnosed cause under maintenance control; restart only affected services. Use `xpanel-ctl status`, `xpanel-ctl doctor`, or `xwhmapi server reconcile` only when their prerequisites are met. Reindex is separate derived-cache recovery and cannot restore the identity DB.
+4. Repair the diagnosed cause under maintenance control; restart only affected services. Use `xpanel-ctl status`, `xpanel-ctl doctor`, or `xwhmapi config apply` only when their prerequisites are met. Reindex is separate derived-cache recovery and cannot restore the identity DB.
 
 ### Verification Oracle
 
@@ -322,7 +322,7 @@ Targets: A39, A42-A44; F05.
 
 ### Execution Steps
 
-1. Inspect certificate expiry, hostname/SAN/trust, renewal service logs, HTTP-01 routing or DNS-01 authority/propagation, CAA, clock, and rate limits. Diagnose with the installed client; no general `xpanel-ctl certs` command exists.
+1. Inspect certificate expiry, hostname/SAN/trust, renewal service logs, HTTP-01 routing or DNS-01 authority/propagation, CAA, clock, and rate limits. Use `xpanel-ctl tls status` / `xpanel-ctl tls renew` for management certificates and `xwhmapi ssl` / AutoSSL for site certificates.
 2. Renew through the configured qualified ACME integration, test candidate syntax/key matching before activation, and keep the previous certificate active if issuance fails. Verify external handshake/chain and renewal scheduling.
 3. Inspect actual mail services and queue with native read-only diagnostics where installed:
 
@@ -354,4 +354,4 @@ The four legacy labels remain for compatibility with the declarative [scenario m
 
 > **Evidence warning:** `portablePrimitiveVerified` and `verificationStatus` are legacy schema fields. The mapping explicitly states `evidenceAssessment: declarative_unaccepted` and `independentAcceptance: false`. Structural consistency, string length, listed filenames, and matching arrays do not prove executable harness presence, execution, service wiring, recovery, or accepted completion.
 
-Maintain separate reviewed receipts using `not_run`, `running`, `passed`, `failed`, `blocked`, or `not_applicable`, bound to source/artifact/definition hashes, environment, expected and actual observations, and independent oracles. A missing prerequisite is blocked, never a passing skip. No V/E scenario closes from portable-only results; no pilot closes from elapsed time alone. The project remains prelaunch until all applicable release gates pass with current evidence and explicit support limits. Preserve failed runs and never derive production readiness from test counts.
+Maintain separate reviewed receipts using `not_run`, `running`, `passed`, `failed`, `blocked`, or `not_applicable`, bound to source/artifact/definition hashes, environment, expected and actual observations, and independent oracles. A missing prerequisite is blocked, never a passing skip. No V/E scenario closes from portable-only results; no pilot closes from elapsed time alone. xPanel is released, running in production, and tested end to end in labs that reproduce real servers, with explicit support limits in [status](../STATUS.md). Preserve failed runs and never derive production readiness from test counts.

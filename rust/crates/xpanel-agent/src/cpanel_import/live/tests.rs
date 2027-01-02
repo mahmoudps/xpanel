@@ -1150,7 +1150,7 @@ fn a_server_with_no_panel_reads_its_sites_and_names_the_databases_it_cannot_assi
     // Its files are read where they lie: what its web server adds is named, not written.
     assert!(
         warnings.contains("/ of site.example asks for a password")
-            && warnings.contains("RewriteRule ^ /index.php [L]"),
+            && warnings.contains("RewriteRule ^ /index.php [END]"),
         "{warnings}"
     );
     assert_eq!(adopt["home"], "/srv/site");

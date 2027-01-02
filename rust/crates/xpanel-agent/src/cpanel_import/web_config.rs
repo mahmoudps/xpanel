@@ -45,7 +45,7 @@ impl Directive {
         self.inner.as_deref().unwrap_or_default()
     }
 
-    fn arg(&self, at: usize) -> &str {
+    pub(super) fn arg(&self, at: usize) -> &str {
         self.args.get(at).map_or("", String::as_str)
     }
 
@@ -207,6 +207,11 @@ pub(super) struct Site {
     pub(super) proxies: Vec<Proxy>,
     /// What Phusion Passenger runs for it.
     pub(super) passenger: Vec<Passenger>,
+    /// Non-root static-file locations whose missing files return 404 instead of reaching a root fallback.
+    /// The boolean is true when the location (`=`, `^~`, `~`, `~*`) outranks plain prefix fallbacks.
+    pub(super) static_places: Vec<(bool, Vec<String>)>,
+    /// Whether a root-level `try_files` falls back to an internal script or path.
+    pub(super) has_root_fallback: bool,
 }
 
 /// What a configuration tells Phusion Passenger of the application behind one path of a site.
@@ -1409,14 +1414,36 @@ impl<'a> Nginx<'a> {
                             .map(|(outer, own)| [outer, own].concat()),
                         _ => place.conditions(),
                     };
+                    let others = place.others(d, block);
+                    let beats_subfallback = matches!(place, Place::Exact(_) | Place::Pattern(..))
+                        || d.arg(0) == "^~"
+                        || d.arg(0).starts_with("^~");
+                    if static_location(&place, d, at.root.or(self.site.root.as_deref()))
+                        && let (Some(place_conds), Some(other_conds)) = (&conditions, &others)
+                        && !place_conds.is_empty()
+                    {
+                        let conds = [place_conds.clone(), other_conds.clone()].concat();
+                        let entry = (beats_subfallback, conds);
+                        if !self.site.static_places.contains(&entry) {
+                            self.site.static_places.push(entry);
+                        }
+                    }
+                    let sub_exact = match &place {
+                        Place::Exact(p) if *p != "/" && *p != "/index.php" => Some((*p).to_owned()),
+                        _ => None,
+                    };
                     let inner = At {
                         said: d.shown(),
                         folder: place.folder(),
                         rank: place.rank(),
                         conditions,
-                        others: place.others(d, block),
+                        others,
                         root: at.root,
-                        inside: at.inside.clone().or(place.folder().filter(|f| f != "/")),
+                        inside: at
+                            .inside
+                            .clone()
+                            .or(place.folder().filter(|f| f != "/"))
+                            .or(sub_exact),
                     };
                     self.block(d.block(), &inner, depth + 1);
                 }
@@ -1711,6 +1738,8 @@ impl<'a> Nginx<'a> {
                 condition(FILE, true, "-d", "")?,
             ])
         };
+        let is_root = at.said.is_empty() || at.folder.as_deref() == Some("/");
+        let mut all_tried_known = true;
         // `$uri.html` and its like: another file answers for the path.
         for t in tried
             .iter()
@@ -1720,6 +1749,7 @@ impl<'a> Nginx<'a> {
                 .strip_prefix("$uri")
                 .filter(|s| s.starts_with('.') || s.starts_with("/index"));
             let Some(suffix) = other.filter(|s| !s.contains(char::is_whitespace)) else {
+                all_tried_known = false;
                 self.rest(at, &d.shown());
                 continue;
             };
@@ -1736,11 +1766,43 @@ impl<'a> Nginx<'a> {
             let rule = format!("RewriteRule ^ %{{REQUEST_URI}}{suffix} [L]");
             self.rule(at, conditions, Some(rule), d);
         }
-        if last.starts_with('=') || matches!(last.as_str(), "$uri" | "$uri/") {
+        let checks_file = tried.iter().any(|t| t == "$uri");
+        let checks_dir = tried.iter().any(|t| t == "$uri/");
+        if last.starts_with('=') {
+            let status_rule = match last.as_str() {
+                "=404" => Some("RewriteRule ^ - [R=404,L]"),
+                "=403" => Some("RewriteRule ^ - [F]"),
+                "=410" => Some("RewriteRule ^ - [G]"),
+                _ => None,
+            };
+            if all_tried_known
+                && let Some(rule) = status_rule
+                && (checks_file || checks_dir)
+                && (!is_root || !(checks_file && checks_dir) || last != "=404")
+            {
+                let mut conds = Vec::new();
+                if checks_file && let Some(c) = condition(FILE, true, "-f", "") {
+                    conds.push(c);
+                }
+                if checks_dir && let Some(c) = condition(FILE, true, "-d", "") {
+                    conds.push(c);
+                }
+                if !conds.is_empty() {
+                    self.rule(at, Some(conds), Some(rule.to_owned()), d);
+                }
+            } else if status_rule.is_none() {
+                self.rest(at, &d.shown());
+            }
+            return;
+        }
+        if matches!(last.as_str(), "$uri" | "$uri/") {
             return;
         }
         if let Some((_, block)) = self.named.iter().find(|(name, _)| name == last) {
             let block: &'a [Directive] = block;
+            if is_root && block.iter().any(|inner| inner.name == "rewrite") {
+                self.site.has_root_fallback = true;
+            }
             for inner in block {
                 match inner.name.as_str() {
                     "rewrite" => self.rewrite(inner, at, missing().unwrap_or_default()),
@@ -1767,7 +1829,11 @@ impl<'a> Nginx<'a> {
         } else {
             format!("{path}?{query}")
         };
-        self.rule(at, missing(), inside(&target, true, "L"), d);
+        let rule = inside(&target, true, "END");
+        if rule.is_some() && is_root {
+            self.site.has_root_fallback = true;
+        }
+        self.rule(at, missing(), rule, d);
     }
 
     fn condition(&mut self, d: &'a Directive, at: &At<'a>) {
@@ -1782,15 +1848,60 @@ impl<'a> Nginx<'a> {
             true => Some(vec![PLAIN_HTTP.to_owned()]),
             false => if_conditions(&d.args),
         };
+        let is_root = at.said.is_empty() || at.folder.as_deref() == Some("/");
+        let checks_missing = more
+            .as_ref()
+            .is_some_and(|m| m.iter().any(|c| c == "RewriteCond %{REQUEST_FILENAME} !-f"));
         for x in says {
             match (&more, x.name.as_str()) {
                 _ if proof => {}
                 (Some(more), "return") => self.answer(x, at, more.clone()),
-                (Some(more), "rewrite") => self.rewrite(x, at, more.clone()),
+                (Some(more), "rewrite") => {
+                    if is_root && checks_missing {
+                        self.site.has_root_fallback = true;
+                    }
+                    self.rewrite(x, at, more.clone());
+                }
                 _ => self.rest(at, &format!("{} {{ {} }}", d.shown(), x.shown())),
             }
         }
     }
+}
+
+/// Whether `d` is a non-root nginx location that serves static files directly without proxying,
+/// executing PHP, rewriting, or refusing requests. When a site also has a root `try_files`
+/// fallback, missing files matching this location return 404 in nginx instead of hitting the fallback.
+fn static_location(place: &Place<'_>, d: &Directive, site_root: Option<&str>) -> bool {
+    if matches!(place, Place::Prefix("/") | Place::Named(_)) {
+        return false;
+    }
+    let same_root =
+        |r: &str| site_root.is_some_and(|own| own.trim_end_matches('/') == r.trim_end_matches('/'));
+    !d.block().iter().any(|x| {
+        matches!(
+            x.name.as_str(),
+            "proxy_pass"
+                | "grpc_pass"
+                | "uwsgi_pass"
+                | "scgi_pass"
+                | "memcached_pass"
+                | "fastcgi_pass"
+                | "try_files"
+                | "rewrite"
+                | "return"
+                | "deny"
+                | "internal"
+                | "alias"
+                | "location"
+                | "if"
+                | "error_page"
+        ) || (x.name == "root" && !same_root(x.arg(0)))
+            || (x.name == "include"
+                && (!stock_include(x.arg(0))
+                    || enabled_php(x.arg(0)).is_some()
+                    || x.arg(0).ends_with(".inc")))
+            || of_passenger(&x.name)
+    })
 }
 
 /// Whether a location that names hidden files sends them on or answers from another place, and
@@ -1995,6 +2106,8 @@ impl Site {
         new(&mut self.names, other.names);
         self.root = self.root.take().or(other.root);
         self.php = self.php.take().or(other.php);
+        self.php_pool.workers = self.php_pool.workers.or(other.php_pool.workers);
+        self.php_pool.seconds = self.php_pool.seconds.or(other.php_pool.seconds);
         self.cert = self.cert.take().or(other.cert);
         self.key = self.key.take().or(other.key);
         new(&mut self.by_name, other.by_name);
@@ -2036,6 +2149,8 @@ impl Site {
         for more in other.passenger {
             self.runs(more);
         }
+        new(&mut self.static_places, other.static_places);
+        self.has_root_fallback |= other.has_root_fallback;
     }
 
     /// Adds what Passenger runs behind a path. What was said of the path first stays.
@@ -2103,7 +2218,7 @@ impl Site {
     /// The `mod_rewrite` lines of all its blocks. A block that answered some of the site's names,
     /// or one scheme, has its rules here for those visitors alone.
     pub(super) fn rewrites(&self) -> Vec<String> {
-        let mut out = Vec::new();
+        let mut units: Vec<Vec<String>> = Vec::new();
         for r in &self.rules {
             let mut scope = Vec::new();
             let has = |n: &String| r.names.iter().any(|x| x.eq_ignore_ascii_case(n));
@@ -2119,16 +2234,72 @@ impl Site {
                 }
                 _ => {}
             }
-            let mut first = true;
+            let mut unit = Vec::new();
             for line in &r.lines {
-                if first {
-                    out.extend(scope.iter().filter(|s| *s != line).cloned());
+                if unit.is_empty() {
+                    unit.extend(scope.iter().filter(|s| *s != line).cloned());
                 }
-                first = line.starts_with("RewriteRule ");
-                out.push(line.clone());
+                unit.push(line.clone());
+                if line.starts_with("RewriteRule ") {
+                    let finished = std::mem::take(&mut unit);
+                    if !units.contains(&finished) {
+                        units.push(finished);
+                    }
+                }
+            }
+            if !unit.is_empty() && !units.contains(&unit) {
+                units.push(unit);
             }
         }
-        out
+        if self.has_root_fallback && !self.static_places.is_empty() {
+            let is_fallback_unit = |u: &Vec<String>| {
+                let rule = u.last().map_or("", String::as_str);
+                let is_internal = (rule.starts_with("RewriteRule ^ /")
+                    || rule.starts_with("RewriteRule ^ \"/"))
+                    && (rule.contains("[END") || rule.contains("[L"));
+                let has_missing_file = u.iter().any(|c| c == "RewriteCond %{REQUEST_FILENAME} !-f");
+                is_internal && has_missing_file
+            };
+            let is_root_fallback_unit = |u: &Vec<String>| {
+                let has_uri_scope = u
+                    .iter()
+                    .any(|c| c.starts_with("RewriteCond %{REQUEST_URI} ") && !c.contains(" !"));
+                is_fallback_unit(u) && !has_uri_scope
+            };
+            let make_guards = |want_high: bool, existing: &[Vec<String>]| {
+                let mut out = Vec::new();
+                for (beats_sub, conds) in &self.static_places {
+                    if *beats_sub != want_high {
+                        continue;
+                    }
+                    let mut guard = conds.clone();
+                    guard.push("RewriteCond %{REQUEST_FILENAME} !-f".to_owned());
+                    guard.push("RewriteCond %{REQUEST_FILENAME} !-d".to_owned());
+                    guard.push("RewriteRule ^ - [R=404,L]".to_owned());
+                    if !existing.contains(&guard) && !out.contains(&guard) {
+                        out.push(guard);
+                    }
+                }
+                out
+            };
+            let high_guards = make_guards(true, &units);
+            if !high_guards.is_empty() {
+                let at = units
+                    .iter()
+                    .position(is_fallback_unit)
+                    .unwrap_or(units.len());
+                units.splice(at..at, high_guards);
+            }
+            let low_guards = make_guards(false, &units);
+            if !low_guards.is_empty() {
+                let at = units
+                    .iter()
+                    .position(is_root_fallback_unit)
+                    .unwrap_or(units.len());
+                units.splice(at..at, low_guards);
+            }
+        }
+        units.into_iter().flatten().collect()
     }
 
     /// What a redirect to `target` does with the visitors `more` describes. `whole` says that it
@@ -4256,7 +4427,7 @@ mod tests {
                 "RewriteRule ^ /shop/index.php?s=%1 [L,QSA]",
                 "RewriteCond %{REQUEST_FILENAME} !-f",
                 "RewriteCond %{REQUEST_FILENAME} !-d",
-                "RewriteRule ^ /index.php [L]",
+                "RewriteRule ^ /index.php [END]",
             ]
         );
         assert!(site.rest.is_empty(), "{:?}", site.rest);
@@ -4291,7 +4462,7 @@ mod tests {
                 "RewriteRule ^ - [R=404,L]",
                 "RewriteCond %{REQUEST_FILENAME} !-f",
                 "RewriteCond %{REQUEST_FILENAME} !-d",
-                "RewriteRule ^ /index.php [L]",
+                "RewriteRule ^ /index.php [END]",
             ]
         );
         // PHP gets a visitor's sign-in, as it did from nginx, and no notice says so.
@@ -4746,7 +4917,7 @@ mod tests {
                 "RewriteCond %{REQUEST_URI} ^/api/",
                 "RewriteCond %{REQUEST_FILENAME} !-f",
                 "RewriteCond %{REQUEST_FILENAME} !-d",
-                "RewriteRule ^ /api/index.php [L]",
+                "RewriteRule ^ /api/index.php [END]",
                 "RewriteCond %{REQUEST_URI} !^/api/",
                 "RewriteCond %{REQUEST_URI} !\\.png$",
                 "RewriteCond %{REQUEST_URI} !^/wiki",
@@ -5364,6 +5535,198 @@ mod tests {
         assert_eq!(plain.guarded[0].file, "/etc/p");
         let own = site("auth_basic off; allow all;");
         assert!(own.rewrites().is_empty() && own.guarded.is_empty());
+    }
+
+    #[test]
+    fn try_files_keeps_status_guards_stops_missing_target_loops_and_deduplicates_merged_rules() {
+        let front = "server {
+            listen 80; listen 443 ssl;
+            server_name app.example;
+            root /srv/app/public;
+            location ~* \\.(env|sql)$ { return 404; }
+            location ~ /.well-known { auth_basic off; allow all; }
+            location ~* ^.+\\.(css|js|png|ico|woff2)$ { expires max; }
+            location / { proxy_pass http://127.0.0.1:8080; }
+        }";
+        let back = "server {
+            listen 8080;
+            server_name app.example;
+            root /srv/app/public;
+            location ~* \\.(env|sql)$ { return 404; }
+            location ^~ /storage/ { try_files $uri =404; }
+            location ^~ /build/assets/ { try_files $uri =404; }
+            location /portal/ { try_files $uri $uri/ /portal/index.php?$query_string; }
+            location ~ \\.php$ { try_files $uri =404; fastcgi_pass 127.0.0.1:9000; }
+            location / { try_files $uri $uri/ /index.php?$args; }
+        }";
+        let site = nginx_all(&format!("{front}\n{back}"));
+        let rules = site.rewrites();
+        // Duplicated baseline rule from front + backend appears only once.
+        let env_count = rules
+            .iter()
+            .filter(|l| l.as_str() == "RewriteCond %{REQUEST_URI} \\.(env|sql)$ [NC]")
+            .count();
+        assert_eq!(env_count, 1, "{rules:?}");
+        // try_files $uri =404 omits !-d so a directory like /storage/ returns 404 rather than 403.
+        assert!(
+            rules.windows(3).any(|w| w
+                == [
+                    "RewriteCond %{REQUEST_URI} ^/storage/",
+                    "RewriteCond %{REQUEST_FILENAME} !-f",
+                    "RewriteRule ^ - [R=404,L]",
+                ]),
+            "{rules:?}"
+        );
+        // PHP missing-script guard runs before the root fallback.
+        let php_pos = rules
+            .windows(3)
+            .position(|w| {
+                w == [
+                    "RewriteCond %{REQUEST_URI} \\.php$",
+                    "RewriteCond %{REQUEST_FILENAME} !-f",
+                    "RewriteRule ^ - [R=404,L]",
+                ]
+            })
+            .expect("php =404 guard");
+        // Static-asset and well-known locations from the front server block guard missing files before root fallback.
+        let css_pos = rules
+            .windows(4)
+            .position(|w| {
+                w == [
+                    "RewriteCond %{REQUEST_URI} ^.+\\.(css|js|png|ico|woff2)$ [NC]",
+                    "RewriteCond %{REQUEST_FILENAME} !-f",
+                    "RewriteCond %{REQUEST_FILENAME} !-d",
+                    "RewriteRule ^ - [R=404,L]",
+                ]
+            })
+            .expect("static asset 404 guard");
+        let wk_pos = rules
+            .windows(4)
+            .position(|w| {
+                w == [
+                    "RewriteCond %{REQUEST_URI} /.well-known",
+                    "RewriteCond %{REQUEST_FILENAME} !-f",
+                    "RewriteCond %{REQUEST_FILENAME} !-d",
+                    "RewriteRule ^ - [R=404,L]",
+                ]
+            })
+            .expect("well-known 404 guard");
+        // Both sub-app and root try_files fallbacks use [END] so missing targets return 404 instead of looping 500.
+        let portal_pos = rules
+            .iter()
+            .position(|l| l == "RewriteRule ^ /portal/index.php [END]")
+            .expect("portal fallback with END");
+        let root_pos = rules
+            .iter()
+            .position(|l| l == "RewriteRule ^ /index.php [END]")
+            .expect("root fallback with END");
+        // Regex static assets outrank plain prefix /portal/ in nginx, while plain prefix /.well-known runs before root fallback.
+        assert!(
+            css_pos < portal_pos && php_pos < root_pos && wk_pos < root_pos,
+            "{rules:?}"
+        );
+    }
+
+    #[test]
+    fn root_try_files_404_is_silent_and_edge_cases_preserve_pool_and_named_fallbacks() {
+        // Stock Debian/Ubuntu/CloudPanel `location / { try_files $uri $uri/ =404; }` must not emit
+        // an unscoped root 404 blocker that would preempt an existing .htaccess or flagless rewrite.
+        let stock = nginx_one(
+            "server {
+                server_name plain.example;
+                root /srv/plain;
+                location / { try_files $uri $uri/ =404; }
+            }",
+        );
+        assert!(stock.rewrites().is_empty(), "{:?}", stock.rewrites());
+        assert!(stock.rest.is_empty(), "{:?}", stock.rest);
+
+        // File-only `location / { try_files $uri =404; }` and `=403` at root DO emit their rules.
+        let file_only = nginx_one(
+            "server {
+                server_name files.example;
+                root /srv/files;
+                location / { try_files $uri =404; }
+            }",
+        );
+        assert_eq!(
+            file_only.rewrites(),
+            vec![
+                "RewriteCond %{REQUEST_FILENAME} !-f",
+                "RewriteRule ^ - [R=404,L]",
+            ]
+        );
+        let root_403 = nginx_one(
+            "server {
+                server_name closed.example;
+                root /srv/closed;
+                location / { try_files $uri $uri/ =403; }
+            }",
+        );
+        assert_eq!(
+            root_403.rewrites(),
+            vec![
+                "RewriteCond %{REQUEST_FILENAME} !-f",
+                "RewriteCond %{REQUEST_FILENAME} !-d",
+                "RewriteRule ^ - [F]",
+            ]
+        );
+
+        // Untranslatable intermediate candidate in try_files must not emit a broken =404/=403 blocker.
+        let cached = nginx_one(
+            "server {
+                server_name cache.example;
+                root /srv/cache;
+                location /blog/ { try_files /cache/$uri.html $uri =403; }
+            }",
+        );
+        assert!(cached.rewrites().is_empty(), "{:?}", cached.rewrites());
+        assert!(!cached.rest.is_empty());
+
+        // Named @app root fallback and quoted target guard static locations, while unexpanded include / error_page are not treated as static-404.
+        let named = nginx_one(
+            "server {
+                server_name named.example;
+                root /srv/named;
+                location ~* \\.(css|js)$ { expires max; }
+                location /custom/ { include /etc/nginx/custom.conf; }
+                location /thumbs/ { error_page 404 = /thumb.php; }
+                location / { try_files $uri $uri/ @app; }
+                location @app { rewrite ^ /index.php last; }
+            }",
+        );
+        let named_rules = named.rewrites();
+        assert!(
+            named_rules
+                .iter()
+                .any(|l| l.contains("\\.(css|js)$") && l.contains("RewriteCond")),
+            "{named_rules:?}"
+        );
+        assert!(
+            !named_rules.iter().any(|l| l.contains("^/custom/")),
+            "{named_rules:?}"
+        );
+        assert!(
+            !named_rules.iter().any(|l| l.contains("^/thumbs/")),
+            "{named_rules:?}"
+        );
+
+        // Site::add merges php_pool limits from backend block into front SSL block.
+        let mut front = Site {
+            names: vec!["shop.example".to_owned()],
+            root: Some("/srv/shop".to_owned()),
+            ..Site::default()
+        };
+        let mut back = Site {
+            names: vec!["shop.example".to_owned()],
+            php: Some("8.4".to_owned()),
+            ..Site::default()
+        };
+        back.php_pool.workers = Some(50);
+        back.php_pool.seconds = Some(300);
+        front.add(back);
+        assert_eq!(front.php_pool.workers, Some(50));
+        assert_eq!(front.php_pool.seconds, Some(300));
     }
 
     #[test]

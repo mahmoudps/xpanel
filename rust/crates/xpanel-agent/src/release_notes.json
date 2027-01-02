@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.291",
+    "notes": [
+      "Converting a DirectAdmin server retires unowned CustomBuild database override files cleanly and reserves the replacement database settings path so retries do not overwrite it.",
+      "Certificate expiry notices during transfer and conversion identify the affected sites separately from the source certificate file path.",
+      "Child commands started by the agent drop negative OOM protection before execution, preserve nonnegative OOM adjustments set by the service manager, and report adjustment failures.",
+      "Translating nginx sites to Apache preserves non-root try_files status guards and static-only locations, stops missing fallback targets from causing rewrite loops, removes duplicate rules from merged server blocks, preserves backend PHP pool limits, and keeps site PHP_VALUE settings ahead of PHP-FPM pool defaults while ignoring internal sub-locations."
+    ]
+  },
+  {
     "version": "0.1.290",
     "notes": [
       "The installer takes --keep-php-functions with --migrate-in-place: PHP functions the old panel allowed stay on for all sites after the conversion. Without it the plan warns, because a site that calls one of them, such as putenv, fails the last check and the whole server returns to the old panel.",

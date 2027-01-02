@@ -39,7 +39,7 @@ The exact rights, term, fees and support levels are set out in the commercial li
 ## 3. Compliance notes
 
 - **Third-party components.** xPanel includes third-party software and fonts under their own licenses, listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). A commercial license covers xPanel's own code only; third-party components remain under their own licenses.
-- **MPL-2.0 components.** Some third-party components are licensed under the Mozilla Public License 2.0 (`cssparser` and `dtoa-short`). MPL-2.0 applies only to those components' own files. Their source code is available from the public xPanel repository and from the upstream crates, as described in THIRD-PARTY-NOTICES.md. Any modification to those files must stay available under MPL-2.0.
+- **MPL-2.0 components.** Some third-party components are licensed under the Mozilla Public License 2.0 (`crypto-glue`, `cssparser`, `dtoa-short`, `webauthn-attestation-ca`, `webauthn-rs`, `webauthn-rs-core`, and `webauthn-rs-proto`). MPL-2.0 applies only to those components' own files. Their source code is available from the public xPanel repository and from the upstream crates, as described in THIRD-PARTY-NOTICES.md. Any modification to those files must stay available under MPL-2.0.
 - **Fonts.** The IBM Plex fonts are licensed under the SIL Open Font License 1.1, which allows commercial use as long as the fonts are not sold on their own and their license and copyright notice are kept.
 
 ## 4. How to inquire

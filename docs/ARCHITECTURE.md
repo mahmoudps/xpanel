@@ -4,7 +4,7 @@ xPanel has three user surfaces: xPanel for account owners, xWHM for root and res
 
 ## Workspace and process boundaries
 
-The architecture is a single Pure-Rust workspace (`Cargo.toml`, 17 crates under `rust/crates/`) paired with a prebuilt static React/TypeScript SPA (`apps/ui/` compiled to `apps/ui/dist/`). Production servers run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
+The architecture is a single Pure-Rust workspace (`Cargo.toml`, 18 crates under `rust/crates/`) paired with a prebuilt static React/TypeScript SPA (`apps/ui/` compiled to `apps/ui/dist/`). Production servers run compiled Rust binaries with **zero** Node.js or TypeScript runtime.
 
 | Crate / Module | Responsibility |
 |---|---|
@@ -25,6 +25,7 @@ The architecture is a single Pure-Rust workspace (`Cargo.toml`, 17 crates under 
 | `xpanel-assistant` | Provider adapters, approval policy, cost accounting and the server investigation loop. See [server assistant](decisions/ai-server-assistant.md). |
 | `xpanel-mcp` | Model Context Protocol server over the contract: `/api/mcp` (streamable HTTP, API tokens) and the `xpanel-mcp` stdio binary (local socket) |
 | `xpanel-setup` | The [setup page](INSTALL.md#the-setup-page) of a new server: serves it over its own TLS on port 2085, measures the server and runs `scripts/install.sh`. It ships in every release and is not part of a running installation |
+| `xpanel-acme` | Automatic Certificate Management Environment (ACME / Let's Encrypt) client for panel and site TLS certificate issuance and renewal |
 | `xpanel-lifecycle` | Socket-activated lifecycle coordinator (`rust/bin/xpanel-lifecycle` on `xpanel-lifecycle.socket`, `0 MB` idle RSS) and `xpanel-ctl` CLI (`rust/bin/xpanel-ctl`): release packaging/verification, unit rendering, management TLS, kernel quotas and upgrades |
 | `apps/ui/` | React + TypeScript + Tailwind CSS v4 frontend compiled at build time into static `apps/ui/dist/` and served directly by nginx |
 

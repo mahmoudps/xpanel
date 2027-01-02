@@ -1,6 +1,6 @@
 # xPanel
 
-> Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.
+> Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and six others.
 
 - License: AGPL-3.0, free of charge, without a limit on accounts
 - Newest release: 0.1.290 (2027-01-02)
@@ -12,7 +12,7 @@
 
 ## Pages
 
-- [xPanel: open-source web hosting control panel](https://xpanel.atyaf.co/): Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.
+- [xPanel: open-source web hosting control panel](https://xpanel.atyaf.co/): Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and six others.
 - [Features of xPanel, the open-source hosting panel](https://xpanel.atyaf.co/features/): What xPanel does for websites, domains, mail, files, databases, accounts and the server itself, part by part.
 - [How xPanel protects a hosting server](https://xpanel.atyaf.co/security/): The network firewall, website firewall, account isolation, site cleaner, sign-in and signed updates of xPanel, from the network to the panel itself.
 - [Move your hosting accounts to xPanel](https://xpanel.atyaf.co/moving/): How accounts move to xPanel from cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin or CloudPanel, what moves, and how each website is compared with its source.
@@ -22,7 +22,7 @@
 
 ## Pages in Arabic
 
-- [xPanel: لوحة تحكم استضافة مفتوحة المصدر](https://xpanel.atyaf.co/ar/): مواقع خادم Linux وبريده وقواعد بياناته ونطاقاته ونسخه الاحتياطية في لوحة واحدة مجانية مفتوحة المصدر. تنقل الحسابات من cPanel وPlesk وأربع لوحات أخرى.
+- [xPanel: لوحة تحكم استضافة مفتوحة المصدر](https://xpanel.atyaf.co/ar/): مواقع خادم Linux وبريده وقواعد بياناته ونطاقاته ونسخه الاحتياطية في لوحة واحدة مجانية مفتوحة المصدر. تنقل الحسابات من cPanel وPlesk وست لوحات أخرى.
 - [مميزات xPanel، لوحة الاستضافة المفتوحة المصدر](https://xpanel.atyaf.co/ar/features/): ما تفعله xPanel للمواقع والنطاقات والبريد والملفات وقواعد البيانات والحسابات والخادم نفسه، قسماً قسماً.
 - [كيف تحمي xPanel خادم الاستضافة](https://xpanel.atyaf.co/ar/security/): جدار الشبكة وجدار المواقع وعزل الحسابات ومنظّف المواقع والدخول والتحديثات الموقّعة في xPanel، من الشبكة إلى اللوحة نفسها.
 - [انقل حسابات الاستضافة إلى xPanel](https://xpanel.atyaf.co/ar/moving/): كيف تنتقل الحسابات إلى xPanel من cPanel أو Plesk أو DirectAdmin أو HestiaCP أو CyberPanel أو aaPanel أو Virtualmin أو CloudPanel، وما الذي ينتقل، وكيف يُقارن كل موقع بمصدره.

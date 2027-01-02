@@ -19,7 +19,7 @@
   },
   "home": {
     "title": "xPanel: open-source web hosting control panel",
-    "description": "Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and four others.",
+    "description": "Websites, mail, databases, domains and backups of your own Linux server in one free, open-source panel. Moves accounts from cPanel, Plesk and six others.",
     "heading": "Your whole hosting server in one open-source panel",
     "lead": "Websites, mail, databases, domains, backups and protection, on a Linux server you own. xPanel is free and sets no limit on accounts.",
     "install": "Install xPanel",
@@ -693,7 +693,7 @@
       "none": "Not needed",
       "plain": "A server without a panel",
       "sibling": "Another xPanel server",
-      "note": "Virtualmin 8 and CloudPanel 2 were tried on Debian 12 alone. CloudPanel has no mail and no DNS to move. The {guide} names the versions that were converted.",
+      "note": "SSH imports from Virtualmin 8 and CloudPanel 2 were tried on Debian 12; CloudPanel 2 in-place conversion was tried on Ubuntu 24.04. CloudPanel has no mail and no DNS to move. The {guide} names the versions that were converted.",
       "guide": "conversion guide"
     },
     "before": {

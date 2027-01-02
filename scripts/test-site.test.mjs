@@ -25,9 +25,14 @@ test('every file and page the website leads to is in the repository', () => {
 })
 
 test('both comparison pages count the panels in the migration table', () => {
-  const sources = `<bdi dir="ltr">${Object.keys(CONVERSIONS).length}</bdi>`
+  const count = Object.keys(CONVERSIONS).length
+  const sources = `<bdi dir="ltr">${count}</bdi>`
   assert.ok(renderPage('en', 'compare').includes(`Moves from ${sources} panels`))
   assert.ok(renderPage('ar', 'compare').includes(`نقل من ${sources} لوحات`))
+  const enOthers = { 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 8: 'eight' }[count - 2]
+  const arOthers = { 4: 'وأربع', 5: 'وخمس', 6: 'وست', 7: 'وسبع', 8: 'وثماني' }[count - 2]
+  assert.ok(messagesOf('en').home.description.includes(`cPanel, Plesk and ${enOthers} others`), 'en home.description must match CONVERSIONS count')
+  assert.ok(messagesOf('ar').home.description.includes(`cPanel وPlesk ${arOthers} لوحات أخرى`), 'ar home.description must match CONVERSIONS count')
 })
 
 test('a panel address can wrap at each path segment without changing its text', () => {
