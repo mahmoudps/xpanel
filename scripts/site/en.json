@@ -138,6 +138,17 @@
     "heading": "New in the last two releases",
     "all": "All releases",
     "later": {
+      "version": "0.1.290",
+      "date": "2027-01-02",
+      "items": {
+        "a": "A conversion can keep the PHP functions the old panel allowed, so a site that needs one of them keeps working",
+        "b": "Large servers are converted with a much shorter stop of the sites",
+        "c": "The way back from a conversion is much shorter on large servers",
+        "d": "A server with thousands of database tables can be converted",
+        "e": "The plan no longer says that a site has no files when its folder is a link"
+      }
+    },
+    "earlier": {
       "version": "0.1.289",
       "date": "2027-01-02",
       "items": {
@@ -146,15 +157,6 @@
         "c": "A site whose link names its current release stays on that link after a transfer",
         "d": "A transfer from nginx brings every certificate that is picked by the name a visitor asks for",
         "e": "A rule that sends one address elsewhere no longer counts as a redirect of the whole site"
-      }
-    },
-    "earlier": {
-      "version": "0.1.288",
-      "date": "2027-01-01",
-      "items": {
-        "a": "Before converting a Debian or Ubuntu server, xPanel checks which packages need replacements",
-        "b": "The installer downloads and verifies those packages while your services are still running",
-        "c": "If the removal plan changes or dependencies are broken, the conversion stops before taking services offline"
       }
     }
   },

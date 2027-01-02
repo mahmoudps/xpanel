@@ -1,6 +1,6 @@
 # Project status
 
-Status: **released**. xPanel runs in production and is tested end to end in labs that reproduce real servers. This page says what was tried on which system and what was not. The latest public release is `0.1.289` (2027-01-02). The staging server runs it and takes each new release through `xpanel-ctl upgrade`.
+Status: **released**. xPanel runs in production and is tested end to end in labs that reproduce real servers. This page says what was tried on which system and what was not. The latest public release is `0.1.290` (2027-01-02). The staging server runs it and takes each new release through `xpanel-ctl upgrade`.
 
 ## Implemented architecture
 
