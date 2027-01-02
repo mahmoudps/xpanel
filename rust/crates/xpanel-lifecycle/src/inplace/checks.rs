@@ -606,12 +606,14 @@ enum Change {
 
 /// Visitors and senders write while the run goes on: a mailbox, a webmail store or a database with
 /// more in it is as it was, and one with less is named, unless a table or all of its content is
-/// gone. Of a site's inner pages one can be gone by itself, and most of them cannot. A site that gives the same status after other redirects serves: one without a certificate
-/// goes to HTTPS only once AutoSSL issued it. One the old web server failed to serve by itself is
-/// better off here. HTTPS differs only where it is worse.
+/// gone. Of a site's inner pages one can be gone by itself, and most of them cannot. A site that
+/// gives the same status after other redirects serves: one without a certificate goes to HTTPS
+/// only once AutoSSL issued it. One the old web server failed to serve by itself is better off
+/// here. HTTPS differs only where it is worse.
 fn change(kind: &str, was: &str, is: &str, again: bool) -> Change {
     // Not 503, which a site that its owner closed for a while answers too.
-    const FAILED: [&str; 4] = ["421", "500", "502", "504"];
+    // Cloudflare answers 52x for a server it does not reach.
+    const FAILED: [&str; 5] = ["421", "500", "502", "504", "52"];
     let serves = |answer: &str| answer.starts_with(['2', '3']);
     let status = |answer: &str| answer.split(' ').next().map(str::to_owned);
     let counts = |answer: &str| -> Vec<u64> {
@@ -1840,12 +1842,13 @@ fn show_grants(
     )
 }
 
-/// `GRANT SELECT, INSERT ON `bob\_wp`.* TO ...` as (`bob_wp`, [SELECT, INSERT]).
+/// `GRANT SELECT, INSERT ON `bob\_wp`.* TO ...` as (`bob_wp`, [SELECT, INSERT]); None for a right
+/// on a single table.
 fn parse_grant(line: &str) -> Option<(String, Vec<String>)> {
     let rest = line.strip_prefix("GRANT ")?;
     let (privs, rest) = rest.split_once(" ON ")?;
     let (target, _) = rest.split_once(" TO ")?;
-    let db = target.rsplit_once('.').map_or(target, |(db, _)| db);
+    let db = target.strip_suffix(".*")?;
     let db = db
         .strip_prefix('`')
         .and_then(|d| d.strip_suffix('`'))

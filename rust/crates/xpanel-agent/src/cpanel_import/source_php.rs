@@ -399,6 +399,51 @@ pub(super) fn inherit(read: &mut ReadResult, php: &Value, upload_mb: u64) {
 /// The settings that decide how PHP reads a program and what its texts and times mean.
 const OF_CODE: [&str; 3] = ["short_open_tag", "default_charset", "date.timezone"];
 
+/// Whether a program that stands after `before` in a shell command is run by the shell itself or by a
+/// tool that hands on its words, such as `flock`. Behind any other program it is that one's argument,
+/// which may have to stay one word.
+fn runs_here(before: &str) -> bool {
+    /// The tool, its options with a value of their own, and the words before the command.
+    const TOOLS: [(&str, &str, usize); 11] = [
+        ("env", "uC", 0),
+        ("exec", "a", 0),
+        ("flock", "wE", 1),
+        ("ionice", "cn", 0),
+        ("nice", "n", 0),
+        ("nohup", "", 0),
+        ("setsid", "", 0),
+        ("stdbuf", "ioe", 0),
+        ("sudo", "ugC", 0),
+        ("time", "", 0),
+        ("timeout", "ks", 1),
+    ];
+    let start = before.rfind([';', '&', '|', '(', '`', '\n']);
+    let own = &before[start.map_or(0, |at| at + 1)..];
+    // `sh -c "php …"`
+    if let Some(shell) = own.strip_suffix(['"', '\'']) {
+        return shell.trim_end().ends_with(" -c");
+    }
+    let mut words = own.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if matches!(word, "then" | "do" | "else" | "if" | "while" | "!" | "{") || word.contains('=')
+        {
+            continue;
+        }
+        let name = word.rsplit('/').next().unwrap_or(word);
+        let Some((_, valued, count)) = TOOLS.iter().find(|(tool, ..)| *tool == name) else {
+            return false;
+        };
+        while let Some(option) = words.next_if(|w| w.starts_with('-')) {
+            let letter = option.strip_prefix('-').filter(|l| l.len() == 1);
+            if letter.is_some_and(|l| valued.contains(l)) {
+                words.next();
+            }
+        }
+        words.by_ref().take(*count).for_each(drop);
+    }
+    true
+}
+
 /// Gives the tasks that run PHP what the old server's `php.ini` said of [`OF_CODE`]: the command
 /// line reads neither a site's settings nor its `.user.ini`, so code after `<?` would be printed and
 /// not run.
@@ -428,9 +473,19 @@ pub(super) fn task_settings(
             .collect();
         for job in read.plan["cronJobs"].as_array_mut().into_iter().flatten() {
             let command = job["command"].as_str().unwrap_or_default();
-            job["command"] = command
-                .replace(&format!("{program} "), &format!("{program} {options}"))
-                .into();
+            let named = format!("{program} ");
+            let mut here = String::new();
+            let mut rest = command;
+            while let Some(at) = rest.find(&named) {
+                let (before, after) = rest.split_at(at + named.len());
+                here.push_str(before);
+                if runs_here(&here[..here.len() - named.len()]) {
+                    here.push_str(&options);
+                }
+                rest = after;
+            }
+            here.push_str(rest);
+            job["command"] = here.into();
         }
     }
 }
@@ -1004,6 +1059,8 @@ mod tests {
             ], "cronJobs": [
                 { "schedule": "@daily", "command": format!("cd a && {php82} -q b.php") },
                 { "schedule": "@daily", "command": format!("{php74} b.php") },
+                { "schedule": "@daily", "command": format!("/usr/bin/flock -n -w 5 run.lock nice -n 5 {php82} b.php; sh -c '{php82} c.php'") },
+                { "schedule": "@daily", "command": format!("A=1 flock -n run.lock /home/a/runner.sh {php82} /home/a 12") },
             ] }),
             unmapped: Vec::new(),
             certificates: Vec::new(),
@@ -1038,6 +1095,18 @@ mod tests {
             )
         );
         assert_eq!(command(1), format!("{php74} b.php"));
+        let options = "-d short_open_tag=On -d default_charset= -d date.timezone=PRC";
+        assert_eq!(
+            command(2),
+            format!(
+                "/usr/bin/flock -n -w 5 run.lock nice -n 5 {php82} {options} b.php; sh -c '{php82} {options} c.php'"
+            )
+        );
+        // That program counts its arguments.
+        assert_eq!(
+            command(3),
+            format!("A=1 flock -n run.lock /home/a/runner.sh {php82} /home/a 12")
+        );
         let before = read.plan.clone();
         inherit(&mut read, &Value::Null, 128);
         assert_eq!(read.plan, before);

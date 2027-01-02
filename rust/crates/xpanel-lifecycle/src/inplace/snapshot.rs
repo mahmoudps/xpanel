@@ -1347,6 +1347,104 @@ pub fn restore_database_users(host: &dyn Host, dir: &Path) -> Result<()> {
     failed.map_or(Ok(()), Err)
 }
 
+/// `text` before and after the first `word` that stands outside a quoted name.
+fn split_plain<'a>(text: &'a str, word: &str) -> Option<(&'a str, &'a str)> {
+    let mut quoted = false;
+    let at = text.char_indices().find(|(at, c)| {
+        quoted ^= *c == '`';
+        !quoted && text[*at..].starts_with(word)
+    });
+    at.map(|(at, _)| (&text[..at], &text[at + word.len()..]))
+}
+
+/// What a `SHOW GRANTS` line gives on one table, view or routine: the rights, the kind of routine
+/// with a space behind it, the database and the name. None for a line on more than that.
+fn single_right(line: &str) -> Option<(&str, &str, String, String)> {
+    let (rights, rest) = split_plain(line.strip_prefix("GRANT ")?, " ON ")?;
+    let (target, _) = split_plain(rest, " TO ")?;
+    let (kind, names) = target.split_at(target.find('`')?);
+    let (database, on) = split_plain(names, ".")?;
+    let plain = |name: &str| {
+        let name = name.strip_prefix('`')?.strip_suffix('`')?;
+        Some(name.replace("``", "`"))
+    };
+    Some((rights, kind, plain(database)?, plain(on)?))
+}
+
+/// Gives the users of `accounts` the rights on single tables and routines again that
+/// [`record_database_users`] recorded: xPanel makes its users with rights on whole databases, at the
+/// hosts it allows, and leaves these rights alone. One on a table that is gone has no use.
+pub fn keep_table_rights(host: &dyn Host, dir: &Path, accounts: &[&Account]) -> Result<()> {
+    let bytes = fs::read(host.path(&dir.join(DATABASE_USERS)))
+        .map_err(io(format!("read {DATABASE_USERS}")))?;
+    let recorded: DatabaseUsers =
+        serde_json::from_slice(&bytes).map_err(LifecycleError::json_with(DATABASE_USERS))?;
+    let mut wanted = Vec::new();
+    for a in accounts {
+        let names: BTreeMap<&str, &str> = (a.database_users.iter())
+            .map(|u| (u.name.as_str(), u.xpanel_name.as_deref().unwrap_or(&u.name)))
+            .collect();
+        for user in &recorded.users {
+            let Some(name) = names.get(user.name.as_str()) else {
+                continue;
+            };
+            for (rights, kind, database, on) in user.grants.iter().filter_map(|g| single_right(g)) {
+                let Some(d) = a.databases.iter().find(|d| d.name == database) else {
+                    continue;
+                };
+                let database = d.xpanel_name.as_deref().unwrap_or(&d.name);
+                wanted.push((*name, rights, kind, database, on));
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let quoted = |names: BTreeSet<&str>| -> Result<String> {
+        let all: Result<Vec<String>> = names
+            .into_iter()
+            .map(|n| quote_string(n).map_err(damaged_name))
+            .collect();
+        Ok(all?.join(", "))
+    };
+    let databases = quoted(wanted.iter().map(|w| w.3).collect())?;
+    let there: BTreeSet<(String, String)> = sql(
+        host,
+        &format!(
+            "SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA IN ({databases})\n\
+             UNION SELECT ROUTINE_SCHEMA, ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA IN ({databases});\n"
+        ),
+    )?
+    .into_iter()
+    .filter_map(|row| <[String; 2]>::try_from(row).ok().map(|[d, t]| (d, t)))
+    .collect();
+    let users = quoted(wanted.iter().map(|w| w.0).collect())?;
+    let now = sql(
+        host,
+        &format!(
+            "SELECT User, Host FROM mysql.user WHERE User IN ({users}) ORDER BY User, Host;\n"
+        ),
+    )?;
+    let mut input = String::new();
+    for (name, rights, kind, database, on) in wanted {
+        if !there.contains(&(database.to_owned(), on.clone())) {
+            continue;
+        }
+        for row in now.iter().filter(|row| row[0] == name) {
+            input.push_str(&format!(
+                "GRANT {rights} ON {kind}`{}`.`{}` TO {};\n",
+                database.replace('`', "``"),
+                on.replace('`', "``"),
+                user_at(name, &row[1])?
+            ));
+        }
+    }
+    if input.is_empty() {
+        return Ok(());
+    }
+    sql(host, &input).map(|_| ())
+}
+
 /// Writes `manifest.sha256` for every file of the snapshot, then reads each file back against it.
 pub fn seal(host: &dyn Host, dir: &Path) -> Result<Vec<SnapshotFile>> {
     let real = host.path(dir);

@@ -1766,7 +1766,9 @@ fn an_aapanel_site_served_whole_becomes_the_public_html_of_its_home() {
     described["shared_databases"] = json!(["ann_db"]);
     let grants = described["grants"].as_str().unwrap();
     described["grants"] = json!(format!(
-        "{grants}\nGRANT ALL PRIVILEGES ON `ann\\_db`.* TO `bob_u`@`localhost`;"
+        "{grants}\nGRANT ALL PRIVILEGES ON `ann\\_db`.* TO `bob_u`@`localhost`;\n\
+         GRANT SELECT ON `bob-site.db`.`orders` TO `bob_u`@`localhost`;\n\
+         GRANT SELECT ON `bob-site.db`.`orders` TO `bob_r`@`localhost`;"
     ));
     let described = described.to_string();
     let site = "/data/web/bob";
@@ -1845,6 +1847,11 @@ fn an_aapanel_site_served_whole_becomes_the_public_html_of_its_home() {
     assert_eq!(databases, [json!(["bob-site.db"])]);
     let grants = plan["dbUsers"][0]["grants"].as_array().unwrap();
     assert_eq!(grants.len(), 1, "{grants:?}");
+    // The conversion gives the rights on one table again, to a user with no others too.
+    let reader = plan["dbUsers"].as_array().unwrap();
+    let reader = reader.iter().find(|u| u["sourceName"] == "bob_r").unwrap();
+    assert_eq!(reader["grants"], json!([]));
+    assert!(!plan["warnings"].to_string().contains("table-level grant"));
     let shared: Vec<&str> = (plan["warnings"].as_array().unwrap().iter())
         .filter(|w| w["code"] == "database-shared")
         .filter_map(|w| w["message"].as_str())

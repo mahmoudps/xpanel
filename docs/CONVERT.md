@@ -286,6 +286,11 @@ that folder there until the clean-up is done: every later command comes from it.
   every rotation end as failed. The plan names it, and the tasks in `/etc/cron.d` and `/etc/crontab` that run as such a
   login: give those another one.
 - A new kernel or system library may wait for a restart.
+- A program of an account cannot make a folder with the set-group-ID bit. Moodle asks for it by default, so the
+  conversion sets `directorypermissions` in its `config.php` to the same rights without that bit.
+- A database user keeps its rights on single tables and routines. The panel shows the rights on whole databases only.
+- A task that gives the path of PHP to a script of yours as an argument stays as it is. The script then runs PHP without
+  the old server's `short_open_tag`, `default_charset` and `date.timezone`: add them there when your code needs them.
 
 ## 5. aaPanel
 
@@ -342,7 +347,9 @@ What is different afterwards, besides section 4:
   enable it. Do the same for whatever deploys to the old folder from outside.
 - `/etc/nginx` leaves with CloudPanel. The rules in a site's own configuration, and in files it includes, come along as far
   as the account's report names them. Apache, which serves the sites here, also reads the `.htaccess` files among the
-  site's files, which nginx never did: look at each site after the conversion.
+  site's files, which nginx never did: look at each site after the conversion. A `DirectoryIndex`
+  in the `.htaccess` of the site's own folder gets the pages nginx opened a folder with; one in a folder below counts
+  as it is written.
 - The PHP limits of a site are in its PHP settings in the panel, over the values of the old `php.ini`.
 - The cache of Varnish is off, and nginx passes every visitor to the site itself.
 - Extra SSH users of a site are not taken over; the plan names them.

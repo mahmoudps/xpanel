@@ -193,6 +193,8 @@ pub(super) struct Site {
     pub(super) guarded: Vec<Guarded>,
     /// The file names a folder answers with, in order.
     pub(super) index: Vec<String>,
+    /// Its web server handed PHP on by itself, with no Apache behind it: it read no `.htaccess`.
+    pub(super) alone: bool,
     /// PHP settings the configuration gives this site alone.
     pub(super) php_values: Vec<(String, String)>,
     pub(super) php_pool: PhpPool,
@@ -1359,6 +1361,7 @@ impl<'a> Nginx<'a> {
                 "allow" | "deny" | "auth_basic" | "auth_basic_user_file" => {}
                 "charset" if own_file => self.site.lines.extend(charset_line(d.arg(0))),
                 "fastcgi_pass" => {
+                    self.site.alone = true;
                     self.php(at, d.args.iter().find_map(|a| php_of(a)));
                     self.sign_in(at);
                 }
@@ -2113,6 +2116,7 @@ impl Site {
         new(&mut self.by_name, other.by_name);
         self.force_https |= other.force_https;
         self.root_slash |= other.root_slash;
+        self.alone |= other.alone;
         for g in other.guarded {
             if !self
                 .guarded
@@ -2360,6 +2364,16 @@ impl Site {
         out
     }
 
+    /// The names of `index` an `.htaccess` can hold.
+    fn index_names(&self) -> Vec<&str> {
+        self.index
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !n.is_empty() && !n.contains(['$', '"', '/']))
+            .filter(|n| !n.contains(char::is_whitespace))
+            .collect()
+    }
+
     /// The lines of an `.htaccess` that do what the configuration did.
     pub(super) fn htaccess(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -2370,13 +2384,7 @@ impl Site {
             out.extend(rewrites);
             out.push("</IfModule>".to_owned());
         }
-        let named: Vec<&str> = self
-            .index
-            .iter()
-            .map(String::as_str)
-            .filter(|n| !n.is_empty() && !n.contains(['$', '"', '/']))
-            .filter(|n| !n.contains(char::is_whitespace))
-            .collect();
+        let named = self.index_names();
         // Names after the usual ones change nothing for a folder that has one of those.
         let differs =
             named.iter().zip(USUAL).any(|(have, usual)| *have != usual) && !named.is_empty();
@@ -2450,6 +2458,11 @@ pub(super) fn carry(
         })
         .collect();
     let lines = lead_past(lines, &inner);
+    let index = site.index_names();
+    // The pages a folder opens with were the old web server's to say, whatever the file said.
+    if site.alone && !index.is_empty() && w.htaccess(folder).is_some_and(names_index) {
+        w.edit_htaccess(folder, |text| with_index(text, &index.join(" ")));
+    }
     let mut spread: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for inner in &inner {
         // A sign-in passed on to PHP is no rule of the site, and the character set is what the
@@ -2558,6 +2571,25 @@ pub(super) fn carry(
         );
     }
     Ok(())
+}
+
+fn says_index(line: &str) -> bool {
+    let word = line.split_whitespace().next();
+    word.is_some_and(|w| w.eq_ignore_ascii_case("DirectoryIndex"))
+}
+
+fn names_index(text: &str) -> bool {
+    text.lines().any(says_index)
+}
+
+/// `text` with the `names` in place of those its own `DirectoryIndex` lines give.
+fn with_index(text: &str, names: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|line| match says_index(line) {
+            true => format!("DirectoryIndex {names}\n"),
+            false => line.to_owned(),
+        })
+        .collect()
 }
 
 /// The lines of a site for the `.htaccess` of its folder: the visitors of the sites `inner`, which

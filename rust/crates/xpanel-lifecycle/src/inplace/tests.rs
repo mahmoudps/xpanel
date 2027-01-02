@@ -292,6 +292,11 @@ impl Fixture {
                     .collect::<String>())
             }
             [_, _, "--batch", "--skip-column-names"]
+                if input.starts_with("SELECT TABLE_SCHEMA, TABLE_NAME") =>
+            {
+                ok("bob_site\twp.posts\nbob_site\tcount_up\n".to_owned())
+            }
+            [_, _, "--batch", "--skip-column-names"]
                 if input.starts_with("SELECT Host FROM mysql.user WHERE User = 'root'") =>
             {
                 let users = self.database_users.borrow();
@@ -4760,6 +4765,55 @@ fn the_accounts_database_users_are_set_back_as_the_snapshot_recorded_them() {
                  GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO {here};\n"
             ),
         ]
+    );
+}
+
+/// xPanel gives rights on whole databases: those on one table come from the snapshot.
+#[test]
+fn a_right_on_one_table_or_routine_stays_with_its_user() {
+    let host = Fixture::new();
+    let mut plan = plan();
+    let bob = &mut plan.inventory.accounts[0];
+    bob.databases = vec![Database {
+        name: "bob_wp".into(),
+        xpanel_name: Some("bob_site".into()),
+        ..bob.databases[0].clone()
+    }];
+    bob.database_users = vec![DatabaseUser {
+        name: "Bob-app".into(),
+        xpanel_name: Some("bob_app".into()),
+        host: "127.0.0.1".into(),
+        xpanel_host: Some("localhost".into()),
+        plugin: "mysql_native_password".into(),
+        grants: Vec::new(),
+    }];
+    let dir = Path::new("/var/backups/xpanel-inplace/run");
+    fs::create_dir_all(host.path(dir)).unwrap();
+    let who = "`Bob-app`@`127.0.0.1`";
+    *host.database_users.borrow_mut() = vec![(
+        "Bob-app".to_owned(),
+        "127.0.0.1".to_owned(),
+        vec![
+            format!("CREATE USER {who} IDENTIFIED BY PASSWORD '*AB'"),
+            format!("GRANT USAGE ON *.* TO {who} IDENTIFIED BY PASSWORD '*AB'"),
+            format!("GRANT INSERT ON `bob\\_wp`.* TO {who}"),
+            format!(
+                "GRANT SELECT (`a ON b`), DELETE ON `bob_wp`.`wp.posts` TO {who} WITH GRANT OPTION"
+            ),
+            format!("GRANT SELECT ON `bob_wp`.`gone` TO {who}"),
+            format!("GRANT SELECT ON `al_wp`.`wp.posts` TO {who}"),
+            format!("GRANT EXECUTE ON PROCEDURE `bob_wp`.`count_up` TO {who}"),
+        ],
+    )];
+    super::snapshot::record_database_users(&host, dir, &plan).unwrap();
+    *host.database_users.borrow_mut() =
+        vec![("bob_app".to_owned(), "localhost".to_owned(), Vec::new())];
+    let accounts: Vec<&Account> = plan.inventory.accounts.iter().collect();
+    super::snapshot::keep_table_rights(&host, dir, &accounts).unwrap();
+    assert_eq!(
+        host.statements().last().unwrap(),
+        "GRANT SELECT (`a ON b`), DELETE ON `bob_site`.`wp.posts` TO 'bob_app'@'localhost';\n\
+         GRANT EXECUTE ON PROCEDURE `bob_site`.`count_up` TO 'bob_app'@'localhost';\n"
     );
 }
 

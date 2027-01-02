@@ -496,7 +496,13 @@ impl Parts for Live {
     ) -> Result<String> {
         let installer = self.installer();
         let option = format!("--closing-note={certificate}");
-        let mut argv = self.installer_argv(&installer, false, installer_args);
+        // The installer takes this one with a conversion alone.
+        let args: Vec<String> = installer_args
+            .iter()
+            .filter(|o| *o != KEEP_PHP_FUNCTIONS)
+            .cloned()
+            .collect();
+        let mut argv = self.installer_argv(&installer, false, &args);
         argv.push(&option);
         let said = run_ok(host, &argv)?;
         Ok(String::from_utf8_lossy(&said.stdout).into_owned())
@@ -647,6 +653,7 @@ impl Parts for Live {
             list.iter().map(|(_, user)| user.clone()).collect()
         };
         apply_accounts(host, run, &users(&named))?;
+        snapshot::keep_table_rights(host, &run.snapshot, accounts)?;
         let (suspended, active): (Vec<_>, Vec<_>) = named
             .into_iter()
             .partition(|(account, _)| account.suspended);
@@ -1118,7 +1125,8 @@ mod tests {
         plan.retired.paths = vec!["/etc/dovecot".into(), "/usr/local/old".into()];
         live.packages_ahead(&fx, &plan, &args, &gone).unwrap();
         live.install(&fx, &ctx(), &plan, &args).unwrap();
-        live.closing_note(&fx, &args, "later").unwrap();
+        let given = [args.clone(), vec![KEEP_PHP_FUNCTIONS.to_owned()]].concat();
+        live.closing_note(&fx, &given, "later").unwrap();
         let calls = fx.calls();
         let after = [
             "--packages-remove=old-web",
@@ -1581,6 +1589,8 @@ mod tests {
         });
         let mut run = ctx();
         run.dry_run = false;
+        let users = run.snapshot.join(snapshot::DATABASE_USERS);
+        fx.file(&users.to_string_lossy(), r#"{"names":[],"users":[]}"#);
         let bob = crate::inplace::panels::fixture::account("bob");
         let mut al = crate::inplace::panels::fixture::account("al");
         let live = Live::new("/r".into());
