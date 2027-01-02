@@ -748,9 +748,16 @@ pub(super) fn php_ini(
     report: &mut Report,
 ) {
     let name = domain["name"].as_str().unwrap_or_default();
+    let size = xpanel_os::validate::parse_ini_size;
+    let request = domain["phpIni"]["post_max_size"].as_str();
+    let request = request.filter(|r| size(r).is_some_and(|bytes| bytes > 0));
     for (key, raw) in domain["phpIni"].as_object().into_iter().flatten() {
         let subject = format!("{name} {key}");
         let value = raw.as_str().unwrap_or_default();
+        // PHP took no file above its request, whatever the source wrote.
+        let taken = request
+            .filter(|r| key == "upload_max_filesize" && size(value) > size(r))
+            .unwrap_or(value);
         // What the source kept from the site stays off beside this server's own list.
         if key == "disable_functions" {
             php.disabled_functions = xpanel_os::validate::site_disabled_functions(value);
@@ -766,7 +773,7 @@ pub(super) fn php_ini(
             );
             continue;
         }
-        let one = BTreeMap::from([(key.clone(), value.to_owned())]);
+        let one = BTreeMap::from([(key.clone(), taken.to_owned())]);
         match xpanel_os::validate::sanitize_php_ini(&one, None) {
             Ok(clean) => {
                 let here = clean.get(key).cloned().unwrap_or_default();
@@ -790,6 +797,14 @@ pub(super) fn php_ini(
                     );
                 } else if here == value {
                     report.same("php-setting", &subject, Some(value), &here);
+                } else if taken != value {
+                    report.converted(
+                        "php-setting",
+                        &subject,
+                        Some(value),
+                        &here,
+                        "php-setting-limited: PHP takes no file larger than post_max_size",
+                    );
                 } else {
                     report.converted(
                         "php-setting",
@@ -1636,8 +1651,9 @@ mod tests {
             "phpIni": { "upload_max_filesize": "512M", "post_max_size": "64M", "memory_limit": "4G" } });
         let mut report = Report::new("bob");
         php_ini(&mut php, &site, 128, Limit::Bounded(2048), &mut report);
-        assert_eq!(php.ini["upload_max_filesize"], "512M");
+        assert_eq!(php.ini["upload_max_filesize"], "64M");
         assert_eq!(php.ini["memory_limit"], "4G");
+        xpanel_os::validate::sanitize_php_ini(&php.ini, None).unwrap();
         let mut result = json!({});
         report.append_to(&mut result);
         let row = |key: &str| {
@@ -1648,16 +1664,24 @@ mod tests {
                 .to_string()
         };
         assert!(row("upload_max_filesize").contains("php-setting-limited"));
-        assert!(row("upload_max_filesize").contains("\"128M\""));
+        assert!(row("upload_max_filesize").contains("\"64M\""));
         assert!(!row("post_max_size").contains("php-setting-limited"));
         assert!(row("memory_limit").contains("php-setting-limited"));
         assert!(row("memory_limit").contains("\"2048M\""));
-        for enough in [Limit::Bounded(4096), Limit::Unlimited] {
+        let site = json!({ "name": "a.test",
+            "phpIni": { "upload_max_filesize": "512M", "post_max_size": "512M", "memory_limit": "4G" } });
+        let mut told = |upload_mb: u64, memory: Limit| {
             let mut report = Report::new("bob");
-            php_ini(&mut php, &site, 512, enough, &mut report);
-            let rows = serde_json::to_value(&report.rows).unwrap();
-            assert!(!rows.to_string().contains("limited"), "{rows}");
+            php_ini(&mut php, &site, upload_mb, memory, &mut report);
+            serde_json::to_value(&report.rows).unwrap().to_string()
+        };
+        for enough in [Limit::Bounded(4096), Limit::Unlimited] {
+            let rows = told(512, enough);
+            assert!(!rows.contains("limited"), "{rows}");
         }
+        let rows = told(128, Limit::Unlimited);
+        assert_eq!(rows.matches("\"128M\"").count(), 2, "{rows}");
+        assert_eq!(php.ini["upload_max_filesize"], "512M");
     }
 
     #[test]
