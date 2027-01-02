@@ -1520,11 +1520,7 @@ fn the_reader_s_new_file_link_and_mode_edits_are_made_and_put_back() {
     let job = job(&fake, "cpanel", "bob2", "/home/bob2", adopt);
     let changes = run_all(&fake, &job);
     let names: Vec<&str> = changes.iter().map(|c| c.name.as_str()).collect();
-    for name in [
-        "create /home/bob2/public_html/.user.ini",
-        "relink /home/bob2/public_html/conf",
-        "mode /home/bob2/bin/tool",
-    ] {
+    for name in ["create /home/bob2/public_html/.user.ini", "edits 3"] {
         assert!(names.contains(&name), "{name} in {names:?}");
     }
     let ini = fake.at("home/bob2/public_html/.user.ini");
@@ -1566,15 +1562,49 @@ fn the_reader_s_new_file_link_and_mode_edits_are_made_and_put_back() {
 
     // A mode that changed since the plan is not changed.
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
-    let mode = changes
-        .iter()
-        .find(|c| c.name.starts_with("mode "))
-        .unwrap();
     fs::rename(fake.at("home/bob"), fake.at("home/bob2")).unwrap();
     assert_eq!(
-        run_change(&fake, &job, &mode.name).unwrap_err().code,
+        run_change(&fake, &job, "edits 3").unwrap_err().code,
         ErrorCode::Conflict
     );
+    // Its undo says so too, and still puts back the link beside it.
+    let conf = fake.at("home/bob2/public_html/conf");
+    assert_eq!(fs::read_link(&conf).unwrap(), Path::new("/home/bob2/etc"));
+    let refused = undo_change(&fake, &job, "edits 3").unwrap_err();
+    assert!(refused.message.contains("bin/tool"), "{}", refused.message);
+    assert_eq!(fs::read_link(&conf).unwrap(), Path::new("/home/bob/etc"));
+}
+
+#[test]
+fn edits_that_follow_each_other_are_one_step_of_a_bounded_size() {
+    let mode = |n: usize| Action::Chmod {
+        path: format!("/home/bob/{n}").into(),
+        from: 0o2770,
+        to: 0o770,
+    };
+    let folder = Action::MakeDir {
+        path: "/home/bob/new".into(),
+    };
+    let mut actions: Vec<Action> = (0..EDITS_IN_A_STEP + 1).map(mode).collect();
+    actions.push(folder.clone());
+    actions.push(mode(0));
+
+    let steps = together(actions.clone());
+
+    let sizes: Vec<usize> = (steps.iter())
+        .map(|a| match a {
+            Action::Edits { edits } => edits.len(),
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(sizes, [EDITS_IN_A_STEP, 1, 0, 1]);
+    let same: Vec<Action> = (steps.into_iter())
+        .flat_map(|a| match a {
+            Action::Edits { edits } => edits,
+            other => vec![other],
+        })
+        .collect();
+    assert_eq!(same, actions);
 }
 
 #[test]
