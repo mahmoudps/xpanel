@@ -8,8 +8,8 @@ use xpanel_core::validation::MAX_UPLOAD_MB;
 use xpanel_state::validate::{assert_email, validate_domain_name};
 
 use super::{
-    cpanel, cyberpanel, db_client, directadmin, existing, hestia, list_dir, notice, option, plesk,
-    read_text, sql,
+    cloudpanel, cpanel, cyberpanel, db_client, directadmin, existing, hestia, list_dir, notice,
+    option, plesk, read_text, sql,
 };
 use crate::inplace::model::{Host, Notice, Panel, ServerFacts};
 
@@ -59,6 +59,7 @@ pub(super) fn read(
         Panel::Directadmin => directadmin::identity(host),
         Panel::Plesk => plesk::identity(host),
         Panel::Cyberpanel => cyberpanel::identity(host),
+        Panel::Cloudpanel => cloudpanel::identity(host),
         // aaPanel keeps no name servers, and its administrator has no email.
         Panel::Aapanel | Panel::Generic => ServerFacts::default(),
     };

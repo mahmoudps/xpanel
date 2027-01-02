@@ -85,10 +85,8 @@ pub fn retire(host: &dyn Host, folder: &Path, packager: Packager, names: &[Strin
     if packager == Packager::Dnf {
         return packager.erase(host, names);
     }
-    if exists(host, &folder.join(ENTRIES)) {
-        let list = read(host, &folder.join(ENTRIES))?;
-        let held = entries(packager, &list)?;
-        let held: Vec<String> = held.into_iter().map(|e| e.name).collect();
+    let held = names_held(host, folder, packager)?;
+    if !held.is_empty() {
         drop_scripts(host, &held)?;
     }
     packager.remove(host, names)?;
@@ -101,6 +99,19 @@ pub fn retire(host: &dyn Host, folder: &Path, packager: Packager, names: &[Strin
         d.run(host, "--remove")?;
     }
     Ok(())
+}
+
+/// The packages `folder` holds as they were installed.
+pub fn names_held(host: &dyn Host, folder: &Path, packager: Packager) -> Result<Vec<String>> {
+    let list = folder.join(ENTRIES);
+    if !exists(host, &list) {
+        return Ok(Vec::new());
+    }
+    let list = read(host, &list)?;
+    Ok(entries(packager, &list)?
+        .into_iter()
+        .map(|e| e.name)
+        .collect())
 }
 
 /// Takes away the scripts dpkg would run when it removes the packages `names`.
@@ -122,6 +133,17 @@ pub fn give_back(host: &dyn Host, folder: &Path, run: &str, packager: Packager) 
     if !exists(host, &list) {
         return Ok(());
     }
+    let bytes = read(host, &list)?;
+    let held = entries(packager, &bytes)?;
+    if packager == Packager::Apt {
+        // Another source's package of the same name lies in its place: dpkg holds no two of them, and
+        // the files only that one has would stay beside the old ones.
+        let names: Vec<String> = held.iter().map(|e| e.name.clone()).collect();
+        let mut other = packager.installed(host, &names)?;
+        other.retain(|(n, v)| !held.iter().any(|h| (&h.name, &h.version) == (n, v)));
+        let other: Vec<String> = other.into_iter().map(|(name, _)| name).collect();
+        packager.take_back(host, &other, "--remove")?;
+    }
     let diversions = held_diversions(host, folder)?;
     for (copy, d) in &diversions {
         let (copy, place) = (host.path(copy), host.path(&d.from));
@@ -131,18 +153,12 @@ pub fn give_back(host: &dyn Host, folder: &Path, run: &str, packager: Packager) 
         }
     }
     snapshot::unpack(host, &folder.join(FILES), run, |_| true)?;
-    let bytes = read(host, &list)?;
-    let held = entries(packager, &bytes)?;
     match packager {
         Packager::Apt => {
             dpkg_locked(host, || {
                 let now = read(host, Path::new(DPKG_STATUS))?;
                 let kept = entries(packager, &now)?;
-                let kept = (kept.iter()).filter(|e| {
-                    !held
-                        .iter()
-                        .any(|h| (&h.name, &h.arch) == (&e.name, &e.arch))
-                });
+                let kept = (kept.iter()).filter(|e| !held.iter().any(|h| h.name == e.name));
                 replace_file(host, Path::new(DPKG_STATUS), join(kept.chain(&held)))
             })?;
             for (_, d) in &diversions {
@@ -348,8 +364,8 @@ fn place_copy(from: &Path, to: &Path) -> std::io::Result<()> {
 
 struct Entry<'a> {
     name: String,
-    /// dpkg may hold a package once per architecture; RPM's entries are matched by name alone.
-    arch: String,
+    /// Of a Debian package; RPM's entries are matched by name alone.
+    version: String,
     bytes: &'a [u8],
 }
 
@@ -383,7 +399,7 @@ fn paragraph(list: &[u8]) -> Option<(Entry<'_>, &[u8])> {
     };
     let entry = Entry {
         name: field("Package:")?,
-        arch: field("Architecture:").unwrap_or_default(),
+        version: field("Version:").unwrap_or_default(),
         bytes,
     };
     Some((entry, after))
@@ -411,7 +427,7 @@ fn header(list: &[u8]) -> Option<(Entry<'_>, &[u8])> {
     let name = &name[..name.iter().position(|b| *b == 0)?];
     let entry = Entry {
         name: String::from_utf8(name.to_vec()).ok()?,
-        arch: String::new(),
+        version: String::new(),
         bytes,
     };
     Some((entry, &list[data + size..]))
@@ -547,7 +563,7 @@ mod tests {
             .file("/usr/sbin/sendmail", "the panel's")
             .file("/usr/lib/plesk/sendmail", "Postfix's")
             .dir(FOLDER);
-        let root = fx.root_path();
+        let (root, status) = (fx.root_path(), fx.root_path());
         fx.answer_with(&["env"], move |args, _| {
             if args.contains(&"--configure".to_owned()) {
                 return ok(Vec::new());
@@ -557,6 +573,12 @@ mod tests {
             assert!(args.contains(&"plesk-mail".to_owned()) && !info.exists());
             fs::remove_file(root.join("usr/sbin/sendmail")).unwrap();
             ok(Vec::new())
+        })
+        .answer_with(&["dpkg-query"], move |_, _| {
+            let status = fs::read_to_string(status.join(&DPKG_STATUS[1..])).unwrap();
+            let newer = status.contains("Version: 2");
+            let version = if newer { "2" } else { "1" };
+            ok(format!("plesk-mail\t{version}\tinstalled\n").into_bytes())
         })
         .answer(&["dpkg-divert"], "")
         .answer(&["ldconfig"], "");
@@ -573,8 +595,11 @@ mod tests {
         );
         assert!(text(&fx, "/var/lib/dpkg/info/postfix.prerm").is_some());
 
-        let left = paragraph("plesk-mail", "deinstall ok config-files");
-        fx.file(DPKG_STATUS, &format!("{left}{postfix}"));
+        // Another source's package of the same name came meanwhile, for every architecture: it goes.
+        let other = paragraph("plesk-mail", "install ok installed")
+            .replace("amd64", "all")
+            .replace("Version: 1", "Version: 2");
+        fx.file(DPKG_STATUS, &format!("{other}{postfix}"));
         for _ in 0..2 {
             give_back(&fx, folder, "run", Packager::Apt).unwrap();
             assert_eq!(
@@ -585,7 +610,11 @@ mod tests {
             assert_eq!(script.as_deref(), Some("needs the panel"));
             assert_eq!(text(&fx, DPKG_STATUS).unwrap(), format!("{postfix}{plesk}"));
         }
-        let verbs: Vec<String> = (fx.calls().iter())
+        let calls = fx.calls();
+        let gone = calls.iter().filter(|c| c.contains(&"--remove".to_owned()));
+        let gone = gone.filter(|c| c[0] == "env").count();
+        assert_eq!(gone, 1, "the other one, and not what came back");
+        let verbs: Vec<String> = (calls.iter())
             .filter(|c| c[0] == "dpkg-divert")
             .map(|c| c[7..].join(" "))
             .collect();

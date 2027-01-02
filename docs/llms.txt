@@ -5,7 +5,7 @@
 - License: AGPL-3.0, free of charge, without a limit on accounts
 - Newest release: 0.1.288 (2027-01-01)
 - Systems: Ubuntu 22.04, 24.04, 26.04; Debian 12, 13; AlmaLinux 8, 9, 10; Rocky Linux 8, 9, 10; CentOS Stream 9, 10; x86_64
-- Moves accounts from: cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, Virtualmin, CloudPanel, and Linux servers without a panel
+- Moves accounts from: cPanel, Plesk, DirectAdmin, HestiaCP, CyberPanel, aaPanel, CloudPanel, Virtualmin, and Linux servers without a panel
 - Portals: xPanel for account owners (port 2083), xWHM for the administrator and resellers (2087), xMail for mailboxes (2096)
 - Languages: English and Arabic, with right-to-left pages
 - Made by Mahmoud Matar, founder of Atyaf for Technology
@@ -89,7 +89,7 @@ Run one command as root on a new server. It checks the signature of the release 
 
 ### Can I install it on a server that already hosts websites?
 
-Not beside another panel. Take a new server and move the accounts to it. A server with HestiaCP, CyberPanel, DirectAdmin or aaPanel can also be converted in place, on the systems named on the moving page.
+Not beside another panel. Take a new server and move the accounts to it. A server with HestiaCP, CyberPanel, DirectAdmin, CloudPanel or aaPanel can also be converted in place, on the systems named on the moving page.
 
 ### Which web server does it use?
 

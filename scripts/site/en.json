@@ -217,7 +217,7 @@
     "status": "state page",
     "replace": {
       "ask": "Can it take the place of the panel I have, on the same server?",
-      "answer": "For HestiaCP, CyberPanel, DirectAdmin and aaPanel yes, on the systems named on the {moving}. From cPanel, Plesk, Virtualmin and CloudPanel you move the accounts to a new server."
+      "answer": "For HestiaCP, CyberPanel, DirectAdmin, CloudPanel and aaPanel yes, on the systems named on the {moving}. From cPanel, Plesk and Virtualmin you move the accounts to a new server."
     },
     "moving": "moving page",
     "help": {
@@ -627,7 +627,7 @@
       "place": {
         "name": "On the same server",
         "text": "The files, databases and mail stay on their disk, and xPanel takes the place of the old panel. One command brings the old panel back until you remove it.",
-        "from": "From HestiaCP, CyberPanel, DirectAdmin and aaPanel, on the systems below"
+        "from": "From HestiaCP, CyberPanel, DirectAdmin, CloudPanel and aaPanel, on the systems below"
       },
       "live": {
         "name": "Between two xPanel servers",
@@ -899,7 +899,7 @@
       },
       "existing": {
         "ask": "Can I install it on a server that already hosts websites?",
-        "answer": "Not beside another panel. Take a new server and move the accounts to it. A server with HestiaCP, CyberPanel, DirectAdmin or aaPanel can also be converted in place, on the systems named on the {moving}."
+        "answer": "Not beside another panel. Take a new server and move the accounts to it. A server with HestiaCP, CyberPanel, DirectAdmin, CloudPanel or aaPanel can also be converted in place, on the systems named on the {moving}."
       },
       "web": {
         "ask": "Which web server does it use?",

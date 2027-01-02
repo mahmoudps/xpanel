@@ -16,7 +16,8 @@ export const CONVERSIONS = {
   HestiaCP: { Ubuntu: ['22.04', '24.04', '26.04'], Debian: ['12', '13'] },
   CyberPanel: { Ubuntu: ['22.04', '24.04', '26.04'], AlmaLinux: ['8', '9', '10'], 'Rocky Linux': ['8'] },
   aaPanel: { Ubuntu: ['22.04', '24.04'], Debian: ['12'], 'Rocky Linux': ['9'] },
-  Virtualmin: null, CloudPanel: null,
+  CloudPanel: { Ubuntu: ['24.04'] },
+  Virtualmin: null,
 }
 /** The pictures: their size on a computer and on a phone, and the address of the page they show. */
 export const PICTURES = {

@@ -132,6 +132,7 @@ const PANELS: Record<string, string> = {
   hestia: 'HestiaCP',
   cyberpanel: 'CyberPanel',
   aapanel: 'aaPanel',
+  cloudpanel: 'CloudPanel',
 }
 
 const PHASES: Record<InplacePhase, string> = {

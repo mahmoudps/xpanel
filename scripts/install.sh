@@ -2350,14 +2350,17 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   if ((${#held_daemons[@]})); then systemctl mask --runtime -- "${held_daemons[@]}"; fi
   # The mask is lifted whatever the install's outcome: a mask left behind blocks the rollback. A settings
   # file that lies where a new package has one stays: dpkg would ask, and nobody answers. One that is
-  # missing is laid down: dpkg takes it for deleted where a removed package of the old panel had it too.
+  # missing is laid down: dpkg, and ucf for PHP's, take it for deleted where a removed package of the old panel had it too.
   package_status=0
-  apt_get install -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confmiss \
+  UCF_FORCE_CONFFMISS=1 apt_get install -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confmiss \
     "${PACKAGES[@]}" || package_status=$?
   if ((${#held_daemons[@]})); then systemctl unmask --runtime -- "${held_daemons[@]}"; fi
   ((package_status == 0)) || die "The package install failed: apt-get ended with status ${package_status}."
   mapfile -t sites_php < <(offered_sites_php)
-  if ((${#sites_php[@]})); then apt_get install -y --no-install-recommends "${sites_php[@]}"; fi
+  if ((${#sites_php[@]})); then
+    UCF_FORCE_CONFFMISS=1 apt_get install -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confmiss \
+      "${sites_php[@]}"
+  fi
   rm -rf -- "$PACKAGE_DOWNLOADS"
   if ((new_redis)); then systemctl disable -- redis-server.service; fi
 else

@@ -80,7 +80,7 @@
 | **النقل الحيّ بتحويل قصير** | بين خوادم xPanel المرتبطة، يُنسخ الحساب أولاً بينما يواصل المصدر خدمته. ثم يُجمَّد المصدر لفترة قصيرة، وتُرسل الملفات التي تغيّرت ونسخ حديثة من قواعد البيانات، ويوجّه التحويل سجلات DNS والمواقع والبريد الخاصة بالحساب إلى الوجهة. وإذا فشل التحويل يُطلب من المصدر التراجع. |
 
 > [!IMPORTANT]
-> **التحويل في المكان نفسه (In-place conversion).** يحوّل الأمر <span dir="ltr">`xpanel-install.sh --migrate-in-place`</span> خادماً يشغّل لوحة أخرى إلى خادم xPanel على الجهاز نفسه: تبقى الملفات وقواعد البيانات والبريد على قرصها، ويعيد أمر واحد اللوحة القديمة ما دمت لم تحذفها. وهو متاح لخوادم HestiaCP وCyberPanel وDirectAdmin وaaPanel على [الأنظمة التي نجح عليها في المختبر](docs/CONVERT.md#1-what-is-open)؛ ويبيّن [الدليل ما يجوز أن يشغّله خادم aaPanel](docs/CONVERT.md#5-aapanel). أما cPanel وWHM وPlesk فيكتفي لها بوضع خطة التحويل: يعرض <span dir="ltr">`--dry-run`</span> ما سيحدث دون تغيير أي شيء. انقل حسابات هذه الخوادم بتثبيت xPanel على خادم آخر ثم نقلها من xWHM ← النقل.
+> **التحويل في المكان نفسه (In-place conversion).** يحوّل الأمر <span dir="ltr">`xpanel-install.sh --migrate-in-place`</span> خادماً يشغّل لوحة أخرى إلى خادم xPanel على الجهاز نفسه: تبقى الملفات وقواعد البيانات والبريد على قرصها، ويعيد أمر واحد اللوحة القديمة ما دمت لم تحذفها. وهو متاح لخوادم HestiaCP وCyberPanel وDirectAdmin وCloudPanel وaaPanel على [الأنظمة التي نجح عليها في المختبر](docs/CONVERT.md#1-what-is-open)؛ ويبيّن [الدليل ما يجوز أن يشغّله خادم aaPanel](docs/CONVERT.md#5-aapanel). أما cPanel وWHM وPlesk فيكتفي لها بوضع خطة التحويل: يعرض <span dir="ltr">`--dry-run`</span> ما سيحدث دون تغيير أي شيء. انقل حسابات هذه الخوادم بتثبيت xPanel على خادم آخر ثم نقلها من xWHM ← النقل.
 
 <details>
 <summary><b>مصفوفة الترحيل: المصادر والطرق وما ينتقل</b></summary>
@@ -97,7 +97,7 @@
 | خادم xPanel آخر | خوادم مرتبطة مع صلاحية ترحيل محددة المدة | حساب واحد أو عدة حسابات أو حتى 5000 حساب في الجلسة؛ مع فحص بعد النقل |
 | خادم xPanel آخر (نقل حيّ) | خوادم مرتبطة | نسخ أول، ثم تجميد، ومزامنة نهائية، وتحويل، ويُطلب من المصدر التراجع عند الفشل |
 | خادم يشغّل aaPanel 7.65 أو 8، في المكان نفسه | <span dir="ltr">`xpanel-install.sh --migrate-in-place`</span> | Ubuntu 22.04 وUbuntu 24.04 وDebian 12 وRocky Linux 9، مع Apache أو nginx، وMariaDB الخاصة بـ aaPanel، ومواقع PHP وحسابات FTP وإضافة البريد؛ [وترفض الخطة أي شكل آخر](docs/CONVERT.md#5-aapanel) قبل أن تغيّر شيئاً |
-| خادم يشغّل HestiaCP أو CyberPanel أو DirectAdmin، في المكان نفسه | <span dir="ltr">`xpanel-install.sh --migrate-in-place`</span> | على [الأنظمة التي نجح عليها](docs/CONVERT.md#1-what-is-open)؛ وخطة فقط على غيرها |
+| خادم يشغّل HestiaCP أو CyberPanel أو DirectAdmin أو CloudPanel، في المكان نفسه | <span dir="ltr">`xpanel-install.sh --migrate-in-place`</span> | على [الأنظمة التي نجح عليها](docs/CONVERT.md#1-what-is-open)؛ وخطة فقط على غيرها |
 | خادم يشغّل cPanel أو Plesk، في المكان نفسه | <span dir="ltr">`xpanel-install.sh --migrate-in-place --dry-run`</span> | خطة فقط |
 
 </details>
@@ -127,7 +127,7 @@
 | **الترخيص والسعر** | مجاني ومفتوح المصدر برخصة AGPL-3.0-only، ولا تفرض الرخصة حداً لعدد الحسابات؛ مع ترخيص تجاري متاح من أطياف | ترخيص تجاري مملوك، يُباع في فئات حسب عدد الحسابات (Solo: حساب واحد؛ Admin: حتى 5 حسابات؛ Pro: حتى 30 حساباً؛ Premier: حتى 100 حساب، ثم رسوم لكل حساب إضافي) |
 | **الشيفرة المصدرية** | منشورة على GitHub؛ وتُحفظ إعدادات الاستضافة في ملفات حالة نصية يمكن قراءتها وإعادة بنائها | مملوكة |
 | **التنفيذ** | ملفات تنفيذية مترجمة بلغة Rust مع SQLite مضمّنة وواجهة React ثابتة؛ ولا حاجة إلى Node.js على خوادم الإنتاج | مكتوب بـ Perl وPHP وC/C++ وJavaScript |
-| **مصادر الترحيل** | cPanel بنسخة مرفوعة أو عبر SSH أو ببيانات دخول الحساب نفسه، بما فيها حزم cPanel كباقات وإعدادات خادم WHM بعد المراجعة؛ وDirectAdmin وPlesk وHestiaCP وCyberPanel وaaPanel وVirtualmin وCloudPanel؛ وخوادم Linux بلا لوحة؛ والنقل بين خوادم xPanel المرتبطة؛ وأداة تحويل في المكان نفسه لخوادم HestiaCP وCyberPanel وDirectAdmin وaaPanel على الأنظمة التي نجحت عليها، وتكتفي بالخطة لخوادم cPanel وPlesk | أداة النقل المدمجة (Transfer Tool) وأدوات الترحيل الذاتية |
+| **مصادر الترحيل** | cPanel بنسخة مرفوعة أو عبر SSH أو ببيانات دخول الحساب نفسه، بما فيها حزم cPanel كباقات وإعدادات خادم WHM بعد المراجعة؛ وDirectAdmin وPlesk وHestiaCP وCyberPanel وaaPanel وVirtualmin وCloudPanel؛ وخوادم Linux بلا لوحة؛ والنقل بين خوادم xPanel المرتبطة؛ وأداة تحويل في المكان نفسه لخوادم HestiaCP وCyberPanel وDirectAdmin وCloudPanel وaaPanel على الأنظمة التي نجحت عليها، وتكتفي بالخطة لخوادم cPanel وPlesk | أداة النقل المدمجة (Transfer Tool) وأدوات الترحيل الذاتية |
 | **كلمات المرور وDKIM عند الاستيراد** | ينقل بصمات كلمات مرور الحساب وصناديق البريد وFTP ومستخدمي قواعد البيانات التي يستطيع هذا الخادم التحقق منها، بما فيها bcrypt وyescrypt، ومفتاح DKIM بطول 2048 بت أو أكثر (عدا CyberPanel) | ينقل الحسابات بأداة النقل المدمجة |
 | **النقل الحيّ** | بين خوادم xPanel المرتبطة: نسخ أول بينما يواصل المصدر خدمته، ثم تجميد قصير، ومزامنة نهائية، وتحويل، ويُطلب من المصدر التراجع إذا فشل التحويل | أداة النقل المدمجة لنقل الحسابات بين الخوادم |
 | **البوابات والمنافذ** | <span dir="ltr">xPanel `2083`، xWHM `2087`، xMail `2096`</span> | <span dir="ltr">cPanel `2083`، WHM `2087`، Webmail `2096`</span> |

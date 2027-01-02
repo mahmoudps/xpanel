@@ -19,18 +19,20 @@ pub enum Panel {
     Hestia,
     Cyberpanel,
     Aapanel,
+    Cloudpanel,
     /// No panel: web server sites, Linux users, databases and certificates as they are.
     Generic,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 7] = [
+    pub const ALL: [Panel; 8] = [
         Panel::Cpanel,
         Panel::Directadmin,
         Panel::Plesk,
         Panel::Hestia,
         Panel::Cyberpanel,
         Panel::Aapanel,
+        Panel::Cloudpanel,
         Panel::Generic,
     ];
 
@@ -42,6 +44,7 @@ impl Panel {
             Panel::Hestia => "HestiaCP",
             Panel::Cyberpanel => "CyberPanel",
             Panel::Aapanel => "aaPanel",
+            Panel::Cloudpanel => "CloudPanel",
             Panel::Generic => "no control panel",
         }
     }

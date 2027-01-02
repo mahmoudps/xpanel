@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.1.289",
+    "notes": [
+      "A server that runs CloudPanel 2.5 on Ubuntu 24.04 can be converted in place, with a way back. The plan names first what the sites use there and do not get here; sites that pass their visitors on to another address, and Python sites, are refused.",
+      "A site that is put out release by release, where a link names the current one, stays on that link after a transfer from a Linux server or CloudPanel. Before, it stayed on the release that was current on the day.",
+      "nginx may pick a certificate by the name a visitor asks for. A transfer from a Linux server or CloudPanel now takes every certificate of that list along.",
+      "The return of a conversion on Debian or Ubuntu takes out a package of the same name that came from another source before it puts the old one back, and the install lays down PHP settings files that the old panel's packages had removed."
+    ]
+  },
+  {
     "version": "0.1.288",
     "notes": [
       "Before a conversion on Debian or Ubuntu, the installer checks which packages will leave and downloads any replacements the remaining services need. If the plan changes or a dependency is broken, the old services stay up."

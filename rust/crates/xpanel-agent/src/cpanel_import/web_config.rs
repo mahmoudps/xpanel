@@ -185,6 +185,9 @@ pub(super) struct Site {
     pub(super) php: Option<String>,
     pub(super) cert: Option<String>,
     pub(super) key: Option<String>,
+    /// More of its certificates (`cert`) and their keys (`key`), where it picks one by the name a
+    /// visitor asks for.
+    pub(super) by_name: Vec<(&'static str, String)>,
     /// Every visitor is sent from HTTP to HTTPS.
     pub(super) force_https: bool,
     pub(super) guarded: Vec<Guarded>,
@@ -1966,6 +1969,7 @@ impl Site {
         self.php = self.php.take().or(other.php);
         self.cert = self.cert.take().or(other.cert);
         self.key = self.key.take().or(other.key);
+        new(&mut self.by_name, other.by_name);
         self.force_https |= other.force_https;
         self.root_slash |= other.root_slash;
         for g in other.guarded {

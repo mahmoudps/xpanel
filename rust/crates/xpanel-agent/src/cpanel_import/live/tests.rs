@@ -110,12 +110,16 @@ impl Host for Server {
         host_path(&self.dir, rel)
     }
 
-    fn run(&self, argv: &[&str], _input: Option<&[u8]>) -> io::Result<Output> {
+    fn run(&self, argv: &[&str], input: Option<&[u8]>) -> io::Result<Output> {
         if argv.get(3) == Some(&"whole") {
+            use crate::cpanel_import::generic::tests::{facts, recorded_facts};
             let answers = self.answers.iter().map(|(key, rows)| (*key, rows.as_str()));
             let answers: Vec<_> = answers.collect();
-            let said = crate::cpanel_import::generic::tests::facts(&self.dir, argv[3], &answers);
-            return Ok(ok(said));
+            let sent = String::from_utf8_lossy(input.unwrap());
+            return Ok(ok(match sent.contains("cloudpanel \"$@\"") {
+                true => recorded_facts("cloudpanel", &self.dir, argv[3], &answers, ""),
+                false => facts(&self.dir, argv[3], &answers),
+            }));
         }
         if argv.get(3) == Some(&"linux") {
             let said = self.answers.iter().find(|(key, _)| *key == "facts");
@@ -1152,6 +1156,80 @@ fn a_server_with_no_panel_reads_its_sites_and_names_the_databases_it_cannot_assi
     assert_eq!(adopt["home"], "/srv/site");
     assert_eq!(adopt["homeTarget"], "/home/site");
     assert_eq!(adopt["textRewrites"], json!(["/srv/site/public/index.php"]));
+}
+
+#[test]
+fn a_cloudpanel_site_reads_live_by_the_panels_records_and_its_home_stays() {
+    use crate::cpanel_import::cloudpanel::tests::{ANSWERS, server};
+    let mut server = Server {
+        dir: server(),
+        answers: ANSWERS.map(|(key, rows)| (key, rows.to_owned())).into(),
+        ..Server::new()
+    };
+    server.answers.push((
+        "SCHEMA_NAME = 'shop_live'",
+        "schema\tshop_live\tutf8mb4\tutf8mb4_unicode_ci\t\n".into(),
+    ));
+    let out = server.path(Path::new(READER));
+    (std::fs::DirBuilder::new().recursive(true).mode(0o700))
+        .create(out)
+        .unwrap();
+    // What nginx alone knows of the site: an address handed to the site's code, and a folder behind a
+    // password.
+    let config = "/etc/nginx/sites-enabled/shop.example.conf";
+    let text = std::fs::read_to_string(server.path(Path::new(config))).unwrap();
+    let at = text.rfind("  location ~ ").unwrap();
+    let rules = "  location / { try_files $uri $uri/ /index.php?$args; }\n  \
+         location /private/ { auth_basic Staff; auth_basic_user_file /etc/nginx/staff.pass; }\n";
+    let text = format!("{}{rules}{}", &text[..at], &text[at..]);
+    server
+        .file(config, text.as_bytes())
+        .file("/etc/nginx/staff.pass", b"ann:abJnggxhB/yWI\n")
+        .file(
+            "/home/shop/htdocs/shop.example/public/private/a.html",
+            b"staff",
+        );
+    // The site is put out release by release: a link names the current one.
+    let home = server.path(Path::new("/home/shop"));
+    std::fs::create_dir(home.join("releases")).unwrap();
+    std::fs::rename(home.join("htdocs/shop.example"), home.join("releases/r1")).unwrap();
+    std::os::unix::fs::symlink("../releases/r1", home.join("htdocs/shop.example")).unwrap();
+    let before = snapshot(server.root());
+    let (_, file) = server.read(Panel::Cloudpanel, "shop");
+    assert_eq!(snapshot(server.root()), before);
+    let (plan, adopt) = (&file["plan"], &file["adopt"]);
+    assert_eq!(
+        names(&plan["domains"], &["name", "kind", "docRoot", "phpVersion"]),
+        vec![json!([
+            "shop.example",
+            "primary",
+            "htdocs/shop.example/public",
+            "8.2"
+        ])]
+    );
+    assert_eq!(
+        names(&plan["databases"], &["name"]),
+        vec![json!(["shop_live"])]
+    );
+    assert_eq!(adopt["home"], "/home/shop");
+    assert_eq!(adopt["homeTarget"], "/home/shop");
+    let said = file.to_string();
+    assert!(!said.contains("-word"), "no plain password is read: {said}");
+    for code in [
+        "protected-directory-open",
+        "password-file-missing",
+        "php-settings-above-site",
+    ] {
+        assert!(!said.contains(code), "{said}");
+    }
+    let made = actions(adopt, "rewrite");
+    let root = "/home/shop/releases/r1/public";
+    for path in [
+        format!("{root}/.htaccess"),
+        format!("{root}/private/.htaccess"),
+    ] {
+        assert!(made.iter().any(|(at, _)| *at == path), "{path}: {made:?}");
+    }
 }
 
 #[test]
