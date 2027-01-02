@@ -208,6 +208,12 @@ The plan compares these options with what the accounts have, and refuses one tha
 it, keeps it: the option is then left out by itself, and the plan says so (`mariadb-option-left-out`). The plan refuses
 a server with MySQL 8 (`database-mysql8`): move its accounts to a new server.
 
+xPanel turns off the PHP functions `exec`, `shell_exec`, `system`, `passthru`, `proc_open`, `popen`, `putenv`, `symlink`
+and `link` for every website, and the plan says so (`php-functions-off`). A site that calls one may answer with an error;
+when its first page does, the old panel comes back. Add `--keep-php-functions` to leave on those that the old panel
+allowed. Afterwards turn them off in xWHM under *Account isolation* and allow an account the ones its sites need under
+*PHP*, *Function exceptions*.
+
 The script fetches the release into `/root/xpanel-release` and checks its signature first, as an installation does. Leave
 that folder there until the clean-up is done: every later command comes from it. In a new shell, set the lines again.
 

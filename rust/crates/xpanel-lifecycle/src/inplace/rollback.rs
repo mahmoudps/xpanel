@@ -216,9 +216,13 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
                 format!("not installed again: {}", gone.join(", ")),
             ))
         }
-        Undo::Owners { paths } => paths
-            .iter()
-            .try_for_each(|p| snapshot::restore_owners(host, dir, &recorded_as(engine, p)?, p)),
+        Undo::Owners { paths } => {
+            let steps = engine.journal.steps(engine.id())?;
+            let paths: Vec<_> = (paths.iter())
+                .map(|p| (recorded_as(&steps, p), p.clone()))
+                .collect();
+            snapshot::restore_owners(host, dir, &paths)
+        }
         Undo::Install => remove_install(engine),
         // Its links last: the packages' alternatives take what lies in their place with them.
         Undo::PackagesAhead { links } => {
@@ -310,11 +314,11 @@ fn other_kernel(package: &str, running: &str) -> bool {
 }
 
 /// Where the snapshot recorded what now lies at `path`: before the run's renames moved it.
-fn recorded_as(engine: &Engine<'_>, path: &Path) -> Result<PathBuf> {
-    let mut best: Option<(PathBuf, PathBuf)> = None;
-    for step in engine.journal.steps(engine.id())? {
-        if let Undo::Rename { from, to } = step.undo
-            && path.starts_with(&to)
+fn recorded_as(steps: &[StepRow], path: &Path) -> PathBuf {
+    let mut best: Option<(&PathBuf, &PathBuf)> = None;
+    for step in steps {
+        if let Undo::Rename { from, to } = &step.undo
+            && path.starts_with(to)
             && best
                 .as_ref()
                 .is_none_or(|(_, t)| to.as_os_str().len() > t.as_os_str().len())
@@ -322,10 +326,10 @@ fn recorded_as(engine: &Engine<'_>, path: &Path) -> Result<PathBuf> {
             best = Some((from, to));
         }
     }
-    Ok(match best {
-        Some((from, to)) => from.join(path.strip_prefix(&to).unwrap_or(Path::new(""))),
+    match best {
+        Some((from, to)) => from.join(path.strip_prefix(to).unwrap_or(Path::new(""))),
         None => path.to_path_buf(),
-    })
+    }
 }
 
 /// Puts a database the adoption moved back under its old name, as the adoption's own put-back

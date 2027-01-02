@@ -13,7 +13,7 @@ use xpanel_os::db::{
     DATABASE_ADMIN, PANEL_SIGN_IN, TWEAK_DEFAULT_COLLATION, TWEAK_DEFAULT_MODE, default_options,
 };
 use xpanel_os::profiles;
-use xpanel_os::validate::PHP_FROM_SOURCE;
+use xpanel_os::validate::{PHP_EXCEPTION_FUNCTIONS, PHP_FROM_SOURCE};
 use xpanel_state::validate::{MAX_ACCOUNT_UID, MIN_ACCOUNT_UID};
 
 use super::built::server_program;
@@ -98,8 +98,27 @@ fn options(detection: &Detection, given: &[String]) -> Vec<String> {
     let mysql = panels::keeps_mysql(detection);
     let left = given
         .iter()
-        .filter(|o| !(mysql && *o == panels::WITH_MARIADB));
+        .filter(|o| !(mysql && *o == panels::WITH_MARIADB) && *o != KEEP_PHP_FUNCTIONS);
     left.cloned().collect()
+}
+
+/// The option of a conversion that turns on for the server the PHP functions xPanel turns off and
+/// an administrator may allow. A site keeps off what the old panel forbade it.
+const KEEP_PHP_FUNCTIONS: &str = "--keep-php-functions";
+
+/// What a site loses without [`KEEP_PHP_FUNCTIONS`]: the checks see it only once the sites are down.
+fn functions_off(plan: &Plan, given: &[String]) -> Option<Notice> {
+    let php = (plan.inventory.accounts.iter()).any(|a| a.domains.iter().any(|d| d.php.is_some()));
+    (php && !given.iter().any(|o| o == KEEP_PHP_FUNCTIONS)).then(|| {
+        notice(
+            "php-functions-off",
+            format!(
+                "xPanel turns off the PHP functions {} for every website: a site that calls one may answer with an error, and the conversion is then taken back. {KEEP_PHP_FUNCTIONS} leaves on those that the old panel allowed",
+                PHP_EXCEPTION_FUNCTIONS.join(", ")
+            ),
+            None,
+        )
+    })
 }
 
 /// The packages of the PHP versions the sites run on and of the extensions they had, by the names
@@ -327,7 +346,8 @@ impl Parts for Live {
         detection: &Detection,
         installer_args: &[String],
     ) -> Result<Plan> {
-        let installer_args = &options(detection, installer_args);
+        let given = installer_args;
+        let installer_args = &options(detection, given);
         let (mut packages, mut refused) = (Vec::new(), None);
         // Another system is refused by its name.
         if detection.os.supported {
@@ -344,6 +364,7 @@ impl Parts for Live {
         if detection.os.supported {
             panels::take_dependents(host, Packager::of(&detection.os.id)?, &mut plan);
         }
+        plan.notices.extend(functions_off(&plan, given));
         // First, for it may ask for a restart.
         if let Some(why) = refused {
             let refusal = Notice {
@@ -782,7 +803,29 @@ pub(crate) fn save_settings(
                 format!("xPanel refused the old panel's server settings: {why}"),
             )
         })?;
+    if installer_args.iter().any(|o| o == KEEP_PHP_FUNCTIONS) {
+        keep_php_functions(host)?;
+    }
     keep_database_defaults(host, s)
+}
+
+/// Turns on for the server every PHP function an administrator may allow. The `disable_functions`
+/// of each site at the old panel come with the site.
+fn keep_php_functions(host: &dyn Host) -> Result<()> {
+    const ROUTE: &str = "/api/server/sec/php-functions";
+    let refused = |why: String| {
+        LifecycleError::attention(
+            "INPLACE_SETTINGS_REFUSED",
+            format!("xPanel refused to leave PHP functions on: {why}"),
+        )
+    };
+    let view = xwhmapi(host, &[checks::XWHMAPI, "GET", ROUTE], None)?.map_err(refused)?;
+    let revision = format!(
+        "expectedRevision={}",
+        view["revision"].as_str().unwrap_or_default()
+    );
+    let argv = [checks::XWHMAPI, "PUT", ROUTE, "disabled:=[]", &revision];
+    xwhmapi(host, &argv, None)?.map(|_| ()).map_err(refused)
 }
 
 /// Saves the old database server's defaults as xPanel's own setting before its first apply, so no
@@ -1188,7 +1231,7 @@ mod tests {
                 package: format!("{engine}-server"),
                 source: None,
             });
-            let args = ["--with-mail", "--with-mariadb"].map(str::to_owned);
+            let args = ["--with-mail", "--with-mariadb", KEEP_PHP_FUNCTIONS].map(str::to_owned);
             let live = Live::new("/r".into());
             live.packages_ahead(&fx, &p, &args, &[]).expect("fetched");
             live.plan(&fx, &p.detection, &args).expect("plan");
@@ -1198,7 +1241,53 @@ mod tests {
             for run in runs {
                 assert!(run.iter().any(|a| a == "--with-mail"));
                 assert_eq!(run.iter().any(|a| a == "--with-mariadb"), handed, "{run:?}");
+                assert!(!run.iter().any(|a| a == KEEP_PHP_FUNCTIONS), "{run:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_php_functions_of_the_old_panel_stay_on_when_the_run_is_told_so() {
+        let mut p = plan("ubuntu", &[]);
+        p.server = serde_json::from_value(serde_json::json!({
+            "hostname": "h.example.test", "nameservers": [], "adminEmail": "root@example.test"
+        }))
+        .expect("server");
+        let given = [KEEP_PHP_FUNCTIONS.to_owned()];
+        assert!(
+            functions_off(&p, &[]).is_none(),
+            "a server without a PHP site"
+        );
+        let mut bob = crate::inplace::panels::fixture::account("bob");
+        bob.domains = vec![
+            serde_json::from_value(serde_json::json!({
+                "name": "a.example", "kind": "addon", "parent": null, "docRoot": null,
+                "wildcard": false, "php": "8.3", "dkimSelector": null
+            }))
+            .expect("domain"),
+        ];
+        p.inventory.accounts = vec![bob];
+        assert!(functions_off(&p, &given).is_none());
+        let said = functions_off(&p, &[]).expect("a warning").message;
+        assert!(
+            said.contains("putenv") && said.contains(KEEP_PHP_FUNCTIONS),
+            "{said}"
+        );
+
+        for (args, asked) in [(&given[..], 1), (&[], 0)] {
+            let mut fx = Fixture::new();
+            fx.answer_with(&["xwhmapi"], |_, _| {
+                reply(0, r#"{"status":200,"data":{"revision":"r7"}}"#, "")
+            });
+            save_settings(&fx, &p, args).expect("settings");
+            let put = [
+                "PUT",
+                "/api/server/sec/php-functions",
+                "disabled:=[]",
+                "expectedRevision=r7",
+            ];
+            let calls = fx.calls();
+            assert_eq!(calls.iter().filter(|c| c[1..] == put).count(), asked);
         }
     }
 

@@ -450,6 +450,9 @@ pub(crate) enum Action {
     },
     /// Renames done when their file is still there (log files, which rotate).
     Moves { moves: Vec<Move> },
+    /// Edits of single files, folders and links, made in this order and put back in the reverse
+    /// one: a step of its own for each would read the whole list again for each.
+    Edits { edits: Vec<Action> },
     /// O11.
     Database(DatabaseMove),
 }
@@ -745,7 +748,7 @@ pub fn list(ops: &dyn Ops, job: &AdoptionJob) -> Result<Value> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let mut notes = Notes::default();
             let changes = Changes {
-                changes: name_changes(decide(&ctx, &mut notes)?),
+                changes: name_changes(together(decide(&ctx, &mut notes)?)),
                 notices: notes.0,
             };
             let bytes = serde_json::to_vec_pretty(&changes).map_err(|_| broken(&path))?;
@@ -836,7 +839,8 @@ fn undo_of(ctx: &Ctx<'_>, change: &Change) -> Undo {
         | Action::Trash { .. }
         | Action::Acl { .. }
         | Action::Mailbox { .. }
-        | Action::Moves { .. } => Undo::Adoption {
+        | Action::Moves { .. }
+        | Action::Edits { .. } => Undo::Adoption {
             account: ctx.job.account.clone(),
             change: change.name.clone(),
         },
@@ -872,6 +876,7 @@ fn name_changes(actions: Vec<Action>) -> Vec<Change> {
             Action::Moves { moves } => {
                 ("moves", moves.first().map(|m| m.from.display().to_string()))
             }
+            Action::Edits { edits } => ("edits", Some(edits.len().to_string())),
             Action::Database(record) => ("database", Some(record.from.clone())),
         };
         let mut name = match subject {
@@ -886,6 +891,32 @@ fn name_changes(actions: Vec<Action>) -> Vec<Change> {
             name = format!("{name} #{}", out.len() + 1);
         }
         out.push(Change { name, action });
+    }
+    out
+}
+
+/// How many edits one step makes at most: its line in the log shows the run goes on.
+const EDITS_IN_A_STEP: usize = 1000;
+
+/// The same changes with the edits that follow each other put together.
+fn together(actions: Vec<Action>) -> Vec<Action> {
+    let mut out: Vec<Action> = Vec::new();
+    for action in actions {
+        match (out.last_mut(), action) {
+            (
+                Some(Action::Edits { edits }),
+                action @ (Action::Rewrite { .. } | Action::Relink { .. } | Action::Chmod { .. }),
+            ) if edits.len() < EDITS_IN_A_STEP => edits.push(action),
+            (
+                _,
+                action @ (Action::Rewrite { .. } | Action::Relink { .. } | Action::Chmod { .. }),
+            ) => {
+                out.push(Action::Edits {
+                    edits: vec![action],
+                });
+            }
+            (_, action) => out.push(action),
+        }
     }
     out
 }
@@ -1147,6 +1178,7 @@ fn act(ctx: &Ctx<'_>, action: &Action, notes: &mut Notes) -> Result<()> {
             }
             Ok(())
         }
+        Action::Edits { edits } => edits.iter().try_for_each(|e| act(ctx, e, notes)),
         Action::Database(record) => db::restructure(ctx, record, notes),
     }
 }
@@ -1235,6 +1267,21 @@ fn unact(ctx: &Ctx<'_>, action: &Action) -> Result<()> {
         Action::Mailbox {
             maildir, record, ..
         } => mail::put_back(ctx, maildir, record),
+        Action::Edits { edits } => {
+            // One that cannot be put back does not keep the others.
+            let failed: Vec<XpanelError> = (edits.iter().rev())
+                .filter_map(|e| unact(ctx, e).err())
+                .collect();
+            match failed.first() {
+                None => Ok(()),
+                Some(first) => Err(xpanel_err(
+                    first.code,
+                    (failed.iter().map(|e| e.message.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )),
+            }
+        }
         Action::Moves { moves } => {
             for m in moves.iter().rev() {
                 if ctx.exists(&m.to) {

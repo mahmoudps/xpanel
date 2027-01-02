@@ -35,6 +35,7 @@ export const LEFT_OUT = {
   '--paths-gone=': 'is given by the in-place engine before it stops the old panel',
   '--packages-fetched': 'is given by the in-place engine when it installs xPanel',
   '--closing-note=': 'is given by the in-place engine at the end of a conversion',
+  '--keep-php-functions': 'leaves the PHP functions of the old panel on through a conversion, as docs/CONVERT.md says',
   '--kernel-snapshot=': 'takes Ubuntu kernel modules from a dated archive snapshot',
   '--os-release=': 'reads another os-release file, for tests',
   '--el-source-build=': 'is run by the package job of an upgrade',

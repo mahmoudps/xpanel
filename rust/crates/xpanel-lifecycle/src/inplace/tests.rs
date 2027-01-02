@@ -4328,7 +4328,7 @@ fn a_file_given_back_to_its_owner_keeps_its_set_user_id_bit() {
     );
 
     let bin = Path::new("/home/bob/bin");
-    super::snapshot::restore_owners(&host, dir, bin, bin).unwrap();
+    super::snapshot::restore_owners(&host, dir, &[(bin.into(), bin.into())]).unwrap();
 
     let meta = fs::metadata(&file).unwrap();
     assert_eq!((meta.uid(), meta.gid()), (uid, gid));
@@ -4381,7 +4381,7 @@ fn a_home_that_is_not_the_account_s_gives_nobody_a_set_user_id_file_of_the_accou
     for rel in ["home/bob/shell", "home/bob/web/run.sh"] {
         fs::set_permissions(host.root.join(rel), fs::Permissions::from_mode(0o4755)).unwrap();
     }
-    super::snapshot::restore_owners(&host, dir, home, home).unwrap();
+    super::snapshot::restore_owners(&host, dir, &[(home.into(), home.into())]).unwrap();
 
     for (rel, group, mode) in [
         ("home/bob/web/run.sh", gid, 0o4755),
@@ -4421,7 +4421,7 @@ fn a_log_below_a_folder_of_the_source_gets_its_owner_back_with_the_folder() {
              U\t{uid}\t{gid}\t/www/wwwlogs\n"
         ),
     );
-    super::snapshot::restore_owners(&host, dir, logs, logs).unwrap();
+    super::snapshot::restore_owners(&host, dir, &[(logs.into(), logs.into())]).unwrap();
     let log = fs::metadata(host.root.join("www/wwwlogs/a.test-access_log")).unwrap();
     assert_eq!(log.gid(), other);
 }
@@ -4537,7 +4537,7 @@ fn an_entry_made_after_the_snapshot_goes_to_its_folder_s_owner() {
     }
     host.write("home/bob/mail/a.test/new/2.msg", "Subject: two\n");
     host.write("home/bob/public_html/new.html", "new\n");
-    super::snapshot::restore_owners(&host, dir, home, home).unwrap();
+    super::snapshot::restore_owners(&host, dir, &[(home.into(), home.into())]).unwrap();
 
     for (rel, want) in [
         ("home/bob/mail/a.test", other),

@@ -60,6 +60,7 @@ PACKAGES_FETCHED=0
 CLOSING_NOTE=""
 INPLACE_ARGS=()
 INSTALLER_ARGS=()
+CONVERSION_ONLY=""
 
 for arg in "$@"; do
   case "$arg" in
@@ -69,6 +70,12 @@ for arg in "$@"; do
       ;;
     --cleanup-after-verify|--no-auto-rollback)
       INPLACE_ARGS+=("$arg")
+      continue
+      ;;
+    --keep-php-functions)
+      # The conversion reads it among the installer's options, which a resumed run finds again.
+      INSTALLER_ARGS+=("$arg")
+      CONVERSION_ONLY="$arg"
       continue
       ;;
   esac
@@ -195,7 +202,7 @@ for arg in "$@"; do
       CLOSING_NOTE="${arg#*=}"
       ;;
     --help|-h)
-      echo "Usage: $0 [--dry-run] [--migrate-in-place [--cleanup-after-verify] [--no-auto-rollback]] [--new-install|--resume-prepared --artifact=FILE --sha256=HEX --signing-key=FILE --key-id=ID] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --accept-acme-terms]"
+      echo "Usage: $0 [--dry-run] [--migrate-in-place [--cleanup-after-verify] [--no-auto-rollback] [--keep-php-functions]] [--new-install|--resume-prepared --artifact=FILE --sha256=HEX --signing-key=FILE --key-id=ID] [--kernel-snapshot=YYYYMMDDTHHMMSSZ] [--os-release=/etc/os-release] [--engine=apache] [--php=8.3] [--apache-mpm=itk] [--with-mail] [--with-dns --dns-address=IP] [--with-ftp] [--with-mariadb] [--with-modsecurity] [--management-hostname=NAME --management-address=IP --accept-acme-terms]"
       exit 0
       ;;
     *)
@@ -235,8 +242,9 @@ if [[ "$MIGRATE_IN_PLACE" -eq 1 ]]; then
   [[ "$DRY_RUN" -eq 0 ]] || apply_args+=(--dry-run)
   exec "$CTL_BIN" "${apply_args[@]}" -- "${INSTALLER_ARGS[@]}"
 fi
-if ((${#INPLACE_ARGS[@]})); then
-  echo "ERROR: ${INPLACE_ARGS[0]} belongs to --migrate-in-place." >&2
+CONVERSION_ONLY="${INPLACE_ARGS[0]:-$CONVERSION_ONLY}"
+if [[ -n "$CONVERSION_ONLY" ]]; then
+  echo "ERROR: $CONVERSION_ONLY belongs to --migrate-in-place." >&2
   exit 1
 fi
 
