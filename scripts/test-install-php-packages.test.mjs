@@ -148,6 +148,20 @@ test('only a system that takes PHP from Sury gets that repository added later', 
   assert.match(noble.stderr, /The PHP repository is added as root, on Debian and Ubuntu 26\.04 only\./)
 })
 
+// The Software center runs these on a server that was installed without the service.
+test('a service is added as root, by its name, with the packages, settings and ports of a new install', linux, (t) => {
+  for (const service of ['mail', 'ftp']) {
+    const run = dryRun(t, 'ubuntu', '', `--add-service=${service}`)
+    assert.equal(run.status, 1)
+    assert.match(run.stderr, /A service is added as root only\./)
+  }
+  assert.match(dryRun(t, 'ubuntu', '', '--add-service=dns').stderr, /Unknown service: dns/)
+  const text = readFileSync(script, 'utf8')
+  assert.match(text, /\nPACKAGES\+=\("\$\{SERVICE_PACKAGES\[@\]\}"\)\n/)
+  const job = text.slice(text.indexOf('|| die "A service is added as root only."'))
+  assert.match(job, /^[^]*?\n  PACKAGES=\("\$\{SERVICE_PACKAGES\[@\]\}"\)\n[^]*?\n    install_local_mail\n[^]*?ufw allow "\$port\/tcp"[^]*?\n  exit 0\nfi\n/)
+})
+
 // Jammy builds libmodsecurity3 but no libnginx-mod-http-modsecurity (jammy, -updates, -security and
 // ppa:ondrej/php read on 2026-12-21); `assert_modsecurity_packaged` in rust/crates/xpanel-os agrees.
 test('the installer refuses ModSecurity on Ubuntu 22.04 before anything is installed', linux, (t) => {

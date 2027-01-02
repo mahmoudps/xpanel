@@ -15,6 +15,7 @@ unset LANGUAGE
 DRY_RUN=0
 EL_SOURCE_BUILD=""
 ADD_PHP_REPOSITORY=0
+ADD_SERVICE=""
 OS_RELEASE_FILE="${XPANEL_OS_RELEASE:-/etc/os-release}"
 ENGINE="apache"
 PHP_VERSION=""
@@ -89,6 +90,14 @@ for arg in "$@"; do
       ;;
     --add-php-repository)
       ADD_PHP_REPOSITORY=1
+      ;;
+    --add-service=*)
+      ADD_SERVICE="${arg#*=}"
+      case "$ADD_SERVICE" in
+        mail) WITH_MAIL=1 ;;
+        ftp) WITH_FTP=1 ;;
+        *) echo "ERROR: Unknown service: $ADD_SERVICE" >&2; exit 1 ;;
+      esac
       ;;
     --new-install)
       [[ "$NEW_INSTALL" -eq 0 ]] || { echo "ERROR: Select exactly one installation mode." >&2; exit 1; }
@@ -392,6 +401,8 @@ SURY_PHP_KEYRING_PACKAGE_URL="https://packages.sury.org/debsuryorg-archive-keyri
 SURY_PHP_KEY_FINGERPRINT="15058500A0235D97F5D10063B188E2B695BD4743"
 SURY_PHP_KEYRING="/usr/share/keyrings/debsuryorg-archive-keyring.gpg"
 SURY_PHP_SOURCES="/etc/apt/sources.list.d/php.sources"
+# The packages of the optional services, which a server can also get later (--add-service).
+SERVICE_PACKAGES=()
 if [[ "$OS_FAMILY" == "debian" ]]; then
   BOOTSTRAP_PACKAGES=(ca-certificates curl gnupg adduser acl openssl zstd logrotate)
   # PHP programs name zones such as `US/Eastern`, `Asia/Calcutta` and `PRC`; the older systems have them in tzdata.
@@ -448,10 +459,10 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   # shortcut: the suite of Ubuntu 26.04 had no such package on 2026-12-27, and the key ends on 2028-02-04; ask for it there once it does.
   [[ "$OS_ID" == debian ]] && PACKAGES+=(debsuryorg-archive-keyring)
   [[ "$WITH_MARIADB" -eq 1 ]] && PACKAGES+=(mariadb-server)
-  [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(postfix opendkim dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sieve dovecot-managesieved dovecot-fts-xapian)
-  [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns-server pdns-backend-bind bind9-utils bind9-dnsutils)
+  [[ "$WITH_MAIL" -eq 1 ]] && SERVICE_PACKAGES+=(postfix opendkim dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sieve dovecot-managesieved dovecot-fts-xapian)
+  [[ "$WITH_DNS" -eq 1 ]] && SERVICE_PACKAGES+=(pdns-server pdns-backend-bind bind9-utils bind9-dnsutils)
   # Its scripts call update-inetd, which it does not ask for: a server with xinetd lacks it.
-  [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd update-inetd)
+  [[ "$WITH_FTP" -eq 1 ]] && SERVICE_PACKAGES+=(pure-ftpd update-inetd)
   [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(libnginx-mod-http-modsecurity)
 else
   BOOTSTRAP_PACKAGES=(dnf-plugins-core acl policycoreutils-python-utils openssl zstd python3-dnf-plugin-post-transaction-actions logrotate)
@@ -515,14 +526,15 @@ else
     PACKAGES+=(perl-interpreter perl-vars perl-Time-Local perl-Socket perl-Encode perl-PathTools perl-JSON-XS perl-Try-Tiny)
   fi
   [[ "$WITH_MARIADB" -eq 1 ]] && PACKAGES+=(mariadb-server)
-  [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(postfix opendkim dovecot dovecot-pigeonhole)
-  [[ "$WITH_MAIL" -eq 1 ]] && PACKAGES+=(dovecot-devel) && BUILD_PACKAGES+=(xapian-core-devel libicu-devel sqlite-devel gcc-c++ autoconf automake libtool)
+  [[ "$WITH_MAIL" -eq 1 ]] && SERVICE_PACKAGES+=(postfix opendkim dovecot dovecot-pigeonhole)
+  [[ "$WITH_MAIL" -eq 1 ]] && SERVICE_PACKAGES+=(dovecot-devel) && BUILD_PACKAGES+=(xapian-core-devel libicu-devel sqlite-devel gcc-c++ autoconf automake libtool)
   # The search index plugin is C++20, newer than the compiler of version 8.
   [[ "$WITH_MAIL" -eq 1 && "$OS_MAJOR" -eq 8 ]] && BUILD_PACKAGES+=(gcc-toolset-14-gcc-c++)
-  [[ "$WITH_DNS" -eq 1 ]] && PACKAGES+=(pdns bind-utils)
-  [[ "$WITH_FTP" -eq 1 ]] && PACKAGES+=(pure-ftpd)
+  [[ "$WITH_DNS" -eq 1 ]] && SERVICE_PACKAGES+=(pdns bind-utils)
+  [[ "$WITH_FTP" -eq 1 ]] && SERVICE_PACKAGES+=(pure-ftpd)
   [[ "$WITH_MODSECURITY" -eq 1 ]] && PACKAGES+=(nginx-mod-modsecurity)
 fi
+PACKAGES+=("${SERVICE_PACKAGES[@]}")
 
 if [[ "$OS_FAMILY" == "debian" ]]; then
   php_at_least 8.0 || PACKAGES+=("php${PHP_VERSION}-json")
@@ -1145,9 +1157,14 @@ install_local_mail() {
       MAP_WHAT="$what" write_config "$path" render_map_header 0640 postfix
     fi
   done
-  apply_managed_block /etc/postfix/main.cf render_main_block
+  # Where Postfix served before Dovecot came, the agent's blocks are there, and they say more than these.
+  if [[ -z "$ADD_SERVICE" ]] || ! grep -qx '# xpanel-managed-begin' /etc/postfix/main.cf; then
+    apply_managed_block /etc/postfix/main.cf render_main_block
+  fi
   postconf -c /etc/postfix -e 'inet_interfaces=all'
-  apply_managed_block /etc/postfix/master.cf render_master_block
+  if [[ -z "$ADD_SERVICE" ]] || ! grep -qx '# xpanel-managed-begin' /etc/postfix/master.cf; then
+    apply_managed_block /etc/postfix/master.cf render_master_block
+  fi
   # Enterprise Linux names a signing key that no package makes, and OpenDKIM does not start without it. The panel names the keys of the domains.
   if [[ "$OS_FAMILY" == "rhel" && ! -e /etc/opendkim/keys/default.private ]]; then sed -i 's/^KeyFile/# &/' /etc/opendkim.conf; fi
   if systemctl is-active --quiet postfix; then systemctl reload postfix; fi
@@ -1277,6 +1294,15 @@ selinux_runtime_root() {
   if grep -qE '^/var/run[[:space:]]+/run[[:space:]]*$' "$1"; then echo /run; else echo /var/run; fi
 }
 
+configure_mail_selinux() {
+  semanage fcontext -a -t dkim_milter_data_t '/var/spool/postfix/opendkim(/.*)?' 2> /dev/null \
+    || semanage fcontext -m -t dkim_milter_data_t '/var/spool/postfix/opendkim(/.*)?' || die "SELinux refused the OpenDKIM socket context."
+  install -d -o opendkim -g postfix -m 0750 /var/spool/postfix/opendkim
+  restorecon -R /var/spool/postfix/opendkim
+  write_config /etc/xpanel/xpanel_opendkim.cil render_opendkim_selinux_module 0644
+  semodule -i /etc/xpanel/xpanel_opendkim.cil || die "SELinux refused the OpenDKIM spool lookup rule."
+}
+
 configure_selinux() {
   local port runtime_dir runtime_root log_dir
   local -a log_skip=()
@@ -1316,14 +1342,7 @@ configure_selinux() {
         || semanage fcontext -m -t xpanel_pdns_data_t '/var/lib/pdns(/.*)?' || die "SELinux refused the PowerDNS data context."
     fi
   fi
-  if [[ "$WITH_MAIL" -eq 1 ]]; then
-    semanage fcontext -a -t dkim_milter_data_t '/var/spool/postfix/opendkim(/.*)?' 2> /dev/null \
-      || semanage fcontext -m -t dkim_milter_data_t '/var/spool/postfix/opendkim(/.*)?' || die "SELinux refused the OpenDKIM socket context."
-    install -d -o opendkim -g postfix -m 0750 /var/spool/postfix/opendkim
-    restorecon -R /var/spool/postfix/opendkim
-    write_config /etc/xpanel/xpanel_opendkim.cil render_opendkim_selinux_module 0644
-    semodule -i /etc/xpanel/xpanel_opendkim.cil || die "SELinux refused the OpenDKIM spool lookup rule."
-  fi
+  if [[ "$WITH_MAIL" -eq 1 ]]; then configure_mail_selinux; fi
 }
 
 # The policy of version 8 has no type for the zones and keys of PowerDNS, which 9 and 10 call pdns_var_lib_t.
@@ -1792,6 +1811,12 @@ dnf_with_fetched() {
   fi
 }
 
+# A settings file that lies where a new package has one stays: dpkg would ask, and nobody answers. One that is missing
+# is laid down: dpkg, and ucf for PHP's, take it for deleted where a removed package of the old panel had it too.
+install_debs() {
+  UCF_FORCE_CONFFMISS=1 apt_get install -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confmiss "$@"
+}
+
 # The apache2 and lighttpd packages start their daemon on port 80 as they install, where nginx, installed
 # in the same run, already listens: the daemon fails and stays failed. Each one that is not running is kept
 # masked through the package install, so it stays stopped until the agent writes its configuration. One
@@ -2044,6 +2069,41 @@ if [[ "$ADD_PHP_REPOSITORY" -eq 1 ]]; then
     done
     apt_get update || true
     die "The PHP repository could not be read; it was removed again."
+  fi
+  exit 0
+fi
+
+# A service this server was installed without: its packages and what a new install writes for it. The agent, which starts
+# this, applies the saved configuration afterwards. ufw and firewalld keep shut what they do not know.
+if [[ -n "$ADD_SERVICE" ]]; then
+  [[ "$(id -u)" -eq 0 ]] || die "A service is added as root only."
+  PACKAGES=("${SERVICE_PACKAGES[@]}")
+  if [[ "$OS_FAMILY" == debian ]]; then
+    export DEBIAN_FRONTEND=noninteractive
+    export NEEDRESTART_MODE=l
+    finish_package_change
+    read_package_lists
+    leave_out_held_packages
+    install_debs "${PACKAGES[@]}"
+  else
+    dnf_command install -y --setopt=install_weak_deps=False "${PACKAGES[@]}"
+  fi
+  if [[ "$ADD_SERVICE" == mail ]]; then
+    if [[ "$OS_FAMILY" == rhel ]]; then
+      optional_el_source_build fts-xapian "the mail search index" dovecot
+      if selinuxenabled 2> /dev/null; then configure_mail_selinux; fi
+    fi
+    install_local_mail
+    open_ports=(25 465 587 993 995)
+  else
+    open_ports=(21 30000:35000)
+  fi
+  if command -v ufw > /dev/null && ufw status | grep -q '^Status: active'; then
+    for port in "${open_ports[@]}"; do ufw allow "$port/tcp"; done
+  fi
+  if systemctl is-active --quiet firewalld.service; then
+    for port in "${open_ports[@]}"; do firewall-cmd -q --permanent --add-port="${port/:/-}/tcp"; done
+    firewall-cmd -q --reload
   fi
   exit 0
 fi
@@ -2356,18 +2416,14 @@ if [[ "$OS_FAMILY" == "debian" ]]; then
   if systemctl cat -- redis-server.service &> /dev/null; then new_redis=0; fi
   mapfile -t held_daemons < <(package_held_daemons)
   if ((${#held_daemons[@]})); then systemctl mask --runtime -- "${held_daemons[@]}"; fi
-  # The mask is lifted whatever the install's outcome: a mask left behind blocks the rollback. A settings
-  # file that lies where a new package has one stays: dpkg would ask, and nobody answers. One that is
-  # missing is laid down: dpkg, and ucf for PHP's, take it for deleted where a removed package of the old panel had it too.
+  # The mask is lifted whatever the install's outcome: a mask left behind blocks the rollback.
   package_status=0
-  UCF_FORCE_CONFFMISS=1 apt_get install -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confmiss \
-    "${PACKAGES[@]}" || package_status=$?
+  install_debs "${PACKAGES[@]}" || package_status=$?
   if ((${#held_daemons[@]})); then systemctl unmask --runtime -- "${held_daemons[@]}"; fi
   ((package_status == 0)) || die "The package install failed: apt-get ended with status ${package_status}."
   mapfile -t sites_php < <(offered_sites_php)
   if ((${#sites_php[@]})); then
-    UCF_FORCE_CONFFMISS=1 apt_get install -y --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confmiss \
-      "${sites_php[@]}"
+    install_debs "${sites_php[@]}"
   fi
   rm -rf -- "$PACKAGE_DOWNLOADS"
   if ((new_redis)); then systemctl disable -- redis-server.service; fi

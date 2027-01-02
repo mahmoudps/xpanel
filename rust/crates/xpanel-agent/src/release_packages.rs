@@ -24,7 +24,7 @@ use crate::ports::{AgentDbPort, DurableJobRecord, now_iso_millis_utc};
 use crate::routes::AgentAppState;
 
 pub const JOB_KIND: &str = "system.packages.release";
-const INSTALLER: &str = "/opt/xpanel/current/scripts/install.sh";
+pub(crate) const INSTALLER: &str = "/opt/xpanel/current/scripts/install.sh";
 /// A failed install must not cost the features after it: each step only tries, and the
 /// package re-read of the verification decides the outcome.
 const DEBIAN_TRY: &[i32] = &[0, 100];

@@ -40,6 +40,7 @@ export const LEFT_OUT = {
   '--os-release=': 'reads another os-release file, for tests',
   '--el-source-build=': 'is run by the package job of an upgrade',
   '--add-php-repository': 'is run by the package job of an upgrade',
+  '--add-service=': 'is run by the Software center',
   '--apache-mpm=': 'has one value, the default',
   '--without-mail': 'is the default',
   '--without-dns': 'is the default',

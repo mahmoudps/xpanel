@@ -189,7 +189,7 @@
     "undoUnconfirmed": "Could not verify the undo",
     "trendRange": "First {first}, last {last}, low {low}, high {high}",
     "verified": "Verified",
-    "hostGated": "Host-gated",
+    "hostGated": "Not available on this server",
     "unavailable": "Unavailable",
     "unknownOutcomeTitle": "Outcome unverified",
     "partialDataTitle": "Some data is missing",
@@ -279,6 +279,22 @@
   },
   "workspace": {
     "viewMissing": "Registered workspace view \"{view}\" is missing from the surface registry."
+  },
+  "missingService": {
+    "mail": {
+      "title": "The mail service is not installed on this server",
+      "body": "Mailboxes saved here open, send and receive once it is installed."
+    },
+    "ftp": {
+      "title": "The FTP service is not installed on this server",
+      "body": "FTP accounts saved here can sign in once it is installed."
+    },
+    "dns": {
+      "title": "This server does not answer DNS",
+      "body": "Records saved here reach visitors only through a connected Cloudflare account or a linked DNS server. Otherwise change them where the domain's DNS is hosted."
+    },
+    "install": "Open the Software center",
+    "ask": "Ask the server's administrator to install it."
   },
   "nav": {
     "sections": {

@@ -581,6 +581,15 @@ the missing packages by default. Check individual packages to install fewer or r
 ones. Review the requested names, changes and additional removals before confirming. Resource
 estimates describe the whole component.
 
+**Mail service** and **FTP service** add a service the server was installed without, as after a conversion
+from a panel that had none. The job runs `install.sh --add-service=mail` or `--add-service=ftp`: the packages
+and settings of a new install, and the service's ports in ufw or firewalld where one of them runs (mail 25,
+465, 587, 993 and 995; FTP 21 and 30000 to 35000). Then the agent applies the saved configuration, so mailboxes
+and FTP accounts that are already saved start to work. Both become part of the panel and are not removed here.
+DNS is not offered: it needs an address of its own and a registered name server, which `--with-dns` of a new
+install sets up. `GET /api/auth/me` names what is absent in `missingServices` (`mail`, `ftp`, `dns`), and the
+pages that need the service say so above their content, with a way to the Software center for root.
+
 `GET /api/server/software-center` returns the installed package revision and each component's
 `activeJob` or null. When inventory is unreadable, only active components are returned with
 state `unavailable`. The catalog disables package changes (`actions.manage`), while a fresh job

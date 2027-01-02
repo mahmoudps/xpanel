@@ -13,7 +13,7 @@ describe('ErrorState', () => {
     expect(html).not.toContain('role="alert"')
     expect(html).not.toContain('<button')
     expect(html).toContain('Calendar service is not installed.')
-    expect(html).toContain('Host-gated')
+    expect(html).toContain('Not available on this server')
   })
 
   it('keeps a failure as an alert with retry', () => {

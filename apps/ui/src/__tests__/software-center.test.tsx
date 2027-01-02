@@ -42,7 +42,7 @@ describe('software center', () => {
   it('says that the system does not offer a component, and gives it no button', () => {
     const row = {
       id: 'rspamd', page: 'catalog', category: 'security', name: 'Rspamd', description: '', phpVersion: null,
-      packages: [], state: 'unavailable', activeJob: null, installed: [], candidates: null, services: [],
+      packages: [], state: 'unavailable', permanent: false, activeJob: null, installed: [], candidates: null, services: [],
       requires: [], conflicts: [], requiredBy: [], estimate: { memoryMb: 180, diskMb: 160 },
     } as const
     const table = (packages: readonly string[], state: 'unavailable' | 'absent') => renderToStaticMarkup(

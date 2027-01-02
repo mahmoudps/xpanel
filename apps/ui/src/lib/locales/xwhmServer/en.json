@@ -249,7 +249,7 @@
     "applyHostProxyButton": "Apply to host proxy",
     "hostObservationActivation": "Host observation & activation",
     "applyReady": "Apply ready",
-    "hostGated": "Host gated",
+    "hostGated": "Not available on this server",
     "observationState": "Observation state",
     "verifiedHost": "Verified on host",
     "activeHeader": "Active header",

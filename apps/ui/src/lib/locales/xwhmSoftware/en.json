@@ -827,7 +827,8 @@
       "developer": "Developer tools",
       "media": "Media",
       "security": "Security",
-      "utilities": "Utilities"
+      "utilities": "Utilities",
+      "server": "Server services"
     },
     "choose": "Choose packages",
     "installed": "Installed",

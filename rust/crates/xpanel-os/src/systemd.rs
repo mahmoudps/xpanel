@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 use xpanel_core::cron::cron_to_on_calendar;
 use xpanel_core::{Account, Limit, OsFamily, ResourceLimits, Result};
 
@@ -14,6 +15,39 @@ use crate::validate::{
     assert_abs_path, assert_account, assert_id, assert_line, invalid, to_systemd_io_device,
     validate_home, validate_username, validation_err,
 };
+
+const UNIT_DIRS: [&str; 5] = [
+    "etc/systemd/system",
+    // The engine's unit where its package ships an init script.
+    "usr/local/lib/systemd/system",
+    "usr/lib/systemd/system",
+    "lib/systemd/system",
+    // Units systemd makes from the init scripts a package still ships, as pure-ftpd's on Ubuntu.
+    "run/systemd/generator.late",
+];
+
+/// Whether systemd has a unit file named `unit` on this host.
+pub fn unit_installed(unit: &str) -> bool {
+    unit_under(Path::new("/"), unit)
+}
+
+/// Whether this host has the service `name`, given without its suffix.
+pub fn service_installed(name: &str) -> bool {
+    unit_installed(&format!("{name}.service"))
+}
+
+fn unit_under(root: &Path, unit: &str) -> bool {
+    UNIT_DIRS.iter().any(|d| root.join(d).join(unit).exists())
+}
+
+/// The optional services this host was installed without, as the pages of the panel name them.
+pub fn missing_services() -> Vec<&'static str> {
+    [("mail", "dovecot"), ("ftp", "pure-ftpd"), ("dns", "pdns")]
+        .into_iter()
+        .filter(|(_, daemon)| !service_installed(daemon))
+        .map(|(name, _)| name)
+        .collect()
+}
 
 /// Before the name of an application's variable that the dynamic linker reads: under its own name it would load the
 /// application's code into `xpanel-bind-guard`, before the ports are closed.
@@ -1287,6 +1321,23 @@ pub fn render_host_tasks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_unit_outside_the_package_folders_is_installed() {
+        let root = std::env::temp_dir().join(format!("xpanel-units-{}", std::process::id()));
+        assert!(!unit_under(&root, "pure-ftpd.service"));
+        for (folder, unit) in [
+            ("run/systemd/generator.late", "pure-ftpd.service"),
+            ("usr/local/lib/systemd/system", "lshttpd.service"),
+        ] {
+            let made = root.join(folder);
+            std::fs::create_dir_all(&made).unwrap();
+            std::fs::write(made.join(unit), "").unwrap();
+            assert!(unit_under(&root, unit), "{folder}");
+        }
+        assert!(!unit_under(&root, ".service"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn sample_command_task(id: &str, cycle: HostTaskCycle, enabled: bool) -> HostTask {
         HostTask {
