@@ -1164,6 +1164,26 @@ fn spot(text: &str) -> String {
     address.split('/').next().unwrap_or(address).to_owned()
 }
 
+/// Whether a condition asks for nothing but the name or the scheme a visitor came by.
+fn of_name_or_scheme(args: &[&str]) -> bool {
+    const NAMES: [&str; 8] = [
+        "host",
+        "http:x-forwarded-proto",
+        "http_host",
+        "http_x_forwarded_proto",
+        "https",
+        "request_scheme",
+        "scheme",
+        "server_",
+    ];
+    let said = args.join(" ").to_ascii_lowercase();
+    said.split(['$', '%'])
+        .skip(1)
+        .map(|v| v.trim_start_matches('{'))
+        .filter(|v| v.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .all(|v| NAMES.iter().any(|n| v.starts_with(n)))
+}
+
 /// Where a block sends all its visitors, when that is all it does with them. A condition on the
 /// name or the scheme they came by counts, as the tools that make certificates write it.
 fn sent(block: &[Directive], site: &Site) -> Option<Sent> {
@@ -1198,6 +1218,7 @@ fn sent(block: &[Directive], site: &Site) -> Option<Sent> {
                     let moved = ["301", "permanent"].iter().any(|w| flags.contains(w));
                     out.push((if moved { "301" } else { "302" }, target));
                 }
+                ("if", _) if !of_name_or_scheme(&args) => {}
                 ("if" | "ifmodule", _) | ("location", ["/"]) => aims(d.block(), out),
                 _ => {}
             }
@@ -2263,6 +2284,26 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
             "GRANT ALL PRIVILEGES ON `blog`.* TO `blog_app`@`localhost`",
         ),
     ];
+
+    #[test]
+    fn a_condition_on_the_path_does_not_send_the_whole_site_on() {
+        let source = web_config::Source {
+            include: &|_| None,
+            own: &|_| false,
+        };
+        let of = |text: &str| {
+            let block = web_config::whole(text, &source, false).unwrap();
+            sent(&block, &Site::default())
+        };
+        for home in ["$scheme != \"https\"", "$host = a.example"] {
+            let text = format!("if ({home}) {{ return 301 https://$host$request_uri; }}");
+            assert!(matches!(of(&text), Some(Sent::Home)), "{home}");
+        }
+        for some in ["$request_uri ~ ^/index\\.html$", "!-e $request_filename"] {
+            let text = format!("if ({some}) {{ return 301 https://$host/; }}");
+            assert!(of(&text).is_none(), "{some}");
+        }
+    }
 
     #[test]
     fn a_server_without_a_panel_offers_what_its_services_are_set_to() {

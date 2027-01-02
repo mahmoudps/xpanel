@@ -6,6 +6,7 @@
       "A site that is put out release by release, where a link names the current one, stays on that link after a transfer from a Linux server or CloudPanel. Before, it stayed on the release that was current on the day.",
       "nginx may pick a certificate by the name a visitor asks for. A transfer from a Linux server or CloudPanel now takes every certificate of that list along.",
       "After a transfer from nginx on a Linux server or CloudPanel, a site's PHP limits are in its PHP settings, so its next release keeps them, PHP gets a visitor's sign-in header, and a rule for all PHP files no longer closes the ones that have a rule of their own.",
+      "In a transfer from nginx on a Linux server or CloudPanel, a rule that sends one address elsewhere no longer counts as a redirect of the whole site. That left out the site's other rules and its PHP limits.",
       "Trusted proxies takes networks as large as the ones Cloudflare publishes.",
       "The return of a conversion on Debian or Ubuntu takes out a package of the same name that came from another source before it puts the old one back, and the install lays down PHP settings files that the old panel's packages had removed."
     ]
