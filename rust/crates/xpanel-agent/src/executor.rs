@@ -1995,21 +1995,48 @@ fn replace_file<'a>(
 /// ordinary candidate again.
 pub(crate) fn host_program(path: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut cmd = std::process::Command::new(path);
-    // SAFETY: open, write and close are async-signal-safe and touch only the forked child.
+    // SAFETY: the hook uses only async-signal-safe operations in the forked child.
     unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
-            let score = libc::open(
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || write_oom_score(b"0"));
+    }
+    cmd
+}
+
+// procfs consumes a score as a single record. A short write cannot be continued as a second one.
+fn write_oom_score(value: &[u8]) -> std::io::Result<()> {
+    // SAFETY: the path is terminated and the slice stays readable throughout write. Capture errno
+    // before closing our descriptor, without allocating or taking any locks after fork.
+    unsafe {
+        let fd = loop {
+            let fd = libc::open(
                 c"/proc/self/oom_score_adj".as_ptr(),
                 libc::O_WRONLY | libc::O_CLOEXEC,
             );
-            if score >= 0 {
-                libc::write(score, b"0".as_ptr().cast(), 1);
-                libc::close(score);
+            if fd >= 0 {
+                break fd;
             }
-            Ok(())
-        });
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EINTR) {
+                return Err(err);
+            }
+        };
+        let result = loop {
+            let written = libc::write(fd, value.as_ptr().cast(), value.len());
+            if written >= 0 {
+                break if written as usize == value.len() {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from_raw_os_error(libc::EIO))
+                };
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EINTR) {
+                break Err(err);
+            }
+        };
+        libc::close(fd);
+        result
     }
-    cmd
 }
 
 /// A command run as an account creates files with 0027, like the account's own file tools
@@ -2614,13 +2641,46 @@ mod tests {
 
     #[test]
     fn a_started_program_does_not_inherit_the_agents_memory_protection() {
+        use std::os::unix::process::CommandExt;
+
+        const PROBE: &str = "XPANEL_TEST_OOM_CHILD";
         const SCORE: &str = "/proc/self/oom_score_adj";
-        // A test may only raise its own score; a child gets the same whichever way it differs.
-        let own = std::fs::read_to_string(SCORE).unwrap();
-        std::fs::write(SCORE, "300").unwrap();
-        let shown = super::host_program("/bin/cat").arg(SCORE).output();
-        std::fs::write(SCORE, own.trim()).unwrap();
-        assert_eq!(String::from_utf8_lossy(&shown.unwrap().stdout).trim(), "0");
+        if std::env::var_os(PROBE).is_some() {
+            assert_eq!(std::fs::read_to_string(SCORE).unwrap().trim(), "300");
+            let shown = super::host_program("/bin/cat").arg(SCORE).output().unwrap();
+            assert!(shown.status.success());
+            assert_eq!(String::from_utf8_lossy(&shown.stdout).trim(), "0");
+            assert_eq!(std::fs::read_to_string(SCORE).unwrap().trim(), "300");
+            println!("checked child score");
+            return;
+        }
+
+        // A score is shared by every thread of the test process. Give just this probe a
+        // nonzero score and let it exercise the same command constructor the agent uses.
+        let mut probe = std::process::Command::new(std::env::current_exe().unwrap());
+        probe
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(PROBE, "1");
+        // SAFETY: only the forked child changes its score, using async-signal-safe operations.
+        unsafe { probe.pre_exec(|| super::write_oom_score(b"300")) };
+        let result = probe.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("checked child score"));
+    }
+
+    #[test]
+    fn the_program_does_not_start_if_the_kernel_rejects_the_score() {
+        use std::os::unix::process::CommandExt;
+
+        let mut cmd = super::host_program("/bin/true");
+        // SAFETY: only the forked child attempts the invalid procfs write.
+        unsafe { cmd.pre_exec(|| super::write_oom_score(b"invalid")) };
+        let err = cmd.output().unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
     }
 
     #[tokio::test]
