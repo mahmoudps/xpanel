@@ -1,6 +1,7 @@
 # What CloudPanel's own database says, one row a line: `record`, its table and the row as JSON with TAB
 # between them, `record TAB end` last. It comes before the answer of `generic.sh` and takes the same
-# arguments. The database is opened to be read alone, and no password of it is taken.
+# arguments. The database is opened to be read alone, and no password of it is taken. CloudPanel holds
+# it while it writes, for longer on a busy disk. `record TAB failed` says why it was not read.
 cloudpanel() (
 set -uo pipefail
 export LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -23,11 +24,12 @@ TABLES = {
     "nodejs_settings": "site_id nodejs_version port",
     "python_settings": "site_id python_version port",
 }
-db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(sys.argv[1]), uri=True)
+sys.excepthook = lambda _kind, why, _at: print("record\tfailed\t%s" % " ".join(str(why).split()))
+db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(sys.argv[1]), uri=True, timeout=60)
 for table, wanted in TABLES.items():
     has = {row[1] for row in db.execute('PRAGMA table_info("%s")' % table)}
     if table == "site" and not {"id", "domain_name", "user"} <= has:
-        sys.exit("the site table has another form")
+        raise ValueError("the site table has another form")
     columns = [name for name in wanted.split() if name in has]
     if columns:
         names = ", ".join('"%s"' % name for name in columns)

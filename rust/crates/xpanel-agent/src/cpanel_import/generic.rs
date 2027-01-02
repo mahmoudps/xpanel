@@ -240,6 +240,7 @@ impl Server {
         let mut s = Self::default();
         let mut pool = false;
         let mut records_end = false;
+        let mut why = "";
         for line in said.lines() {
             let (kind, rest) = line.split_once('\t').unwrap_or((line, ""));
             let words: Vec<&str> = rest.split('\t').collect();
@@ -247,6 +248,7 @@ impl Server {
             match (kind, words.as_slice()) {
                 ("record", ["panel", panel]) => s.panel = (*panel).to_owned(),
                 ("record", ["end", ..]) => records_end = true,
+                ("record", ["failed", reason]) => why = reason,
                 ("record", _) => s
                     .records
                     .push(words.iter().map(|w| (*w).to_owned()).collect()),
@@ -359,8 +361,10 @@ impl Server {
         }
         if !s.panel.is_empty() && !records_end {
             return Err(invalid(format!(
-                "the records of {} on the source server were not read to their end",
-                clip(&s.panel, 32)
+                "the records of {} on the source server were not read to their end{}{}",
+                clip(&s.panel, 32),
+                if why.is_empty() { "" } else { ": " },
+                clip(why, 200)
             )));
         }
         Ok(s)
