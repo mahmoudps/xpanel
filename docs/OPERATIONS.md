@@ -647,7 +647,7 @@ The job of an update that was cut, as by a power failure, ends within 15 minutes
 
 The agent samples each account's usage every pass in one transaction. Samples older than a day keep one per account and quarter of an hour, and all go after 8 days.
 
-`OOMScoreAdjust=-500` makes the agent one of the last processes the kernel ends when memory is short. The programs it starts, such as `tar` and `mariadb-dump`, are ordinary candidates, and the loss of one does not stop the agent (`OOMPolicy=continue`, from systemd 243). The command executor resets the child process’s OOM score adjustment to 0 before execution. If the kernel rejects the reset, the command fails to start and the caller receives the operating system error.
+`OOMScoreAdjust=-500` makes the agent one of the last processes the kernel ends when memory is short. The programs it starts, such as `tar` and `mariadb-dump`, are ordinary candidates, and the loss of one does not stop the agent (`OOMPolicy=continue`, from systemd 243). Before execution, the command executor raises a negative OOM score adjustment to 0. It preserves any nonnegative adjustment set by the service manager. If the child cannot check its score or remove inherited protection, the command fails to start with the operating system error.
 
 ## Account limits
 

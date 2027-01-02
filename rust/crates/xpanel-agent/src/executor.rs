@@ -1990,52 +1990,46 @@ fn replace_file<'a>(
     Ok(())
 }
 
-/// A program the agent starts. The kernel ends the agent last when memory is short
-/// (`OOMScoreAdjust` in its unit), and a dump or an archive it runs would inherit that; it is an
-/// ordinary candidate again.
+/// A dump or archive must not inherit the agent's protection from the OOM killer.
+/// Preserve a supervisor's positive adjustment, which already makes the child less protected.
 pub(crate) fn host_program(path: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut cmd = std::process::Command::new(path);
-    // SAFETY: the hook uses only async-signal-safe operations in the forked child.
+    // SAFETY: the child uses a static C string and unbuffered descriptor operations only.
     unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || write_oom_score(b"0"));
+        std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+            let fd = retry_interrupted(|| {
+                nix::fcntl::open(
+                    c"/proc/self/oom_score_adj",
+                    OFlag::O_RDWR | OFlag::O_CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(std::io::Error::from)
+            })?;
+            drop_oom_protection(&File::from(fd))
+        });
     }
     cmd
 }
 
-// procfs consumes a score as a single record. A short write cannot be continued as a second one.
-fn write_oom_score(value: &[u8]) -> std::io::Result<()> {
-    // SAFETY: the path is terminated and the slice stays readable throughout write. Capture errno
-    // before closing our descriptor, without allocating or taking any locks after fork.
-    unsafe {
-        let fd = loop {
-            let fd = libc::open(
-                c"/proc/self/oom_score_adj".as_ptr(),
-                libc::O_WRONLY | libc::O_CLOEXEC,
-            );
-            if fd >= 0 {
-                break fd;
-            }
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::EINTR) {
-                return Err(err);
-            }
-        };
-        let result = loop {
-            let written = libc::write(fd, value.as_ptr().cast(), value.len());
-            if written >= 0 {
-                break if written as usize == value.len() {
-                    Ok(())
-                } else {
-                    Err(std::io::Error::from_raw_os_error(libc::EIO))
-                };
-            }
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::EINTR) {
-                break Err(err);
-            }
-        };
-        libc::close(fd);
-        result
+fn retry_interrupted<T>(mut call: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    loop {
+        match call() {
+            Err(e) if e.raw_os_error() == Some(libc::EINTR) => continue,
+            result => return result,
+        }
+    }
+}
+
+fn drop_oom_protection(mut score: &File) -> std::io::Result<()> {
+    // procfs returns a signed decimal. A positional read leaves the write offset at zero.
+    let mut first = [0];
+    match retry_interrupted(|| score.read_at(&mut first, 0))? {
+        1 if first[0].is_ascii_digit() => Ok(()),
+        1 if first[0] == b'-' => match retry_interrupted(|| score.write(b"0"))? {
+            1 => Ok(()),
+            _ => Err(std::io::Error::from_raw_os_error(libc::EIO)),
+        },
+        _ => Err(std::io::Error::from_raw_os_error(libc::EIO)),
     }
 }
 
@@ -2641,46 +2635,51 @@ mod tests {
 
     #[test]
     fn a_started_program_does_not_inherit_the_agents_memory_protection() {
-        use std::os::unix::process::CommandExt;
-
-        const PROBE: &str = "XPANEL_TEST_OOM_CHILD";
         const SCORE: &str = "/proc/self/oom_score_adj";
-        if std::env::var_os(PROBE).is_some() {
-            assert_eq!(std::fs::read_to_string(SCORE).unwrap().trim(), "300");
-            let shown = super::host_program("/bin/cat").arg(SCORE).output().unwrap();
-            assert!(shown.status.success());
-            assert_eq!(String::from_utf8_lossy(&shown.stdout).trim(), "0");
-            assert_eq!(std::fs::read_to_string(SCORE).unwrap().trim(), "300");
-            println!("checked child score");
-            return;
-        }
-
-        // A score is shared by every thread of the test process. Give just this probe a
-        // nonzero score and let it exercise the same command constructor the agent uses.
-        let mut probe = std::process::Command::new(std::env::current_exe().unwrap());
-        probe
-            .args([
-                "--exact",
-                std::thread::current().name().unwrap(),
-                "--nocapture",
-            ])
-            .env(PROBE, "1");
-        // SAFETY: only the forked child changes its score, using async-signal-safe operations.
-        unsafe { probe.pre_exec(|| super::write_oom_score(b"300")) };
-        let result = probe.output().unwrap();
-        assert!(result.status.success(), "{result:?}");
-        assert!(String::from_utf8_lossy(&result.stdout).contains("checked child score"));
+        let parent = std::fs::read_to_string(SCORE).unwrap();
+        let inherited: i32 = parent.trim().parse().unwrap();
+        let shown = super::host_program("/bin/cat").arg(SCORE).output().unwrap();
+        assert!(shown.status.success());
+        let child: i32 = std::str::from_utf8(&shown.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(child, inherited.max(0));
+        assert_eq!(std::fs::read_to_string(SCORE).unwrap(), parent);
     }
 
     #[test]
-    fn the_program_does_not_start_if_the_kernel_rejects_the_score() {
+    fn only_a_protected_child_needs_a_score_write() {
+        use nix::sys::memfd::{MFdFlags, memfd_create};
+        use std::fs::File;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::FileExt;
+
+        let score = File::from(memfd_create(c"score", MFdFlags::MFD_CLOEXEC).unwrap());
+        let readonly = File::open(format!("/proc/self/fd/{}", score.as_raw_fd())).unwrap();
+        for inherited in [b"0".as_slice(), b"200"] {
+            score.write_all_at(inherited, 0).unwrap();
+            super::drop_oom_protection(&readonly).unwrap();
+        }
+        score.write_all_at(b"-500", 0).unwrap();
+        let err = super::drop_oom_protection(&readonly).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EBADF));
+        super::drop_oom_protection(&score).unwrap();
+        let mut first = [0];
+        score.read_exact_at(&mut first, 0).unwrap();
+        assert_eq!(first, *b"0");
+    }
+
+    #[test]
+    fn a_failed_score_check_prevents_execution() {
         use std::os::unix::process::CommandExt;
 
-        let mut cmd = super::host_program("/bin/true");
-        // SAFETY: only the forked child attempts the invalid procfs write.
-        unsafe { cmd.pre_exec(|| super::write_oom_score(b"invalid")) };
-        let err = cmd.output().unwrap_err();
-        assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+        let empty = std::fs::File::open("/dev/null").unwrap();
+        let mut cmd = std::process::Command::new("/bin/true");
+        // SAFETY: use the same unbuffered hook with a descriptor that returns no score.
+        unsafe { cmd.pre_exec(move || super::drop_oom_protection(&empty)) };
+        assert_eq!(cmd.output().unwrap_err().raw_os_error(), Some(libc::EIO));
     }
 
     #[tokio::test]
