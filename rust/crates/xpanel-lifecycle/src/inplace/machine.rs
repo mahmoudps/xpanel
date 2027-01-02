@@ -1166,8 +1166,8 @@ impl<'a> Engine<'a> {
                 cached.extend(planner.packager()?.installed(host, &names)?);
             }
             let moved = planner.quarantine_paths()?;
-            let own = planner.facts()?.packages;
-            let own = |name: &str| own.iter().any(|g| panels::glob_match(g, name));
+            let facts = planner.facts()?;
+            let own = |name: &str, version: &str| panels::own_package(facts, name, version);
             snapshot::hold_packages(host, dir, planner.packager()?, &cached, own, &moved)?;
             to_json(&packages).map(Some)
         })?;
@@ -1182,8 +1182,7 @@ impl<'a> Engine<'a> {
             Ok(Some(format!("{files} files outside the adopted trees")))
         })?;
         self.step(Phase::Snapshot, "snapshot-database-users", &none, || {
-            let users =
-                snapshot::record_database_users(host, dir, &self.run.plan.inventory.accounts)?;
+            let users = snapshot::record_database_users(host, dir, &self.run.plan)?;
             Ok(Some(format!("{users} users")))
         })?;
         self.step(Phase::Snapshot, "snapshot-manifest", &none, || {

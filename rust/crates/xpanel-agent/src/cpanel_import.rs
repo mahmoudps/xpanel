@@ -5708,6 +5708,7 @@ fn php_settings(s: &mut ReadState, domains: &[PlanDomain]) -> Vec<UserIniFile> {
             continue;
         }
         let in_site = domains.iter().flat_map(PlanDomain::doc_roots).any(|root| {
+            let root = behind_links(&s.home_links, root);
             root.is_empty() || folder == root || folder.starts_with(&format!("{root}/"))
         });
         if !ini.carried.is_empty() && !in_site {

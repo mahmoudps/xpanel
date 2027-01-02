@@ -413,9 +413,10 @@ pub fn parse_trusted_proxy_policy(
     for raw in &policy.cidrs {
         let parsed = parse_cidr_strict(raw, "trusted proxy")?;
         let too_broad = match parsed.version {
-            crate::validate::IpVersion::V4 => parsed.prefix < 16,
+            // Networks as large as the ones Cloudflare publishes pass.
+            crate::validate::IpVersion::V4 => parsed.prefix < 10,
             crate::validate::IpVersion::V6 => {
-                parsed.prefix < 32 || !cidr_contains(global_v6, parsed.ip())
+                parsed.prefix < 24 || !cidr_contains(global_v6, parsed.ip())
             }
         };
         let overlaps_forbidden = FORBIDDEN_NETS.iter().any(|f| {
@@ -3813,5 +3814,33 @@ mod compression_tests {
             assert!(rendered.content.contains(line), "{line}");
         }
         assert!(!rendered.content.contains("deny all"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_networks_of_a_cdn_are_trusted_and_broader_ones_are_not() {
+        let trusts = |cidr: &str| {
+            let policy = TrustedProxyPolicy {
+                cidrs: vec![cidr.to_owned()],
+                ..Default::default()
+            };
+            parse_trusted_proxy_policy(&policy, &[]).is_ok()
+        };
+        // Four of the networks Cloudflare publishes, its largest among them.
+        for cidr in [
+            "104.16.0.0/13",
+            "162.158.0.0/15",
+            "2a06:98c0::/29",
+            "2606:4700::/32",
+        ] {
+            assert!(trusts(cidr), "{cidr}");
+        }
+        for cidr in ["104.0.0.0/8", "2a00::/12", "10.0.0.0/8", "192.128.0.0/10"] {
+            assert!(!trusts(cidr), "{cidr}");
+        }
     }
 }

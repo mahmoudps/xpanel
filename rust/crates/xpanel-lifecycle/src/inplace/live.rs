@@ -437,6 +437,9 @@ impl Parts for Live {
         plan: &Plan,
         installer_args: &[String],
     ) -> Result<Vec<Notice>> {
+        if plan.detection.panel == Panel::Cloudpanel && plan.detection.database.is_some() {
+            panels::cloudpanel::open_socket(host)?;
+        }
         if let Some(sign_in) = database_admin(host, plan)?
             && !exists(host, Path::new(DATABASE_ADMIN))
         {
@@ -948,6 +951,10 @@ fn database_admin(host: &dyn Host, plan: &Plan) -> Result<Option<Vec<u8>>> {
         })
     };
     if answers("--no-defaults") {
+        return Ok(None);
+    }
+    // The install makes the one it lacks ([`panels::cloudpanel::open_socket`]).
+    if plan.detection.panel == Panel::Cloudpanel && panels::cloudpanel::lacks_socket(host)? {
         return Ok(None);
     }
     for file in DATABASE_CLIENT_FILES {

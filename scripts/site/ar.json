@@ -217,7 +217,7 @@
     "status": "صفحة الحالة",
     "replace": {
       "ask": "هل تحلّ محل لوحتي الحالية على الخادم نفسه؟",
-      "answer": "نعم مع HestiaCP وCyberPanel وDirectAdmin وaaPanel، على الأنظمة المذكورة في {moving}. أما من cPanel وPlesk وVirtualmin وCloudPanel فتنقل الحسابات إلى خادم جديد."
+      "answer": "نعم مع HestiaCP وCyberPanel وDirectAdmin وCloudPanel وaaPanel، على الأنظمة المذكورة في {moving}. أما من cPanel وPlesk وVirtualmin فتنقل الحسابات إلى خادم جديد."
     },
     "moving": "صفحة النقل",
     "help": {
@@ -627,7 +627,7 @@
       "place": {
         "name": "على الخادم نفسه",
         "text": "تبقى الملفات وقواعد البيانات والبريد على قرصها، وتحل xPanel محل اللوحة القديمة. وأمر واحد يعيد القديمة ما دمت لم تُزلها.",
-        "from": "من HestiaCP وCyberPanel وDirectAdmin وaaPanel، على الأنظمة أدناه"
+        "from": "من HestiaCP وCyberPanel وDirectAdmin وCloudPanel وaaPanel، على الأنظمة أدناه"
       },
       "live": {
         "name": "بين خادمي xPanel",
@@ -899,7 +899,7 @@
       },
       "existing": {
         "ask": "هل أثبّتها على خادم عليه مواقع؟",
-        "answer": "ليس بجانب لوحة أخرى. خذ خادمًا جديدًا وانقل الحسابات إليه. ويمكن أيضًا تحويل خادم عليه HestiaCP أو CyberPanel أو DirectAdmin أو aaPanel في مكانه، على الأنظمة المذكورة في {moving}."
+        "answer": "ليس بجانب لوحة أخرى. خذ خادمًا جديدًا وانقل الحسابات إليه. ويمكن أيضًا تحويل خادم عليه HestiaCP أو CyberPanel أو DirectAdmin أو CloudPanel أو aaPanel في مكانه، على الأنظمة المذكورة في {moving}."
       },
       "web": {
         "ask": "ما خادم الويب الذي تستخدمه؟",

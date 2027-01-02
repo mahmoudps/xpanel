@@ -4,6 +4,7 @@
 //! release's live reader, `xpanel-agent inplace-read`, so no panel record is parsed twice.
 
 pub mod aapanel;
+pub mod cloudpanel;
 pub mod cpanel;
 pub mod cyberpanel;
 pub mod directadmin;
@@ -65,13 +66,14 @@ const SYSTEM_FOLDERS: [&str; 10] = [
 ];
 
 /// The panels told by their marker files, in the order they are named when several are present.
-const MARKED: [Panel; 6] = [
+const MARKED: [Panel; 7] = [
     Panel::Cpanel,
     Panel::Directadmin,
     Panel::Plesk,
     Panel::Hestia,
     Panel::Cyberpanel,
     Panel::Aapanel,
+    Panel::Cloudpanel,
 ];
 
 /// Folders of the system itself: never moved, whatever a panel's lists say.
@@ -153,6 +155,7 @@ pub fn facts(panel: Panel) -> &'static PanelFacts {
         Panel::Hestia => &hestia::FACTS,
         Panel::Cyberpanel => &cyberpanel::FACTS,
         Panel::Aapanel => &aapanel::FACTS,
+        Panel::Cloudpanel => &cloudpanel::FACTS,
         Panel::Generic => &generic::FACTS,
     }
 }
@@ -172,6 +175,7 @@ pub fn detect(host: &dyn Host) -> Result<Detection> {
         Panel::Hestia => hestia::version(host),
         Panel::Cyberpanel => cyberpanel::version(host),
         Panel::Aapanel => aapanel::version(host),
+        Panel::Cloudpanel => cloudpanel::version(host),
         Panel::Generic => None,
     };
     let debian = debian_family(host);
@@ -295,6 +299,7 @@ pub fn plan(
         Panel::Hestia => hestia::accounts(host),
         Panel::Cyberpanel => cyberpanel::accounts(host).map(|ids| (ids, Vec::new())),
         Panel::Aapanel => self::listed(host, panel).map(|ids| (ids, Vec::new())),
+        Panel::Cloudpanel => cloudpanel::accounts(host).map(|ids| (ids, Vec::new())),
         Panel::Generic => generic::accounts(host).map(|ids| (ids, Vec::new())),
     };
     let (ids, without_domain) = listed.unwrap_or_else(|why| {
@@ -372,8 +377,8 @@ pub fn plan(
         Panel::Plesk => plesk::packages(host)?,
         Panel::Hestia => hestia::packages(host)?,
         Panel::Cyberpanel => cyberpanel::packages(host)?,
-        // Neither has packages of limits.
-        Panel::Aapanel | Panel::Generic => Vec::new(),
+        // None of them has packages of limits.
+        Panel::Aapanel | Panel::Cloudpanel | Panel::Generic => Vec::new(),
     };
 
     // A log on another filesystem than xPanel's logs stays where it lies.
@@ -426,6 +431,9 @@ pub fn plan(
     if panel == Panel::Aapanel {
         aapanel::retire(host, &mut retired)?;
     }
+    if panel == Panel::Cloudpanel {
+        cloudpanel::retire(host, &accounts, &mut retired)?;
+    }
     if panel == Panel::Directadmin {
         let packager = if debian { Packager::Apt } else { Packager::Dnf };
         let database = detection.built_database.as_ref();
@@ -434,7 +442,7 @@ pub fn plan(
     }
     let leaving = leaving_logins(&accounts, &retired);
     retire_rotations(host, &leaving, &mut retired, &mut notices)?;
-    server_task_notices(host, &leaving, &mut notices)?;
+    server_task_notices(host, &leaving, &retired, &mut notices)?;
     let named = match panel {
         Panel::Cpanel => cpanel::addresses(host),
         Panel::Directadmin => directadmin::addresses(host)?,
@@ -500,6 +508,13 @@ pub fn plan(
     }
     if panel == Panel::Cpanel {
         notices.extend(cpanel::front_notice(host, &retired));
+    }
+    if panel == Panel::Cloudpanel {
+        cloudpanel::ending_notices(&accounts, &mut notices);
+        refusals.extend(cloudpanel::unsupported(
+            host,
+            detection.panel_version.as_deref(),
+        )?);
     }
     let refused = checks::refused_certificates(host, &accounts);
     if !refused.is_empty() {
@@ -1751,15 +1766,19 @@ fn retire_rotations(
 }
 
 /// Names the tasks of the server's own files that run as a login of `leaving`: cron skips the
-/// whole file for one it cannot find.
+/// whole file for one it cannot find. A file that leaves with the panel has none to name.
 fn server_task_notices(
     host: &dyn Host,
     leaving: &BTreeSet<String>,
+    retired: &Retired,
     notices: &mut Vec<Notice>,
 ) -> Result<()> {
     let own = list_dir(host, "/etc/cron.d")?;
     let own = own.iter().map(|(name, _)| format!("/etc/cron.d/{name}"));
     for file in std::iter::once("/etc/crontab".to_owned()).chain(own) {
+        if retired.paths.iter().any(|p| p == Path::new(&file)) {
+            continue;
+        }
         let text = read_text(host, &file).unwrap_or_default();
         let login = text.lines().find_map(|line| {
             let line = line.trim();
@@ -1840,10 +1859,8 @@ fn retired(
         .filter(|p| {
             !stack::kept(&p.name)
                 && !ols(stack::OPENLITESPEED_PACKAGES, &p.name)
-                && f.packages
-                    .iter()
-                    .chain(replaced)
-                    .any(|g| glob_match(g, &p.name))
+                && (own_package(f, &p.name, &p.version)
+                    || replaced.iter().any(|g| glob_match(g, &p.name)))
         })
         .map(|p| p.name.clone())
         .collect();
@@ -1940,6 +1957,12 @@ fn retired(
         cron_marks: f.cron_marks.iter().map(|m| (*m).to_owned()).collect(),
         deferred,
     })
+}
+
+/// Whether an installed package is the panel's own, which no source may give back.
+pub(crate) fn own_package(f: &PanelFacts, name: &str, version: &str) -> bool {
+    f.packages.iter().any(|g| glob_match(g, name))
+        || f.panel == Panel::Cloudpanel && cloudpanel::built(version)
 }
 
 /// The way out where no conversion is open.
@@ -2253,6 +2276,7 @@ pub fn panel_name(panel: Panel) -> &'static str {
         Panel::Hestia => "hestia",
         Panel::Cyberpanel => "cyberpanel",
         Panel::Aapanel => "aapanel",
+        Panel::Cloudpanel => "cloudpanel",
         Panel::Generic => "generic",
     }
 }
@@ -2851,14 +2875,16 @@ impl LiveDatabase {
     }
 }
 
-/// Writes the root sign-in to a database server the panel built ([`database_sign_in`]), while the
-/// panel is there to give it.
+/// Writes the root sign-in to a database server the panel built, or whose root only the panel can
+/// sign in ([`database_sign_in`]), while the panel is there to give it.
 pub(crate) fn write_database_sign_in(host: &dyn Host) -> Result<()> {
     let there = |panel: Panel| facts(panel).markers.iter().any(|m| exists(host, m));
     let text = if there(Panel::Aapanel) {
         aapanel::sign_in(host)?
     } else if there(Panel::Directadmin) {
         directadmin::sign_in(host)
+    } else if there(Panel::Cloudpanel) {
+        cloudpanel::sign_in(host)
     } else {
         None
     };

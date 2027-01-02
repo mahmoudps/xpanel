@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use xpanel_core::Result;
 use xpanel_lifecycle::inplace::model::{Host, Panel};
+use xpanel_lifecycle::inplace::panels::panel_name;
+use xpanel_os::validate::sanitize_php_ini;
 
 use super::formats::{
     Entry, Origin, Source, WEBMAIL, Walk, add_domain, add_wildcard, add_wildcard_name, crypt_hash,
@@ -152,6 +154,10 @@ pub(super) struct Served {
     pub(super) names: Vec<String>,
     /// Its folder below the account's.
     pub(super) root: String,
+    /// The same folder as the web server names it, where that goes through a link of the account:
+    /// a site put out release by release stays on the link that names the current one.
+    #[serde(default)]
+    linked: Option<String>,
     pub(super) php: Option<String>,
     force_https: bool,
     #[serde(default)]
@@ -548,6 +554,7 @@ impl Server {
             let named = [("cert", &site.cert), ("key", &site.key)]
                 .into_iter()
                 .filter_map(|(kind, path)| Some((kind, path.clone()?)))
+                .chain(site.by_name.iter().cloned())
                 .chain(site.guarded.iter().map(|g| ("password", g.file.clone())));
             for (kind, path) in named {
                 let file = (kind.to_owned(), path);
@@ -556,16 +563,22 @@ impl Server {
                 }
             }
             let rewrites = site.rewrites();
+            // One outside the home stays a path of the server, which the review names.
+            let root = match real == folder {
+                true => String::new(),
+                false => home_rel(&real, folder).unwrap_or(real),
+            };
+            let named = site.root.as_deref().filter(|_| !root.starts_with('/'));
+            let linked = named
+                .and_then(|r| home_rel(r, &account.home).or_else(|| home_rel(r, folder)))
+                .filter(|r| *r != root && !r.is_empty());
             account.sites.push(Served {
                 name: main_name(&site)
                     .or_else(|| site.names.first().cloned())
                     .unwrap_or_default(),
                 names: site.names,
-                // One outside the home stays a path of the server, which the review names.
-                root: match real == folder {
-                    true => String::new(),
-                    false => home_rel(&real, folder).unwrap_or(real),
-                },
+                root,
+                linked,
                 php: site.php,
                 force_https: site.force_https,
                 root_slash: site.root_slash,
@@ -952,9 +965,17 @@ impl Server {
             } else if web.apache && site.php.is_none() {
                 site.php.clone_from(&web.module);
             }
+            for (kind, file) in [("cert", &mut site.cert), ("key", &mut site.key)] {
+                if let Some(files) = file.as_ref().and_then(|f| found.picked.get(f)) {
+                    *file = files.first().cloned();
+                    let more = files.iter().skip(1).map(|f| (kind, f.clone()));
+                    site.by_name.extend(more);
+                }
+            }
             for path in [&mut site.root, &mut site.cert, &mut site.key]
                 .into_iter()
                 .flatten()
+                .chain(site.by_name.iter_mut().map(|(_, file)| file))
                 .chain(site.guarded.iter_mut().map(|g| &mut g.file))
             {
                 *path = absolute(path.trim_end_matches('/'), base);
@@ -1027,6 +1048,8 @@ struct Found<'a> {
     hosts: Vec<&'a Directive>,
     /// The first server behind each `upstream` name.
     upstreams: BTreeMap<String, String>,
+    /// What each variable of a `map` can be.
+    picked: BTreeMap<String, Vec<String>>,
     /// Where Apache sends the PHP files of every site that says nothing else.
     handler: Option<String>,
     ports: BTreeSet<String>,
@@ -1061,6 +1084,11 @@ impl<'a> Found<'a> {
                     if let Some(at) = server.and_then(|x| x.args.first()) {
                         self.upstreams.insert(first.to_owned(), spot(at));
                     }
+                }
+                "map" => {
+                    let values = d.block().iter().filter_map(|x| x.args.first()).cloned();
+                    let variable = d.args.last().cloned().unwrap_or_default();
+                    self.picked.entry(variable).or_default().extend(values);
                 }
                 "virtualhost" => {
                     self.hosts.push(d);
@@ -1136,6 +1164,26 @@ fn spot(text: &str) -> String {
     address.split('/').next().unwrap_or(address).to_owned()
 }
 
+/// Whether a condition asks for nothing but the name or the scheme a visitor came by.
+fn of_name_or_scheme(args: &[&str]) -> bool {
+    const NAMES: [&str; 8] = [
+        "host",
+        "http:x-forwarded-proto",
+        "http_host",
+        "http_x_forwarded_proto",
+        "https",
+        "request_scheme",
+        "scheme",
+        "server_",
+    ];
+    let said = args.join(" ").to_ascii_lowercase();
+    said.split(['$', '%'])
+        .skip(1)
+        .map(|v| v.trim_start_matches('{'))
+        .filter(|v| v.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .all(|v| NAMES.iter().any(|n| v.starts_with(n)))
+}
+
 /// Where a block sends all its visitors, when that is all it does with them. A condition on the
 /// name or the scheme they came by counts, as the tools that make certificates write it.
 fn sent(block: &[Directive], site: &Site) -> Option<Sent> {
@@ -1170,6 +1218,7 @@ fn sent(block: &[Directive], site: &Site) -> Option<Sent> {
                     let moved = ["301", "permanent"].iter().any(|w| flags.contains(w));
                     out.push((if moved { "301" } else { "302" }, target));
                 }
+                ("if", _) if !of_name_or_scheme(&args) => {}
                 ("if" | "ifmodule", _) | ("location", ["/"]) => aims(d.block(), out),
                 _ => {}
             }
@@ -1301,6 +1350,11 @@ fn plain_path(path: &str) -> bool {
 }
 
 impl Served {
+    /// The folder the site opens here.
+    fn named_root(&self) -> &str {
+        self.linked.as_deref().unwrap_or(&self.root)
+    }
+
     fn site(&self) -> Site {
         let mut site = Site {
             names: self.names.clone(),
@@ -1412,8 +1466,8 @@ impl Account {
     }
 }
 
-/// The account `user` of this server, read where it lies.
-pub(super) fn layout(host: &dyn Host, user: &str) -> Result<Layout> {
+/// The account `user` of this server, which runs `panel` or none, read where it lies.
+pub(super) fn layout(host: &dyn Host, panel: Panel, user: &str) -> Result<Layout> {
     let login = login(host, user)?
         .ok_or_else(|| invalid(format!("the system has no user {}", clip(user, 64))))?;
     if login.uid == 0 {
@@ -1426,7 +1480,7 @@ pub(super) fn layout(host: &dyn Host, user: &str) -> Result<Layout> {
     let below = root.trim_end_matches('/');
     let words = ["/bin/bash", "-s", "--", "whole", below];
     let said = host
-        .run(&words, Some(FACTS.as_bytes()))
+        .run(&words, Some(facts_of(panel_name(panel)).as_bytes()))
         .map_err(|e| invalid(format!("the services of this server were not asked: {e}")))?;
     let server = Server::parse(&String::from_utf8_lossy(&said.stdout))?;
     server.checked()?;
@@ -1453,7 +1507,7 @@ pub(super) fn layout(host: &dyn Host, user: &str) -> Result<Layout> {
     )?;
     let mut certificates = Vec::new();
     for (at, (kind, path)) in account.files.iter().enumerate() {
-        if kind != "password"
+        if (kind != "password" || account.recorded.is_some())
             && let Ok(pem) = named_file(host, Path::new(path))
         {
             t.add(&format!("files/{at}"), &pem)?;
@@ -1476,7 +1530,7 @@ pub(super) fn layout(host: &dyn Host, user: &str) -> Result<Layout> {
         roots: vec![Root::new("home", &account.real)],
         home: PathBuf::from(&account.real),
         databases: account.databases,
-        client: client(host, Panel::Generic),
+        client: client(host, panel),
         certificates,
         backups: Vec::new(),
         logs,
@@ -1561,11 +1615,13 @@ pub(super) fn read(
     if d.real != d.home {
         w.s.old_homes.push(d.real.clone());
     }
-    // In place the files stay where they lie: what the web server adds is named, not written.
-    let live = w.s.recorder.is_some();
-    let place = if live { "" } else { d.place() };
+    let in_place = w.s.recorder.is_some();
+    let place = if in_place { "" } else { d.place() };
     w.s.old_home_place = place.to_owned();
-    if !live {
+    // In place a server without a panel keeps its files as they are: what its web server adds is
+    // named, not written. A panel that keeps the rules of its sites there writes none in their files.
+    let only_named = in_place && d.recorded.is_none();
+    if !only_named {
         for site in &d.sites {
             w.hold_htaccess(&join(place, &site.root));
         }
@@ -1574,7 +1630,7 @@ pub(super) fn read(
     w.walk(src, &mut |w, e, body| {
         on_entry(&d, place, &mut texts, w, e, body)
     })?;
-    finish(&d, place, &texts, live, w, now_iso)
+    finish(&d, place, &texts, only_named, w, now_iso)
 }
 
 fn on_entry(
@@ -1626,7 +1682,7 @@ fn finish(
     d: &Account,
     place: &str,
     texts: &BTreeMap<String, String>,
-    live: bool,
+    only_named: bool,
     mut w: Walk<'_>,
     now_iso: &str,
 ) -> Result<ReadResult> {
@@ -1639,7 +1695,7 @@ fn finish(
             (_, Some(_)) => "subdomain",
             _ => "addon",
         };
-        let root = join(place, &site.root);
+        let root = join(place, site.named_root());
         let php = site.php.clone();
         add_domain(
             s,
@@ -1690,7 +1746,7 @@ fn finish(
         );
     }
     for site in &d.sites {
-        let root = join(place, &site.root);
+        let root = join(place, site.named_root());
         for below in site.names.iter().filter_map(|n| n.strip_prefix("*.")) {
             // A block may hold the names below a domain alone.
             if site.name.starts_with("*.") {
@@ -1765,19 +1821,25 @@ fn finish(
     s.cron = Some(cron.unwrap_or_else(|| d.cron.clone()));
     name_the_rest(s, d);
     let mut written = BTreeSet::new();
+    let mut php_ini = BTreeMap::new();
     let places = places(&domains);
     for site in &d.sites {
         let folder = join(place, &site.root);
-        if live || !written.insert(folder.clone()) {
-            for (code, message) in site.site().named(&site.name) {
+        let mut its = site.site();
+        if !only_named {
+            php_ini.insert(site.name.clone(), take_php_ini(&mut its));
+        }
+        if only_named || !written.insert(folder.clone()) {
+            for (code, message) in its.named(&site.name) {
                 w.s.warn(code, message, None);
             }
-            w.s.applications.site(&site.name, &site.site());
+            w.s.applications.site(&site.name, &its);
         } else {
             let users = |file: &str| texts.get(file).cloned();
-            carry(&mut w, &site.name, &folder, &site.site(), &places, &users)?;
+            carry(&mut w, &site.name, &folder, &its, &places, &users)?;
         }
     }
+    w.own_php(&domains, |name| php_ini.get(name));
     w.release_htaccess()?;
     w.dns_leftovers(
         &kept.zones,
@@ -1827,7 +1889,22 @@ fn finish(
             mail_route::leave_to_dns(&mut read.plan, listed);
         }
     }
+    for d in read.plan["domains"].as_array_mut().into_iter().flatten() {
+        let ini = d["name"].as_str().and_then(|name| php_ini.get(name));
+        super::own_php_ini(d, ini.into_iter().flatten());
+    }
     Ok(read)
+}
+
+/// Takes out of `site` the PHP settings the panel keeps for a site. In its folder they would go
+/// with the next release that is put there.
+fn take_php_ini(site: &mut Site) -> BTreeMap<String, String> {
+    let kept =
+        |one: &(String, String)| sanitize_php_ini(&BTreeMap::from([one.clone()]), None).is_ok();
+    let all = std::mem::take(&mut site.php_values);
+    let (own, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(kept);
+    site.php_values = rest;
+    own.into_iter().collect()
 }
 
 /// The FTP server's own logins, each on the account's main domain unless it names one of its own.
@@ -2080,13 +2157,15 @@ signs() {
         file(
             "etc/nginx/vhosts/shop/site.conf",
             r#"
+map $ssl_server_name $shop_cert { default /etc/ssl/shop.crt; ~^[^.]+\.shop\.example$ /etc/ssl/below.crt; }
+map $ssl_server_name $shop_key { default /etc/ssl/shop.key; ~^[^.]+\.shop\.example$ /etc/ssl/below.key; }
 server { listen 80; server_name shop.example www.shop.example; return 301 https://$host$request_uri; }
 server {
     listen 443 ssl;
     server_name shop.example www.shop.example *.shop.example;
     root /var/www/shop/public;
-    ssl_certificate /etc/ssl/shop.crt;
-    ssl_certificate_key /etc/ssl/shop.key;
+    ssl_certificate $shop_cert;
+    ssl_certificate_key $shop_key;
     location / { try_files $uri /index.php; }
     location /staff { auth_basic "Staff"; auth_basic_user_file /etc/nginx/staff.pass; }
     location ~ \.php$ { fastcgi_pass unix:/var/run/php/shop.sock; }
@@ -2205,6 +2284,26 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
             "GRANT ALL PRIVILEGES ON `blog`.* TO `blog_app`@`localhost`",
         ),
     ];
+
+    #[test]
+    fn a_condition_on_the_path_does_not_send_the_whole_site_on() {
+        let source = web_config::Source {
+            include: &|_| None,
+            own: &|_| false,
+        };
+        let of = |text: &str| {
+            let block = web_config::whole(text, &source, false).unwrap();
+            sent(&block, &Site::default())
+        };
+        for home in ["$scheme != \"https\"", "$host = a.example"] {
+            let text = format!("if ({home}) {{ return 301 https://$host$request_uri; }}");
+            assert!(matches!(of(&text), Some(Sent::Home)), "{home}");
+        }
+        for some in ["$request_uri ~ ^/index\\.html$", "!-e $request_filename"] {
+            let text = format!("if ({some}) {{ return 301 https://$host/; }}");
+            assert!(of(&text).is_none(), "{some}");
+        }
+    }
 
     #[test]
     fn a_server_without_a_panel_offers_what_its_services_are_set_to() {
@@ -2401,6 +2500,8 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
             "\nhome\t/var/www/shop\n",
             "\tcert\t/etc/ssl/shop.crt\n",
             "\tkey\t/etc/ssl/shop.key\n",
+            "\tcert\t/etc/ssl/below.crt\n",
+            "\tkey\t/etc/ssl/below.key\n",
             "\tpassword\t/etc/nginx/staff.pass\n",
             "\ndatabase\tshop_live\n",
         ] {
@@ -2452,10 +2553,10 @@ server { server_name blog.example; location / { proxy_pass http://127.0.0.1:8080
         );
         assert_eq!(plan["cronJobs"].as_array().unwrap().len(), 1);
         let htaccess = String::from_utf8(files["public_html/public/.htaccess"].clone()).unwrap();
-        assert!(
-            htaccess.contains("/index.php") && htaccess.contains("300M"),
-            "{htaccess}"
-        );
+        assert!(htaccess.contains("/index.php"), "{htaccess}");
+        // A new release of the site does not take its PHP settings away.
+        assert!(!htaccess.contains("php_value"), "{htaccess}");
+        assert_eq!(shop["phpIni"], json!({ "memory_limit": "300M" }));
         assert!(files.contains_key("public_html/.env"));
         let c = codes(plan);
         for code in [

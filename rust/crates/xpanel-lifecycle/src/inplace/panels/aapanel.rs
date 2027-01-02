@@ -191,7 +191,7 @@ pub(super) fn version(host: &dyn Host) -> Option<String> {
     })
 }
 
-type Row = BTreeMap<String, String>;
+pub(super) type Row = BTreeMap<String, String>;
 
 /// Every row of a table of the panel's records. The panel makes many tables at their first use, so
 /// a missing one has no rows; those it has from its installation are [`RECORDS`].
@@ -222,7 +222,8 @@ fn find_rows(host: &dyn Host, table: &str) -> Result<Option<Vec<Row>>> {
     Ok(None)
 }
 
-fn rows_of(file: &Path, table: &str) -> rusqlite::Result<Option<Vec<Row>>> {
+/// Every row of `table` in an SQLite file, opened to be read alone; None without that table.
+pub(super) fn rows_of(file: &Path, table: &str) -> rusqlite::Result<Option<Vec<Row>>> {
     let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let there: i64 = db.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -254,7 +255,7 @@ fn rows_of(file: &Path, table: &str) -> rusqlite::Result<Option<Vec<Row>>> {
         .map(Some)
 }
 
-fn value<'r>(row: &'r Row, column: &str) -> &'r str {
+pub(super) fn value<'r>(row: &'r Row, column: &str) -> &'r str {
     row.get(column).map_or("", String::as_str)
 }
 

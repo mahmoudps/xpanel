@@ -2372,12 +2372,15 @@ fn files_of_the_server_that_name_a_login_that_leaves_are_set_aside_or_named() {
         "/etc/cron.d/shop",
         "# 1 1 * * * www no\n@daily www /srv/shop/daily\n",
     )
-    .file("/etc/cron.d/own", "5 5 * * * root echo www\n");
+    .file("/etc/cron.d/own", "5 5 * * * root echo www\n")
+    .file("/etc/cron.d/panel", "* * * * * www /opt/panel/run\n");
     let leaving = BTreeSet::from(["www".to_owned()]);
     let (mut retired, mut notices) = (Retired::default(), Vec::new());
     retire_rotations(&fx, &leaving, &mut retired, &mut notices).expect("rotations");
-    server_task_notices(&fx, &leaving, &mut notices).expect("tasks");
     assert_eq!(retired.paths, [PathBuf::from("/etc/logrotate.d/weblogs")]);
+    // The panel's own file goes with it, so it needs no other login.
+    retired.paths.push("/etc/cron.d/panel".into());
+    server_task_notices(&fx, &leaving, &retired, &mut notices).expect("tasks");
     let said: Vec<_> = notices
         .iter()
         .map(|n| (n.code.as_str(), &n.message))

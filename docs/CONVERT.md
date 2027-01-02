@@ -19,6 +19,7 @@ In the lab each held ten sites of different kinds with their mail, databases, FT
 | CyberPanel | Ubuntu 22.04 (2.4.3), Ubuntu 24.04 (2.4.9), Ubuntu 26.04 (3.0.22), AlmaLinux 8 (2.3.1), Rocky Linux 8 (2.3.4), AlmaLinux 9 and AlmaLinux 10 (3.0.22) |
 | DirectAdmin | AlmaLinux 9 (1.718), with Apache, PHP-FPM, Exim, Dovecot, ProFTPD, BIND and MariaDB; its other servers were not tried |
 | aaPanel | Ubuntu 22.04 (7.65.0), Ubuntu 24.04 (8.0.2), Debian 12 and Rocky Linux 9 (8.0.9), see [section 5](#5-aapanel) |
+| CloudPanel | Ubuntu 24.04 (2.5.4), with nginx, PHP-FPM, ProFTPD and MariaDB, see [section 6](#6-cloudpanel) |
 
 On any other system, and for cPanel & WHM, Plesk and a server without a panel, this release only plans: `--dry-run`
 shows every step and what it would refuse, and changes nothing. Move those accounts to a new server from xWHM →
@@ -309,3 +310,27 @@ What is different afterwards, besides section 4:
   filled its lists.
 - aaPanel sets a site no limits, so the account has none; `xwhmapi account set-limits` gives it some.
 - Rules that stood in the web server's own configuration are in the `.htaccess` of the site.
+
+## 6. CloudPanel
+
+CloudPanel runs its own builds of nginx, PHP, Varnish and ProFTPD under the names of the system's packages. The
+conversion takes them out and installs the system's in their place, and keeps a copy of every file of them for the
+return, since CloudPanel's source offers the newest build only.
+
+Never remove the package `cloudpanel` yourself on a server with sites: its removal script deletes every site, and a purge
+deletes the folder of the databases. The conversion takes those scripts out before it removes the package.
+
+What is different afterwards, besides section 4:
+
+- Each site is an account under the login it had. xPanel's logins hold letters and digits only, 16 characters at most, so
+  `shop-web` becomes `shopweb` and its home `/home/shopweb`. The links and the settings files of the site follow. A service
+  of yours in `/etc/systemd/system` that runs as the old login or from its folder is stopped and switched off, and a file
+  in `/etc/cron.d` that names the login is skipped by cron: the plan names each one. Give it the new login and folder, then
+  enable it. Do the same for whatever deploys to the old folder from outside.
+- `/etc/nginx` leaves with CloudPanel. The rules in a site's own configuration, and in files it includes, come along as far
+  as the account's report names them. Apache, which serves the sites here, also reads the `.htaccess` files among the
+  site's files, which nginx never did: look at each site after the conversion.
+- The PHP limits of a site are in its PHP settings in the panel, over the values of the old `php.ini`.
+- The cache of Varnish is off, and nginx passes every visitor to the site itself.
+- Extra SSH users of a site are not taken over; the plan names them.
+- The database server stays as CloudPanel set it up, with its data in `/home/mysql`.

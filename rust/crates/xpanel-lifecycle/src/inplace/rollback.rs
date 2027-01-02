@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use super::journal::StepRow;
 use super::machine::{Engine, PACKAGES_AHEAD, SETTINGS_STEP, serves, to_json};
-use super::model::{DatabaseMove, Host, Notice, Pass, Phase, RunState, StepState, Undo};
-use super::panels::{cyberpanel, stack};
+use super::model::{DatabaseMove, Host, Notice, Panel, Pass, Phase, RunState, StepState, Undo};
+use super::panels::{cloudpanel, cyberpanel, stack};
 use super::system::{
     INSTALL_LEAVES, Packager, RPM_KEY, UnitState, XPANEL_START, exists, is_database_unit,
     is_setting, is_trigger_unit, loaded_units, needed_anew, put_links, quota_file,
@@ -179,7 +179,11 @@ fn undo(engine: &Engine<'_>, undo: &Undo) -> Result<()> {
             if retired.iter().any(|p| p.starts_with("/etc/ld.so.conf.d")) {
                 run_ok(host, &["ldconfig"])?;
             }
-            let restored = restore_units(engine, units);
+            let mut restored = restore_units(engine, units);
+            if engine.run.plan.detection.panel == Panel::Cloudpanel {
+                let accounts = &engine.run.plan.inventory.accounts;
+                restored = restored.and(cloudpanel::start_applications(host, accounts));
+            }
             // Written for CyberPanel only.
             match fs::read_to_string(host.path(&dir.join(snapshot::WATCHDOGS))) {
                 Ok(watchdogs) => restored.and(cyberpanel::start_watchdogs(host, &watchdogs)),

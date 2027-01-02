@@ -291,6 +291,15 @@ impl Fixture {
                     .map(|(name, from, _)| format!("{name}\t{from}\n"))
                     .collect::<String>())
             }
+            [_, _, "--batch", "--skip-column-names"]
+                if input.starts_with("SELECT Host FROM mysql.user WHERE User = 'root'") =>
+            {
+                let users = self.database_users.borrow();
+                let there = users
+                    .iter()
+                    .any(|(n, h, _)| n == "root" && h == "localhost");
+                ok(if there { "localhost\n" } else { "" })
+            }
             // The client's batch mode writes a backslash twice.
             [_, _, "--batch", "--skip-column-names"] if input.contains("SHOW CREATE USER") => {
                 ok(self
@@ -2735,6 +2744,8 @@ fn a_real_conversion_is_open_where_one_has_passed_and_on_a_test_machine_elsewher
     assert_eq!(on(Panel::Cyberpanel, "rocky", "9.8"), shut);
     assert_eq!(on(Panel::Directadmin, "almalinux", "9.9"), Ok(()));
     assert_eq!(on(Panel::Directadmin, "almalinux", "8.10"), shut);
+    assert_eq!(on(Panel::Cloudpanel, "ubuntu", "24.04"), Ok(()));
+    assert_eq!(on(Panel::Cloudpanel, "debian", "12"), shut);
     assert_eq!(on(Panel::Hestia, "ubuntu", "24.10"), shut);
     assert_eq!(on(Panel::Cyberpanel, "debian", "12"), shut);
     assert_eq!(on(Panel::Cpanel, "almalinux", "9.8"), shut);
@@ -4694,15 +4705,17 @@ fn the_accounts_database_users_are_set_back_as_the_snapshot_recorded_them() {
             ],
         )
     };
-    let mut accounts = plan().inventory.accounts;
-    accounts[0].database_users.push(DatabaseUser {
-        name: "Bob-app".into(),
-        xpanel_name: Some("bob_app".into()),
-        host: "localhost".into(),
-        xpanel_host: None,
-        plugin: "mysql_native_password".into(),
-        grants: Vec::new(),
-    });
+    let mut plan = plan();
+    plan.inventory.accounts[0]
+        .database_users
+        .push(DatabaseUser {
+            name: "Bob-app".into(),
+            xpanel_name: Some("bob_app".into()),
+            host: "localhost".into(),
+            xpanel_host: None,
+            plugin: "mysql_native_password".into(),
+            grants: Vec::new(),
+        });
     let dir = Path::new("/var/backups/xpanel-inplace/run");
     fs::create_dir_all(host.path(dir)).unwrap();
     *host.database_users.borrow_mut() = vec![
@@ -4710,7 +4723,7 @@ fn the_accounts_database_users_are_set_back_as_the_snapshot_recorded_them() {
         made("Bob-app", "10.0.0.5", "SELECT"),
         made("Bob-app", "localhost", "ALL PRIVILEGES"),
     ];
-    let count = super::snapshot::record_database_users(&host, dir, &accounts).unwrap();
+    let count = super::snapshot::record_database_users(&host, dir, &plan).unwrap();
     assert_eq!(count, 3);
     assert_eq!(
         host.mode("var/backups/xpanel-inplace/run/database-users.json"),
@@ -4747,6 +4760,47 @@ fn the_accounts_database_users_are_set_back_as_the_snapshot_recorded_them() {
                  GRANT ALL PRIVILEGES ON `bob\\_wp`.* TO {here};\n"
             ),
         ]
+    );
+}
+
+/// CloudPanel's root has no login at the socket: the install makes one, and the way back drops it.
+#[test]
+fn the_root_a_cloudpanel_run_makes_at_the_socket_goes_with_it() {
+    use super::panels::cloudpanel::open_socket;
+    let host = Fixture::new();
+    let root = |from: &str| {
+        let made = format!("CREATE USER `root`@`{from}`");
+        ("root".to_owned(), from.to_owned(), vec![made])
+    };
+    let mut plan = plan();
+    plan.detection.panel = Panel::Cloudpanel;
+    plan.detection.database = Some(DatabaseServer {
+        engine: "mariadb".into(),
+        package: "mariadb-server".into(),
+        version: "10.11.14".into(),
+        source: None,
+    });
+    let dir = Path::new("/var/backups/xpanel-inplace/run");
+    fs::create_dir_all(host.path(dir)).unwrap();
+    *host.database_users.borrow_mut() = vec![root("127.0.0.1")];
+    super::snapshot::record_database_users(&host, dir, &plan).unwrap();
+    assert!(host.statements()[0].contains("'root'"));
+
+    open_socket(&host).unwrap();
+    let made = host.statements().pop().unwrap();
+    assert!(
+        made.contains("'CREATE USER root@localhost IDENTIFIED VIA unix_socket OR '"),
+        "{made}"
+    );
+    *host.database_users.borrow_mut() = vec![root("127.0.0.1"), root("localhost")];
+    let asked = host.statements().len();
+    open_socket(&host).unwrap();
+    assert_eq!(host.statements().len(), asked + 1, "it is there");
+
+    super::snapshot::restore_database_users(&host, dir).unwrap();
+    assert_eq!(
+        host.statements().last().unwrap(),
+        "DROP USER 'root'@'localhost';\n"
     );
 }
 

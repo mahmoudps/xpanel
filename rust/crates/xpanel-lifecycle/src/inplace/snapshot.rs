@@ -20,7 +20,7 @@ use xpanel_os::db::quote_string;
 
 use super::held;
 use super::journal::SnapshotFile;
-use super::model::{Account, Host};
+use super::model::{Account, Host, Panel, Plan};
 use super::panels::{self, cyberpanel, stack};
 use super::system::{
     GENERATED_SETTINGS, HOME_FOLDERS, HOMES, IDENTITY_FILES, INSTALL_LEAVES, PROBE_FOLDER,
@@ -482,13 +482,13 @@ pub fn hold_packages(
     dir: &Path,
     packager: Packager,
     packages: &[(String, String)],
-    own: impl Fn(&str) -> bool,
+    own: impl Fn(&str, &str) -> bool,
     moved: &[PathBuf],
 ) -> Result<()> {
     let folder = dir.join(PACKAGES);
     private_dir(host, &folder)?;
-    let (mut held, mut packages): (Vec<_>, Vec<_>) =
-        (packages.iter().cloned()).partition(|(name, _)| packager == Packager::Dnf || own(name));
+    let (mut held, mut packages): (Vec<_>, Vec<_>) = (packages.iter().cloned())
+        .partition(|(name, version)| packager == Packager::Dnf || own(name, version));
     if Packager::download(host, &folder, &packages).is_err() {
         // apt fetches none of a list with one it cannot find.
         packages.retain(|p| {
@@ -588,12 +588,14 @@ pub fn return_versions(host: &dyn Host, dir: &Path, packager: Packager) -> Resul
         return Packager::downgrade(host, &back);
     }
     let (before, now): (BTreeMap<_, _>, BTreeMap<_, _>) = (versions(&before), versions(&now));
-    let held = package_files(host, dir)?;
+    let files = package_files(host, dir)?;
+    let held = held::names_held(host, &dir.join(PACKAGES), packager)?;
     let returns = |name: &str| {
         let start = format!("{name}_");
-        held.iter()
-            .filter_map(|f| f.file_name()?.to_str())
-            .any(|f| f.starts_with(&start))
+        held.iter().any(|n| n == name)
+            || (files.iter())
+                .filter_map(|f| f.file_name()?.to_str())
+                .any(|f| f.starts_with(&start))
     };
     let older = dir.join("older");
     let folder = older.join(PACKAGES);
@@ -1263,13 +1265,15 @@ fn database_users(host: &dyn Host, names: &[String]) -> Result<Vec<DatabaseUserR
     Ok(users)
 }
 
-/// Records the accounts' users of the database server with their hosts, hashes and grants. Returns
+/// Records the accounts' users of the database server with their hosts, hashes and grants, and its
+/// root where the run gives it a place more ([`super::panels::cloudpanel::open_socket`]). Returns
 /// how many the server has.
-pub fn record_database_users(host: &dyn Host, dir: &Path, accounts: &[Account]) -> Result<usize> {
-    let names: BTreeSet<String> = accounts
-        .iter()
+pub fn record_database_users(host: &dyn Host, dir: &Path, plan: &Plan) -> Result<usize> {
+    let root = plan.detection.panel == Panel::Cloudpanel && plan.detection.database.is_some();
+    let names: BTreeSet<String> = (plan.inventory.accounts.iter())
         .flat_map(|a| &a.database_users)
         .flat_map(|u| std::iter::once(u.name.clone()).chain(u.xpanel_name.clone()))
+        .chain(root.then(|| "root".to_owned()))
         .collect();
     let names: Vec<String> = names.into_iter().collect();
     let users = database_users(host, &names)?;
@@ -1446,7 +1450,7 @@ mod tests {
         });
         let packages = ["exim4-base", "vsftpd"].map(|n| (n.to_owned(), "1".to_owned()));
         let dir = Path::new("/snapshot");
-        hold_packages(&host, dir, Packager::Apt, &packages, |_| false, &[]).unwrap();
+        hold_packages(&host, dir, Packager::Apt, &packages, |_, _| false, &[]).unwrap();
         let folder = host.path(&dir.join(PACKAGES));
         assert_eq!(
             fs::read_to_string(folder.join("entries")).unwrap(),
@@ -1471,10 +1475,15 @@ mod tests {
              ii \tlinux-image-virtual\t, \t6.8.0-155\n\
              ii \tmariadb-server\t, \t11.4\n\
              ii \tnginx\t, \t1.18\n\
+             ii \tproftpd\t, \t1.3+own\n\
              ii \tcurl\t, \t7.81\n\
              rc \texim4\t, \t4.95\n",
         )
-        .file("/snapshot/packages/nginx_1.18_amd64.deb", "");
+        .file("/snapshot/packages/nginx_1.18_amd64.deb", "")
+        .file(
+            "/snapshot/packages/entries",
+            "Package: proftpd\nVersion: 1.3+own\n\n",
+        );
         host.answer(
             &["dpkg-query"],
             "ii \tphp8.1-cli\tphp8.1-common\t8.1.34+other\n\
@@ -1485,6 +1494,7 @@ mod tests {
              ii \tlinux-image-virtual\t, \t6.8.0-163\n\
              ii \tmariadb-server\t, \t11.8\n\
              ii \tnginx\t, \t1.28\n\
+             ii \tproftpd\t, \t1.4\n\
              ii \tcurl\t, \t7.81\n\
              ii \texim4\t, \t4.97\n",
         );

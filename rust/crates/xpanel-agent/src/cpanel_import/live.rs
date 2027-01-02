@@ -39,6 +39,7 @@ use super::{
     is_domain, mail_route, maildir_on_disk, server_facts, source_php, unreadable, webmail,
 };
 use crate::cpanel_fetch::facts;
+use crate::directory_privacy;
 use crate::error::xpanel_err;
 use crate::inplace_adopt;
 
@@ -1615,6 +1616,11 @@ pub(super) fn name_refused(s: &mut ReadState) {
 /// Names the password file `file` that the `.htaccess` of `folder` asks by and this server does not
 /// have. Nobody gets in there, and an import makes no such file.
 pub(super) fn name_lost_passwords(s: &mut ReadState, folder: &str, file: &str) {
+    // The file of a folder the reader protects, which it writes itself.
+    let own = formats::join(&s.new_home(), &directory_privacy::passwd_path(folder));
+    if s.password_folders.contains(folder) && file == own {
+        return;
+    }
     let mut lost = false;
     s.recorded(|r| {
         let path = file.strip_prefix('/').map(|rel| r.root.join(rel));
@@ -2239,7 +2245,9 @@ pub fn read(
         Panel::Directadmin | Panel::Hestia | Panel::Plesk | Panel::Cyberpanel | Panel::Aapanel => {
             streamed(host, req.panel, &req.account, folder)?
         }
-        Panel::Generic => super::generic::layout(host, &req.account)?,
+        Panel::Cloudpanel | Panel::Generic => {
+            super::generic::layout(host, req.panel, &req.account)?
+        }
     };
     let mut facts = php_facts(host, &req.account, &layout.home)?;
     if let Some(file) = &req.programs {
@@ -2545,7 +2553,7 @@ fn aapanel_accounts(host: &dyn Host) -> Result<String> {
     Ok(String::from_utf8_lossy(&said.stdout).into_owned())
 }
 
-const USAGE: &str = "usage: xpanel-agent inplace-read --panel <cpanel|directadmin|plesk|hestia|cyberpanel|aapanel|generic> --account <name> [--user <name here>] [--programs FILE] [--root DIR] --out FILE
+const USAGE: &str = "usage: xpanel-agent inplace-read --panel <cpanel|directadmin|plesk|hestia|cyberpanel|aapanel|cloudpanel|generic> --account <name> [--user <name here>] [--programs FILE] [--root DIR] --out FILE
        xpanel-agent inplace-read --panel aapanel --list
        xpanel-agent inplace-read --list-programs";
 

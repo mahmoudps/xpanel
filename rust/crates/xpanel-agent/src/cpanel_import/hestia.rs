@@ -2265,7 +2265,8 @@ mod tests {
         assert_eq!(files["web/bob.example/document_errors/50x.html"], b"Stock");
         assert_eq!(
             String::from_utf8(files[&format!("{root}/.htaccess")].clone()).unwrap(),
-            "# BEGIN xPanel error-pages\nErrorDocument 404 /error/404.html\n# END xPanel error-pages\n"
+            "# BEGIN xPanel error-pages\nErrorDocument 404 /error/404.html\n# END xPanel error-pages\n\
+             # From the configuration of the old web server\nCGIPassAuth On\n"
         );
         assert_eq!(
             files["web/plain.example/document_errors/404.html"],

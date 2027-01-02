@@ -958,10 +958,10 @@ repquota() { printf '%s\n' '*** Report' '#1001 -- 900 2097152 2097152 5 0 0' '#2
         // A login with a folder of its own and no mailbox reaches it over FTP.
         assert_eq!(plan["ftpAccounts"][0]["ftpDir"], "public_html/up");
         let written = String::from_utf8(files["public_html/.htaccess"].clone()).unwrap();
-        assert!(
-            written.contains("former") && written.contains("300M"),
-            "{written}"
-        );
+        assert!(written.contains("former"), "{written}");
+        let shop = plan["domains"].as_array().unwrap().iter();
+        let shop = shop.clone().find(|d| d["name"] == "shop.example").unwrap();
+        assert_eq!(shop["phpIni"], json!({ "memory_limit": "300M" }));
         for own in ["20000", "10000", "autoconfig", "engine", "well-known"] {
             assert!(!written.contains(own), "{own} in {written}");
         }

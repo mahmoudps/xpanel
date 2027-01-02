@@ -142,7 +142,7 @@ pub const TRIAL_ENV: &str = "XPANEL_CONVERSION_TRIAL";
 
 /// Where a whole conversion and its way back have passed, by the system's `ID` and the number before
 /// its first point, or all of it on Ubuntu. docs/CONVERT.md names the versions of the panels.
-const PASSED: [(Panel, &str, &str); 13] = [
+const PASSED: [(Panel, &str, &str); 14] = [
     (Panel::Hestia, "ubuntu", "22.04"),
     (Panel::Hestia, "ubuntu", "24.04"),
     (Panel::Hestia, "ubuntu", "26.04"),
@@ -156,6 +156,7 @@ const PASSED: [(Panel, &str, &str); 13] = [
     (Panel::Cyberpanel, "almalinux", "10"),
     (Panel::Cyberpanel, "rocky", "8"),
     (Panel::Directadmin, "almalinux", "9"),
+    (Panel::Cloudpanel, "ubuntu", "24.04"),
 ];
 
 /// A real conversion is open where one has [`PASSED`], and for aaPanel, whose plan refuses every shape
