@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.1.290",
+    "notes": [
+      "The installer takes --keep-php-functions with --migrate-in-place: PHP functions the old panel allowed stay on for all sites after the conversion. Without it the plan warns, because a site that calls one of them, such as putenv, fails the last check and the whole server returns to the old panel.",
+      "A conversion of a server with tens of thousands of files to change keeps the sites down for a much shorter time. Each file was a step of its own that read the whole list of the account again.",
+      "The return of a conversion is as fast when an account has many files outside its home. It read the whole list of owners again for each of them.",
+      "A conversion no longer stops without an end on a server with thousands of database tables.",
+      "The plan no longer says that a site has no files when its folder is a link."
+    ]
+  },
+  {
     "version": "0.1.289",
     "notes": [
       "A server that runs CloudPanel 2.5 on Ubuntu 24.04 can be converted in place, with a way back. The plan names first what the sites use there and do not get here; sites that pass their visitors on to another address, and Python sites, are refused.",

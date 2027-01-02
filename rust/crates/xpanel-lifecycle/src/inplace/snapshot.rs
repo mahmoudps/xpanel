@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
+use std::ops::Bound;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -861,8 +862,8 @@ struct Owners {
 
 /// The owner list: each tree's owners, and each file of a source uid outside the trees.
 struct OwnerList {
-    trees: HashMap<PathBuf, Owners>,
-    files: Vec<(PathBuf, (u32, u32))>,
+    trees: BTreeMap<PathBuf, Owners>,
+    files: BTreeMap<PathBuf, (u32, u32)>,
 }
 
 fn read_owners(host: &dyn Host, dir: &Path) -> Result<OwnerList> {
@@ -875,8 +876,8 @@ fn read_owners(host: &dyn Host, dir: &Path) -> Result<OwnerList> {
         )
     };
     let mut list = OwnerList {
-        trees: HashMap::new(),
-        files: Vec::new(),
+        trees: BTreeMap::new(),
+        files: BTreeMap::new(),
     };
     let mut current: Option<PathBuf> = None;
     for line in text.lines() {
@@ -912,28 +913,37 @@ fn read_owners(host: &dyn Host, dir: &Path) -> Result<OwnerList> {
                     tree.differs.insert(path, ids);
                 }
             }
-            "U" => list.files.push((path, ids)),
+            "U" => {
+                list.files.insert(path, ids);
+            }
             _ => return Err(bad()),
         }
     }
     Ok(list)
 }
 
-/// Gives back the owners `owners.tsv` recorded for `recorded` (a tree, or a path at or above trees
-/// and files of the source's uids) to what lies at `at` now: `recorded` itself, or where a rename
-/// of the run moved it. Each listed entry of a tree gets its own owner, any other its folder's.
-pub fn restore_owners(host: &dyn Host, dir: &Path, recorded: &Path, at: &Path) -> Result<()> {
+/// Gives back the owners `owners.tsv` recorded for each `(recorded, at)`: `recorded` is a tree, or
+/// a path at or above trees and files of the source's uids, and `at` is where it lies now, itself
+/// or where a rename of the run moved it. Each listed entry of a tree gets its own owner, any other
+/// its folder's. An account can have tens of thousands of files outside its home, so the list is
+/// read once for all of them.
+pub fn restore_owners(host: &dyn Host, dir: &Path, paths: &[(PathBuf, PathBuf)]) -> Result<()> {
     let list = read_owners(host, dir)?;
-    let trees: Vec<(&PathBuf, &Owners)> = list
-        .trees
-        .iter()
-        .filter(|(p, _)| p.starts_with(recorded))
-        .collect();
-    let files: Vec<&(PathBuf, (u32, u32))> = list
-        .files
-        .iter()
-        .filter(|(p, _)| p.starts_with(recorded))
-        .collect();
+    (paths.iter()).try_for_each(|(recorded, at)| restore_path(host, &list, recorded, at))
+}
+
+/// What `map` holds of `top` and below it: paths sort part by part, so these follow each other.
+fn at_or_below<'m, V>(
+    map: &'m BTreeMap<PathBuf, V>,
+    top: &Path,
+) -> impl Iterator<Item = (&'m PathBuf, &'m V)> {
+    map.range::<Path, _>((Bound::Included(top), Bound::Unbounded))
+        .take_while(move |(p, _)| p.starts_with(top))
+}
+
+fn restore_path(host: &dyn Host, list: &OwnerList, recorded: &Path, at: &Path) -> Result<()> {
+    let trees: Vec<(&PathBuf, &Owners)> = at_or_below(&list.trees, recorded).collect();
+    let files: Vec<(&PathBuf, &(u32, u32))> = at_or_below(&list.files, recorded).collect();
     if trees.is_empty() && files.is_empty() {
         return Err(LifecycleError::attention(
             "INPLACE_NO_OWNER_RECORD",
@@ -1398,6 +1408,18 @@ mod tests {
     use super::super::model::Output;
     use super::super::panels::fixture::Fixture;
     use super::*;
+
+    #[test]
+    fn a_path_has_what_lies_below_it_and_no_name_that_only_begins_like_it() {
+        let names = ["/b", "/a/c/d", "/a-b", "/a", "/a/b", "/a b"];
+        let map: BTreeMap<PathBuf, ()> = names.map(|n| (n.into(), ())).into();
+        let found: Vec<&Path> = at_or_below(&map, Path::new("/a"))
+            .map(|(p, _)| p.as_path())
+            .collect();
+        assert_eq!(found, ["/a", "/a/b", "/a/c/d"].map(Path::new));
+        assert_eq!(at_or_below(&map, Path::new("/a/c")).count(), 1);
+        assert_eq!(at_or_below(&map, Path::new("/c")).count(), 0);
+    }
 
     #[test]
     fn an_rpm_package_another_took_the_place_of_comes_back_at_its_version_or_the_offered_one() {

@@ -2340,10 +2340,18 @@ impl Host for SystemHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
-            stdin.write_all(bytes)?;
-        }
-        let out = child.wait_with_output()?;
+        let stdin = child.stdin.take();
+        // Both at once: a program whose answer nobody reads stops reading its input.
+        let (sent, out) = std::thread::scope(|s| {
+            let sent = s.spawn(move || match (input, stdin) {
+                (Some(bytes), Some(mut stdin)) => stdin.write_all(bytes),
+                _ => Ok(()),
+            });
+            let out = child.wait_with_output();
+            (sent.join().expect("the input's thread"), out)
+        });
+        sent?;
+        let out = out?;
         let status = out.status.code().unwrap_or_else(|| {
             use std::os::unix::process::ExitStatusExt;
             128 + out.status.signal().unwrap_or(0)
@@ -2372,6 +2380,13 @@ mod tests {
                 first.clone()
             }
         });
+    }
+
+    #[test]
+    fn a_program_that_answers_while_it_reads_gets_all_of_its_input() {
+        let input = vec![b'a'; 1 << 20];
+        let out = SystemHost.run(&["cat"], Some(&input)).unwrap();
+        assert!(out.ok() && out.stdout == input);
     }
 
     #[test]

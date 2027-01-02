@@ -479,6 +479,8 @@ impl<'k> Walk<'k> {
             .iter()
             .filter(|d| d.kind != "alias" && d.redirect.is_none() && !d.without_site)
             .filter(|d| !self.holds_any(&d.doc_root) && !self.s.renamed_roots.contains(&d.name))
+            // The walk goes through no link: a release behind `current` is met where it lies.
+            .filter(|d| !self.behind_link(&d.doc_root))
             // The files of an application lie in its own folder, not in its domain's.
             .filter(|_| self.s.old_home_place != "application")
             .map(|d| d.name.as_str())
@@ -739,6 +741,12 @@ impl<'k> Walk<'k> {
         self.holds(folder) || self.stored.iter().any(|p| p.starts_with(&below))
     }
 
+    /// Whether a folder on the way to `path` of the new home is a link the walk kept.
+    fn behind_link(&self, path: &str) -> bool {
+        path.match_indices('/')
+            .any(|(at, _)| self.links.contains(&path[..at]))
+    }
+
     /// What the walk met below `folder` of the new home, relative to it.
     pub(super) fn below<'w>(&'w self, folder: &'w str) -> impl Iterator<Item = &'w str> {
         self.stored.iter().filter_map(move |p| under(p, folder))
@@ -831,10 +839,7 @@ impl<'k> Walk<'k> {
         edit: impl FnOnce(&str) -> String,
     ) -> bool {
         let path = join(folder, ".htaccess");
-        let linked = path
-            .match_indices('/')
-            .any(|(at, _)| self.links.contains(&path[..at]));
-        if linked || self.stored.contains(&path) {
+        if self.behind_link(&path) || self.stored.contains(&path) {
             return false;
         }
         let delta = self.sink.as_ref().is_some_and(|s| s.cleanup.delta);
@@ -2733,6 +2738,7 @@ pub(super) mod tests {
             ]
         );
         assert_eq!((w.s.files, w.s.symlinks), (2, 2));
+        assert!(w.behind_link("www/public") && !w.behind_link("public_html/public"));
     }
 
     #[test]

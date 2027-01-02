@@ -24,10 +24,10 @@ function migrate(t, args) {
 }
 
 test('--migrate-in-place runs the engine, which plans once, with the installer options after --', linux, (t) => {
-  const run = migrate(t, ['--migrate-in-place', '--cleanup-after-verify', '--with-mail', '--php=8.3'])
+  const run = migrate(t, ['--migrate-in-place', '--cleanup-after-verify', '--keep-php-functions', '--with-mail', '--php=8.3'])
   assert.equal(run.status, 0, run.stderr)
   assert.deepEqual(run.calls, [
-    'inplace apply --cleanup-after-verify -- --with-mail --php=8.3',
+    'inplace apply --cleanup-after-verify -- --keep-php-functions --with-mail --php=8.3',
   ])
 })
 
@@ -44,10 +44,12 @@ test('the migration options refuse a second installation mode and stand only wit
   assert.equal(both.status, 1)
   assert.match(both.stderr, /leave out --new-install/)
   assert.deepEqual(both.calls, [])
-  const alone = migrate(t, ['--cleanup-after-verify', '--dry-run'])
-  assert.equal(alone.status, 1)
-  assert.match(alone.stderr, /belongs to --migrate-in-place/)
-  assert.deepEqual(alone.calls, [])
+  for (const option of ['--cleanup-after-verify', '--keep-php-functions']) {
+    const alone = migrate(t, [option, '--dry-run'])
+    assert.equal(alone.status, 1)
+    assert.match(alone.stderr, new RegExp(`${option} belongs to --migrate-in-place`))
+    assert.deepEqual(alone.calls, [])
+  }
 })
 
 test('an install takes the panel name alone, in place too; a certificate option asks tls plan for all three', linux, (t) => {
